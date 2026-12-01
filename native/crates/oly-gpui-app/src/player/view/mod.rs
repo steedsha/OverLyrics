@@ -2470,7 +2470,8 @@ impl PlayerView {
 
     fn open_settings_window(&mut self, _page: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.cursor = None;
-        let (sw, sh) = (540., 440.);
+        const PAD: f32 = 14.0;
+        let (sw, sh) = (540.0 + PAD * 2.0, 440.0 + PAD * 2.0);
         let host = window.bounds();
         let area = window.display(cx).map(|d| d.visible_bounds()).unwrap_or(host);
         let b = |b: gpui_kit::Bounds<Pixels>| {
@@ -2620,10 +2621,7 @@ impl PlayerView {
                     let _ = root.update(cx, |r, w, cx| {
                         r.style().background = Some(gpui_kit::transparent_black().into());
                         if let Some(h) = super::win32_window::hwnd_from_window(w) {
-                            super::win32_window::disable_dwm_corners_and_border(h);
-                            if always_on_top {
-                                super::win32_window::set_always_on_top(h, true);
-                            }
+                            super::win32_window::configure_desktop_overlay_zorder(h, always_on_top);
                         }
                         cx.notify();
                     });
@@ -3073,7 +3071,8 @@ impl PlayerView {
     }
 
     fn open_standalone_settings_window(&mut self, cx: &mut Context<Self>) {
-        let (sw, sh) = (540.0_f32, 440.0_f32);
+        const PAD: f32 = 14.0;
+        let (sw, sh) = (540.0_f32 + PAD * 2.0, 440.0_f32 + PAD * 2.0);
         let (dx, dy, dw, dh, display_id) = cx
             .displays()
             .into_iter()

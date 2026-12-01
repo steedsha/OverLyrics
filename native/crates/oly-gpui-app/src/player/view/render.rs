@@ -1102,7 +1102,11 @@ impl Render for PlayerView {
         // Panels are glass surfaces over the frame that is already painted.
         let mut panels: Vec<PlanPanel> = Vec::new();
         let mut panel_drag_targets: Vec<(usize, Box4)> = Vec::new();
-        let panel_radius = if self.settings_host.is_some(){8.0}else{self.display.corner_radius.clamp(8.0, 28.0)};
+        let panel_radius = if self.settings_host.is_some() {
+            self.display.corner_radius.clamp(12.0, 22.0)
+        } else {
+            self.display.corner_radius.clamp(8.0, 28.0)
+        };
         let viewport = (m.win_w as f64, m.win_h as f64);
         let current_window_mode: u8 = if window.is_fullscreen() {
             3
@@ -1356,21 +1360,41 @@ impl Render for PlayerView {
         }
         let mut settings_paint=None;
         if self.panel_motion[3].visible() {
-            let r=self.settings.panel_rect(m.win_w,m.win_h);
-            self.settings.clamp_scroll(self.settings.max_scroll(r));
-            let motion=&self.panel_motion[3];
-            let content_alpha=motion.content_alpha();let surface_alpha=motion.surface_alpha();
-            let offset=motion.offset();let optical_motion=(1.0-motion.progress()).abs().min(1.0) as f32;
-            let r=if self.settings_host.is_none() {
-                let displacement=(r.x+r.w+16.0)*(offset/14.0).clamp(0.0,1.0);
-                let p3 = self.panel_elastics[3].pull();
-                Box4::new(r.x - displacement + p3[0], r.y + p3[1], r.w, r.h)
+            const SETTINGS_SIDECAR_PAD: f32 = 14.0;
+            let base_r = if self.settings_host.is_some() {
+                Box4::new(
+                    SETTINGS_SIDECAR_PAD,
+                    SETTINGS_SIDECAR_PAD,
+                    (m.win_w - SETTINGS_SIDECAR_PAD * 2.0).max(320.0),
+                    (m.win_h - SETTINGS_SIDECAR_PAD * 2.0).max(280.0),
+                )
             } else {
-                let displacement=r.w*(offset/14.0).clamp(0.0,1.0);
-                let direction=match self.settings_host.as_ref().map(|h|h.side){Some(crate::player::details::PanelSide::Left)=>1.,_=>-1.};
-                Box4::new(r.x+direction*displacement,r.y,r.w,r.h)
+                self.settings.panel_rect(m.win_w, m.win_h)
             };
-            if self.settings_host.is_none() && self.settings.open {
+            self.settings.clamp_scroll(self.settings.max_scroll(base_r));
+            let motion = &self.panel_motion[3];
+            let content_alpha = motion.content_alpha();
+            let surface_alpha = motion.surface_alpha();
+            let offset = motion.offset();
+            let optical_motion = (1.0 - motion.progress()).abs().min(1.0) as f32;
+            let p3 = self.panel_elastics[3].pull();
+            let r = if self.settings_host.is_none() {
+                let displacement = (base_r.x + base_r.w + 16.0) * (offset / 14.0).clamp(0.0, 1.0);
+                Box4::new(base_r.x - displacement + p3[0], base_r.y + p3[1], base_r.w, base_r.h)
+            } else {
+                let displacement = base_r.w * (offset / 14.0).clamp(0.0, 1.0);
+                let direction = match self.settings_host.as_ref().map(|h| h.side) {
+                    Some(crate::player::details::PanelSide::Left) => 1.,
+                    _ => -1.,
+                };
+                Box4::new(
+                    base_r.x + direction * displacement + p3[0],
+                    base_r.y + p3[1],
+                    base_r.w,
+                    base_r.h,
+                )
+            };
+            if self.settings.open {
                 panel_drag_targets.push((3, r));
             }
             let tab_held = matches!(self.pressed, Some(Hot::SettingsPage(_)));
