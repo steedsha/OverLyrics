@@ -5087,7 +5087,6 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "embed-resource",
- "env_logger",
  "flate2",
  "gpui-kit",
  "image",
