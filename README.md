@@ -2,9 +2,10 @@
   <img src="native/crates/oly-gpui-app/assets/icon.svg" width="84" height="84" alt="OverLyrics Icon" />
   <h1>OverLyrics</h1>
   <p>基于 <strong>Rust</strong>、<strong>GPUI</strong> 与 <strong>Direct3D 11</strong> 构建的原生 Windows 桌面歌词与音乐伴侣</p>
+  <p>官方网站：<a href="https://overlyrics.steedsha.cn">https://overlyrics.steedsha.cn</a></p>
   <p><em>本项目是一款 Vibe Coding 产物</em></p>
   <p>
-    <strong>简体中文</strong> | <a href="README_EN.md">English</a> | <a href="https://overlyrics.steedsha.cn">官方网站</a>
+    <strong>简体中文</strong> | <a href="README_EN.md">English</a>
   </p>
   <p>
     <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D4?style=flat-square" alt="Windows" />
