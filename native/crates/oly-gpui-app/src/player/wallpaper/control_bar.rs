@@ -257,7 +257,7 @@ impl WallpaperControlBar {
             .find(|(b, _)| *b == BarBtn::More)
             .map(|(_, r)| *r)
             .unwrap_or_else(|| Box4::new(CONTROL_BAR_W - 76.0, 6.0, 32.0, 44.0));
-        let (pw, ph) = (228.0, 108.0);
+        let (pw, ph) = (COVER_CARD_W + COVER_PAD * 2.0, COVER_CARD_H + COVER_PAD * 2.0);
         let pos = self.popover_origin(anchor, pw, ph, window, cx);
         let wp = self.wp_bridge.clone();
         let dl = self.dl_bridge.clone();
@@ -275,8 +275,9 @@ impl WallpaperControlBar {
         self.close_popovers(cx);
         let snap = self.dl_bridge.read_snapshot();
         let visible_rows = snap.candidates.len().clamp(1, 4);
-        let pw = 420.0_f32;
-        let ph = VERSION_HEADER + visible_rows as f32 * VERSION_ROW + 8.0;
+        let pad = super::super::desktop_lyrics::PICKER_PAD;
+        let pw = 420.0_f32 + pad * 2.0;
+        let ph = VERSION_HEADER + visible_rows as f32 * VERSION_ROW + 8.0 + pad * 2.0;
         let anchor = self
             .hits
             .iter()
@@ -1033,6 +1034,10 @@ impl Render for WallpaperMorePopover {
     }
 }
 
+const COVER_CARD_W: f32 = 228.0;
+const COVER_CARD_H: f32 = 108.0;
+const COVER_PAD: f32 = 14.0;
+
 /// Compact Liquid Glass popover for toggling Wallpaper cover visibility & motion cover.
 struct WallpaperCoverPopover {
     wp_bridge: Arc<SharedWallpaperBridge>,
@@ -1041,6 +1046,11 @@ struct WallpaperCoverPopover {
     cursor: Option<(f32, f32)>,
     row_fb: [Feedback; 2],
     sw_springs: [Spring; 2],
+    press_gesture: PressGesture,
+    panel_elastic: Elastic,
+    panel_dragging: bool,
+    pressed_row: Option<usize>,
+    card_rect: Box4,
     was_active: bool,
     configured: bool,
     started: Instant,
@@ -1060,6 +1070,11 @@ impl WallpaperCoverPopover {
                 state_icon_spring(if snap.display.show_cover { 1.0 } else { 0.0 }),
                 state_icon_spring(if snap.display.motion_cover { 1.0 } else { 0.0 }),
             ],
+            press_gesture: PressGesture::default(),
+            panel_elastic: Elastic::default(),
+            panel_dragging: false,
+            pressed_row: None,
+            card_rect: Box4::new(COVER_PAD, COVER_PAD, COVER_CARD_W, COVER_CARD_H),
             was_active: false,
             configured: false,
             started: Instant::now(),
@@ -1067,8 +1082,13 @@ impl WallpaperCoverPopover {
         }
     }
 
-    fn row_rect(w: f32, idx: usize) -> Box4 {
-        Box4::new(8.0, 12.0 + idx as f32 * 42.0, (w - 16.0).max(20.0), 38.0)
+    fn row_rect(card: Box4, idx: usize) -> Box4 {
+        Box4::new(
+            card.x + 8.0,
+            card.y + 12.0 + idx as f32 * 42.0,
+            (card.w - 16.0).max(20.0),
+            38.0,
+        )
     }
 }
 
@@ -1085,7 +1105,7 @@ impl Render for WallpaperCoverPopover {
         }
         if window.is_window_active() {
             self.was_active = true;
-        } else if self.was_active {
+        } else if self.was_active && !self.panel_dragging {
             window.remove_window();
             return div().into_any_element();
         }
@@ -1095,15 +1115,19 @@ impl Render for WallpaperCoverPopover {
         self.last_ms = now;
         self.motion.step(true, dt);
 
+        let raw_delta = self.press_gesture.delta();
+        let held = self.panel_dragging || (self.pressed_row.is_some() && self.press_gesture.dragged());
+        self.panel_elastic.step(raw_delta, held, dt);
+        let pp = self.panel_elastic.pull();
+        let card = Box4::new(COVER_PAD + pp[0], COVER_PAD + pp[1], COVER_CARD_W, COVER_CARD_H);
+        self.card_rect = card;
+
         let snap = self.dl_bridge.read_snapshot();
-        let vp = window.viewport_size();
-        let w = f32::from(vp.width).max(1.0);
-        let h = f32::from(vp.height).max(1.0);
         let states = [snap.display.show_cover, snap.display.motion_cover];
         for i in 0..2 {
-            let r = Self::row_rect(w, i);
+            let r = Self::row_rect(card, i);
             let hot = self.cursor.is_some_and(|(mx, my)| r.contains(mx, my));
-            self.row_fb[i].step(hot, false, dt);
+            self.row_fb[i].step(hot, self.pressed_row == Some(i), dt);
             self.sw_springs[i].set_target_position(if states[i] { 1.0 } else { 0.0 });
             self.sw_springs[i].update(dt / 1000.0);
         }
@@ -1124,16 +1148,50 @@ impl Render for WallpaperCoverPopover {
             .size_full()
             .bg(gpui_kit::transparent_black())
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, _| {
-                this.cursor = Some((f32::from(ev.position.x), f32::from(ev.position.y)));
+                let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
+                this.cursor = Some((x, y));
+                if this.panel_dragging || this.pressed_row.is_some() {
+                    this.press_gesture.update(x, y);
+                }
             }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, _, _| {
                     let (mx, my) = (f32::from(ev.position.x), f32::from(ev.position.y));
-                    if Self::row_rect(w, 0).contains(mx, my) {
-                        this.wp_bridge.push(WallpaperCommand::ToggleShowCover);
-                    } else if Self::row_rect(w, 1).contains(mx, my) {
-                        this.wp_bridge.push(WallpaperCommand::ToggleMotionCover);
+                    this.cursor = Some((mx, my));
+                    let c = this.card_rect;
+                    for i in 0..2 {
+                        if Self::row_rect(c, i).contains(mx, my) {
+                            this.pressed_row = Some(i);
+                            this.press_gesture.begin(mx, my);
+                            return;
+                        }
+                    }
+                    if c.contains(mx, my) {
+                        this.panel_dragging = true;
+                        this.press_gesture.begin(mx, my);
+                    }
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseUpEvent, _, _| {
+                    let dragged = this.press_gesture.dragged();
+                    this.press_gesture.cancel();
+                    this.panel_dragging = false;
+                    let down = this.pressed_row.take();
+                    if dragged {
+                        return;
+                    }
+                    let (mx, my) = (f32::from(ev.position.x), f32::from(ev.position.y));
+                    if let Some(i) = down {
+                        if Self::row_rect(this.card_rect, i).contains(mx, my) {
+                            if i == 0 {
+                                this.wp_bridge.push(WallpaperCommand::ToggleShowCover);
+                            } else if i == 1 {
+                                this.wp_bridge.push(WallpaperCommand::ToggleMotionCover);
+                            }
+                        }
                     }
                 }),
             )
@@ -1144,7 +1202,7 @@ impl Render for WallpaperCoverPopover {
                         chrome::with_light_theme(light_panel, || {
                             paint_sidecar_glass_frame(
                                 window,
-                                Box4::new(1.0, 1.0, (w - 2.0).max(1.0), (h - 2.0).max(1.0)),
+                                card,
                                 panel_radius,
                                 theme_mode,
                                 surf_a,
@@ -1154,7 +1212,7 @@ impl Render for WallpaperCoverPopover {
                                 ("动态封面", Icon::MotionCover, states[1], fracs[1]),
                             ];
                             for (i, (label, icon, on, frac)) in items.iter().enumerate() {
-                                let r = Self::row_rect(w, i);
+                                let r = Self::row_rect(card, i);
                                 let fb = row_fb[i];
                                 chrome::paint_menu_row(
                                     window,

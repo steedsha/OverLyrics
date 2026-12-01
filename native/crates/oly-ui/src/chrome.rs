@@ -729,6 +729,31 @@ pub fn button_surface_alpha(
     ));
 }
 
+/// Unified window/dialog close button background matching Mini mode's top-right
+/// close control: completely borderless at rest, blooming a circular liquid
+/// glass lens on hover and press with elastic pull/squeeze.
+pub fn paint_close_button_surface(
+    window: &mut Window,
+    r: crate::geometry::Box4,
+    f: crate::interaction::Feedback,
+    alpha: f32,
+) {
+    let alpha = alpha.clamp(0.0, 1.0);
+    if alpha <= 0.005 || (f.hover <= 0.01 && f.press <= 0.01) {
+        return;
+    }
+    let press = f.press.clamp(0.0, 1.0);
+    let hover = f.hover.clamp(0.0, 1.0);
+    let scale = (0.90 + 0.14 * press).max(0.85);
+    let lw = r.w * scale * (1.0 + f.squeeze[0] * 0.72);
+    let lh = r.h * scale * (1.0 + f.squeeze[1] * 0.72);
+    let cx = r.x + r.w * 0.5 + f.pull[0] * 0.55;
+    let cy = r.y + r.h * 0.5 + f.pull[1] * 0.55;
+    let lens_box = crate::geometry::Box4::new(cx - lw * 0.5, cy - lh * 0.5, lw, lh);
+    let swell = (hover * 0.45 + press * 0.48).clamp(0.0, 1.0);
+    paint_segmented_lens(window, lens_box, lw.min(lh) * 0.5, swell, f, alpha);
+}
+
 /// The window playbar rail: the reference's 6px pill with a white gradient on
 /// a blue-grey bed, a soft glow where the fill ends, and no knob until the
 /// slider is hovered or dragged.

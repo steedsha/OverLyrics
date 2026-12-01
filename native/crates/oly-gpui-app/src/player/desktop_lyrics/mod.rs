@@ -94,7 +94,10 @@ pub use bridge::*;
 pub use config::*;
 pub use vertical::*;
 pub use view::*;
-pub(crate) use popovers::{DesktopLyricsPickerPopover, DesktopVolumePopover, VOLUME_POPOVER_H, VOLUME_POPOVER_W};
+pub(crate) use popovers::{
+    DesktopLyricsPickerPopover, DesktopVolumePopover, PICKER_PAD, VOLUME_POPOVER_H,
+    VOLUME_POPOVER_W,
+};
 use popovers::*;
 
 #[cfg(test)]

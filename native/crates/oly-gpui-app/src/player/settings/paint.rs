@@ -334,23 +334,7 @@ pub fn paint(
             hook,
         );
     }
-    if p.close_lens.is_some() {
-        let press = close.press.clamp(0.0, 1.0);
-        let scale_btn = (0.90 + 0.14 * press).max(0.85);
-        let lw = close_box.w * scale_btn * (1.0 + close.squeeze[0] * 0.72);
-        let lh = close_box.h * scale_btn * (1.0 + close.squeeze[1] * 0.72);
-        let cx_b = close_box.x + close_box.w * 0.5 + close.pull[0] * 0.55;
-        let cy_b = close_box.y + close_box.h * 0.5 + close.pull[1] * 0.55;
-        let lens_box = Box4::new(cx_b - lw * 0.5, cy_b - lh * 0.5, lw, lh);
-        chrome::paint_segmented_lens(
-            window,
-            lens_box,
-            lw.min(lh) * 0.5,
-            (press * 0.85).clamp(0.0, 1.0),
-            close,
-            1.0,
-        );
-    }
+    chrome::paint_close_button_surface(window, close_box, close, 1.0);
     let icon_inset = if p.kind == SettingsKind::Application { 7. } else { 7. };
     let icon_sz = if p.kind == SettingsKind::Application { 14. } else { 16. };
     crate::player::icons::paint_elastic(
@@ -358,7 +342,7 @@ pub fn paint(
         cx,
         crate::player::icons::Icon::Close,
         Box4::new(close_box.x + icon_inset, close_box.y + icon_inset, icon_sz, icon_sz),
-        color(0.75 + 0.22 * close.hover),
+        color(0.78 + 0.22 * close.hover),
         close,
     );
     let swell = p.tab_swell.max(0.0);

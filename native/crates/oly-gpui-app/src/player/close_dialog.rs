@@ -326,13 +326,9 @@ impl Render for CloseConfirmDialog {
                                 650.0,
                                 fg_primary,
                             );
-                            chrome::paint_glass_button(
+                            chrome::paint_close_button_surface(
                                 window,
                                 r_close,
-                                "",
-                                accent_hex,
-                                false,
-                                false,
                                 fb_close,
                                 cont_a,
                             );
@@ -341,7 +337,7 @@ impl Render for CloseConfirmDialog {
                                 cx,
                                 Icon::Close,
                                 Box4::new(r_close.x + 6.5, r_close.y + 6.5, 13.0, 13.0),
-                                chrome::text((0.75 + 0.22 * fb_close.hover) * cont_a),
+                                chrome::text((0.78 + 0.22 * fb_close.hover) * cont_a),
                                 fb_close,
                             );
 

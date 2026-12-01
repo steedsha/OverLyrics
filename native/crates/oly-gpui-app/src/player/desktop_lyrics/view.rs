@@ -799,8 +799,9 @@ impl DesktopLyricsView {
         self.close_popovers(cx);
         let snap = self.bridge.read_snapshot();
         let visible_rows = snap.candidates.len().clamp(1, 4);
-        let pw = 420.0_f32;
-        let ph = VERSION_HEADER + visible_rows as f32 * VERSION_ROW + 8.0;
+        let pad = popovers::PICKER_PAD;
+        let pw = 420.0_f32 + pad * 2.0;
+        let ph = VERSION_HEADER + visible_rows as f32 * VERSION_ROW + 8.0 + pad * 2.0;
         let anchor = if self.last_more_anchor.w > 0.0 {
             self.last_more_anchor
         } else {

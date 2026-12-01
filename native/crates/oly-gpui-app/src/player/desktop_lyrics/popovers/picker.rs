@@ -1,5 +1,15 @@
 use super::*;
 
+pub(crate) const PICKER_PAD: f32 = 14.0;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PickerDown {
+    Import,
+    Refresh,
+    Smart(usize),
+    Candidate(usize),
+}
+
 /// Independent Liquid Glass Lyrics Version Picker popover — reuses `paint_lyrics_picker_contents`!
 pub(crate) struct DesktopLyricsPickerPopover {
     bridge: Arc<SharedDesktopBridge>,
@@ -12,6 +22,11 @@ pub(crate) struct DesktopLyricsPickerPopover {
     cand_fb: HashMap<usize, Feedback>,
     smart_fb: HashMap<usize, Feedback>,
     smart_springs: HashMap<String, Spring>,
+    press_gesture: PressGesture,
+    panel_elastic: Elastic,
+    panel_dragging: bool,
+    pressed_down: Option<PickerDown>,
+    card_rect: Box4,
     was_active: bool,
     keep_open_for_dialog: bool,
     configured: bool,
@@ -34,6 +49,11 @@ impl DesktopLyricsPickerPopover {
             cand_fb: HashMap::new(),
             smart_fb: HashMap::new(),
             smart_springs: HashMap::new(),
+            press_gesture: PressGesture::default(),
+            panel_elastic: Elastic::default(),
+            panel_dragging: false,
+            pressed_down: None,
+            card_rect: Box4::new(PICKER_PAD, PICKER_PAD, 420.0, 240.0),
             was_active: false,
             keep_open_for_dialog: false,
             configured: false,
@@ -57,7 +77,7 @@ impl Render for DesktopLyricsPickerPopover {
         if window.is_window_active() {
             self.was_active = true;
             self.keep_open_for_dialog = false;
-        } else if self.was_active && !self.keep_open_for_dialog {
+        } else if self.was_active && !self.keep_open_for_dialog && !self.panel_dragging {
             window.remove_window();
             return div().into_any_element();
         }
@@ -71,13 +91,21 @@ impl Render for DesktopLyricsPickerPopover {
         let vp = window.viewport_size();
         let w = f32::from(vp.width).max(1.0);
         let h = f32::from(vp.height).max(1.0);
+        let card_w = (w - PICKER_PAD * 2.0).max(120.0);
+        let card_h = (h - PICKER_PAD * 2.0).max(80.0);
+        let raw_delta = self.press_gesture.delta();
+        let held = self.panel_dragging || (self.pressed_down.is_some() && self.press_gesture.dragged());
+        self.panel_elastic.step(raw_delta, held, dt);
+        let pp = self.panel_elastic.pull();
+        let card = Box4::new(PICKER_PAD + pp[0], PICKER_PAD + pp[1], card_w, card_h);
+        self.card_rect = card;
         let panel_rect = GlassRect {
-            left: 1.0,
-            top: 1.0,
-            width: (w - 2.0).max(1.0) as f64,
-            height: (h - 2.0).max(1.0) as f64,
+            left: card.x as f64,
+            top: card.y as f64,
+            width: card.w as f64,
+            height: card.h as f64,
         };
-        let capacity = (((h - VERSION_HEADER) / VERSION_ROW).floor() as usize).clamp(1, 4);
+        let capacity = (((card.h - VERSION_HEADER) / VERSION_ROW).floor() as usize).clamp(1, 4);
         let max_scroll_px = snap.candidates.len().saturating_sub(capacity) as f32 * VERSION_ROW;
         let clamped_t = (self.scroll_spring.target() as f32).clamp(0.0, max_scroll_px);
         self.scroll_spring.set_target_position(clamped_t as f64);
@@ -97,22 +125,22 @@ impl Render for DesktopLyricsPickerPopover {
         let refresh_box = picker_refresh_rect(panel_rect);
         self.import_fb.step(
             self.cursor.is_some_and(|(mx, my)| import_box.contains(mx, my)),
-            false,
+            self.pressed_down == Some(PickerDown::Import),
             dt,
         );
         self.refresh_fb.step(
             self.cursor.is_some_and(|(mx, my)| refresh_box.contains(mx, my)),
-            false,
+            self.pressed_down == Some(PickerDown::Refresh),
             dt,
         );
 
-        let list_top = 1.0 + VERSION_HEADER;
+        let list_top = card.y + VERSION_HEADER;
         let list_bot = list_top + capacity as f32 * VERSION_ROW;
         let mut smart_fractions = Vec::new();
         for (i, entry) in snap.candidates.iter().enumerate() {
             let y = list_top + i as f32 * VERSION_ROW - scroll_px;
             let row_rect = if y + VERSION_ROW > list_top + 2.0 && y < list_bot - 2.0 {
-                Some(Box4::new(9.0, y, w - 18.0, VERSION_ROW - 4.0))
+                Some(Box4::new(card.x + 8.0, y, card.w - 16.0, VERSION_ROW - 4.0))
             } else {
                 None
             };
@@ -122,8 +150,14 @@ impl Render for DesktopLyricsPickerPopover {
             let row_hot = !smart_hot
                 && row_rect
                     .is_some_and(|rr| self.cursor.is_some_and(|(mx, my)| rr.contains(mx, my)));
-            self.cand_fb.entry(i).or_default().step(row_hot, false, dt);
-            self.smart_fb.entry(i).or_default().step(smart_hot, false, dt);
+            self.cand_fb
+                .entry(i)
+                .or_default()
+                .step(row_hot, self.pressed_down == Some(PickerDown::Candidate(i)), dt);
+            self.smart_fb
+                .entry(i)
+                .or_default()
+                .step(smart_hot, self.pressed_down == Some(PickerDown::Smart(i)), dt);
 
             if !entry.has_translation && !entry.smart_translation_key.is_empty() {
                 let target = if entry.smart_translation { 1.0 } else { 0.0 };
@@ -156,7 +190,11 @@ impl Render for DesktopLyricsPickerPopover {
             .size_full()
             .bg(gpui_kit::transparent_black())
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, _| {
-                this.cursor = Some((f32::from(ev.position.x), f32::from(ev.position.y)));
+                let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
+                this.cursor = Some((x, y));
+                if this.panel_dragging || this.pressed_down.is_some() {
+                    this.press_gesture.update(x, y);
+                }
             }))
             .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, _| {
                 let dy = match ev.delta {
@@ -170,34 +208,79 @@ impl Render for DesktopLyricsPickerPopover {
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, _, _| {
                     let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
-                    if import_box.contains(x, y) {
-                        this.keep_open_for_dialog = true;
-                        this.bridge.push(DesktopCommand::ImportLyrics);
+                    this.cursor = Some((x, y));
+                    let c = this.card_rect;
+                    let pr = GlassRect {
+                        left: c.x as f64,
+                        top: c.y as f64,
+                        width: c.w as f64,
+                        height: c.h as f64,
+                    };
+                    if picker_import_rect(pr).contains(x, y) {
+                        this.pressed_down = Some(PickerDown::Import);
+                        this.press_gesture.begin(x, y);
                         return;
                     }
-                    if refresh_box.contains(x, y) {
-                        this.refresh_fb.trigger_hop(1.8);
-                        this.bridge.push(DesktopCommand::RefreshLyrics);
+                    if picker_refresh_rect(pr).contains(x, y) {
+                        this.pressed_down = Some(PickerDown::Refresh);
+                        this.press_gesture.begin(x, y);
                         return;
                     }
                     let cur_scroll = (this.scroll_spring.position() as f32).clamp(0.0, max_scroll_px);
+                    let lt = c.y + VERSION_HEADER;
+                    let lb = lt + capacity as f32 * VERSION_ROW;
                     for (i, entry) in candidates_for_click.iter().enumerate() {
-                        let ry = list_top + i as f32 * VERSION_ROW - cur_scroll;
-                        if ry + VERSION_ROW <= list_top + 2.0 || ry >= list_bot - 2.0 {
+                        let ry = lt + i as f32 * VERSION_ROW - cur_scroll;
+                        if ry + VERSION_ROW <= lt + 2.0 || ry >= lb - 2.0 {
                             continue;
                         }
-                        let r = Box4::new(9.0, ry, w - 18.0, VERSION_ROW - 4.0);
+                        let r = Box4::new(c.x + 8.0, ry, c.w - 16.0, VERSION_ROW - 4.0);
                         if !entry.has_translation
                             && !entry.smart_translation_key.is_empty()
                             && picker_smart_btn_rect(r).contains(x, y)
                         {
-                            this.bridge.push(DesktopCommand::ToggleSmartTranslation(i));
+                            this.pressed_down = Some(PickerDown::Smart(i));
+                            this.press_gesture.begin(x, y);
                             return;
                         }
                         if r.contains(x, y) {
-                            this.bridge.push(DesktopCommand::PickCandidate(i));
+                            this.pressed_down = Some(PickerDown::Candidate(i));
+                            this.press_gesture.begin(x, y);
                             return;
                         }
+                    }
+                    if c.contains(x, y) {
+                        this.panel_dragging = true;
+                        this.press_gesture.begin(x, y);
+                    }
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, _| {
+                    let dragged = this.press_gesture.dragged();
+                    this.press_gesture.cancel();
+                    this.panel_dragging = false;
+                    let down = this.pressed_down.take();
+                    if dragged {
+                        return;
+                    }
+                    match down {
+                        Some(PickerDown::Import) => {
+                            this.keep_open_for_dialog = true;
+                            this.bridge.push(DesktopCommand::ImportLyrics);
+                        }
+                        Some(PickerDown::Refresh) => {
+                            this.refresh_fb.trigger_hop(1.8);
+                            this.bridge.push(DesktopCommand::RefreshLyrics);
+                        }
+                        Some(PickerDown::Smart(i)) => {
+                            this.bridge.push(DesktopCommand::ToggleSmartTranslation(i));
+                        }
+                        Some(PickerDown::Candidate(i)) => {
+                            this.bridge.push(DesktopCommand::PickCandidate(i));
+                        }
+                        None => {}
                     }
                 }),
             )
@@ -208,7 +291,7 @@ impl Render for DesktopLyricsPickerPopover {
                         chrome::with_light_theme(light_panel, || {
                             paint_sidecar_glass_frame(
                                 window,
-                                Box4::new(1.0, 1.0, (w - 2.0).max(1.0), (h - 2.0).max(1.0)),
+                                card,
                                 panel_radius,
                                 theme_mode,
                                 surf_a,
