@@ -295,6 +295,16 @@ pub fn is_left_mouse_down() -> bool {
     }
 }
 
+/// Returns the current OS cursor position in `window`-local logical pixels,
+/// continuing to track smoothly even after the cursor leaves `window`'s bounds.
+pub fn cursor_in_window_logical(window: &gpui_kit::Window) -> Option<(f32, f32)> {
+    let hwnd = hwnd_from_window(window)?;
+    let (cx, cy) = cursor_screen_pos()?;
+    let (wx, wy, _, _) = window_rect_physical(hwnd)?;
+    let sf = window.scale_factor().max(0.5);
+    Some(((cx - wx) as f32 / sf, (cy - wy) as f32 / sf))
+}
+
 /// Moves `hwnd` to physical screen coordinates `(x, y)` without changing size or Z-order.
 pub fn move_window_physical(hwnd: isize, x: i32, y: i32) {
     #[cfg(target_os = "windows")]

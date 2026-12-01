@@ -1056,6 +1056,21 @@ impl Render for PlayerView {
         self.panel_motion[1].step(volume_open,dt);
         self.panel_motion[2].step(picker_open,dt);
         self.panel_motion[3].step(self.settings.open,dt);
+        if self.drag_panel.is_some() || self.panel_press_candidate.is_some() {
+            if !crate::player::win32_window::is_left_mouse_down() {
+                self.drag_panel = None;
+                self.panel_press_candidate = None;
+                self.press_gesture.cancel();
+            } else if let Some((lx, ly)) = crate::player::win32_window::cursor_in_window_logical(window) {
+                self.cursor = Some((lx, ly));
+                self.press_gesture.update(lx, ly);
+                if self.drag_panel.is_none() && self.press_gesture.dragged() {
+                    if let Some(panel_idx) = self.panel_press_candidate.take() {
+                        self.drag_panel = Some(panel_idx);
+                    }
+                }
+            }
+        }
         let mut panel_elastic_pending = false;
         let raw_panel_drag = self.press_gesture.delta();
         for (idx, elastic) in self.panel_elastics.iter_mut().enumerate() {
@@ -2256,6 +2271,8 @@ impl Render for PlayerView {
             || translation_pending
             || self.panel_motion.iter().any(PanelMotion::pending)
             || panel_elastic_pending
+            || self.drag_panel.is_some()
+            || self.panel_press_candidate.is_some()
             || self.picker_refresh_spinning
             || self.picker_refresh_angle > 0.0
             || (self.browse_state.is_none() && self.follow.pending())

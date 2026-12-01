@@ -852,6 +852,18 @@ impl Render for WallpaperMorePopover {
             window.remove_window();
             return div().into_any_element();
         }
+        if !win32_window::is_left_mouse_down() {
+            if self.panel_dragging || self.pressed_row.is_some() {
+                self.panel_dragging = false;
+                self.pressed_row = None;
+                self.press_gesture.cancel();
+            }
+        } else if self.panel_dragging || self.pressed_row.is_some() {
+            if let Some((lx, ly)) = win32_window::cursor_in_window_logical(window) {
+                self.cursor = Some((lx, ly));
+                self.press_gesture.update(lx, ly);
+            }
+        }
 
         let now = self.started.elapsed().as_secs_f64() * 1000.0;
         let dt = (now - self.last_ms).clamp(1.0, 80.0);
@@ -1108,6 +1120,18 @@ impl Render for WallpaperCoverPopover {
         } else if self.was_active && !self.panel_dragging {
             window.remove_window();
             return div().into_any_element();
+        }
+        if !win32_window::is_left_mouse_down() {
+            if self.panel_dragging || self.pressed_row.is_some() {
+                self.panel_dragging = false;
+                self.pressed_row = None;
+                self.press_gesture.cancel();
+            }
+        } else if self.panel_dragging || self.pressed_row.is_some() {
+            if let Some((lx, ly)) = win32_window::cursor_in_window_logical(window) {
+                self.cursor = Some((lx, ly));
+                self.press_gesture.update(lx, ly);
+            }
         }
 
         let now = self.started.elapsed().as_secs_f64() * 1000.0;
