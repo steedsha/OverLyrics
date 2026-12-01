@@ -13,7 +13,9 @@
     "fullscreen": false,
     "topDefaultMigrated": false,
     "closeAction": "ask",
-    "wallpaperDisplay": "primary"
+    "wallpaperDisplay": "primary",
+    "wallpaperPauseOnOcclude": true,
+    "wallpaperOcclusionIgnoreProcesses": []
   },
   "display": {
     "fontSize": 68,

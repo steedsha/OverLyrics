@@ -372,10 +372,27 @@ impl Render for PlayerView {
                 if now - self.wallpaper_last_occlusion_ms >= 260.0 {
                     self.wallpaper_last_occlusion_ms = now;
                     let own = self.wallpaper_bridge.own_hwnds();
+                    let pause_on_occlude = self
+                        .settings
+                        .value("window.wallpaperPauseOnOcclude")
+                        .as_bool()
+                        .unwrap_or(true);
+                    let extra_ignore: Vec<String> = self
+                        .settings
+                        .value("window.wallpaperOcclusionIgnoreProcesses")
+                        .as_array()
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|v| v.as_str().map(str::to_string))
+                                .collect()
+                        })
+                        .unwrap_or_default();
                     self.wallpaper_occluded =
                         crate::player::wallpaper::win32_workerw::is_desktop_occluded_or_locked(
                             self.wallpaper_target_phys,
                             &own,
+                            pause_on_occlude,
+                            &extra_ignore,
                         );
                 }
                 let pause_slept = self

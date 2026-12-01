@@ -287,25 +287,265 @@ pub fn detach_from_workerw_and_refresh(
     let _ = (hwnd, saved, show_visible);
 }
 
-/// Returns `true` when the desktop is locked / on a secure desktop, OR when a visible
-/// maximized / fullscreen application window completely occludes `target_rect_phys`
+/// Built-in lowercase process basenames for desktop replacement renderers,
+/// wallpaper engines, and desktop shell overlays that should never trigger
+/// wallpaper occlusion sleep. Note: `explorer.exe` is intentionally excluded
+/// here (desktop shell windows are filtered by class name so maximized File
+/// Explorer windows still occlude the wallpaper).
+const WALLPAPER_MODE_IGNORE_PROCESSES: &[&str] = &[
+    "sapphire.exe",
+    "wallpaper32.exe",
+    "wallpaper64.exe",
+    "webwallpaper32.exe",
+    "lively.exe",
+    "sucrose.exe",
+    "sucrose.livewallpaper.exe",
+    "rainmeter.exe",
+    "seelen-ui.exe",
+    "mydockfinder.exe",
+    "dock_64.exe",
+    "fences.exe",
+    "desktophut.exe",
+    "translucenttb.exe",
+    "live2dviewerex.exe",
+];
+
+fn normalize_process_basename(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let base = trimmed
+        .rsplit(|c| c == '\\' || c == '/')
+        .next()
+        .unwrap_or(trimmed);
+    base.to_ascii_lowercase()
+}
+
+fn is_ignored_process_name(proc_path_or_name: &str, extra_ignore: &[String]) -> bool {
+    let name = normalize_process_basename(proc_path_or_name);
+    if name.is_empty() {
+        return false;
+    }
+    if WALLPAPER_MODE_IGNORE_PROCESSES.contains(&name.as_str()) {
+        return true;
+    }
+    let stem = name.strip_suffix(".exe").unwrap_or(&name);
+    extra_ignore.iter().any(|entry| {
+        let e = normalize_process_basename(entry);
+        !e.is_empty() && (e == name || e == stem)
+    })
+}
+
+/// Pure geometry tracker for single-window and 4×4 interior-grid occlusion over
+/// a target monitor rectangle `(tx, ty, tw, th)` in physical screen pixels.
+#[derive(Debug, Clone)]
+struct OcclusionTracker {
+    tx: i32,
+    ty: i32,
+    tw: i32,
+    th: i32,
+    covered_mask: u16,
+}
+
+impl OcclusionTracker {
+    fn new(target_rect_phys: (i32, i32, i32, i32)) -> Option<Self> {
+        let (tx, ty, tw, th) = target_rect_phys;
+        if tw <= 0 || th <= 0 {
+            return None;
+        }
+        Some(Self {
+            tx,
+            ty,
+            tw,
+            th,
+            covered_mask: 0,
+        })
+    }
+
+    fn coverage_ratio(&self, left: i32, top: i32, right: i32, bottom: i32) -> f64 {
+        let ix = (right.min(self.tx + self.tw) - left.max(self.tx)).max(0) as i64;
+        let iy = (bottom.min(self.ty + self.th) - top.max(self.ty)).max(0) as i64;
+        if ix <= 0 || iy <= 0 {
+            return 0.0;
+        }
+        (ix * iy) as f64 / (self.tw as i64 * self.th as i64) as f64
+    }
+
+    fn intersects_significantly(&self, left: i32, top: i32, right: i32, bottom: i32) -> bool {
+        self.coverage_ratio(left, top, right, bottom) >= 0.01
+    }
+
+    fn is_single_window_occluding(
+        &self,
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+        zoomed: bool,
+    ) -> bool {
+        let cov = self.coverage_ratio(left, top, right, bottom);
+        (zoomed && cov >= 0.85) || cov >= 0.96
+    }
+
+    fn grid_mask_for_rect(&self, left: i32, top: i32, right: i32, bottom: i32) -> u16 {
+        // 4×4 sample points in percent of target monitor: 3% margin on top/left/right
+        // avoids false positives on large centered non-fullscreen windows, while 91%
+        // bottom stays above standard and high-DPI taskbars for snapped multi-window layouts.
+        const XS: [i64; 4] = [3, 34, 66, 97];
+        const YS: [i64; 4] = [3, 33, 63, 91];
+        let mut mask = 0u16;
+        for (gy, &yp) in YS.iter().enumerate() {
+            let py = self.ty + ((yp * self.th as i64) / 100) as i32;
+            if py < top || py >= bottom {
+                continue;
+            }
+            for (gx, &xp) in XS.iter().enumerate() {
+                let px = self.tx + ((xp * self.tw as i64) / 100) as i32;
+                if px >= left && px < right {
+                    mask |= 1u16 << (gy * 4 + gx);
+                }
+            }
+        }
+        mask
+    }
+
+    fn would_contribute(
+        &self,
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+        zoomed: bool,
+    ) -> bool {
+        if self.is_single_window_occluding(left, top, right, bottom, zoomed) {
+            return true;
+        }
+        (self.grid_mask_for_rect(left, top, right, bottom) & !self.covered_mask) != 0
+    }
+
+    fn record(&mut self, left: i32, top: i32, right: i32, bottom: i32, zoomed: bool) -> bool {
+        if self.is_single_window_occluding(left, top, right, bottom, zoomed) {
+            self.covered_mask = u16::MAX;
+            return true;
+        }
+        self.covered_mask |= self.grid_mask_for_rect(left, top, right, bottom);
+        self.covered_mask == u16::MAX
+    }
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn window_class_name(hwnd: windows::Win32::Foundation::HWND) -> String {
+    use windows::Win32::UI::WindowsAndMessaging::GetClassNameW;
+    let mut cls_buf = [0u16; 64];
+    let n = unsafe { GetClassNameW(hwnd, &mut cls_buf) } as usize;
+    String::from_utf16_lossy(&cls_buf[..n])
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn is_shell_or_wallpaper_class(cls: &str) -> bool {
+    matches!(
+        cls,
+        "Progman"
+            | "WorkerW"
+            | "Shell_TrayWnd"
+            | "Shell_SecondaryTrayWnd"
+            | "NotifyIconOverflowWindow"
+            | "Windows.UI.Core.CoreWindow"
+            | "DummyDWMListenerWindow"
+            | "EdgeUiInputTopWndClass"
+            | "ApplicationManager_DesktopShellWindow"
+    ) || cls.starts_with("wp_")
+        || cls.contains("Wallpaper")
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn has_desktop_ancestor(hwnd: windows::Win32::Foundation::HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, GetParent};
+    let mut cur = hwnd;
+    for _ in 0..4 {
+        let Ok(parent) = (unsafe { GetParent(cur) }) else {
+            break;
+        };
+        if parent.0.is_null() || parent == cur {
+            break;
+        }
+        let pcls = unsafe { window_class_name(parent) };
+        if matches!(pcls.as_str(), "Progman" | "WorkerW") {
+            return true;
+        }
+        cur = parent;
+    }
+    let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+    if !root.0.is_null() && root != hwnd {
+        let rcls = unsafe { window_class_name(root) };
+        if matches!(rcls.as_str(), "Progman" | "WorkerW") {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn query_window_process_name(hwnd: windows::Win32::Foundation::HWND) -> Option<String> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{
+        OpenProcess, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION,
+        QueryFullProcessImageNameW,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+    use windows::core::PWSTR;
+
+    let mut pid: u32 = 0;
+    let _ = unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    if pid == 0 {
+        return None;
+    }
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+    let mut buf = [0u16; 260];
+    let mut len = buf.len() as u32;
+    let ok = unsafe {
+        QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_FORMAT(0),
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        )
+    }
+    .is_ok();
+    let _ = unsafe { CloseHandle(handle) };
+    if !ok || len == 0 {
+        return None;
+    }
+    Some(String::from_utf16_lossy(&buf[..len as usize]))
+}
+
+/// Returns `true` when the desktop is locked / on a secure desktop, OR (when
+/// `check_window_occlusion` is `true`) when one or more visible, opaque,
+/// non-desktop application windows completely occlude `target_rect_phys`
 /// (`(x, y, w, h)` in physical screen coordinates).
 pub fn is_desktop_occluded_or_locked(
     target_rect_phys: (i32, i32, i32, i32),
     own_hwnds: &[isize],
+    check_window_occlusion: bool,
+    extra_ignore_processes: &[String],
 ) -> bool {
     #[cfg(target_os = "windows")]
     unsafe {
-        use windows::Win32::Foundation::RECT;
+        use windows::Win32::Foundation::{HWND, LPARAM, RECT};
+        use windows::Win32::Graphics::Dwm::{
+            DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
+        };
         use windows::Win32::System::StationsAndDesktops::{
             CloseDesktop, DESKTOP_ACCESS_FLAGS, DESKTOP_CONTROL_FLAGS, OpenInputDesktop,
         };
         use windows::Win32::UI::WindowsAndMessaging::{
-            GetClassNameW, GetForegroundWindow, GetParent, GetWindowRect, IsIconic,
-            IsWindowVisible, IsZoomed,
+            EnumWindows, FindWindowExW, FindWindowW, GWL_EXSTYLE, GetLayeredWindowAttributes,
+            GetWindowLongW, GetWindowRect, IsIconic, IsWindowVisible, IsZoomed,
+            LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, LWA_COLORKEY, WS_EX_APPWINDOW,
+            WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+            WS_EX_TRANSPARENT,
         };
+        use windows::core::{BOOL, w};
 
-        // 1. Lockscreen / UAC / screensaver check: OpenInputDesktop fails when input desktop is secure.
+        // 1. Lockscreen / UAC / screensaver check: always active even when window occlusion sleep is disabled.
         const DESKTOP_READOBJECTS: u32 = 0x0001;
         match OpenInputDesktop(
             DESKTOP_CONTROL_FLAGS(0),
@@ -318,61 +558,189 @@ pub fn is_desktop_occluded_or_locked(
             Err(_) => return true,
         }
 
-        // 2. Check foreground window occlusion of this target monitor.
-        let fg = GetForegroundWindow();
-        if fg.0.is_null() || !IsWindowVisible(fg).as_bool() || IsIconic(fg).as_bool() {
+        if !check_window_occlusion {
             return false;
         }
-        let fg_raw = fg.0 as isize;
-        if own_hwnds.contains(&fg_raw) {
+        let Some(tracker) = OcclusionTracker::new(target_rect_phys) else {
             return false;
-        }
-        let mut cls_buf = [0u16; 64];
-        let n = GetClassNameW(fg, &mut cls_buf) as usize;
-        let cls = String::from_utf16_lossy(&cls_buf[..n]);
-        if matches!(
-            cls.as_str(),
-            "Progman"
-                | "WorkerW"
-                | "Shell_TrayWnd"
-                | "Shell_SecondaryTrayWnd"
-                | "NotifyIconOverflowWindow"
-                | "Windows.UI.Core.CoreWindow"
-        ) || cls.starts_with("wp_")
-            || cls.contains("Wallpaper")
+        };
+
+        // Locate the actual desktop icon layer boundary so EnumWindows stops there
+        // without aborting prematurely on unrelated top-level WorkerW helper windows.
+        let progman = FindWindowW(w!("Progman"), None).unwrap_or(HWND(std::ptr::null_mut()));
+        let mut defview_host = HWND(std::ptr::null_mut());
+        if !progman.0.is_null()
+            && FindWindowExW(Some(progman), None, w!("SHELLDLL_DefView"), None)
+                .is_ok_and(|h| !h.0.is_null())
         {
-            return false;
-        }
-        // Ignore child windows hosted inside Progman/WorkerW (e.g. Wallpaper Engine).
-        if let Ok(parent) = GetParent(fg) {
-            if !parent.0.is_null() {
-                let mut pbuf = [0u16; 64];
-                let pn = GetClassNameW(parent, &mut pbuf) as usize;
-                let pcls = String::from_utf16_lossy(&pbuf[..pn]);
-                if matches!(pcls.as_str(), "Progman" | "WorkerW") {
-                    return false;
+            defview_host = progman;
+        } else {
+            let mut cur = HWND(std::ptr::null_mut());
+            while let Ok(w) = FindWindowExW(
+                None,
+                if cur.0.is_null() { None } else { Some(cur) },
+                w!("WorkerW"),
+                None,
+            ) {
+                if w.0.is_null() {
+                    break;
                 }
+                if FindWindowExW(Some(w), None, w!("SHELLDLL_DefView"), None)
+                    .is_ok_and(|h| !h.0.is_null())
+                {
+                    defview_host = w;
+                    break;
+                }
+                cur = w;
             }
         }
-        let mut r = RECT::default();
-        if GetWindowRect(fg, &mut r).is_err() {
-            return false;
+
+        struct ScanState<'a> {
+            tracker: OcclusionTracker,
+            own_hwnds: &'a [isize],
+            extra_ignore: &'a [String],
+            progman: HWND,
+            defview_host: HWND,
+            occluded: bool,
         }
-        let (tx, ty, tw, th) = target_rect_phys;
-        if tw <= 0 || th <= 0 {
-            return false;
+
+        unsafe extern "system" fn scan_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+            let st = unsafe { &mut *(lparam.0 as *mut ScanState<'_>) };
+            if (!st.defview_host.0.is_null() && hwnd == st.defview_host)
+                || (!st.progman.0.is_null() && hwnd == st.progman)
+            {
+                return BOOL(0);
+            }
+            if !unsafe { IsWindowVisible(hwnd) }.as_bool() || unsafe { IsIconic(hwnd) }.as_bool() {
+                return BOOL(1);
+            }
+            if st.own_hwnds.contains(&(hwnd.0 as isize)) {
+                return BOOL(1);
+            }
+
+            // Cheap local ex-style filter for click-through, tool, and translucent layered overlays.
+            let ex = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
+            if (ex & WS_EX_TRANSPARENT.0) != 0 {
+                return BOOL(1);
+            }
+            if (ex & WS_EX_TOOLWINDOW.0) != 0 && (ex & WS_EX_APPWINDOW.0) == 0 {
+                return BOOL(1);
+            }
+            if (ex & WS_EX_NOREDIRECTIONBITMAP.0) != 0 && (ex & WS_EX_NOACTIVATE.0) != 0 {
+                return BOOL(1);
+            }
+            if (ex & WS_EX_LAYERED.0) != 0 {
+                let mut alpha: u8 = 255;
+                let mut flags = LAYERED_WINDOW_ATTRIBUTES_FLAGS(0);
+                let ok = unsafe {
+                    GetLayeredWindowAttributes(hwnd, None, Some(&mut alpha), Some(&mut flags))
+                }
+                .is_ok();
+                if !ok
+                    || (flags.0 & LWA_COLORKEY.0) != 0
+                    || ((flags.0 & LWA_ALPHA.0) != 0 && alpha < 250)
+                {
+                    return BOOL(1);
+                }
+            }
+
+            // Coarse AABB reject before any DWM IPC or process query.
+            let mut r = RECT::default();
+            if unsafe { GetWindowRect(hwnd, &mut r) }.is_err()
+                || !st
+                    .tracker
+                    .intersects_significantly(r.left, r.top, r.right, r.bottom)
+            {
+                return BOOL(1);
+            }
+
+            let cls = unsafe { window_class_name(hwnd) };
+            if unsafe { is_shell_or_wallpaper_class(&cls) }
+                || unsafe { has_desktop_ancestor(hwnd) }
+            {
+                return BOOL(1);
+            }
+
+            // DWM cloaked check (other virtual desktops, suspended UWP apps, hidden shell frames).
+            let mut cloaked: u32 = 0;
+            if unsafe {
+                DwmGetWindowAttribute(
+                    hwnd,
+                    DWMWA_CLOAKED,
+                    &mut cloaked as *mut u32 as *mut core::ffi::c_void,
+                    core::mem::size_of::<u32>() as u32,
+                )
+            }
+            .is_ok()
+                && cloaked != 0
+            {
+                return BOOL(1);
+            }
+
+            // Exact visible frame bounds (excludes Win10/11 invisible resize shadow).
+            let mut frame = RECT::default();
+            let rect = if unsafe {
+                DwmGetWindowAttribute(
+                    hwnd,
+                    DWMWA_EXTENDED_FRAME_BOUNDS,
+                    &mut frame as *mut RECT as *mut core::ffi::c_void,
+                    core::mem::size_of::<RECT>() as u32,
+                )
+            }
+            .is_ok()
+            {
+                frame
+            } else {
+                r
+            };
+
+            let zoomed = unsafe { IsZoomed(hwnd) }.as_bool();
+            if !st
+                .tracker
+                .would_contribute(rect.left, rect.top, rect.right, rect.bottom, zoomed)
+            {
+                return BOOL(1);
+            }
+
+            // Lazy process-name ignore list (only queried when a window actually contributes).
+            if let Some(proc_name) = unsafe { query_window_process_name(hwnd) } {
+                if is_ignored_process_name(&proc_name, st.extra_ignore) {
+                    return BOOL(1);
+                }
+            }
+
+            if st
+                .tracker
+                .record(rect.left, rect.top, rect.right, rect.bottom, zoomed)
+            {
+                st.occluded = true;
+                return BOOL(0);
+            }
+            BOOL(1)
         }
-        let ix = (r.right.min(tx + tw) - r.left.max(tx)).max(0);
-        let iy = (r.bottom.min(ty + th) - r.top.max(ty)).max(0);
-        let cov = (ix as f64 * iy as f64) / (tw as f64 * th as f64);
-        if IsZoomed(fg).as_bool() && cov >= 0.85 {
-            return true;
-        }
-        cov >= 0.96
+
+        let mut state = ScanState {
+            tracker,
+            own_hwnds,
+            extra_ignore: extra_ignore_processes,
+            progman,
+            defview_host,
+            occluded: false,
+        };
+        let _ = EnumWindows(
+            Some(scan_proc),
+            LPARAM(&mut state as *mut ScanState<'_> as isize),
+        );
+        state.occluded
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = (target_rect_phys, own_hwnds);
+        let _ = (
+            target_rect_phys,
+            own_hwnds,
+            check_window_occlusion,
+            extra_ignore_processes,
+        );
         false
     }
 }
@@ -512,5 +880,46 @@ impl Drop for TaskbarCreatedListener {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[::std::prelude::v1::test]
+    fn single_window_occlusion_thresholds() {
+        let mut t = OcclusionTracker::new((0, 0, 1920, 1080)).unwrap();
+        // Maximized window leaving 48px taskbar (~95.5% coverage) occludes.
+        assert!(t.record(0, 0, 1920, 1032, true));
+
+        // Non-maximized 90% window does not occlude by itself.
+        let mut t2 = OcclusionTracker::new((0, 0, 1920, 1080)).unwrap();
+        assert!(!t2.record(96, 54, 1824, 1026, false));
+
+        // Borderless fullscreen (>=96%) occludes even when not zoomed.
+        let mut t3 = OcclusionTracker::new((0, 0, 1920, 1080)).unwrap();
+        assert!(t3.record(0, 0, 1920, 1080, false));
+    }
+
+    #[::std::prelude::v1::test]
+    fn split_screen_grid_and_negative_monitor_coords() {
+        // Secondary monitor to the left of primary with a 48px taskbar at bottom.
+        let mut t = OcclusionTracker::new((-1920, 0, 1920, 1080)).unwrap();
+        // Left half snapped window alone must not occlude.
+        assert!(!t.record(-1920, 0, -960, 1032, false));
+        // Right half snapped window completes full coverage of the 4x4 interior grid.
+        assert!(t.record(-960, 0, 0, 1032, false));
+    }
+
+    #[::std::prelude::v1::test]
+    fn ignored_process_name_matching() {
+        let extra = vec!["MyCustomDesktop".to_string(), "D:\\Apps\\FancyShell.exe".to_string()];
+        assert!(is_ignored_process_name(r"C:\Program Files\Sapphire\Sapphire.EXE", &extra));
+        assert!(is_ignored_process_name("wallpaper64.exe", &extra));
+        assert!(is_ignored_process_name("mycustomdesktop.exe", &extra));
+        assert!(is_ignored_process_name("fancyshell.exe", &extra));
+        assert!(!is_ignored_process_name("explorer.exe", &extra));
+        assert!(!is_ignored_process_name("chrome.exe", &extra));
     }
 }

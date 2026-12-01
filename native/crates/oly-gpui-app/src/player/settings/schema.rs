@@ -241,6 +241,7 @@ pub(super) fn application_items(page: usize) -> Vec<Item> {
                 "关闭窗口时",
                 &[("ask", "询问"), ("minimize", "托盘"), ("quit", "退出")],
             ),
+            toggle("window.wallpaperPauseOnOcclude", "壁纸遮挡时自动休眠"),
             slider("lyrics.playerSyncOffsets.apple", "Apple Music 同步偏移", -2000., 2000., 50.),
             action("action.clearLyricsCache", "本地歌词缓存", "清除", false),
             action("action.clearCoverCache", "动态封面缓存", "清除", false),
