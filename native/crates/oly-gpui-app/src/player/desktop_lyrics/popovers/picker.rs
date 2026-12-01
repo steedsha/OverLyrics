@@ -205,34 +205,34 @@ impl Render for DesktopLyricsPickerPopover {
                 canvas(
                     |_, _, _| (),
                     move |_, _, window, cx| {
-                        chrome::set_light_theme(light_panel);
-                        paint_sidecar_glass_frame(
-                            window,
-                            Box4::new(1.0, 1.0, (w - 2.0).max(1.0), (h - 2.0).max(1.0)),
-                            panel_radius,
-                            theme_mode,
-                            surf_a,
-                        );
-                        paint_lyrics_picker_contents(
-                            window,
-                            cx,
-                            panel_rect,
-                            "歌词版本",
-                            true,
-                            &snap.candidates,
-                            scroll_px,
-                            &smart_fractions,
-                            refresh_angle,
-                            snap.display.accent_hex,
-                            light_panel,
-                            cont_a,
-                            snap.track_title.as_str(),
-                            import_fb,
-                            refresh_fb,
-                            |i| cand_fb.get(&i).copied().unwrap_or_default(),
-                            |i| smart_fb.get(&i).copied().unwrap_or_default(),
-                        );
-                        chrome::set_light_theme(false);
+                        chrome::with_light_theme(light_panel, || {
+                            paint_sidecar_glass_frame(
+                                window,
+                                Box4::new(1.0, 1.0, (w - 2.0).max(1.0), (h - 2.0).max(1.0)),
+                                panel_radius,
+                                theme_mode,
+                                surf_a,
+                            );
+                            paint_lyrics_picker_contents(
+                                window,
+                                cx,
+                                panel_rect,
+                                "歌词版本",
+                                true,
+                                &snap.candidates,
+                                scroll_px,
+                                &smart_fractions,
+                                refresh_angle,
+                                snap.display.accent_hex,
+                                light_panel,
+                                cont_a,
+                                snap.track_title.as_str(),
+                                import_fb,
+                                refresh_fb,
+                                |i| cand_fb.get(&i).copied().unwrap_or_default(),
+                                |i| smart_fb.get(&i).copied().unwrap_or_default(),
+                            );
+                        });
                     },
                 )
                 .size_full(),

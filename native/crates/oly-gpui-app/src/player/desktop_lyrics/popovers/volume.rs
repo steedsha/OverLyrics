@@ -170,26 +170,26 @@ impl Render for DesktopVolumePopover {
                 canvas(
                     |_, _, _| (),
                     move |_, _, window, _| {
-                        chrome::set_light_theme(light_panel);
-                        paint_sidecar_glass_frame(
-                            window,
-                            card,
-                            panel_radius,
-                            theme_mode,
-                            surf_a,
-                        );
-                        paint_volume_panel_contents(
-                            window,
-                            panel_rect,
-                            display_pct,
-                            snap.volume_enabled,
-                            display_status.as_str(),
-                            snap.volume_label.as_str(),
-                            snap.display.accent_hex,
-                            track_fb,
-                            cont_a,
-                        );
-                        chrome::set_light_theme(false);
+                        chrome::with_light_theme(light_panel, || {
+                            paint_sidecar_glass_frame(
+                                window,
+                                card,
+                                panel_radius,
+                                theme_mode,
+                                surf_a,
+                            );
+                            paint_volume_panel_contents(
+                                window,
+                                panel_rect,
+                                display_pct,
+                                snap.volume_enabled,
+                                display_status.as_str(),
+                                snap.volume_label.as_str(),
+                                snap.display.accent_hex,
+                                track_fb,
+                                cont_a,
+                            );
+                        });
                     },
                 )
                 .size_full(),

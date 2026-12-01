@@ -579,140 +579,97 @@ impl Render for TrayMenuPopover {
                     |_, _, _| (),
                     move |_, _, window, cx| {
                         let dark_card = snap.theme_mode == ThemeMode::Dark;
-                        chrome::set_light_theme(!dark_card);
-                        let card_bg = if dark_card {
-                            hsla(0.0, 0.0, 0.125, 0.98 * surf_a)
-                        } else {
-                            hsla(0.0, 0.0, 0.985, 0.99 * surf_a)
-                        };
-                        let card_border = if dark_card {
-                            hsla(0.0, 0.0, 1.0, 0.13 * surf_a)
-                        } else {
-                            hsla(0.0, 0.0, 0.0, 0.11 * surf_a)
-                        };
-                        let menu_r = 12.0_f32;
-                        chrome::fill_round(window, card.x, card.y, card.w, card.h, menu_r, card_bg);
-                        chrome::stroke_round(window, card.x, card.y, card.w, card.h, menu_r, 1.0, card_border);
-
-                        let fg_main = if dark_card {
-                            hsla(0.0, 0.0, 0.96, 0.94 * cont_a)
-                        } else {
-                            hsla(0.0, 0.0, 0.10, 0.92 * cont_a)
-                        };
-                        let fg_icon = if dark_card {
-                            hsla(0.0, 0.0, 0.92, 0.78 * cont_a)
-                        } else {
-                            hsla(0.0, 0.0, 0.16, 0.78 * cont_a)
-                        };
-                        let div_col = if dark_card {
-                            hsla(0.0, 0.0, 1.0, 0.10 * cont_a)
-                        } else {
-                            hsla(0.0, 0.0, 0.0, 0.08 * cont_a)
-                        };
-
-                        let paint_row = |window: &mut Window,
-                                         cx: &mut App,
-                                         act: TrayAction,
-                                         r: Box4,
-                                         icon: Icon,
-                                         label: &str,
-                                         checked: bool,
-                                         danger: bool| {
-                            let f = fb_map.get(&act).copied().unwrap_or_default();
-                            if f.hover > 0.01 || f.press > 0.01 {
-                                let hover_bg = if danger {
-                                    Hsla::from(rgb(0xFF3B30)).opacity((0.12 * f.hover + 0.06 * f.press) * cont_a)
-                                } else if dark_card {
-                                    hsla(0.0, 0.0, 1.0, (0.09 * f.hover + 0.05 * f.press) * cont_a)
-                                } else {
-                                    hsla(0.0, 0.0, 0.0, (0.06 * f.hover + 0.04 * f.press) * cont_a)
-                                };
-                                chrome::fill_round(window, r.x, r.y, r.w, r.h, 8.0, hover_bg);
-                            }
-                            let red_hover = danger && f.hover > 0.05;
-                            let icon_col = if red_hover {
-                                Hsla::from(rgb(0xFF3B30)).opacity((0.90 + 0.08 * f.hover) * cont_a)
-                            } else if checked {
-                                chrome::accent_rgb(accent_hex, 0.95 * cont_a)
+                        chrome::with_light_theme(!dark_card, || {
+                            let card_bg = if dark_card {
+                                hsla(0.0, 0.0, 0.125, 0.98 * surf_a)
                             } else {
-                                fg_icon
+                                hsla(0.0, 0.0, 0.985, 0.99 * surf_a)
                             };
-                            let label_col = if red_hover {
-                                Hsla::from(rgb(0xFF3B30)).opacity((0.92 + 0.06 * f.hover) * cont_a)
+                            let card_border = if dark_card {
+                                hsla(0.0, 0.0, 1.0, 0.13 * surf_a)
                             } else {
-                                fg_main
+                                hsla(0.0, 0.0, 0.0, 0.11 * surf_a)
                             };
-                            icons::paint(
-                                window,
-                                cx,
-                                icon,
-                                Box4::new(card.x + 14.0, r.y + (r.h - 16.0) * 0.5, 16.0, 16.0),
-                                icon_col,
-                            );
-                            chrome::paint_text_vcentred(
-                                window,
-                                label,
-                                card.x + 38.0,
-                                r.centre().1,
-                                12.5,
-                                500.0,
-                                label_col,
-                            );
-                            if checked {
-                                chrome::paint_text_vcentred(
+                            let menu_r = 12.0_f32;
+                            chrome::fill_round(window, card.x, card.y, card.w, card.h, menu_r, card_bg);
+                            chrome::stroke_round(window, card.x, card.y, card.w, card.h, menu_r, 1.0, card_border);
+
+                            let paint_row = |window: &mut Window,
+                                             cx: &mut App,
+                                             act: TrayAction,
+                                             r: Box4,
+                                             icon: Icon,
+                                             label: &str,
+                                             checked: bool,
+                                             danger: bool| {
+                                let f = fb_map.get(&act).copied().unwrap_or_default();
+                                chrome::paint_menu_row(
                                     window,
-                                    "✓",
-                                    r.right() - 20.0,
-                                    r.centre().1,
-                                    12.5,
-                                    650.0,
-                                    chrome::accent_rgb(accent_hex, 0.95 * cont_a),
+                                    r,
+                                    label,
+                                    f,
+                                    accent_hex,
+                                    cont_a,
+                                    chrome::MenuRowStyle {
+                                        radius: 8.0,
+                                        font_size: 12.5,
+                                        icon_size: 16.0,
+                                        icon_inset: card.x + 14.0 - r.x,
+                                        label_inset: card.x + 38.0 - r.x,
+                                        interactive: true,
+                                        selected: checked,
+                                        danger,
+                                        trailing: if checked {
+                                            chrome::MenuRowTrailing::Checkmark
+                                        } else {
+                                            chrome::MenuRowTrailing::None
+                                        },
+                                    },
+                                    |window, icon_r, icon_col| {
+                                        icons::paint(window, cx, icon, icon_r, icon_col);
+                                    },
+                                );
+                            };
+
+                            paint_row(window, cx, TrayAction::ShowMain, r_show, Icon::CoverExpand, "显示界面", false, false);
+                            paint_row(window, cx, TrayAction::ToggleDesktopLyrics, r_desk, Icon::DesktopLyrics, "桌面歌词", snap.desktop_open, false);
+
+                            if let Some(rl) = r_lock {
+                                paint_row(
+                                    window,
+                                    cx,
+                                    TrayAction::ToggleDesktopLock,
+                                    rl,
+                                    if snap.desktop_locked { Icon::Lock } else { Icon::Unlock },
+                                    "锁定歌词",
+                                    snap.desktop_locked,
+                                    false,
                                 );
                             }
-                        };
 
-                        paint_row(window, cx, TrayAction::ShowMain, r_show, Icon::CoverExpand, "显示界面", false, false);
-                        paint_row(window, cx, TrayAction::ToggleDesktopLyrics, r_desk, Icon::DesktopLyrics, "桌面歌词", snap.desktop_open, false);
-
-                        if let Some(rl) = r_lock {
                             paint_row(
                                 window,
                                 cx,
-                                TrayAction::ToggleDesktopLock,
-                                rl,
-                                if snap.desktop_locked { Icon::Lock } else { Icon::Unlock },
-                                "锁定歌词",
-                                snap.desktop_locked,
+                                TrayAction::ToggleWallpaper,
+                                r_wall,
+                                Icon::Fullscreen,
+                                "桌面壁纸",
+                                snap.wallpaper_open,
                                 false,
                             );
-                        }
+                            paint_row(window, cx, TrayAction::OpenSettings, r_settings, Icon::Settings, "设置", false, false);
+                            paint_row(window, cx, TrayAction::Quit, r_quit, Icon::Close, "退出", false, true);
 
-                        paint_row(
-                            window,
-                            cx,
-                            TrayAction::ToggleWallpaper,
-                            r_wall,
-                            Icon::Fullscreen,
-                            "桌面壁纸",
-                            snap.wallpaper_open,
-                            false,
-                        );
-                        paint_row(window, cx, TrayAction::OpenSettings, r_settings, Icon::Settings, "设置", false, false);
-                        paint_row(window, cx, TrayAction::Quit, r_quit, Icon::Close, "退出", false, true);
-
-                        for dy in [div1_y, div2_y] {
-                            chrome::fill_round(
-                                window,
-                                card.x + 10.0,
-                                dy,
-                                (card.w - 20.0).max(20.0),
-                                1.0,
-                                0.5,
-                                div_col,
-                            );
-                        }
-
-                        chrome::set_light_theme(false);
+                            for dy in [div1_y, div2_y] {
+                                chrome::paint_menu_divider(
+                                    window,
+                                    card.x + 10.0,
+                                    dy,
+                                    (card.w - 20.0).max(20.0),
+                                    cont_a,
+                                );
+                            }
+                        });
                     },
                 )
                 .size_full(),

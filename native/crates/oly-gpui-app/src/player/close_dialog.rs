@@ -304,107 +304,105 @@ impl Render for CloseConfirmDialog {
                 gpui_kit::canvas(
                     move |_, _, _| {},
                     move |_, _, window, cx| {
-                        chrome::set_light_theme(light);
-                        crate::player::view::paint_sidecar_glass_frame(
-                            window,
-                            card,
-                            radius,
-                            theme_mode,
-                            surf_a,
-                        );
+                        chrome::with_light_theme(light, || {
+                            crate::player::view::paint_sidecar_glass_frame(
+                                window,
+                                card,
+                                radius,
+                                theme_mode,
+                                surf_a,
+                            );
 
-                        let fg_primary = chrome::text(0.95 * cont_a);
-                        let fg_sub = chrome::text(0.82 * cont_a);
+                            let fg_primary = chrome::text(0.95 * cont_a);
+                            let fg_sub = chrome::text(0.82 * cont_a);
 
-                        // Header: title aligned with circular glass close button (matches Settings header)
-                        chrome::paint_text_vcentred(
-                            window,
-                            "关闭窗口",
-                            card.x + pad_x,
-                            r_close.centre().1,
-                            14.5,
-                            650.0,
-                            fg_primary,
-                        );
-                        chrome::paint_glass_button(
-                            window,
-                            r_close,
-                            "",
-                            accent_hex,
-                            false,
-                            false,
-                            fb_close,
-                            cont_a,
-                        );
-                        icons::paint_elastic(
-                            window,
-                            cx,
-                            Icon::Close,
-                            Box4::new(r_close.x + 6.5, r_close.y + 6.5, 13.0, 13.0),
-                            chrome::text((0.75 + 0.22 * fb_close.hover) * cont_a),
-                            fb_close,
-                        );
+                            // Header: title aligned with circular glass close button (matches Settings header)
+                            chrome::paint_text_vcentred(
+                                window,
+                                "关闭窗口",
+                                card.x + pad_x,
+                                r_close.centre().1,
+                                14.5,
+                                650.0,
+                                fg_primary,
+                            );
+                            chrome::paint_glass_button(
+                                window,
+                                r_close,
+                                "",
+                                accent_hex,
+                                false,
+                                false,
+                                fb_close,
+                                cont_a,
+                            );
+                            icons::paint_elastic(
+                                window,
+                                cx,
+                                Icon::Close,
+                                Box4::new(r_close.x + 6.5, r_close.y + 6.5, 13.0, 13.0),
+                                chrome::text((0.75 + 0.22 * fb_close.hover) * cont_a),
+                                fb_close,
+                            );
 
-                        // Middle option row: Settings-identical switch control for "记住选择"
-                        let sw_w = 38.0_f32;
-                        let sw_h = 22.0_f32;
-                        let sw_x = r_rem.right() - sw_w;
-                        let sw_y = r_rem.y + (r_rem.h - sw_h) * 0.5;
-                        chrome::paint_text_vcentred(
-                            window,
-                            "记住选择",
-                            r_rem.x,
-                            r_rem.centre().1,
-                            12.5,
-                            500.0,
-                            fg_sub,
-                        );
-                        chrome::paint_switch_with_accent(
-                            window,
-                            sw_x,
-                            sw_y,
-                            sw_w,
-                            sw_h,
-                            remember,
-                            remember_frac,
-                            fb_rem,
-                            accent_hex,
-                            cont_a,
-                        );
+                            // Middle option row: Settings-identical switch control for "记住选择"
+                            let sw_w = 38.0_f32;
+                            let sw_h = 22.0_f32;
+                            let sw_x = r_rem.right() - sw_w;
+                            let sw_y = r_rem.y + (r_rem.h - sw_h) * 0.5;
+                            chrome::paint_text_vcentred(
+                                window,
+                                "记住选择",
+                                r_rem.x,
+                                r_rem.centre().1,
+                                12.5,
+                                500.0,
+                                fg_sub,
+                            );
+                            chrome::paint_switch_with_accent(
+                                window,
+                                sw_x,
+                                sw_y,
+                                sw_w,
+                                sw_h,
+                                remember,
+                                remember_frac,
+                                fb_rem,
+                                accent_hex,
+                                cont_a,
+                            );
 
-                        // Subtle divider between option row and bottom action buttons
-                        chrome::fill_round(
-                            window,
-                            card.x + pad_x,
-                            btn_y - 9.0,
-                            inner_w,
-                            1.0,
-                            0.5,
-                            chrome::themed_border(0.08 * cont_a),
-                        );
+                            // Subtle divider between option row and bottom action buttons
+                            chrome::paint_menu_divider(
+                                window,
+                                card.x + pad_x,
+                                btn_y - 9.0,
+                                inner_w,
+                                cont_a,
+                            );
 
-                        // Bottom action buttons: 100% aligned with Settings `Control::Action` glass material
-                        chrome::paint_glass_button(
-                            window,
-                            r_min,
-                            "最小化到托盘",
-                            accent_hex,
-                            false,
-                            false,
-                            fb_min,
-                            cont_a,
-                        );
-                        chrome::paint_glass_button(
-                            window,
-                            r_quit,
-                            "退出",
-                            accent_hex,
-                            false,
-                            true,
-                            fb_quit,
-                            cont_a,
-                        );
-                        chrome::set_light_theme(false);
+                            // Bottom action buttons: 100% aligned with Settings `Control::Action` glass material
+                            chrome::paint_glass_button(
+                                window,
+                                r_min,
+                                "最小化到托盘",
+                                accent_hex,
+                                false,
+                                false,
+                                fb_min,
+                                cont_a,
+                            );
+                            chrome::paint_glass_button(
+                                window,
+                                r_quit,
+                                "退出",
+                                accent_hex,
+                                false,
+                                true,
+                                fb_quit,
+                                cont_a,
+                            );
+                        });
                     },
                 )
                 .size_full(),

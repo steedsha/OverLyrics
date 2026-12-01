@@ -23,6 +23,20 @@ pub fn set_light_theme(light: bool) {
     LIGHT_THEME.store(light, Ordering::Relaxed);
 }
 
+/// Runs `f` with the global light-theme flag set to `light`, restoring the
+/// previous value automatically via RAII even on early return or panic.
+pub fn with_light_theme<R>(light: bool, f: impl FnOnce() -> R) -> R {
+    struct Guard(bool);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            LIGHT_THEME.store(self.0, Ordering::Relaxed);
+        }
+    }
+    let prev = LIGHT_THEME.swap(light, Ordering::Relaxed);
+    let _guard = Guard(prev);
+    f()
+}
+
 /// Whether the active paint pass is using the light theme.
 pub fn is_light_theme() -> bool {
     LIGHT_THEME.load(Ordering::Relaxed)
@@ -928,6 +942,24 @@ mod track_label_tests {
     }
 
     #[test]
+    fn with_light_theme_restores_previous_state_on_return_and_panic() {
+        use super::{is_light_theme, set_light_theme, with_light_theme};
+        set_light_theme(false);
+        with_light_theme(true, || {
+            assert!(is_light_theme());
+            with_light_theme(false, || {
+                assert!(!is_light_theme());
+            });
+            assert!(is_light_theme());
+        });
+        assert!(!is_light_theme());
+        let _ = std::panic::catch_unwind(|| {
+            with_light_theme(true, || panic!("simulated paint panic"));
+        });
+        assert!(!is_light_theme());
+    }
+
+    #[test]
     fn segmented_lens_glides_between_slots_and_swells_while_held() {
         let mut lens = super::SegmentedLens::default();
         let base_well = crate::geometry::Box4::new(8.0, 6.0, 236.0, 32.0);
@@ -1605,6 +1637,132 @@ pub fn paint_list_item(
     paint_text_fitted(window,title,tx,title_y,(r.right()-tx-14.).max(1.),15.,500.,text((0.9+0.08*f.hover)*opacity));
     if !subtitle.is_empty(){paint_text_fitted(window,subtitle,tx,r.y+33.,(r.right()-tx-14.).max(1.),12.,400.,text(0.43*opacity));}
 
+}
+
+/// Subtle horizontal divider line inside liquid glass menus and dialogs.
+pub fn paint_menu_divider(window: &mut Window, x: f32, y: f32, width: f32, opacity: f32) {
+    fill_round(window, x, y, width.max(1.0), 0.75, 0.35, text(0.08 * opacity));
+}
+
+/// Optional trailing indicator for [`paint_menu_row`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuRowTrailing {
+    None,
+    Chevron,
+    Checkmark,
+}
+
+/// Visual options for [`paint_menu_row`].
+#[derive(Clone, Copy, Debug)]
+pub struct MenuRowStyle {
+    pub radius: f32,
+    pub font_size: f32,
+    pub icon_size: f32,
+    pub icon_inset: f32,
+    pub label_inset: f32,
+    pub interactive: bool,
+    pub selected: bool,
+    pub danger: bool,
+    pub trailing: MenuRowTrailing,
+}
+
+impl Default for MenuRowStyle {
+    fn default() -> Self {
+        Self {
+            radius: 11.0,
+            font_size: 12.0,
+            icon_size: 15.0,
+            icon_inset: 10.0,
+            label_inset: 32.0,
+            interactive: true,
+            selected: false,
+            danger: false,
+            trailing: MenuRowTrailing::None,
+        }
+    }
+}
+
+/// Unified menu/popover row primitive used across tray, desktop lyrics, and
+/// wallpaper popovers. Keeps icon rendering injected so `oly-ui` stays free of
+/// application icon tables.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_menu_row(
+    window: &mut Window,
+    r: crate::geometry::Box4,
+    label: &str,
+    f: crate::interaction::Feedback,
+    accent_hex: u32,
+    opacity: f32,
+    style: MenuRowStyle,
+    paint_icon: impl FnOnce(&mut Window, crate::geometry::Box4, Hsla),
+) {
+    let red_hover = style.danger && f.hover > 0.05;
+    if style.interactive {
+        if style.danger && (f.hover > 0.01 || f.press > 0.01) {
+            let hover_bg = Hsla::from(rgb(0xFF3B30))
+                .opacity((0.12 * f.hover + 0.06 * f.press) * opacity);
+            fill_round(window, r.x, r.y, r.w, r.h, style.radius, hover_bg);
+        } else {
+            control_surface_alpha_radius(window, r, f, style.selected, opacity, style.radius);
+        }
+    }
+    if style.icon_size > 0.0 {
+        let icon_col = if red_hover {
+            Hsla::from(rgb(0xFF3B30)).opacity((0.90 + 0.08 * f.hover) * opacity)
+        } else if style.selected && style.trailing == MenuRowTrailing::Checkmark {
+            accent_rgb(accent_hex, 0.95 * opacity)
+        } else {
+            text((0.56 + 0.25 * f.hover) * opacity)
+        };
+        let icon_rect = crate::geometry::Box4::new(
+            r.x + style.icon_inset,
+            r.y + (r.h - style.icon_size) * 0.5,
+            style.icon_size,
+            style.icon_size,
+        );
+        paint_icon(window, icon_rect, icon_col);
+    }
+    let label_col = if red_hover {
+        Hsla::from(rgb(0xFF3B30)).opacity((0.92 + 0.06 * f.hover) * opacity)
+    } else if style.selected {
+        text(0.96 * opacity)
+    } else {
+        text((0.88 + 0.08 * f.hover) * opacity)
+    };
+    let weight = if style.selected { 600.0 } else { 500.0 };
+    paint_text_vcentred(
+        window,
+        label,
+        r.x + style.label_inset,
+        r.centre().1,
+        style.font_size,
+        weight,
+        label_col,
+    );
+    match style.trailing {
+        MenuRowTrailing::None => {}
+        MenuRowTrailing::Chevron => {
+            chevron(
+                window,
+                r.right() - 15.0,
+                r.y + (r.h - 8.0) * 0.5,
+                text((0.36 + 0.30 * f.hover) * opacity),
+            );
+        }
+        MenuRowTrailing::Checkmark => {
+            if style.selected {
+                paint_text_vcentred(
+                    window,
+                    "✓",
+                    r.right() - 20.0,
+                    r.centre().1,
+                    12.5,
+                    650.0,
+                    accent_rgb(accent_hex, 0.95 * opacity),
+                );
+            }
+        }
+    }
 }
 
 pub fn chevron_vertical(window: &mut Window, x: f32, y: f32, up: bool, color: Hsla) {

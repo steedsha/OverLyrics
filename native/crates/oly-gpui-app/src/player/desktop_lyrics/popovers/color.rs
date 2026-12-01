@@ -309,7 +309,7 @@ impl Render for DesktopColorPopover {
                 canvas(
                     |_, _, _| (),
                     move |_, _, window, _| {
-                        chrome::set_light_theme(light_panel);
+                        chrome::with_light_theme(light_panel, || {
                         let fb = |h: ColorHit| fb_map.get(&h).copied().unwrap_or_default();
                         let text = |a: f32| chrome::text(a * cont_a);
 
@@ -423,7 +423,6 @@ impl Render for DesktopColorPopover {
                                 fb(ColorHit::PaletteDone),
                                 cont_a,
                             );
-                            chrome::set_light_theme(false);
                             return;
                         }
 
@@ -510,7 +509,7 @@ impl Render for DesktopColorPopover {
                             text(0.45 + 0.30 * cf.hover),
                         );
 
-                        chrome::set_light_theme(false);
+                        });
                     },
                 )
                 .size_full(),

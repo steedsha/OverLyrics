@@ -585,92 +585,77 @@ impl Render for DesktopMorePopover {
 
                         // Row 2: 显示样式 › (opens L2 DesktopDisplayPopover on side)
                         let df = fb(MoreHit::OpenDisplay);
-                        chrome::control_surface_alpha_radius(
-                            window, display_row, df, display_open, cont_a, 13.5,
-                        );
-                        chrome::chevron(
+                        chrome::paint_menu_row(
                             window,
-                            display_row.right() - 16.0,
-                            display_row.y + (display_row.h - 8.0) * 0.5,
-                            text(0.36 + 0.30 * df.hover),
-                        );
-                        icons::paint(
-                            window,
-                            cx,
-                            Icon::FontSize,
-                            Box4::new(cx0 + 14.0, display_row.y + (display_row.h - 16.0) * 0.5, 16.0, 16.0),
-                            text(0.55 + 0.25 * df.hover),
-                        );
-                        chrome::paint_text_vcentred(
-                            window,
+                            display_row,
                             "显示样式",
-                            cx0 + 38.0,
-                            display_row.centre().1,
-                            12.0,
-                            500.0,
-                            text(0.88 + 0.08 * df.hover),
+                            df,
+                            accent_hex,
+                            cont_a,
+                            chrome::MenuRowStyle {
+                                radius: 13.5,
+                                icon_size: 16.0,
+                                icon_inset: cx0 + 14.0 - display_row.x,
+                                label_inset: cx0 + 38.0 - display_row.x,
+                                selected: display_open,
+                                trailing: chrome::MenuRowTrailing::Chevron,
+                                ..Default::default()
+                            },
+                            |window, icon_r, icon_col| {
+                                icons::paint(window, cx, Icon::FontSize, icon_r, icon_col);
+                            },
                         );
 
                         // Row 3: 歌词版本
                         let pf = fb(MoreHit::LyricsPicker);
-                        chrome::control_surface_alpha_radius(window, picker_row, pf, false, cont_a, 13.5);
-                        chrome::chevron(
+                        chrome::paint_menu_row(
                             window,
-                            picker_row.right() - 16.0,
-                            picker_row.y + (picker_row.h - 8.0) * 0.5,
-                            text(0.36 + 0.30 * pf.hover),
-                        );
-                        icons::paint(
-                            window,
-                            cx,
-                            Icon::List,
-                            Box4::new(cx0 + 14.0, picker_row.y + (picker_row.h - 16.0) * 0.5, 16.0, 16.0),
-                            text(0.55 + 0.25 * pf.hover),
-                        );
-                        chrome::paint_text_vcentred(
-                            window,
+                            picker_row,
                             "歌词版本",
-                            cx0 + 38.0,
-                            picker_row.centre().1,
-                            12.0,
-                            500.0,
-                            text(0.88 + 0.08 * pf.hover),
+                            pf,
+                            accent_hex,
+                            cont_a,
+                            chrome::MenuRowStyle {
+                                radius: 13.5,
+                                icon_size: 16.0,
+                                icon_inset: cx0 + 14.0 - picker_row.x,
+                                label_inset: cx0 + 38.0 - picker_row.x,
+                                trailing: chrome::MenuRowTrailing::Chevron,
+                                ..Default::default()
+                            },
+                            |window, icon_r, icon_col| {
+                                icons::paint(window, cx, Icon::List, icon_r, icon_col);
+                            },
                         );
 
-                        chrome::fill_round(
+                        chrome::paint_menu_divider(
                             window,
                             cx0 + 12.0,
                             cy0 + 162.0,
                             (card_w - 24.0).max(20.0),
-                            0.75,
-                            0.35,
-                            text(0.08),
+                            cont_a,
                         );
 
                         // Row 4: 返回主窗
                         let rf = fb(MoreHit::ReturnMain);
-                        chrome::control_surface_alpha_radius(window, ret_row, rf, false, cont_a, 13.5);
-                        chrome::chevron(
+                        chrome::paint_menu_row(
                             window,
-                            ret_row.right() - 16.0,
-                            ret_row.y + (ret_row.h - 8.0) * 0.5,
-                            text(0.36 + 0.30 * rf.hover),
-                        );
-                        icons::paint(
-                            window,
-                            cx,
-                            Icon::CoverExpand,
-                            Box4::new(cx0 + 14.0, ret_row.y + (ret_row.h - 16.0) * 0.5, 16.0, 16.0),
-                            text(0.55 + 0.25 * rf.hover),
-                        );
-                        chrome::paint_text_vcentred(
-                            window,
+                            ret_row,
                             "返回主窗",
-                            cx0 + 38.0,
-                            ret_row.centre().1,
-                            12.0,
-                            500.0,
-                            text(0.88 + 0.08 * rf.hover),
+                            rf,
+                            accent_hex,
+                            cont_a,
+                            chrome::MenuRowStyle {
+                                radius: 13.5,
+                                icon_size: 16.0,
+                                icon_inset: cx0 + 14.0 - ret_row.x,
+                                label_inset: cx0 + 38.0 - ret_row.x,
+                                trailing: chrome::MenuRowTrailing::Chevron,
+                                ..Default::default()
+                            },
+                            |window, icon_r, icon_col| {
+                                icons::paint(window, cx, Icon::CoverExpand, icon_r, icon_col);
+                            },
                         );
 
                         chrome::set_light_theme(false);
@@ -1001,22 +986,24 @@ impl Render for DesktopDisplayPopover {
 
                         // 3. 显示行数 -> L3 DesktopLinesPopover
                         let lf = fb(DisplayHit::LinesPill);
-                        chrome::control_surface_alpha_radius(window, lines_row, lf, lines_open, cont_a, 13.5);
-                        icons::paint(
+                        chrome::paint_menu_row(
                             window,
-                            cx,
-                            Icon::List,
-                            Box4::new(cx0 + 14.0, lines_row.y + (lines_row.h - 16.0) * 0.5, 16.0, 16.0),
-                            text(0.55 + 0.25 * lf.hover),
-                        );
-                        chrome::paint_text_vcentred(
-                            window,
+                            lines_row,
                             "显示行数",
-                            cx0 + 38.0,
-                            lines_row.centre().1,
-                            12.0,
-                            500.0,
-                            text(0.88 + 0.08 * lf.hover),
+                            lf,
+                            accent_hex,
+                            cont_a,
+                            chrome::MenuRowStyle {
+                                radius: 13.5,
+                                icon_size: 16.0,
+                                icon_inset: cx0 + 14.0 - lines_row.x,
+                                label_inset: cx0 + 38.0 - lines_row.x,
+                                selected: lines_open,
+                                ..Default::default()
+                            },
+                            |window, icon_r, icon_col| {
+                                icons::paint(window, cx, Icon::List, icon_r, icon_col);
+                            },
                         );
                         let lines_arrow = if lines_side < 0 {
                             chrome::ChoiceArrow::Left
@@ -1036,22 +1023,23 @@ impl Render for DesktopDisplayPopover {
 
                         // 4. 长句滚动
                         let sf = fb(DisplayHit::AutoScroll);
-                        chrome::control_surface_alpha_radius(window, scroll_row, sf, false, cont_a, 13.5);
-                        icons::paint(
+                        chrome::paint_menu_row(
                             window,
-                            cx,
-                            Icon::Lyrics,
-                            Box4::new(cx0 + 14.0, scroll_row.y + (scroll_row.h - 16.0) * 0.5, 16.0, 16.0),
-                            text(0.55 + 0.25 * sf.hover),
-                        );
-                        chrome::paint_text_vcentred(
-                            window,
+                            scroll_row,
                             "长句滚动",
-                            cx0 + 38.0,
-                            scroll_row.centre().1,
-                            12.0,
-                            500.0,
-                            text(0.88 + 0.08 * sf.hover),
+                            sf,
+                            accent_hex,
+                            cont_a,
+                            chrome::MenuRowStyle {
+                                radius: 13.5,
+                                icon_size: 16.0,
+                                icon_inset: cx0 + 14.0 - scroll_row.x,
+                                label_inset: cx0 + 38.0 - scroll_row.x,
+                                ..Default::default()
+                            },
+                            |window, icon_r, icon_col| {
+                                icons::paint(window, cx, Icon::Lyrics, icon_r, icon_col);
+                            },
                         );
                         chrome::paint_switch_with_accent(
                             window,
@@ -1241,42 +1229,34 @@ impl Render for DesktopLinesPopover {
                 canvas(
                     |_, _, _| (),
                     move |_, _, window, _| {
-                        chrome::set_light_theme(light_panel);
-                        let text = |a: f32| chrome::text(a * cont_a);
-                        paint_sidecar_glass_frame(window, card_rect, panel_radius, theme_mode, surf_a);
-                        for (idx, &(n, r)) in hits.iter().enumerate() {
-                            let selected = n == cur_lines;
-                            chrome::control_surface_alpha_radius(
-                                window,
-                                r,
-                                fb_arr[idx],
-                                selected,
-                                cont_a,
-                                10.0,
-                            );
-                            let label = format!("{n} 行");
-                            chrome::paint_text_vcentred(
-                                window,
-                                &label,
-                                r.x + 12.0,
-                                r.centre().1,
-                                12.0,
-                                if selected { 600.0 } else { 500.0 },
-                                text(if selected { 0.96 } else { 0.84 }),
-                            );
-                            if selected {
-                                chrome::paint_text_vcentred(
+                        chrome::with_light_theme(light_panel, || {
+                            paint_sidecar_glass_frame(window, card_rect, panel_radius, theme_mode, surf_a);
+                            for (idx, &(n, r)) in hits.iter().enumerate() {
+                                let selected = n == cur_lines;
+                                let label = format!("{n} 行");
+                                chrome::paint_menu_row(
                                     window,
-                                    "✓",
-                                    r.right() - 20.0,
-                                    r.centre().1,
-                                    12.5,
-                                    650.0,
-                                    chrome::accent_rgb(accent_hex, 0.95 * cont_a),
+                                    r,
+                                    &label,
+                                    fb_arr[idx],
+                                    accent_hex,
+                                    cont_a,
+                                    chrome::MenuRowStyle {
+                                        radius: 10.0,
+                                        icon_size: 0.0,
+                                        label_inset: 12.0,
+                                        selected,
+                                        trailing: if selected {
+                                            chrome::MenuRowTrailing::Checkmark
+                                        } else {
+                                            chrome::MenuRowTrailing::None
+                                        },
+                                        ..Default::default()
+                                    },
+                                    |_, _, _| {},
                                 );
                             }
-                        }
-                        chrome::set_light_theme(false);
+                        });
                     },
                 )
                 .size_full(),

@@ -970,74 +970,61 @@ impl Render for WallpaperMorePopover {
                 canvas(
                     |_, _, _| (),
                     move |_, _, window, cx| {
-                        chrome::set_light_theme(light_panel);
-                        paint_sidecar_glass_frame(window, card, panel_radius, theme_mode, surf_a);
-                        let rows: [(&str, Icon, bool); 5] = [
-                            ("歌词同步", Icon::Sync, false),
-                            ("歌词版本", Icon::List, true),
-                            ("封面状态", Icon::MotionCover, true),
-                            ("桌面歌词", Icon::DesktopLyrics, false),
-                            ("设置", Icon::Settings, false),
-                        ];
-                        for (i, (label, icon, has_chevron)) in rows.iter().enumerate() {
-                            let r = Self::row_rect(card, i);
-                            let fb = row_fb[i];
-                            if i == 4 {
-                                chrome::fill_round(
+                        chrome::with_light_theme(light_panel, || {
+                            paint_sidecar_glass_frame(window, card, panel_radius, theme_mode, surf_a);
+                            let rows: [(&str, Icon, bool); 5] = [
+                                ("歌词同步", Icon::Sync, false),
+                                ("歌词版本", Icon::List, true),
+                                ("封面状态", Icon::MotionCover, true),
+                                ("桌面歌词", Icon::DesktopLyrics, false),
+                                ("设置", Icon::Settings, false),
+                            ];
+                            for (i, (label, icon, has_chevron)) in rows.iter().enumerate() {
+                                let r = Self::row_rect(card, i);
+                                let fb = row_fb[i];
+                                if i == 4 {
+                                    chrome::paint_menu_divider(
+                                        window,
+                                        card.x + 12.0,
+                                        r.y - 1.5,
+                                        (card.w - 24.0).max(20.0),
+                                        cont_a,
+                                    );
+                                }
+                                chrome::paint_menu_row(
                                     window,
-                                    card.x + 12.0,
-                                    r.y - 1.5,
-                                    (card.w - 24.0).max(20.0),
-                                    0.75,
-                                    0.35,
-                                    chrome::text(0.08 * cont_a),
-                                );
-                            }
-                            if i > 0 {
-                                chrome::control_surface_alpha_radius(
-                                    window, r, fb, false, cont_a, 11.0,
-                                );
-                            }
-                            let tone = chrome::text((0.88 + 0.10 * fb.hover) * cont_a);
-                            let icon_tone = chrome::text((0.58 + 0.24 * fb.hover) * cont_a);
-                            icons::paint(
-                                window,
-                                cx,
-                                *icon,
-                                Box4::new(r.x + 10.0, r.y + (r.h - 15.0) * 0.5, 15.0, 15.0),
-                                icon_tone,
-                            );
-                            chrome::paint_text_vcentred(
-                                window,
-                                label,
-                                r.x + 32.0,
-                                r.centre().1,
-                                12.0,
-                                500.0,
-                                tone,
-                            );
-                            if *has_chevron {
-                                chrome::chevron(
-                                    window,
-                                    r.right() - 14.0,
-                                    r.y + (r.h - 8.0) * 0.5,
-                                    chrome::text((0.36 + 0.30 * fb.hover) * cont_a),
-                                );
-                            }
-                            if i == 0 {
-                                chrome::paint_stepper(
-                                    window,
-                                    minus_r,
-                                    plus_r,
-                                    minus_fb,
-                                    plus_fb,
-                                    &sync_text,
-                                    true,
+                                    r,
+                                    label,
+                                    fb,
+                                    0,
                                     cont_a,
+                                    chrome::MenuRowStyle {
+                                        interactive: i > 0,
+                                        trailing: if *has_chevron {
+                                            chrome::MenuRowTrailing::Chevron
+                                        } else {
+                                            chrome::MenuRowTrailing::None
+                                        },
+                                        ..Default::default()
+                                    },
+                                    |window, icon_r, icon_col| {
+                                        icons::paint(window, cx, *icon, icon_r, icon_col);
+                                    },
                                 );
+                                if i == 0 {
+                                    chrome::paint_stepper(
+                                        window,
+                                        minus_r,
+                                        plus_r,
+                                        minus_fb,
+                                        plus_fb,
+                                        &sync_text,
+                                        true,
+                                        cont_a,
+                                    );
+                                }
                             }
-                        }
-                        chrome::set_light_theme(false);
+                        });
                     },
                 )
                 .size_full(),
@@ -1154,52 +1141,50 @@ impl Render for WallpaperCoverPopover {
                 canvas(
                     |_, _, _| (),
                     move |_, _, window, cx| {
-                        chrome::set_light_theme(light_panel);
-                        paint_sidecar_glass_frame(
-                            window,
-                            Box4::new(1.0, 1.0, (w - 2.0).max(1.0), (h - 2.0).max(1.0)),
-                            panel_radius,
-                            theme_mode,
-                            surf_a,
-                        );
-                        let items = [
-                            ("显示封面", Icon::CoverExpand, states[0], fracs[0]),
-                            ("动态封面", Icon::MotionCover, states[1], fracs[1]),
-                        ];
-                        for (i, (label, icon, on, frac)) in items.iter().enumerate() {
-                            let r = Self::row_rect(w, i);
-                            let fb = row_fb[i];
-                            chrome::control_surface_alpha_radius(window, r, fb, false, cont_a, 10.0);
-                            icons::paint(
+                        chrome::with_light_theme(light_panel, || {
+                            paint_sidecar_glass_frame(
                                 window,
-                                cx,
-                                *icon,
-                                Box4::new(r.x + 10.0, r.y + (r.h - 15.0) * 0.5, 15.0, 15.0),
-                                chrome::text((0.58 + 0.24 * fb.hover) * cont_a),
+                                Box4::new(1.0, 1.0, (w - 2.0).max(1.0), (h - 2.0).max(1.0)),
+                                panel_radius,
+                                theme_mode,
+                                surf_a,
                             );
-                            chrome::paint_text_vcentred(
-                                window,
-                                label,
-                                r.x + 32.0,
-                                r.centre().1,
-                                12.0,
-                                500.0,
-                                chrome::text((0.88 + 0.10 * fb.hover) * cont_a),
-                            );
-                            chrome::paint_switch_with_accent(
-                                window,
-                                r.right() - 42.0,
-                                r.y + (r.h - 19.0) * 0.5,
-                                34.0,
-                                19.0,
-                                *on,
-                                *frac,
-                                fb,
-                                accent_hex,
-                                cont_a,
-                            );
-                        }
-                        chrome::set_light_theme(false);
+                            let items = [
+                                ("显示封面", Icon::CoverExpand, states[0], fracs[0]),
+                                ("动态封面", Icon::MotionCover, states[1], fracs[1]),
+                            ];
+                            for (i, (label, icon, on, frac)) in items.iter().enumerate() {
+                                let r = Self::row_rect(w, i);
+                                let fb = row_fb[i];
+                                chrome::paint_menu_row(
+                                    window,
+                                    r,
+                                    label,
+                                    fb,
+                                    accent_hex,
+                                    cont_a,
+                                    chrome::MenuRowStyle {
+                                        radius: 10.0,
+                                        ..Default::default()
+                                    },
+                                    |window, icon_r, icon_col| {
+                                        icons::paint(window, cx, *icon, icon_r, icon_col);
+                                    },
+                                );
+                                chrome::paint_switch_with_accent(
+                                    window,
+                                    r.right() - 42.0,
+                                    r.y + (r.h - 19.0) * 0.5,
+                                    34.0,
+                                    19.0,
+                                    *on,
+                                    *frac,
+                                    fb,
+                                    accent_hex,
+                                    cont_a,
+                                );
+                            }
+                        });
                     },
                 )
                 .size_full(),
