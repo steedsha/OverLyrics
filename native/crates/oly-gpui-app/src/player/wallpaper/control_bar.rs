@@ -39,9 +39,9 @@ use crate::player::model::{Box4, ThemeMode};
 use crate::player::panel_motion::PanelMotion;
 use crate::player::view::{VERSION_HEADER, VERSION_ROW, offset_label, paint_sidecar_glass_frame};
 
-pub const CONTROL_BAR_W: f32 = 308.0;
-pub const CONTROL_BAR_H: f32 = 58.0;
-const PILL_PAD: f32 = 6.0;
+pub const CONTROL_BAR_W: f32 = 316.0;
+pub const CONTROL_BAR_H: f32 = 72.0;
+const PILL_PAD: f32 = 10.0;
 const COLLAPSED_W: f32 = 156.0;
 const COLLAPSED_H: f32 = 10.0;
 const COLLAPSE_DELAY_MS: f64 = 220.0;
@@ -78,6 +78,10 @@ pub struct WallpaperControlBar {
     cursor: Option<(f32, f32)>,
     pressed: Option<BarBtn>,
     drag: Option<DragState>,
+    seek_dragging: bool,
+    seek_preview_frac: Option<f32>,
+    progress_rect: Box4,
+    progress_fb: Feedback,
     feedback: HashMap<BarBtn, Feedback>,
     hits: Vec<(BarBtn, Box4)>,
     volume_popover: Option<AnyWindowHandle>,
@@ -98,8 +102,8 @@ impl WallpaperControlBar {
         dl_bridge: Arc<SharedDesktopBridge>,
     ) -> Self {
         let mut expand_spring = Spring::new(0.0);
-        // Smooth, balanced critically-damped expansion & collapse (~380ms settle).
-        expand_spring.update_params(SpringParams::new(110.0, 21.0));
+        // Slower, silky underdamped spring with gentle overshoot bounce on expand & collapse.
+        expand_spring.update_params(SpringParams::new(115.0, 13.5));
         Self {
             wp_bridge,
             dl_bridge,
@@ -112,6 +116,10 @@ impl WallpaperControlBar {
             cursor: None,
             pressed: None,
             drag: None,
+            seek_dragging: false,
+            seek_preview_frac: None,
+            progress_rect: Box4::default(),
+            progress_fb: Feedback::default(),
             feedback: HashMap::new(),
             hits: Vec::new(),
             volume_popover: None,
@@ -342,11 +350,11 @@ impl Render for WallpaperControlBar {
 
         // Only treat cursor as inside when this bar is directly under the cursor (not occluded by Settings/apps).
         let cursor_inside = win32_window::is_cursor_directly_over_hwnd(self.hwnd);
-        if !cursor_inside && self.drag.is_none() {
+        if !cursor_inside && self.drag.is_none() && !self.seek_dragging {
             self.cursor = None;
         }
         let popover_open = self.any_popover_alive(cx);
-        let raw_active = cursor_inside || popover_open || self.drag.is_some();
+        let raw_active = cursor_inside || popover_open || self.drag.is_some() || self.seek_dragging;
         let want_expanded = if raw_active {
             self.hover_leave_ms = None;
             true
@@ -357,7 +365,8 @@ impl Render for WallpaperControlBar {
         self.expand_spring
             .set_target_position(if want_expanded { 1.0 } else { 0.0 });
         self.expand_spring.update(dt / 1000.0);
-        let expand_t = self.expand_spring.position().clamp(0.0, 1.0) as f32;
+        let expand_raw = self.expand_spring.position() as f32;
+        let expand_t = expand_raw.clamp(0.0, 1.0);
 
         if let Some(mut drag) = self.drag {
             if win32_window::is_left_mouse_down() {
@@ -405,16 +414,35 @@ impl Render for WallpaperControlBar {
         }
 
         let snap = self.dl_bridge.read_snapshot();
+        if self.seek_dragging {
+            if !win32_window::is_left_mouse_down() {
+                self.seek_dragging = false;
+                if let Some(frac) = self.seek_preview_frac.take() {
+                    if snap.duration_ms > 1.0 {
+                        self.dl_bridge
+                            .push(DesktopCommand::SeekMs(frac as f64 * snap.duration_ms));
+                    }
+                }
+            } else if let Some((lx, ly)) = win32_window::cursor_in_window_logical(window) {
+                self.cursor = Some((lx, ly));
+                if self.progress_rect.w > 1.0 {
+                    self.seek_preview_frac =
+                        Some(((lx - self.progress_rect.x) / self.progress_rect.w).clamp(0.0, 1.0));
+                }
+            }
+        }
         let live_pos_ms = if snap.playing {
             snap.position_ms + snap.sampled_at.elapsed().as_secs_f64() * 1000.0
         } else {
             snap.position_ms
         };
-        let progress_frac = if snap.duration_ms > 1.0 {
-            (live_pos_ms / snap.duration_ms).clamp(0.0, 1.0) as f32
-        } else {
-            0.0
-        };
+        let progress_frac = self.seek_preview_frac.unwrap_or_else(|| {
+            if snap.duration_ms > 1.0 {
+                (live_pos_ms / snap.duration_ms).clamp(0.0, 1.0) as f32
+            } else {
+                0.0
+            }
+        });
 
         self.play_morph
             .set_target_position(if snap.playing { 1.0 } else { 0.0 });
@@ -423,8 +451,8 @@ impl Render for WallpaperControlBar {
 
         let full_w = (win_w - PILL_PAD * 2.0).max(1.0);
         let full_h = (win_h - PILL_PAD * 2.0).max(1.0);
-        let cur_w = COLLAPSED_W + (full_w - COLLAPSED_W) * expand_t;
-        let cur_h = COLLAPSED_H + (full_h - COLLAPSED_H) * expand_t;
+        let cur_w = (COLLAPSED_W + (full_w - COLLAPSED_W) * expand_raw).clamp(8.0, win_w - 2.0);
+        let cur_h = (COLLAPSED_H + (full_h - COLLAPSED_H) * expand_raw).clamp(6.0, win_h - 2.0);
         let pill = Box4::new(
             (win_w - cur_w) * 0.5,
             (win_h - cur_h) * 0.5,
@@ -447,13 +475,28 @@ impl Render for WallpaperControlBar {
         self.hits.clear();
         for (i, b) in btns.iter().enumerate() {
             let cx_b = full_pill.x + inner_pad + cell_w * (i as f32 + 0.5);
-            let cy_b = full_pill.y + full_pill.h * 0.5;
-            let sz = if *b == BarBtn::Play { 34.0 } else { 30.0 };
+            let cy_b = full_pill.y + 20.0;
+            let sz = if *b == BarBtn::Play { 32.0 } else { 28.0 };
             self.hits
                 .push((*b, Box4::new(cx_b - sz * 0.5, cy_b - sz * 0.5, sz, sz)));
         }
+        let progress_rect = Box4::new(
+            full_pill.x + 20.0,
+            full_pill.bottom() - 15.0,
+            (full_pill.w - 40.0).max(20.0),
+            12.0,
+        );
+        self.progress_rect = progress_rect;
 
-        let hovered = if expand_t > 0.45 {
+        let prog_hovered = expand_t > 0.45
+            && self
+                .cursor
+                .is_some_and(|(mx, my)| progress_rect.contains(mx, my));
+        self.progress_fb
+            .step(prog_hovered || self.seek_dragging, self.seek_dragging, dt);
+        let progress_fb = self.progress_fb;
+
+        let hovered = if expand_t > 0.45 && !self.seek_dragging {
             self.cursor.and_then(|(mx, my)| self.hit_at(mx, my))
         } else {
             None
@@ -470,9 +513,12 @@ impl Render for WallpaperControlBar {
             || cursor_inside
             || popover_open
             || self.drag.is_some()
+            || self.seek_dragging
             || !self.expand_spring.arrived()
             || !self.play_morph.arrived()
             || self.hover_leave_ms.is_some()
+            || self.progress_fb.hover > 0.005
+            || self.progress_fb.press > 0.005
             || self.feedback.values().any(|f| f.hover > 0.005 || f.press > 0.005);
         if animating && window.is_visible() {
             window.request_animation_frame();
@@ -501,7 +547,12 @@ impl Render for WallpaperControlBar {
             .size_full()
             .bg(gpui_kit::transparent_black())
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, _| {
-                this.cursor = Some((f32::from(ev.position.x), f32::from(ev.position.y)));
+                let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
+                this.cursor = Some((x, y));
+                if this.seek_dragging && this.progress_rect.w > 1.0 {
+                    this.seek_preview_frac =
+                        Some(((x - this.progress_rect.x) / this.progress_rect.w).clamp(0.0, 1.0));
+                }
             }))
             .on_mouse_down(
                 MouseButton::Left,
@@ -509,6 +560,17 @@ impl Render for WallpaperControlBar {
                     let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
                     this.cursor = Some((x, y));
                     let expanded = this.expand_spring.position() > 0.45;
+                    if expanded && this.progress_rect.contains(x, y) {
+                        this.seek_dragging = true;
+                        this.pressed = None;
+                        this.drag = None;
+                        if this.progress_rect.w > 1.0 {
+                            this.seek_preview_frac = Some(
+                                ((x - this.progress_rect.x) / this.progress_rect.w).clamp(0.0, 1.0),
+                            );
+                        }
+                        return;
+                    }
                     this.pressed = if expanded { this.hit_at(x, y) } else { None };
                     if let Some((cx_p, cy_p)) = win32_window::cursor_screen_pos() {
                         let wb = window.bounds();
@@ -525,6 +587,21 @@ impl Render for WallpaperControlBar {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseUpEvent, window, cx| {
+                    if this.seek_dragging {
+                        this.seek_dragging = false;
+                        let x = f32::from(ev.position.x);
+                        let frac = if this.progress_rect.w > 1.0 {
+                            ((x - this.progress_rect.x) / this.progress_rect.w).clamp(0.0, 1.0)
+                        } else {
+                            this.seek_preview_frac.unwrap_or(0.0)
+                        };
+                        this.seek_preview_frac = None;
+                        let dur = this.dl_bridge.read_snapshot().duration_ms;
+                        if dur > 1.0 {
+                            this.dl_bridge.push(DesktopCommand::SeekMs(frac as f64 * dur));
+                        }
+                        return;
+                    }
                     let was_dragged = this.drag.take().is_some_and(|d| d.moved);
                     let down = this.pressed.take();
                     if was_dragged {
@@ -630,10 +707,24 @@ impl Render for WallpaperControlBar {
                             }
                         }
 
-                        // Expanded state: 7 liquid-glass bubble buttons smoothly scaling & fading in.
+                        // Expanded state: 7 liquid-glass bubble buttons + interactive progress rail.
                         let btn_alpha = smoothstep01(expand_t);
                         let icon_scale = 0.82 + 0.18 * btn_alpha;
                         if btn_alpha > 0.01 {
+                            if expand_t > 0.58 {
+                                let rail_box = Box4::new(
+                                    progress_rect.x,
+                                    progress_rect.y + 3.0,
+                                    progress_rect.w,
+                                    5.0,
+                                );
+                                chrome::progress_rail_interactive(
+                                    window,
+                                    rail_box,
+                                    progress_frac,
+                                    progress_fb,
+                                );
+                            }
                             for (btn, rect) in &hits {
                                 let fb = feedback.get(btn).copied().unwrap_or_default();
                                 let swell = (fb.hover * 0.35 + fb.press * 0.65).clamp(0.0, 1.0);
@@ -1232,7 +1323,7 @@ impl Render for WallpaperCoverPopover {
                                 surf_a,
                             );
                             let items = [
-                                ("显示封面", Icon::CoverExpand, states[0], fracs[0]),
+                                ("显示封面", Icon::CoverArt, states[0], fracs[0]),
                                 ("动态封面", Icon::MotionCover, states[1], fracs[1]),
                             ];
                             for (i, (label, icon, on, frac)) in items.iter().enumerate() {

@@ -220,6 +220,8 @@ pub struct PlayerView {
     elastic: Vec<(Hot,Elastic)>,
     press_gesture: PressGesture,
     drag_thumb: Option<(f32, f64)>,
+    dropdown_scroll_drag: Option<f32>,
+    dropdown_scroll_press: f32,
     picked: usize,
     /// Whether the version list is showing inside the more panel. It is its own
     /// flag: a selected candidate index and "the list is open" are different
@@ -406,6 +408,8 @@ impl PlayerView {
             elastic: Vec::new(),
             press_gesture: PressGesture::default(),
             drag_thumb: None,
+            dropdown_scroll_drag: None,
+            dropdown_scroll_press: 0.0,
             picked: 0,
             picker_open: false,
             panel_motion: std::array::from_fn(|_| PanelMotion::default()),
@@ -3208,6 +3212,9 @@ impl PlayerView {
                 super::desktop_lyrics::DesktopCommand::Next => {
                     self.live_action(oly_platform_win::smtc::control::Action::Next);
                     candidates_dirty = true;
+                }
+                super::desktop_lyrics::DesktopCommand::SeekMs(ms) => {
+                    self.live_seek(ms);
                 }
                 super::desktop_lyrics::DesktopCommand::SyncNudge(delta) => {
                     self.nudge_sync(delta);

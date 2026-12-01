@@ -36,6 +36,8 @@ pub enum Icon {
     TranslateOff,
     FontSize,
     Palette,
+    CoverArt,
+    Wallpaper,
 }
 pub fn paint(window: &mut Window, cx: &App, icon: Icon, r: Box4, color: Hsla) {
     paint_transformed(window, cx, icon, r, color, TransformationMatrix::unit());
@@ -180,6 +182,14 @@ fn paint_transformed(
         Icon::Palette => (
             "legacy/palette.svg",
             include_bytes!("../../assets/icons/palette.svg"),
+        ),
+        Icon::CoverArt => (
+            "legacy/cover_art.svg",
+            include_bytes!("../../assets/icons/cover_art.svg"),
+        ),
+        Icon::Wallpaper => (
+            "legacy/wallpaper.svg",
+            include_bytes!("../../assets/icons/wallpaper.svg"),
         ),
     };
     if let Err(error) = window.paint_svg(

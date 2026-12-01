@@ -62,6 +62,7 @@ mod liquid_hit_tests {
   assert_eq!(general.get(4).map(|i| i.key), Some("uiAccentColor"));
   let mut app=Settings::default();app.set_kind(settings::SettingsKind::Application);app.page=0;
   assert!(app.items().iter().any(|i| i.key == "motionCover"));
+  app.page=5;
   assert!(app.items().iter().any(|i| i.key == "motionCoverCacheMB"));
   let cfg = serde_json::json!({"display": {"motionCover": false, "motionCoverCacheMB": 1200}});
   let d = Display::from_config(&cfg);

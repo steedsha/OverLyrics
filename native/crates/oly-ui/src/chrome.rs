@@ -114,7 +114,14 @@ pub fn segmented_active_text_blended(accent_hex: u32, _rest_alpha: f32, alpha: f
 /// not packaged with the experiment.
 pub fn ui_font(weight: f32) -> Font {
     let mut font = gpui_kit::font("Pretendard");
-    font.weight = FontWeight(weight);
+    // Dark-on-light text suffers from DirectWrite faux-bold thickening on
+    // single-weight CJK faces (e.g. 檎风黑体 CHS) when weight >= 550.
+    let effective_weight = if is_light_theme() && weight > 500.0 {
+        500.0
+    } else {
+        weight
+    };
+    font.weight = FontWeight(effective_weight);
     font.fallbacks = Some(FontFallbacks::from_fonts(vec![
         "檎风黑体 CHS".to_string(),
         "Microsoft YaHei".to_string(),

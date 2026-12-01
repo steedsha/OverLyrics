@@ -467,6 +467,44 @@ fn ai_batch(
         .ok_or_else(|| crate::net::HttpError::Json("AI 返回内容无法解析".to_string()))
 }
 
+fn select_context_window(
+    texts: &[String],
+    known: &HashMap<String, String>,
+    batch: &[usize],
+    char_budget: usize,
+) -> Vec<Value> {
+    if texts.is_empty() || batch.is_empty() {
+        return Vec::new();
+    }
+    let center = (batch[0] + *batch.last().unwrap_or(&batch[0])) / 2;
+    let mut order = Vec::with_capacity(texts.len());
+    order.push(center);
+    for step in 1..texts.len() {
+        if let Some(left) = center.checked_sub(step) {
+            order.push(left);
+        }
+        let right = center + step;
+        if right < texts.len() {
+            order.push(right);
+        }
+    }
+    let mut size = 0usize;
+    let mut picked: Vec<(usize, Value)> = Vec::new();
+    for idx in order {
+        let text = &texts[idx];
+        let translation = known.get(&squash(text)).cloned().unwrap_or_default();
+        let entry = json!({ "index": idx, "text": text, "translation": translation });
+        let cost = entry.to_string().chars().count();
+        if size + cost > char_budget {
+            continue;
+        }
+        size += cost;
+        picked.push((idx, entry));
+    }
+    picked.sort_by_key(|(idx, _)| *idx);
+    picked.into_iter().map(|(_, v)| v).collect()
+}
+
 /// AI-translate a list of lines. Lines that do not need a translation (and
 /// lines the model failed on) come back as empty strings.
 pub fn ai_translate(
@@ -530,24 +568,7 @@ pub fn ai_translate(
             .iter()
             .map(|&index| json!({ "index": index, "text": texts[index] }))
             .collect();
-        let mut context: Vec<Value> = texts
-            .iter()
-            .enumerate()
-            .map(|(index, text)| {
-                let translation = known.get(&squash(text)).cloned().unwrap_or_default();
-                json!({ "index": index, "text": text, "translation": translation })
-            })
-            .collect();
-        let mut size = 0usize;
-        let mut selected: Vec<Value> = Vec::new();
-        for line in context.drain(..) {
-            let cost = line.to_string().chars().count();
-            if size + cost > AI_CONTEXT_CHARS {
-                continue;
-            }
-            selected.push(line);
-            size += cost;
-        }
+        let selected = select_context_window(texts, &known, &batch, AI_CONTEXT_CHARS);
         let glossary: Vec<Value> = known
             .iter()
             .filter(|(text, translation)| {
@@ -863,4 +884,27 @@ pub fn translate_lines(
 /// Convenience for callers that only have the line texts.
 pub fn foreign_lines(lines: &[String]) -> bool {
     has_foreign_lyrics(lines)
+}
+
+#[cfg(test)]
+mod context_window_tests {
+    use super::*;
+
+    #[test]
+    fn context_window_centers_around_late_batch_in_long_song() {
+        let texts: Vec<String> = (0..120)
+            .map(|i| format!("Long lyric line number {i:03} with enough text to fill the context budget"))
+            .collect();
+        let known = HashMap::new();
+        let batch: Vec<usize> = (100..115).collect();
+        let selected = select_context_window(&texts, &known, &batch, 1200);
+        let indices: Vec<usize> = selected
+            .iter()
+            .filter_map(|v| v.get("index").and_then(Value::as_u64).map(|n| n as usize))
+            .collect();
+        assert!(!indices.is_empty());
+        assert!(indices.windows(2).all(|w| w[0] < w[1]), "context must remain chronological");
+        assert!(indices.contains(&107), "late batch center must be included in context");
+        assert!(!indices.contains(&0), "very early lines should be dropped when budget is tight");
+    }
 }

@@ -940,7 +940,7 @@ pub(super) fn paint_frame(
                     (input::MORE_DESKTOP_LABEL, Icon::DesktopLyrics),
                 ];
                 if plan.show_wallpaper_row {
-                    rows_spec.push((input::MORE_WALLPAPER_LABEL, Icon::Fullscreen));
+                    rows_spec.push((input::MORE_WALLPAPER_LABEL, Icon::Wallpaper));
                 }
                 if plan.show_media_row {
                     rows_spec.push((input::MORE_MEDIA_LABEL, Icon::Play));
@@ -1006,7 +1006,7 @@ pub(super) fn paint_frame(
                 if plan.picker_kind == PickerKind::Cover {
                     chrome::paint_text(window,picker_title,x,top+12.,13.5,650.,text(0.95));
                     let cover_rows = [
-                        ("显示封面", Icon::CoverExpand, plan.display.show_cover, plan.cover_switch_fractions[0]),
+                        ("显示封面", Icon::CoverArt, plan.display.show_cover, plan.cover_switch_fractions[0]),
                         ("动态封面", Icon::MotionCover, plan.display.motion_cover, plan.cover_switch_fractions[1]),
                     ];
                     for (idx, (label, icon, on, frac)) in cover_rows.into_iter().enumerate() {

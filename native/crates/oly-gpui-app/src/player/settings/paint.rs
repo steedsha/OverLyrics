@@ -11,6 +11,8 @@ pub struct DropdownPresentation {
     pub scroll: f32,
     pub selected_idx: usize,
     pub is_color: bool,
+    pub scrollbar_hovered: bool,
+    pub scrollbar_press: f32,
     pub glass: Option<(
         oly_render::glass::Rect,
         gpui_kit::CustomSurfaceHandle,
@@ -32,6 +34,25 @@ impl DropdownPresentation {
             opt_r.x += dx;
             opt_r.y += dy;
         }
+    }
+
+    /// Returns `(track, thumb, track_hit)` when the dropdown exceeds its visible height.
+    pub fn scrollbar_rects(&self) -> Option<(Box4, Box4, Box4)> {
+        if self.max_scroll <= 0.5 {
+            return None;
+        }
+        let track_h = (self.rect.h - 12.0).max(16.0);
+        let track = Box4::new(self.rect.right() - 8.5, self.rect.y + 6.0, 4.0, track_h);
+        let thumb_h = (track_h * track_h / (track_h + self.max_scroll)).clamp(20.0, track_h);
+        let frac = (self.scroll / self.max_scroll).clamp(0.0, 1.0);
+        let thumb = Box4::new(
+            track.x,
+            track.y + frac * (track_h - thumb_h),
+            track.w,
+            thumb_h,
+        );
+        let track_hit = Box4::new(track.x - 8.0, track.y - 4.0, 16.0, track_h + 8.0);
+        Some((track, thumb, track_hit))
     }
 }
 
@@ -596,20 +617,21 @@ pub fn paint(
                 );
             }
         });
-        if d.max_scroll > 0.5 {
-            let track_y = d.rect.y + 6.0;
-            let track_h = (d.rect.h - 12.0).max(16.0);
-            let thumb_h = (track_h * track_h / (track_h + d.max_scroll)).clamp(18.0, track_h);
-            let frac = (d.scroll / d.max_scroll).clamp(0.0, 1.0);
-            chrome::fill_round(
-                window,
-                d.rect.right() - 6.0,
-                track_y + frac * (track_h - thumb_h),
-                2.2,
-                thumb_h,
-                1.1,
-                color(0.26),
-            );
+        if let Some((track, thumb, _)) = d.scrollbar_rects() {
+            let press = d.scrollbar_press.clamp(0.0, 1.0);
+            let rest = oly_ui::scrollbar::rest_line(track, thumb, d.scrollbar_hovered);
+            if press > 0.01 {
+                let w = rest.w + (6.4 - rest.w) * press;
+                let h = thumb.h + 3.0 * press;
+                let x = track.x + (track.w - w) * 0.5;
+                let y = (thumb.y - 1.5 * press).clamp(track.y, (track.bottom() - h).max(track.y));
+                let r = w * 0.5;
+                chrome::fill_round(window, x, y, w, h, r, color(0.32 + 0.24 * press));
+                chrome::stroke_round(window, x, y, w, h, r, 0.75, color(0.42 * press));
+            } else {
+                let alpha = if d.scrollbar_hovered { 0.44 } else { 0.26 };
+                chrome::fill_round(window, rest.x, rest.y, rest.w, rest.h, rest.w * 0.5, color(alpha));
+            }
         }
     }
     if let Some(modal) = &p.modal {
@@ -792,10 +814,10 @@ fn paint_page_rows(
                 window,
                 title,
                 first.x + dx + 6.0,
-                first.y + dy - 20.0,
-                11.0,
-                600.0,
-                color(0.48),
+                first.y + dy - 20.5,
+                12.0,
+                650.0,
+                color(0.78),
             );
         }
         let group_box = Box4::new(
@@ -812,7 +834,7 @@ fn paint_page_rows(
                 group_box.w,
                 group_box.h,
                 12.0,
-                gpui_kit::Hsla::from(gpui_kit::rgb(0xFF_FF_FF)).opacity(0.76 * opacity),
+                gpui_kit::Hsla::from(gpui_kit::rgb(0xFF_FF_FF)).opacity(0.82 * opacity),
             );
             chrome::stroke_round(
                 window,
@@ -821,12 +843,12 @@ fn paint_page_rows(
                 group_box.w,
                 group_box.h,
                 12.0,
-                0.75,
-                chrome::themed_border(0.08 * opacity),
+                0.85,
+                chrome::themed_border(0.11 * opacity),
             );
         } else {
-            chrome::fill_round(window, group_box.x, group_box.y, group_box.w, group_box.h, 12.0, color(0.045));
-            chrome::stroke_round(window, group_box.x, group_box.y, group_box.w, group_box.h, 12.0, 0.75, color(0.08));
+            chrome::fill_round(window, group_box.x, group_box.y, group_box.w, group_box.h, 12.0, color(0.06));
+            chrome::stroke_round(window, group_box.x, group_box.y, group_box.w, group_box.h, 12.0, 0.85, color(0.11));
         }
     }
     for (row_pos, (i, item, raw_row)) in rows.iter().enumerate() {

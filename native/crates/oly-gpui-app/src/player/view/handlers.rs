@@ -712,6 +712,32 @@ impl PlayerView {
         self.pressed = hit;
         self.press_gesture.begin(x,y);
         self.cursor=Some((x,y));
+        if self.settings.open_choice.is_some() {
+            let scrollbar_hit = self.panel_bounds.last().and_then(|panel_r| {
+                self.settings.dropdown_layout(*panel_r).and_then(|mut d| {
+                    let dp = self.panel_elastics[4].pull();
+                    d.translate(dp[0], dp[1]);
+                    let (track, thumb, track_hit) = d.scrollbar_rects()?;
+                    track_hit.contains(x, y).then_some((track, thumb, d.max_scroll))
+                })
+            });
+            if let Some((track, thumb, max_scroll)) = scrollbar_hit {
+                let travel = (track.h - thumb.h).max(1.0);
+                let grab = if y >= thumb.y && y <= thumb.bottom() {
+                    y - thumb.y
+                } else {
+                    let next_top = (y - thumb.h * 0.5).clamp(track.y, track.bottom() - thumb.h);
+                    let frac = ((next_top - track.y) / travel).clamp(0.0, 1.0);
+                    self.settings.set_choice_scroll(frac * max_scroll, max_scroll);
+                    thumb.h * 0.5
+                };
+                self.dropdown_scroll_drag = Some(grab);
+                self.pressed = None;
+                self.drag_panel = None;
+                self.panel_press_candidate = None;
+                return;
+            }
+        }
         if self.settings.open_choice.is_some()
             && !matches!(hit, Some(Hot::DropdownOption(_) | Hot::SettingChoice(_)))
         {
@@ -825,6 +851,10 @@ impl PlayerView {
         if hit.is_none() || matches!(hit,Some(Hot::Progress | Hot::VolumeTrack | Hot::Thumb | Hot::SettingSlider(_))) {self.activate(hit,x,y);}
     }
     pub(super) fn on_up(&mut self,x:f32,y:f32) {
+        if self.dropdown_scroll_drag.take().is_some() {
+            self.cancel_press();
+            return;
+        }
         if let Some(mut drag) = self.inline_switch_drag.take() {
             drag.moved |= (x - drag.origin).abs() > 2.0;
             if drag.moved {
@@ -966,6 +996,7 @@ impl PlayerView {
         self.pressed=None;
         self.press_gesture.cancel();
         self.drag_thumb=None;
+        self.dropdown_scroll_drag = None;
         self.scroll.set_thumb_held(false);
         self.mode_lens.end_drag();
         self.settings.tab_lens.end_drag();
@@ -1373,6 +1404,20 @@ impl PlayerView {
                     self.settings.set_page(slot);
                 }
                 self.pressed = Some(Hot::SettingsPage(slot as u8));
+            }
+            return;
+        }
+        if let Some(grab) = self.dropdown_scroll_drag {
+            if let Some(panel_r) = self.panel_bounds.last().copied() {
+                if let Some(mut d) = self.settings.dropdown_layout(panel_r) {
+                    let dp = self.panel_elastics[4].pull();
+                    d.translate(dp[0], dp[1]);
+                    if let Some((track, thumb, _)) = d.scrollbar_rects() {
+                        let travel = (track.h - thumb.h).max(1.0);
+                        let frac = ((y - grab - track.y) / travel).clamp(0.0, 1.0);
+                        self.settings.set_choice_scroll(frac * d.max_scroll, d.max_scroll);
+                    }
+                }
             }
             return;
         }

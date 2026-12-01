@@ -52,6 +52,7 @@ pub enum DesktopCommand {
     Prev,
     PlayPause,
     Next,
+    SeekMs(f64),
     SyncNudge(i64),
     OpenVolume,
     SetVolumePct(f64),

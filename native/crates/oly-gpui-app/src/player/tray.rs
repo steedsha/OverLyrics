@@ -652,7 +652,7 @@ impl Render for TrayMenuPopover {
                                 cx,
                                 TrayAction::ToggleWallpaper,
                                 r_wall,
-                                Icon::Fullscreen,
+                                Icon::Wallpaper,
                                 "桌面壁纸",
                                 snap.wallpaper_open,
                                 false,

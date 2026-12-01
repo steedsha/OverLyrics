@@ -157,6 +157,11 @@ impl Settings {
         let next = ((self.choice_scroll_spring.target() as f32) - delta).clamp(0.0, max_scroll.max(0.0));
         self.choice_scroll_spring.set_target_position(next as f64);
     }
+    pub fn set_choice_scroll(&mut self, scroll: f32, max_scroll: f32) {
+        let next = scroll.clamp(0.0, max_scroll.max(0.0));
+        self.choice_scroll = next;
+        self.choice_scroll_spring.set_position(next as f64);
+    }
     pub fn clamp_scroll(&mut self, max_scroll: f32) {
         let max_s = max_scroll.max(0.0);
         let target = (self.scroll_spring.target() as f32).clamp(0.0, max_s);
@@ -218,7 +223,7 @@ impl Settings {
                 .filter_map(|id| Self::source_item_for(id))
                 .collect();
             rows.splice(0..0, source_rows);
-            if let Some(pos) = rows.iter().position(|item| item.key == "lyrics.lyricsCacheMB") {
+            if let Some(pos) = rows.iter().position(|item| item.key == "lyrics.matchThreshold") {
                 let mut insert_at = pos + 1;
                 let has_custom_dir = self
                     .value("lyrics.customLyricsDir")
@@ -272,7 +277,11 @@ impl Settings {
         }
         if self.kind == SettingsKind::Application && page == 5 {
             let saved = self.saved_player_offsets();
-            let mut insert_pos = 1usize;
+            let mut insert_pos = rows
+                .iter()
+                .position(|item| item.key == "lyrics.playerSyncOffsets.apple")
+                .map(|p| p + 1)
+                .unwrap_or(1);
             for (idx, _) in saved.iter().enumerate() {
                 rows.insert(
                     insert_pos,
@@ -1014,6 +1023,7 @@ impl Settings {
         let pill = Self::choice_pill_rect(row);
         const OPT_H: f32 = 31.0;
         const PAD: f32 = 5.0;
+        const MAX_VISIBLE_OPTIONS: usize = 8;
         let total_h = dynamic_opts.len() as f32 * OPT_H + PAD * 2.0;
         let window_bottom = if self.viewport_h > panel_rect.bottom() + 8.0 {
             self.viewport_h - 8.0
@@ -1026,7 +1036,8 @@ impl Settings {
             c.y
         };
         let max_span = (window_bottom - min_top).max(72.0);
-        let list_h = total_h.min(max_span);
+        let max_threshold_h = MAX_VISIBLE_OPTIONS as f32 * OPT_H + PAD * 2.0;
+        let list_h = total_h.min(max_span).min(max_threshold_h);
         let below_y = pill.bottom() + 4.0;
         let above_y = pill.y - 4.0 - list_h;
         let list_y = if below_y + list_h <= window_bottom {
@@ -1047,6 +1058,8 @@ impl Settings {
             .position(|(k, _, _)| Some(k.as_str()) == current_val.as_str())
             .unwrap_or(0);
         let is_color = item.key == "uiAccentColor";
+        let right_inset = if max_scroll > 0.5 { 12.0 } else { PAD };
+        let opt_w = (rect.w - PAD - right_inset).max(20.0);
         let options = dynamic_opts
             .iter()
             .enumerate()
@@ -1054,14 +1067,14 @@ impl Settings {
                 let opt_r = Box4::new(
                     rect.x + PAD,
                     rect.y + PAD + i as f32 * OPT_H - scroll,
-                    (rect.w - PAD * 2.0).max(20.0),
+                    opt_w,
                     OPT_H - 2.0,
                 );
                 (i, k.clone(), label.clone(), opt_r, i == selected_idx, *is_custom)
             })
             .collect();
         let active=self.choice_hover.unwrap_or(selected_idx).min(dynamic_opts.len().saturating_sub(1));
-        let lens_rect=Box4::new(rect.x+PAD,rect.y+PAD+active as f32*OPT_H-scroll+1.,(rect.w-PAD*2.).max(20.),OPT_H-2.);
+        let lens_rect=Box4::new(rect.x+PAD,rect.y+PAD+active as f32*OPT_H-scroll+1.,opt_w,OPT_H-2.);
         Some(DropdownPresentation {
             row_index: row_idx,
             option_count: dynamic_opts.len(),
@@ -1073,6 +1086,8 @@ impl Settings {
             scroll,
             selected_idx,
             is_color,
+            scrollbar_hovered: false,
+            scrollbar_press: 0.0,
             glass: None,
         })
     }
@@ -1416,19 +1431,21 @@ impl Settings {
     }
     fn section_label(key: &str) -> Option<&'static str> {
         match key {
-            "themeMode" => Some("主题与封面"),
-            "windowBackground" => Some("背景与窗口"),
-            "fontSize" => Some("字号与间距"),
-            "align" => Some("对齐与内容"),
-            "fontFamily" => Some("字体"),
-            "enableSpring" => Some("动效"),
-            "idleLineOpacity" => Some("亮度与羽化"),
+            "themeMode" => Some("主题"),
+            "showCover" => Some("封面"),
+            "windowBackground" => Some("窗口与背景"),
+            "fontFamily" => Some("字体与字号"),
+            "align" => Some("布局与间距"),
+            "showTranslation" => Some("辅助显示"),
+            "enableSpring" => Some("滚动与动效"),
+            "hidePassedLines" => Some("层次与亮度"),
             "lyrics.enabledSources.kugou" => Some("歌词来源"),
-            "lyrics.matchThreshold" => Some("匹配与缓存"),
-            "lyrics.autoTranslate" => Some("翻译"),
-            "window.closeAction" => Some("窗口行为"),
+            "lyrics.tierPreference" => Some("匹配策略"),
+            "lyrics.autoTranslate" => Some("基础设置"),
+            "lyrics.aiPreset" => Some("AI 服务配置"),
+            "window.closeAction" => Some("窗口与壁纸"),
             "lyrics.playerSyncOffsets.apple" => Some("播放器同步"),
-            "action.clearLyricsCache" => Some("缓存与数据"),
+            "lyrics.lyricsCacheMB" => Some("存储与清理"),
             "action.resetDefaults" => Some("重置"),
             "about.author" => Some("关于 OverLyrics"),
             "action.privacyPolicy" => Some("法律与隐私"),

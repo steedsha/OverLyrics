@@ -1056,6 +1056,30 @@ impl Render for PlayerView {
         self.panel_motion[1].step(volume_open,dt);
         self.panel_motion[2].step(picker_open,dt);
         self.panel_motion[3].step(self.settings.open,dt);
+        if let Some(grab) = self.dropdown_scroll_drag {
+            if !crate::player::win32_window::is_left_mouse_down() {
+                self.dropdown_scroll_drag = None;
+            } else if let Some((lx, ly)) = crate::player::win32_window::cursor_in_window_logical(window) {
+                self.cursor = Some((lx, ly));
+                if let Some(panel_r) = self.panel_bounds.last().copied() {
+                    if let Some(mut d) = self.settings.dropdown_layout(panel_r) {
+                        let dp = self.panel_elastics[4].pull();
+                        d.translate(dp[0], dp[1]);
+                        if let Some((track, thumb, _)) = d.scrollbar_rects() {
+                            let travel = (track.h - thumb.h).max(1.0);
+                            let frac = ((ly - grab - track.y) / travel).clamp(0.0, 1.0);
+                            self.settings.set_choice_scroll(frac * d.max_scroll, d.max_scroll);
+                        }
+                    }
+                }
+            }
+        }
+        let d_press_target = if self.dropdown_scroll_drag.is_some() { 1.0_f32 } else { 0.0 };
+        let d_press_step = (dt as f32 / 110.0).clamp(0.0, 1.0);
+        self.dropdown_scroll_press += (d_press_target - self.dropdown_scroll_press) * (1.0 - (1.0 - d_press_step).powi(2));
+        if (d_press_target - self.dropdown_scroll_press).abs() < 0.005 {
+            self.dropdown_scroll_press = d_press_target;
+        }
         if self.drag_panel.is_some() || self.panel_press_candidate.is_some() {
             if !crate::player::win32_window::is_left_mouse_down() {
                 self.drag_panel = None;
@@ -1509,6 +1533,11 @@ impl Render for PlayerView {
                         if let Some(d) = sp.dropdown.as_mut() {
                             let dp = self.panel_elastics[4].pull();
                             d.translate(dp[0], dp[1]);
+                            d.scrollbar_hovered = self.dropdown_scroll_drag.is_some()
+                                || d.scrollbar_rects().is_some_and(|(_, _, hit)| {
+                                    self.cursor.is_some_and(|(cx, cy)| hit.contains(cx, cy))
+                                });
+                            d.scrollbar_press = self.dropdown_scroll_press;
                             if self.ensure_glass(window, PanelKind::Dropdown, (d.rect.w as f64, d.rect.h as f64), scale) {
                                 if let Some(dp) = self.dropdown_glass.as_mut() {
                                     Self::style_popover_glass(dp, PanelKind::Picker, immersion, self.display.theme_mode);
@@ -2273,6 +2302,8 @@ impl Render for PlayerView {
             || panel_elastic_pending
             || self.drag_panel.is_some()
             || self.panel_press_candidate.is_some()
+            || self.dropdown_scroll_drag.is_some()
+            || (self.dropdown_scroll_press > 0.005 && self.dropdown_scroll_press < 0.995)
             || self.picker_refresh_spinning
             || self.picker_refresh_angle > 0.0
             || (self.browse_state.is_none() && self.follow.pending())
