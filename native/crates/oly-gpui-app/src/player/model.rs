@@ -375,11 +375,7 @@ pub fn extract_cover_accent(rgba: &[u8], width: u32, height: u32) -> Option<u32>
 
 /// Supported settings families stay static so a display snapshot remains Copy.
 fn font_family(value: &str) -> &'static str {
-    match value.trim() {
-        "檎风黑体 CHS" | "檎風黑體 CHS" | "Qyn Flavor Grotesk CHS" => "檎风黑体 CHS",
-        "微软雅黑" => "微软雅黑", "宋体" => "宋体", "黑体" => "黑体", "楷体" => "楷体",
-        "仿宋" => "仿宋", "等线" => "等线", "Consolas" => "Consolas", _ => "Pretendard",
-    }
+    super::fonts::resolve_font_family(value)
 }
 
 pub use oly_ui::geometry::Box4;

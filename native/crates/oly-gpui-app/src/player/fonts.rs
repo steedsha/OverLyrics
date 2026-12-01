@@ -16,6 +16,7 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 /// One face found on disk.
 pub struct Face {
@@ -199,6 +200,166 @@ pub fn cjk_status(registration: &Registration) -> String {
     format!("{cjk}: {}", source_of(registration, cjk))
 }
 
+const DEFAULT_PRIMARY_FONTS: &[(&str, &str)] = &[
+    ("Pretendard", "Pretendard"),
+    ("檎风黑体 CHS", "檎风黑体 CHS"),
+    ("微软雅黑", "微软雅黑"),
+    ("宋体", "宋体"),
+    ("黑体", "黑体"),
+    ("楷体", "楷体"),
+    ("仿宋", "仿宋"),
+    ("等线", "等线"),
+    ("Consolas", "Consolas"),
+];
+
+const DEFAULT_TRANS_FONTS: &[(&str, &str)] = &[
+    ("", "继承"),
+    ("檎风黑体 CHS", "檎风黑体 CHS"),
+    ("Pretendard", "Pretendard"),
+    ("微软雅黑", "微软雅黑"),
+    ("宋体", "宋体"),
+    ("黑体", "黑体"),
+    ("楷体", "楷体"),
+    ("仿宋", "仿宋"),
+    ("等线", "等线"),
+    ("Consolas", "Consolas"),
+];
+
+struct SystemFontCatalog {
+    primary: &'static [(&'static str, &'static str)],
+    trans: &'static [(&'static str, &'static str)],
+}
+
+static SYSTEM_FONTS: OnceLock<SystemFontCatalog> = OnceLock::new();
+static CUSTOM_INTERNED_FONTS: OnceLock<Mutex<Vec<&'static str>>> = OnceLock::new();
+
+fn canonical_builtin_font(raw: &str) -> Option<&'static str> {
+    match raw.trim() {
+        "Pretendard" => Some("Pretendard"),
+        "檎风黑体 CHS" | "檎風黑體 CHS" | "Qyn Flavor Grotesk CHS" => Some("檎风黑体 CHS"),
+        "微软雅黑" | "Microsoft YaHei" => Some("微软雅黑"),
+        "宋体" | "SimSun" => Some("宋体"),
+        "黑体" | "SimHei" => Some("黑体"),
+        "楷体" | "KaiTi" => Some("楷体"),
+        "仿宋" | "FangSong" => Some("仿宋"),
+        "等线" | "DengXian" => Some("等线"),
+        "Consolas" => Some("Consolas"),
+        _ => None,
+    }
+}
+
+fn build_system_font_names(installed: &[String]) -> Vec<String> {
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut out: Vec<String> = Vec::new();
+    for &(name, _) in DEFAULT_PRIMARY_FONTS {
+        seen.insert(name.to_ascii_lowercase());
+        out.push(name.to_string());
+    }
+    let mut extras: Vec<String> = Vec::new();
+    for raw in installed {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.starts_with('@') {
+            continue;
+        }
+        if canonical_builtin_font(trimmed).is_some() {
+            continue;
+        }
+        let key = trimmed.to_ascii_lowercase();
+        if seen.insert(key) {
+            extras.push(trimmed.to_string());
+        }
+    }
+    extras.sort_by(|a, b| a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase()).then_with(|| a.cmp(b)));
+    out.extend(extras);
+    out
+}
+
+/// Initializes the process-wide system font dropdown catalog from the platform's
+/// installed font list (`TextSystem::all_font_names()`). Safe to call multiple times;
+/// only the first non-empty initialization takes effect.
+pub fn init_system_font_catalog(installed: &[String]) {
+    if installed.is_empty() || SYSTEM_FONTS.get().is_some() {
+        return;
+    }
+    let names = build_system_font_names(installed);
+    let interned: Vec<&'static str> = names
+        .into_iter()
+        .map(|s| {
+            if let Some(builtin) = canonical_builtin_font(&s) {
+                builtin
+            } else {
+                Box::leak(s.into_boxed_str()) as &'static str
+            }
+        })
+        .collect();
+    let primary_vec: Vec<(&'static str, &'static str)> =
+        interned.iter().map(|&n| (n, n)).collect();
+    let mut trans_vec: Vec<(&'static str, &'static str)> = Vec::with_capacity(interned.len() + 1);
+    trans_vec.push(("", "继承"));
+    // Keep 檎风黑体 CHS right after 继承 as the recommended default CJK translation font.
+    trans_vec.push(("檎风黑体 CHS", "檎风黑体 CHS"));
+    for &n in &interned {
+        if n != "檎风黑体 CHS" {
+            trans_vec.push((n, n));
+        }
+    }
+    let _ = SYSTEM_FONTS.set(SystemFontCatalog {
+        primary: Box::leak(primary_vec.into_boxed_slice()),
+        trans: Box::leak(trans_vec.into_boxed_slice()),
+    });
+}
+
+/// Option list for the primary lyric font picker (`fontFamily`).
+pub fn primary_font_options() -> &'static [(&'static str, &'static str)] {
+    SYSTEM_FONTS
+        .get()
+        .map(|c| c.primary)
+        .unwrap_or(DEFAULT_PRIMARY_FONTS)
+}
+
+/// Option list for the translation lyric font picker (`transFontFamily`).
+pub fn trans_font_options() -> &'static [(&'static str, &'static str)] {
+    SYSTEM_FONTS
+        .get()
+        .map(|c| c.trans)
+        .unwrap_or(DEFAULT_TRANS_FONTS)
+}
+
+/// Resolves a configured font family name to a static lifetime string so `Display`
+/// stays `Copy`, supporting both bundled defaults and any installed system font.
+pub fn resolve_font_family(value: &str) -> &'static str {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return "Pretendard";
+    }
+    if let Some(builtin) = canonical_builtin_font(trimmed) {
+        return builtin;
+    }
+    if let Some(cat) = SYSTEM_FONTS.get() {
+        if let Some(&(canonical, _)) = cat
+            .primary
+            .iter()
+            .find(|&&(name, _)| name.eq_ignore_ascii_case(trimmed))
+        {
+            return canonical;
+        }
+    }
+    // Support custom system font names saved in config before catalog init (or from
+    // another session) with a hard cap to prevent unbounded interning.
+    const MAX_CUSTOM_INTERNED: usize = 128;
+    let pool = CUSTOM_INTERNED_FONTS.get_or_init(|| Mutex::new(Vec::new()));
+    let mut guard = pool.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(&existing) = guard.iter().find(|&&s| s.eq_ignore_ascii_case(trimmed)) {
+        return existing;
+    }
+    if guard.len() < MAX_CUSTOM_INTERNED && trimmed.len() <= 128 {
+        let leaked: &'static str = Box::leak(trimmed.to_string().into_boxed_str());
+        guard.push(leaked);
+        return leaked;
+    }
+    "Pretendard"
+}
+
 /// Path helper for the delivery bundle: the exe's own directory.
 pub fn exe_dir() -> Option<PathBuf> {
     std::env::current_exe()
@@ -209,6 +370,29 @@ pub fn exe_dir() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::std::prelude::v1::test]
+    fn system_font_catalog_filters_vertical_aliases_and_preserves_defaults() {
+        let installed = vec![
+            "@Microsoft YaHei".to_string(),
+            "Segoe UI".to_string(),
+            "Qyn Flavor Grotesk CHS".to_string(),
+            "Arial".to_string(),
+            "arial".to_string(),
+            "   ".to_string(),
+            "Noto Sans SC".to_string(),
+        ];
+        let names = build_system_font_names(&installed);
+        assert_eq!(names[0], "Pretendard");
+        assert_eq!(names[1], "檎风黑体 CHS");
+        assert!(!names.iter().any(|n| n.starts_with('@')));
+        assert_eq!(names.iter().filter(|n| n.eq_ignore_ascii_case("Arial")).count(), 1);
+        assert!(names.contains(&"Noto Sans SC".to_string()));
+        assert!(names.contains(&"Segoe UI".to_string()));
+        assert_eq!(resolve_font_family("Qyn Flavor Grotesk CHS"), "檎风黑体 CHS");
+        assert_eq!(resolve_font_family("Noto Sans SC"), "Noto Sans SC");
+        assert_eq!(resolve_font_family(""), "Pretendard");
+    }
 
     #[test]
     fn bundled_pretendard_faces_are_discoverable_from_search_dirs() {

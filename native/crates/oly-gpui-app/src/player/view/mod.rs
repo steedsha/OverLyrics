@@ -302,6 +302,7 @@ impl PlayerView {
                 }
             }
         };
+        fonts::init_system_font_catalog(&registration.all);
         let (latin, cjk) = fonts::requested_families();
         if !fonts::has_family(&registration.all, latin) {
             log::warn!("{latin:?} is not registered; text will fall back");
