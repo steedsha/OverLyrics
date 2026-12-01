@@ -6,19 +6,10 @@
 //! thrown out as noise. Content is never rewritten — this runs on comparison
 //! strings only.
 
-use std::collections::HashMap;
-use std::sync::LazyLock;
-
-use crate::data::t2s::T2S_PAIRS;
-
-static T2S: LazyLock<HashMap<char, char>> =
-    LazyLock::new(|| T2S_PAIRS.iter().copied().collect());
-
-/// Per-character simplification; characters with no entry pass through.
+/// Per-character simplification; delegates to `matching::to_simplified` so
+/// there is only one T2S lookup implementation in `oly-engine` (zero HashMap allocation).
 pub fn to_simplified(text: &str) -> String {
-    text.chars()
-        .map(|c| T2S.get(&c).copied().unwrap_or(c))
-        .collect()
+    crate::matching::to_simplified(text)
 }
 
 #[cfg(test)]

@@ -2468,58 +2468,173 @@ impl PlayerView {
         }
     }
 
-    fn open_settings_window(&mut self,_page:usize,window:&mut Window,cx:&mut Context<Self>){
+    fn open_settings_window(&mut self, _page: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.cursor = None;
+        let (sw, sh) = (540., 440.);
+        let host = window.bounds();
+        let area = window.display(cx).map(|d| d.visible_bounds()).unwrap_or(host);
+        let b = |b: gpui_kit::Bounds<Pixels>| {
+            Box4::new(
+                b.origin.x.into(),
+                b.origin.y.into(),
+                b.size.width.into(),
+                b.size.height.into(),
+            )
+        };
+        let (rect, side) = super::details::side_panel_sized(b(host), b(area), sw, sh);
+        #[cfg(feature = "qa-capture")]
+        if self.cfg.scenario.as_deref() == Some("settings-corners") {
+            let _ = gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(gpui_kit::bounds(
+                        point(px(rect.x - 8.), px(rect.y - 8.)),
+                        size(px(rect.w + 16.), px(rect.h + 16.)),
+                    ))),
+                    titlebar: Some(TitlebarOptions {
+                        title: Some("Corner QA background".into()),
+                        appears_transparent: true,
+                        ..Default::default()
+                    }),
+                    focus: false,
+                    is_resizable: false,
+                    ..Default::default()
+                },
+                cx,
+                |_, cx| cx.new(|_| CornerBackdrop),
+            );
+        }
+        self.open_settings_window_at(rect, side, window.display(cx).map(|d| d.id()), true, cx);
+    }
+
+    /// Single unified entry point for all independent Settings windows (sidecar next
+    /// to compact modes, or centered on screen from tray / wallpaper mode).
+    fn open_settings_window_at(
+        &mut self,
+        rect: Box4,
+        side: super::details::PanelSide,
+        display_id: Option<gpui_kit::DisplayId>,
+        reposition_existing: bool,
+        cx: &mut Context<Self>,
+    ) {
         let kind = settings::SettingsKind::Application;
         let sheet_title = "设置";
         let win_title = "设置 · OverLyrics";
-        let (sw, sh) = (540., 440.);
-        let host=window.bounds();
-        let area=window.display(cx).map(|d|d.visible_bounds()).unwrap_or(host);
-        let b=|b:gpui_kit::Bounds<Pixels>|Box4::new(b.origin.x.into(),b.origin.y.into(),b.size.width.into(),b.size.height.into());
-        let (rect,side)=super::details::side_panel_sized(b(host),b(area),sw,sh);
-        let page=0;
-        let profile=self.settings.active_profile();
-        let active_player=self.settings.active_player.clone();
-        let has_local_lyrics = self.live.as_ref().is_some_and(|l| l.custom_lyrics.has_any() || l.local_folder.has_any());
-        if let Some(child)=self.settings_child {
-            if child.update(cx,|_,w,_|{w.set_window_title(win_title);w.set_bounds(gpui_kit::bounds(point(px(rect.x),px(rect.y)),size(px(rect.w),px(rect.h))));w.activate_window();}).is_ok(){
-                if let Some(view)=&self.settings_child_view{let _=view.update(cx,|v,cx|{v.settings.profile=profile;v.settings.active_player=active_player;v.settings.has_local_lyrics=has_local_lyrics;v.settings.set_kind(kind);v.settings.open=true;v.settings.page=page;v.settings.title=sheet_title;v.settings.set_scroll_immediate(0.0);v.settings.close_choice();v.sync_profile_display();cx.notify();});}
+        let page = 0;
+        let profile = self.settings.active_profile();
+        let active_player = self.settings.active_player.clone();
+        let has_local_lyrics = self
+            .live
+            .as_ref()
+            .is_some_and(|l| l.custom_lyrics.has_any() || l.local_folder.has_any());
+        if let Some(child) = self.settings_child {
+            if child
+                .update(cx, |_, w, _| {
+                    w.set_window_title(win_title);
+                    if reposition_existing {
+                        w.set_bounds(gpui_kit::bounds(
+                            point(px(rect.x), px(rect.y)),
+                            size(px(rect.w), px(rect.h)),
+                        ));
+                    }
+                    w.activate_window();
+                })
+                .is_ok()
+            {
+                if let Some(view) = &self.settings_child_view {
+                    let _ = view.update(cx, |v, cx| {
+                        v.settings.profile = profile;
+                        v.settings.active_player = active_player;
+                        v.settings.has_local_lyrics = has_local_lyrics;
+                        v.settings.set_kind(kind);
+                        v.settings.open = true;
+                        v.settings.page = page;
+                        v.settings.title = sheet_title;
+                        v.settings.set_scroll_immediate(0.0);
+                        v.settings.close_choice();
+                        v.sync_profile_display();
+                        cx.notify();
+                    });
+                }
                 return;
             }
-            self.settings_child=None;
+            self.settings_child = None;
         }
-        let parent=cx.weak_entity();let config=self.settings.config.clone();let store=self.settings.shared_store();let active_player=self.settings.active_player.clone();let display_mode_label=self.settings.display_mode_label;
-        #[cfg(feature="qa-capture")]
-        if self.cfg.scenario.as_deref()==Some("settings-corners") {
-            let _=gpui_kit::open_window(WindowOptions{
-                window_bounds:Some(WindowBounds::Windowed(gpui_kit::bounds(point(px(rect.x-8.),px(rect.y-8.)),size(px(rect.w+16.),px(rect.h+16.))))),
-                titlebar:Some(TitlebarOptions{title:Some("Corner QA background".into()),appears_transparent:true,..Default::default()}),
-                focus:false,is_resizable:false,..Default::default()
-            },cx,|_,cx|cx.new(|_|CornerBackdrop));
-        }
-
-        let options=WindowOptions{
-            window_bounds:Some(WindowBounds::Windowed(gpui_kit::bounds(point(px(rect.x),px(rect.y)),size(px(rect.w),px(rect.h))))),
-            titlebar:Some(TitlebarOptions{title:Some(win_title.into()),appears_transparent:true,..Default::default()}),
-            window_background:WindowBackgroundAppearance::Transparent,is_resizable:false,is_minimizable:false,
-            display_id:window.display(cx).map(|d|d.id()),..Default::default()
+        let parent = cx.weak_entity();
+        let config = self.settings.config.clone();
+        let store = self.settings.shared_store();
+        let display_mode_label = self.settings.display_mode_label;
+        let options = WindowOptions {
+            inactive_frame_interval: None,
+            window_bounds: Some(WindowBounds::Windowed(gpui_kit::bounds(
+                point(px(rect.x), px(rect.y)),
+                size(px(rect.w), px(rect.h)),
+            ))),
+            titlebar: Some(TitlebarOptions {
+                title: Some(win_title.into()),
+                appears_transparent: true,
+                ..Default::default()
+            }),
+            window_background: WindowBackgroundAppearance::Transparent,
+            is_resizable: false,
+            is_minimizable: false,
+            display_id,
+            ..Default::default()
         };
-        match gpui_kit::open_window(options,cx,move|w,cx|cx.new(|cx|{
-            let mut view=Self::new(ViewConfig{freeze_ms:Some(0.),settings_only:true,..Default::default()},w,cx);
-            view.settings=store.map(Settings::with_store).unwrap_or_default();view.settings.config=config.clone();
-            view.settings.profile=profile;view.settings.display_mode_label=display_mode_label;view.settings.active_player=active_player;view.settings.has_local_lyrics=has_local_lyrics;view.settings.set_kind(kind);view.settings.open=true;view.settings.page=page;view.settings.title=sheet_title;
-            view.settings_host=Some(SettingsHost{parent,side,last_config:config});view.playing=false;
-            view.sync_profile_display();
-            view.play_morph.set_target_position(0.0);view.play_morph.update(10.0);
-            view
-        })){
-            Ok((child,view))=>{
-                self.settings_child_view=Some(view.downgrade());
-                if let Some(root)=child.downcast::<gpui_kit::base::Root>(){let _=root.update(cx,|r,w,cx|{r.style().background=Some(gpui_kit::transparent_black().into());if let Some(h)=super::win32_window::hwnd_from_window(w){super::win32_window::disable_dwm_corners_and_border(h);if self.always_on_top {super::win32_window::set_always_on_top(h,true);}}cx.notify();});}
-                self.settings_child=Some(child);log::info!("[settings-sidecar] side={side:?} page={page} host={host:?} bounds={rect:?}");
+        match gpui_kit::open_window(options, cx, move |w, cx| {
+            cx.new(|cx| {
+                let mut view = Self::new(
+                    ViewConfig {
+                        freeze_ms: Some(0.),
+                        settings_only: true,
+                        ..Default::default()
+                    },
+                    w,
+                    cx,
+                );
+                view.settings = store.map(Settings::with_store).unwrap_or_default();
+                view.settings.config = config.clone();
+                view.settings.profile = profile;
+                view.settings.display_mode_label = display_mode_label;
+                view.settings.active_player = active_player;
+                view.settings.has_local_lyrics = has_local_lyrics;
+                view.settings.set_kind(kind);
+                view.settings.open = true;
+                view.settings.page = page;
+                view.settings.title = sheet_title;
+                view.settings_host = Some(SettingsHost {
+                    parent,
+                    side,
+                    last_config: config,
+                });
+                view.playing = false;
+                view.sync_profile_display();
+                view.play_morph.set_target_position(0.0);
+                view.play_morph.update(10.0);
+                view
+            })
+        }) {
+            Ok((child, view)) => {
+                self.settings_child_view = Some(view.downgrade());
+                if let Some(root) = child.downcast::<gpui_kit::base::Root>() {
+                    let always_on_top = self.always_on_top;
+                    let _ = root.update(cx, |r, w, cx| {
+                        r.style().background = Some(gpui_kit::transparent_black().into());
+                        if let Some(h) = super::win32_window::hwnd_from_window(w) {
+                            super::win32_window::disable_dwm_corners_and_border(h);
+                            if always_on_top {
+                                super::win32_window::set_always_on_top(h, true);
+                            }
+                        }
+                        cx.notify();
+                    });
+                }
+                self.settings_child = Some(child);
+                log::info!("[settings-window] side={side:?} bounds={rect:?}");
             }
-            Err(error)=>{log::warn!("settings side window: {error}");self.settings.open=true;}
+            Err(error) => {
+                log::warn!("settings window: {error}");
+                self.settings.open = true;
+            }
         }
     }
 
@@ -2804,6 +2919,7 @@ impl PlayerView {
         let origin = super::close_dialog::dialog_origin_for(window, cx);
         let bounds = super::close_dialog::dialog_bounds(origin);
         let options = WindowOptions {
+            inactive_frame_interval: None,
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {
                 title: Some("关闭窗口".into()),
@@ -2957,13 +3073,7 @@ impl PlayerView {
     }
 
     fn open_standalone_settings_window(&mut self, cx: &mut Context<Self>) {
-        let kind = settings::SettingsKind::Application;
-        let sheet_title = "设置";
-        let win_title = "设置 · OverLyrics";
         let (sw, sh) = (540.0_f32, 440.0_f32);
-        let profile = self.settings.active_profile();
-        let active_player = self.settings.active_player.clone();
-        let has_local_lyrics = self.live.as_ref().is_some_and(|l| l.custom_lyrics.has_any() || l.local_folder.has_any());
         let (dx, dy, dw, dh, display_id) = cx
             .displays()
             .into_iter()
@@ -2979,98 +3089,8 @@ impl PlayerView {
                 )
             })
             .unwrap_or((0.0, 0.0, 1920.0, 1040.0, None));
-        let rx = dx + (dw - sw) * 0.5;
-        let ry = dy + (dh - sh) * 0.5;
-        if let Some(child) = self.settings_child {
-            if child
-                .update(cx, |_, w, _| {
-                    w.set_window_title(win_title);
-                    w.activate_window();
-                })
-                .is_ok()
-            {
-                if let Some(view) = &self.settings_child_view {
-                    let _ = view.update(cx, |v, cx| {
-                        v.settings.profile = profile;
-                        v.settings.active_player = active_player;
-                        v.settings.has_local_lyrics = has_local_lyrics;
-                        v.settings.set_kind(kind);
-                        v.settings.open = true;
-                        v.settings.page = 0;
-                        v.settings.title = sheet_title;
-                        v.settings.set_scroll_immediate(0.0);
-                        v.settings.close_choice();
-                        v.sync_profile_display();
-                        cx.notify();
-                    });
-                }
-                return;
-            }
-            self.settings_child = None;
-        }
-        let parent = cx.weak_entity();
-        let config = self.settings.config.clone();
-        let store = self.settings.shared_store();
-        let active_player = self.settings.active_player.clone();
-        let display_mode_label = self.settings.display_mode_label;
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(gpui_kit::bounds(
-                point(px(rx), px(ry)),
-                size(px(sw), px(sh)),
-            ))),
-            titlebar: Some(TitlebarOptions {
-                title: Some(win_title.into()),
-                appears_transparent: true,
-                ..Default::default()
-            }),
-            window_background: WindowBackgroundAppearance::Transparent,
-            is_resizable: false,
-            is_minimizable: false,
-            display_id,
-            ..Default::default()
-        };
-        if let Ok((child, entity)) = gpui_kit::open_window(options, cx, move |w, cx| {
-            cx.new(|cx| {
-                let mut view = Self::new(
-                    ViewConfig {
-                        freeze_ms: Some(0.),
-                        settings_only: true,
-                        ..Default::default()
-                    },
-                    w,
-                    cx,
-                );
-                view.settings = store.map(Settings::with_store).unwrap_or_default();
-                view.settings.config = config.clone();
-                view.settings.profile = profile;
-                view.settings.display_mode_label = display_mode_label;
-                view.settings.active_player = active_player;
-                view.settings.has_local_lyrics = has_local_lyrics;
-                view.settings.set_kind(kind);
-                view.settings.open = true;
-                view.settings.page = 0;
-                view.settings.title = sheet_title;
-                view.settings_host = Some(SettingsHost {
-                    parent,
-                    side: crate::player::details::PanelSide::Left,
-                    last_config: config,
-                });
-                view.playing = false;
-                view.sync_profile_display();
-                view.play_morph.set_target_position(0.0);
-                view.play_morph.update(10.0);
-                view
-            })
-        }) {
-            if let Some(root) = child.downcast::<gpui_kit::base::Root>() {
-                let _ = root.update(cx, |r, _, cx| {
-                    r.style().background = Some(gpui_kit::transparent_black().into());
-                    cx.notify();
-                });
-            }
-            self.settings_child = Some(child);
-            self.settings_child_view = Some(entity.downgrade());
-        }
+        let rect = Box4::new(dx + (dw - sw) * 0.5, dy + (dh - sh) * 0.5, sw, sh);
+        self.open_settings_window_at(rect, super::details::PanelSide::Left, display_id, false, cx);
     }
 
     fn open_tray_menu(&mut self, screen_x: i32, screen_y: i32, scale_factor: f32, cx: &mut Context<Self>) {
@@ -3125,6 +3145,7 @@ impl PlayerView {
             (ly + 6.0).clamp(dy + 6.0, (dy + dh - ph - 6.0).max(dy + 6.0))
         };
         let options = WindowOptions {
+            inactive_frame_interval: None,
             window_bounds: Some(WindowBounds::Windowed(gpui_kit::bounds(
                 point(px(px_pos), px(py_pos)),
                 size(px(pw), px(ph)),

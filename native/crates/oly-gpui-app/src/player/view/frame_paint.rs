@@ -23,7 +23,11 @@ pub(super) fn paint_frame(
     let m = &plan.metrics;
     let feedback = |key: Hot| plan.feedback.iter().find(|(h,_)| *h == key).map(|(_,f)| *f).unwrap_or_default();
     let win_radius = if plan.fullscreen { 0.0 } else if !plan.immersion {8.0} else { plan.display.corner_radius };
-    let panel_radius = if plan.settings_only{8.0}else{plan.display.corner_radius.clamp(8.0, 28.0)};
+    let panel_radius = if plan.settings_only {
+        plan.display.corner_radius.clamp(12.0, 22.0)
+    } else {
+        plan.display.corner_radius.clamp(8.0, 28.0)
+    };
 
     if !plan.settings_only {
     // 1. Immersion background, full bleed, behind everything.
