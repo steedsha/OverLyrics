@@ -192,9 +192,8 @@ pub fn source_of(registration: &Registration, family: &str) -> &'static str {
     }
 }
 
-/// One-line CJK note. The bundled CJK face is not shipped (licence), so this
-/// normally reports the platform face that actually rendered and never claims
-/// the bundle carries it.
+/// One-line CJK note reporting whether the default bundled CJK face (`檎风黑体 CHS`)
+/// was loaded from the bundle, platform, or fell back.
 pub fn cjk_status(registration: &Registration) -> String {
     let (_, cjk) = requested_families();
     format!("{cjk}: {}", source_of(registration, cjk))

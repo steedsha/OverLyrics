@@ -28,8 +28,8 @@ jobs:
       - name: Check workspace
         run: cargo check --workspace --all-targets
 
-      - name: Run unit tests
-        run: cargo test --workspace --lib
+      - name: Run unit and integration tests
+        run: cargo test --workspace
 
       - name: Build release binary
         run: cargo build --release -p oly-gpui-app --bin overlyrics

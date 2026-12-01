@@ -1,9 +1,9 @@
-# Project Status & Architecture Notes (v1.0.0)
+# Project Status & Architecture Notes (v1.2+)
 
 ## Current State
 
-- **Active workspace**: `native/` (Rust edition 2024, 7 crates + vendored `gpui-pre` / `gpui-pre-windows`).
-- **Release Binary**: Standalone zero-dependency `overlyrics.exe` (statically linked CRT, embedded Win32 icon & Pretendard font fallback, no external runtime assets required).
+- **Active workspace**: `native/` (Rust edition 2024, 8 crates + vendored `gpui-pre` / `gpui-pre-windows`).
+- **Release Binary**: Standalone zero-dependency `overlyrics.exe` (statically linked CRT, embedded Win32 icon & compressed Pretendard + 檎风黑体 CHS fonts, no external runtime assets required).
 - **Build & Verification**:
   - `cargo check --workspace --all-targets`: 0 errors, 0 warnings.
   - `cargo test --workspace`: all unit & integration tests pass.

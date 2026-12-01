@@ -15,6 +15,7 @@ OverLyrics is licensed under [AGPL-3.0](LICENSE). The third-party libraries, alg
 ## Fonts
 
 - **Pretendard** ([orioncactus/pretendard](https://github.com/orioncactus/pretendard)) — [SIL Open Font License 1.1](docs/licenses/Pretendard-OFL.txt)
+- **Qyn Flavor Grotesk CHS (檎风黑体 CHS)** (`howlingFounts`) — Open-source, free for commercial use (bundled as the default CJK fallback face)
 
 ## Rust & UI Dependencies
 

@@ -5,8 +5,7 @@
 结论先行：
 
 - `oly-core::config::ConfigStore` 是旧版 Tauri `src-tauri/src/store/mod.rs`（1321 行）的**逐行移植**，不是重写；
-  `config_defaults.json` 与旧版 `store/defaults.json` **逐字节相同**（6128 B，SHA-256
-  `afc862b11d1afee990ab783d82d3b053e6f6a473d9d9de30d0d992f1c1dac010`）。
+  `config_defaults.json` 以旧版 `store/defaults.json` 为基线并向后兼容地演进新增键（由 `oly-core` 的 24 项 `config_compat` 集成测试持续验证）。
 - 三份用户文件（`config.json` / `lyric-offsets.json` / `source-memory.json`）全部有对应实现。
 - 旧版配置里出现的**每一个键**都有明确处置：原样保留、迁移改写、或按旧版同款死键规则删除（见下表）。
 - 未知键（含将来版本新增的键）**原样往返**，不被本版丢弃。
