@@ -44,19 +44,26 @@ pub fn decrypt_krc(b64: &str) -> Option<String> {
         *byte ^= KRC_KEY[i % KRC_KEY.len()];
     }
 
+    const MAX_INFLATED_BYTES: usize = 4 * 1024 * 1024;
     let mut text = None;
     // Some payloads are zlib-wrapped, some are raw deflate. The reference tries
     // both before giving up.
     for raw_deflate in [false, true] {
         let mut out = String::new();
         let ok = if raw_deflate {
-            let mut decoder = flate2::read::DeflateDecoder::new(buf.as_slice());
-            decoder.read_to_string(&mut out).is_ok()
+            let decoder = flate2::read::DeflateDecoder::new(buf.as_slice());
+            decoder
+                .take(MAX_INFLATED_BYTES as u64 + 1)
+                .read_to_string(&mut out)
+                .is_ok()
         } else {
-            let mut decoder = flate2::read::ZlibDecoder::new(buf.as_slice());
-            decoder.read_to_string(&mut out).is_ok()
+            let decoder = flate2::read::ZlibDecoder::new(buf.as_slice());
+            decoder
+                .take(MAX_INFLATED_BYTES as u64 + 1)
+                .read_to_string(&mut out)
+                .is_ok()
         };
-        if ok {
+        if ok && out.len() <= MAX_INFLATED_BYTES {
             text = Some(out);
             break;
         }

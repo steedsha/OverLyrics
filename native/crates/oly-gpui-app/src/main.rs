@@ -925,8 +925,150 @@ fn make_root_transparent(window_handle: gpui_kit::AnyWindowHandle, cx: &mut App)
     }
 }
 
+fn logs_dir() -> Option<PathBuf> {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .or_else(|| std::env::var_os("APPDATA"))
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let dir = base.join("OverLyrics").join("logs");
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir)
+}
+
+fn install_panic_hook() {
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        // Write crash report directly without touching the logger mutex so a panic
+        // while logging can never deadlock or double-panic.
+        if let Some(dir) = logs_dir() {
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let thread_name = std::thread::current()
+                .name()
+                .unwrap_or("unnamed")
+                .to_string();
+            let loc = info
+                .location()
+                .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+                .unwrap_or_else(|| "<unknown>".to_string());
+            let payload = if let Some(s) = info.payload().downcast_ref::<&str>() {
+                (*s).to_string()
+            } else if let Some(s) = info.payload().downcast_ref::<String>() {
+                s.clone()
+            } else {
+                "<non-string panic payload>".to_string()
+            };
+            let bt = std::backtrace::Backtrace::force_capture();
+            let body = format!(
+                "OverLyrics v{} crash report\nunix_secs: {ts}\nthread: {thread_name}\nlocation: {loc}\npayload: {payload}\n\nbacktrace:\n{bt}\n",
+                env!("CARGO_PKG_VERSION")
+            );
+            let _ = std::fs::write(dir.join(format!("crash-{ts}.log")), body);
+        }
+        prev(info);
+    }));
+}
+
+struct AppLogger {
+    file: std::sync::Mutex<Option<std::fs::File>>,
+    log_path: Option<PathBuf>,
+    max_level: log::LevelFilter,
+    mirror_stderr: bool,
+}
+
+impl AppLogger {
+    fn init() {
+        const MAX_LOG_BYTES: u64 = 2 * 1024 * 1024;
+        let rust_log = std::env::var("RUST_LOG").ok();
+        let max_level = match rust_log.as_deref().map(str::to_ascii_lowercase).as_deref() {
+            Some("trace") => log::LevelFilter::Trace,
+            Some("debug") => log::LevelFilter::Debug,
+            Some("warn") => log::LevelFilter::Warn,
+            Some("error") => log::LevelFilter::Error,
+            Some("off") => log::LevelFilter::Off,
+            _ => log::LevelFilter::Info,
+        };
+        let log_path = logs_dir().map(|d| d.join("overlyrics.log"));
+        let file = log_path.as_ref().and_then(|path| {
+            if std::fs::metadata(path).map(|m| m.len()).unwrap_or(0) > MAX_LOG_BYTES {
+                let old = path.with_extension("log.old");
+                let _ = std::fs::remove_file(&old);
+                let _ = std::fs::rename(path, &old);
+            }
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .ok()
+        });
+        let logger = Box::new(Self {
+            file: std::sync::Mutex::new(file),
+            log_path,
+            max_level,
+            mirror_stderr: cfg!(debug_assertions) || rust_log.is_some(),
+        });
+        if log::set_boxed_logger(logger).is_ok() {
+            log::set_max_level(max_level);
+        }
+    }
+}
+
+impl log::Log for AppLogger {
+    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+        if metadata.level() > self.max_level {
+            return false;
+        }
+        let target = metadata.target();
+        if target.starts_with("oly_") || target.starts_with("overlyrics") {
+            true
+        } else {
+            metadata.level() <= log::Level::Warn
+        }
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        use std::io::Write;
+        if !self.enabled(record.metadata()) {
+            return;
+        }
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let line = format!(
+            "[{ts}] [{}] [{}] {}\n",
+            record.level(),
+            record.target(),
+            record.args()
+        );
+        if self.mirror_stderr {
+            let _ = std::io::stderr().write_all(line.as_bytes());
+        }
+        let mut guard = self.file.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(f) = guard.as_mut() {
+            let _ = f.write_all(line.as_bytes());
+        } else if let Some(path) = self.log_path.as_ref() {
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+                let _ = f.write_all(line.as_bytes());
+                *guard = Some(f);
+            }
+        }
+    }
+
+    fn flush(&self) {
+        use std::io::Write;
+        let mut guard = self.file.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(f) = guard.as_mut() {
+            let _ = f.flush();
+        }
+    }
+}
+
 fn main() {
-    env_logger::init();
+    install_panic_hook();
+    AppLogger::init();
     let mut args = parse_args();
 
     gpui_kit::application().run(move |cx| {

@@ -188,18 +188,21 @@ fn hex_bytes(text: &str) -> Option<Vec<u8>> {
 
 /// QQ's ciphertext is zlib-wrapped deflate; a few payloads are raw deflate.
 fn inflate_any(bytes: &[u8]) -> Option<String> {
+    const MAX_INFLATED_BYTES: usize = 4 * 1024 * 1024;
     for zlib in [true, false] {
         let mut out = String::new();
         let ok = if zlib {
             flate2::read::ZlibDecoder::new(bytes)
+                .take(MAX_INFLATED_BYTES as u64 + 1)
                 .read_to_string(&mut out)
                 .is_ok()
         } else {
             flate2::read::DeflateDecoder::new(bytes)
+                .take(MAX_INFLATED_BYTES as u64 + 1)
                 .read_to_string(&mut out)
                 .is_ok()
         };
-        if ok {
+        if ok && out.len() <= MAX_INFLATED_BYTES {
             return Some(out);
         }
     }

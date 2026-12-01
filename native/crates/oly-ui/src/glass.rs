@@ -73,6 +73,7 @@ pub struct GlassPanel {
     /// Boxed so its address is stable for as long as the panel lives; the hook
     /// holds this pointer as its `user_data`.
     state: *mut HookState,
+    owner_thread: std::thread::ThreadId,
 }
 
 // The state lives on the paint thread and is only used there.
@@ -136,17 +137,35 @@ impl GlassPanel {
             snapshot_surface,
             pixels: (width, height),
             state: Box::into_raw(state),
+            owner_thread: std::thread::current().id(),
         })
+    }
+
+    #[inline]
+    fn assert_owner_thread(&self) {
+        debug_assert_eq!(
+            std::thread::current().id(),
+            self.owner_thread,
+            "GlassPanel accessed from a non-owner thread"
+        );
     }
 
     /// Physical optical dimensions follow DPI, while surface alpha only exits.
     pub fn set_liquid(&mut self, scale: f32, opacity: f32, motion: f32) {
+        self.assert_owner_thread();
+        if self.state.is_null() {
+            return;
+        }
         // The boxed state belongs exclusively to this UI/paint thread.
         unsafe { (*self.state).liquid=[2.6*scale*(1.0+0.12*motion),12.0*scale,0.14,opacity]; }
     }
 
     /// Smooth meniscus refraction and edge blur for clear selector droplets, adapted to axis.
     pub fn set_lens_liquid(&mut self, scale: f32, opacity: f32, swell: f32, vertical: bool) {
+        self.assert_owner_thread();
+        if self.state.is_null() {
+            return;
+        }
         let swell = swell.clamp(0.0, 1.25);
         unsafe {
             (*self.state).lens_mode = if vertical { 2.0 } else { 1.0 };
@@ -159,16 +178,32 @@ impl GlassPanel {
         }
     }
 
-    pub fn set_shape(&mut self,shape:GlassRect,radius:f64) {unsafe {(*self.state).shape=Some(shape);(*self.state).material.radius=radius;}}
+    pub fn set_shape(&mut self,shape:GlassRect,radius:f64) {
+        self.assert_owner_thread();
+        if self.state.is_null() { return; }
+        unsafe {(*self.state).shape=Some(shape);(*self.state).material.radius=radius;}
+    }
 
     pub fn set_radius(&mut self, radius: f64) {
+        self.assert_owner_thread();
+        if self.state.is_null() {
+            return;
+        }
         unsafe {
             (*self.state).material.radius = radius;
         }
     }
 
-    pub fn set_light(&mut self,light:[f32;3]) {unsafe {(*self.state).light=light;}}
+    pub fn set_light(&mut self,light:[f32;3]) {
+        self.assert_owner_thread();
+        if self.state.is_null() { return; }
+        unsafe {(*self.state).light=light;}
+    }
     pub fn set_tint(&mut self, tint: [f64; 3], opacity: f64, rim_hi: [f64; 4], rim_lo: [f64; 4]) {
+        self.assert_owner_thread();
+        if self.state.is_null() {
+            return;
+        }
         unsafe {
             (*self.state).material.tint = tint;
             (*self.state).material.tint_opacity = opacity;
@@ -280,6 +315,7 @@ impl GlassPanel {
     /// Releases the GPU textures. Must be called with the window that created
     /// them still alive.
     pub fn destroy(&mut self, window: &Window) {
+        self.assert_owner_thread();
         window.destroy_custom_surface(self.surface);
         window.destroy_custom_surface(self.snapshot_surface);
         if !self.state.is_null() {

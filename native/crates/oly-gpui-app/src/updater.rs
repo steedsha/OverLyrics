@@ -29,6 +29,7 @@ pub struct ReleaseInfo {
     pub notes: String,
     pub download_url: Option<String>,
     pub sha256: Option<String>,
+    pub sha256sums_url: Option<String>,
     pub release_url: String,
     pub source: &'static str,
 }
@@ -282,6 +283,7 @@ pub fn parse_website_manifest(body: &str) -> Option<ReleaseInfo> {
         notes,
         download_url,
         sha256,
+        sha256sums_url: None,
         release_url,
         source: "website",
     })
@@ -308,6 +310,7 @@ pub fn parse_github_release(body: &str) -> Option<ReleaseInfo> {
         .unwrap_or(WEBSITE_URL)
         .to_string();
     let mut best_exe: Option<(i32, String)> = None;
+    let mut sha256sums_url: Option<String> = None;
     if let Some(assets) = v.get("assets").and_then(|x| x.as_array()) {
         for asset in assets {
             let Some(name) = asset.get("name").and_then(|x| x.as_str()) else {
@@ -321,6 +324,10 @@ pub fn parse_github_release(body: &str) -> Option<ReleaseInfo> {
                 continue;
             };
             let low = name.to_ascii_lowercase();
+            if low == "sha256sums.txt" || low.ends_with("sha256sums.txt") {
+                sha256sums_url = Some(url.to_string());
+                continue;
+            }
             if !low.ends_with(".exe") {
                 continue;
             }
@@ -343,9 +350,45 @@ pub fn parse_github_release(body: &str) -> Option<ReleaseInfo> {
         notes,
         download_url: best_exe.map(|(_, u)| u),
         sha256: None,
+        sha256sums_url,
         release_url,
         source: "github",
     })
+}
+
+/// Parses a `SHA256SUMS.txt` file and returns the 64-hex SHA-256 digest matching `asset_name`.
+pub fn parse_sha256sums_for_asset(body: &str, asset_name: &str) -> Option<String> {
+    let wanted = asset_name
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(asset_name)
+        .trim()
+        .to_ascii_lowercase();
+    if wanted.is_empty() {
+        return None;
+    }
+    for line in body.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let Some(hash) = parts.next() else { continue };
+        let Some(file_raw) = parts.next() else { continue };
+        if hash.len() != 64 || !hash.chars().all(|c| c.is_ascii_hexdigit()) {
+            continue;
+        }
+        let file = file_raw
+            .trim_start_matches('*')
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(file_raw)
+            .to_ascii_lowercase();
+        if file == wanted {
+            return Some(hash.to_ascii_lowercase());
+        }
+    }
+    None
 }
 
 pub fn check_latest_sync() -> Result<Option<ReleaseInfo>, String> {
@@ -414,11 +457,39 @@ pub fn download_and_apply_sync(info: &ReleaseInfo) -> Result<(), String> {
         return Err("当前目录无写入权限，请点击「官网」手动下载更新".into());
     }
 
+    let expected_sha256 = if let Some(hash) = info.sha256.clone() {
+        Some(hash)
+    } else if info.source == "github" {
+        let sums_url = info
+            .sha256sums_url
+            .as_deref()
+            .ok_or_else(|| "GitHub 发布缺少 SHA256SUMS.txt 校验文件，请前往官网手动下载".to_string())?;
+        let sums_body = oly_platform_win::http::get_text(
+            sums_url,
+            &[("User-Agent", concat!("OverLyrics/", env!("CARGO_PKG_VERSION")))],
+            10_000,
+        )
+        .map_err(|e| format!("无法获取校验文件({e})，请前往官网手动下载"))?;
+        let asset_name = download_url
+            .split('?')
+            .next()
+            .unwrap_or(download_url)
+            .rsplit('/')
+            .next()
+            .unwrap_or("overlyrics.exe");
+        let hash = parse_sha256sums_for_asset(&sums_body, asset_name)
+            .or_else(|| parse_sha256sums_for_asset(&sums_body, "overlyrics.exe"))
+            .ok_or_else(|| "校验文件中未找到目标程序哈希，请前往官网手动下载".to_string())?;
+        Some(hash)
+    } else {
+        None
+    };
+
     let staged = PathBuf::from(format!("{}.new", current_exe.display()));
     oly_platform_win::http::download_exe_verified(
         download_url,
         &staged,
-        info.sha256.as_deref(),
+        expected_sha256.as_deref(),
         120_000,
     )
     .map_err(|e| format!("下载失败({e})，可点击「官网」手动下载"))?;
@@ -432,6 +503,23 @@ pub fn download_and_apply_sync(info: &ReleaseInfo) -> Result<(), String> {
     {
         let _ = staged;
         Err("当前平台暂不支持自动替换，请前往官网下载".into())
+    }
+}
+
+fn escape_cmd_arg(arg: &str) -> String {
+    let clean: String = arg
+        .chars()
+        .filter(|&c| c != '\r' && c != '\n' && c != '\0' && c != '"')
+        .collect();
+    let escaped = clean.replace('%', "%%");
+    let needs_quote = escaped.is_empty()
+        || escaped.chars().any(|c| {
+            c.is_whitespace() || matches!(c, '&' | '|' | '<' | '>' | '^' | '(' | ')' | '!' | ';')
+        });
+    if needs_quote {
+        format!("\"{escaped}\"")
+    } else {
+        escaped
     }
 }
 
@@ -450,13 +538,7 @@ fn spawn_windows_replacer(current_exe: &Path, staged_exe: &Path) -> Result<(), S
     let args: Vec<String> = std::env::args().skip(1).collect();
     let relaunch_args = args
         .iter()
-        .map(|a| {
-            if a.contains(' ') {
-                format!("\"{}\"", a.replace('"', ""))
-            } else {
-                a.clone()
-            }
-        })
+        .map(|a| escape_cmd_arg(a))
         .collect::<Vec<_>>()
         .join(" ");
 
@@ -467,20 +549,29 @@ fn spawn_windows_replacer(current_exe: &Path, staged_exe: &Path) -> Result<(), S
          set \"NEW={new_s}\"\r\n\
          set \"OLD={old_s}\"\r\n\
          for /L %%i in (1,1,60) do (\r\n\
-           tasklist /FI \"PID eq {pid}\" 2>NUL | find /I \"{pid}\" >NUL\r\n\
+           tasklist /FO CSV /NH /FI \"PID eq {pid}\" 2>NUL | find \"\\\"{pid}\\\"\" >NUL\r\n\
            if errorlevel 1 goto replace\r\n\
            ping -n 2 127.0.0.1 >NUL\r\n\
          )\r\n\
+         goto timeout\r\n\
          :replace\r\n\
          if exist \"%OLD%\" del /F /Q \"%OLD%\" >NUL 2>&1\r\n\
          move /Y \"%CUR%\" \"%OLD%\" >NUL 2>&1\r\n\
-         if errorlevel 1 goto cleanup\r\n\
+         if errorlevel 1 goto failed\r\n\
          move /Y \"%NEW%\" \"%CUR%\" >NUL 2>&1\r\n\
          if errorlevel 1 (\r\n\
            move /Y \"%OLD%\" \"%CUR%\" >NUL 2>&1\r\n\
-           goto cleanup\r\n\
+           goto failed\r\n\
          )\r\n\
          start \"\" \"%CUR%\" {relaunch_args}\r\n\
+         goto cleanup\r\n\
+         :timeout\r\n\
+         if not exist \"%LOCALAPPDATA%\\OverLyrics\\logs\" mkdir \"%LOCALAPPDATA%\\OverLyrics\\logs\" >NUL 2>&1\r\n\
+         echo updater timed out waiting for pid {pid} to exit>\"%LOCALAPPDATA%\\OverLyrics\\logs\\update-failed.txt\"\r\n\
+         goto cleanup\r\n\
+         :failed\r\n\
+         if not exist \"%LOCALAPPDATA%\\OverLyrics\\logs\" mkdir \"%LOCALAPPDATA%\\OverLyrics\\logs\" >NUL 2>&1\r\n\
+         echo updater failed to replace executable>\"%LOCALAPPDATA%\\OverLyrics\\logs\\update-failed.txt\"\r\n\
          :cleanup\r\n\
          del /F /Q \"%~f0\" >NUL 2>&1\r\n"
     );
@@ -543,6 +634,10 @@ mod tests {
                 {
                     "name": "overlyrics.exe",
                     "browser_download_url": "https://github.com/steedsha/OverLyrics/releases/download/v1.2.3/overlyrics.exe"
+                },
+                {
+                    "name": "SHA256SUMS.txt",
+                    "browser_download_url": "https://github.com/steedsha/OverLyrics/releases/download/v1.2.3/SHA256SUMS.txt"
                 }
             ]
         }"#;
@@ -553,5 +648,21 @@ mod tests {
             info.download_url.as_deref(),
             Some("https://github.com/steedsha/OverLyrics/releases/download/v1.2.3/overlyrics.exe")
         );
+        assert_eq!(
+            info.sha256sums_url.as_deref(),
+            Some("https://github.com/steedsha/OverLyrics/releases/download/v1.2.3/SHA256SUMS.txt")
+        );
+    }
+
+    #[test]
+    fn parses_sha256sums_and_escapes_cmd_args() {
+        let sums = "0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef  *overlyrics.exe\n";
+        assert_eq!(
+            parse_sha256sums_for_asset(sums, "overlyrics.exe").as_deref(),
+            Some("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+        );
+        assert_eq!(parse_sha256sums_for_asset(sums, "other.exe"), None);
+        assert_eq!(escape_cmd_arg("--live"), "--live");
+        assert_eq!(escape_cmd_arg("a&b%PATH%"), "\"a&b%%PATH%%\"");
     }
 }
