@@ -168,13 +168,13 @@ impl Display {
             spring_feel: match string("springFeel") { "soft" | "calm" => SpringFeel::Soft, "lively" | "strong" => SpringFeel::Lively, _ => SpringFeel::Standard },
             line_width_aspect: num("lineWidthAspect", 1.0).clamp(0.3, 1.0) as f32,
             line_padding_x: v.get("linePaddingX").and_then(serde_json::Value::as_f64).filter(|n| n.is_finite()).map(|n| n.clamp(0.0, 4.0) as f32),
-            line_radius: num("lineRadius", 0.25).max(0.0) as f32,
+            line_radius: num("lineRadius", 0.25).clamp(0.0, 64.0) as f32,
             hover_bg_alpha: pct("hoverBgAlpha", 7.0),
             font_size: num("fontSize", 100.0).clamp(10.0, 400.0),
             trans_font_size: num("transFontSize", 100.0).clamp(10.0, 400.0),
-            weight: num("fontWeight", 800.0).round() as f32,
+            weight: num("fontWeight", 800.0).clamp(100.0, 900.0).round() as f32,
             trans_weight: num("transFontWeight", 500.0).clamp(100.0, 900.0).round() as f32,
-            letter_spacing_em: num("letterSpacing", 0.005) as f32,
+            letter_spacing_em: num("letterSpacing", 0.005).clamp(-0.2, 1.0) as f32,
             line_height_em: 1.2,
             show_translation: boolean("showTranslation", true),
             show_romanization: boolean("showRomanization", false),
@@ -190,12 +190,12 @@ impl Display {
             bg_opacity: pct("bgLineOpacity", 40.0),
             bg_scale: (num("bgLineScale", 70.0).clamp(30.0, 150.0) / 100.0) as f32,
             dot_scale: (num("dotScale", 100.0).clamp(30.0, 250.0) / 100.0) as f32,
-            edge_feather: num("edgeFeather", 108.0).max(0.0) as f32,
-            top_offset: num("playingLineTopOffset", 42.0) as f32,
+            edge_feather: num("edgeFeather", 108.0).clamp(0.0, 512.0) as f32,
+            top_offset: num("playingLineTopOffset", 42.0).clamp(-200.0, 400.0) as f32,
             word_fade: num("wordFadeWidth", 0.5).clamp(0.0, 2.0) as f32,
-            long_syllable: num("longSyllableThreshold", 1000.0) as i64,
+            long_syllable: num("longSyllableThreshold", 1000.0).clamp(0.0, 60_000.0) as i64,
             line_gap: num("lineGap", 0.0).clamp(-0.6, 1.5) as f32,
-            inner_gap: num("innerGap", 0.0).max(0.0) as f32,
+            inner_gap: num("innerGap", 0.0).clamp(0.0, 4.0) as f32,
             bright: pct("brightAlpha", 100.0),
             show_cover: boolean("showCover", true),
             motion_cover: boolean("motionCover", true),
@@ -220,6 +220,30 @@ impl Display {
             accent_hex: parse_accent_hex(string("uiAccentColor")),
             cover_radius: num("coverRadius", 20.0).clamp(0.0, 48.0) as f32,
             corner_radius: num("cornerRadius", 20.0).clamp(0.0, 36.0) as f32,
+        }
+    }
+
+    pub fn accent_hex_from_config(config: &serde_json::Value) -> u32 {
+        let s = config
+            .get("display")
+            .unwrap_or(config)
+            .get("uiAccentColor")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        parse_accent_hex(s)
+    }
+
+    pub fn theme_mode_from_config(config: &serde_json::Value) -> ThemeMode {
+        let s = config
+            .get("display")
+            .unwrap_or(config)
+            .get("themeMode")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        match s.trim().to_ascii_lowercase().as_str() {
+            "light" => ThemeMode::Light,
+            "dark" => ThemeMode::Dark,
+            _ => ThemeMode::LiquidGlass,
         }
     }
 
@@ -1153,6 +1177,28 @@ mod tests {
 
     fn display() -> Display {
         Display::default()
+    }
+
+    #[test]
+    fn extreme_numeric_config_values_clamp_to_finite_ranges() {
+        let d = Display::from_config(&serde_json::json!({
+            "display": {
+                "lineRadius": 1e300,
+                "fontWeight": 1e300,
+                "letterSpacing": -1e300,
+                "edgeFeather": 1e300,
+                "playingLineTopOffset": 1e300,
+                "innerGap": 1e300,
+                "longSyllableThreshold": 1e300
+            }
+        }));
+        assert!(d.line_radius.is_finite() && d.line_radius <= 64.0);
+        assert!(d.weight.is_finite() && (100.0..=900.0).contains(&d.weight));
+        assert!(d.letter_spacing_em.is_finite() && (-0.2..=1.0).contains(&d.letter_spacing_em));
+        assert!(d.edge_feather.is_finite() && d.edge_feather <= 512.0);
+        assert!(d.top_offset.is_finite() && (-200.0..=400.0).contains(&d.top_offset));
+        assert!(d.inner_gap.is_finite() && d.inner_gap <= 4.0);
+        assert!((0..=60_000).contains(&d.long_syllable));
     }
 
     #[test]

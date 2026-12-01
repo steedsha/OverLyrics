@@ -56,6 +56,24 @@ struct MemoEntry<T> {
     expires_at: u64,
 }
 
+const MEMO_LIMIT: usize = 512;
+
+fn prune_memo<T>(map: &mut HashMap<String, MemoEntry<T>>, now_ms: u64) {
+    map.retain(|_, entry| entry.expires_at > now_ms);
+    while map.len() > MEMO_LIMIT {
+        let oldest = map
+            .iter()
+            .min_by_key(|(_, entry)| entry.expires_at)
+            .map(|(k, _)| k.clone());
+        match oldest {
+            Some(k) => {
+                map.remove(&k);
+            }
+            None => break,
+        }
+    }
+}
+
 pub struct HdCoverResolver {
     cache_dir: PathBuf,
     hits: HashMap<String, MemoEntry<(PathBuf, &'static str)>>,
@@ -115,6 +133,7 @@ impl HdCoverResolver {
                         expires_at: now_ms + HIT_TTL_MS,
                     },
                 );
+                prune_memo(&mut self.hits, now_ms);
                 return HdCoverResult {
                     ok: true,
                     bytes: Some(bytes),
@@ -140,6 +159,7 @@ impl HdCoverResolver {
                         expires_at: now_ms + HIT_TTL_MS,
                     },
                 );
+                prune_memo(&mut self.hits, now_ms);
                 HdCoverResult {
                     ok: true,
                     bytes: Some(bytes),
@@ -156,6 +176,7 @@ impl HdCoverResolver {
                         expires_at: now_ms + MISS_TTL_MS,
                     },
                 );
+                prune_memo(&mut self.misses, now_ms);
                 HdCoverResult::fail("not_found")
             }
         }

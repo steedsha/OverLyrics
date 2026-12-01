@@ -45,12 +45,15 @@ pub struct PresentSample {
     pub sync_qpc_time: i64,
 }
 
+/// Maximum retained interval samples in the rolling cadence window (15 s @ 240 Hz).
+const MAX_CADENCE_SAMPLES: usize = 3_600;
+
 /// Accumulates present statistics for one run.
 #[derive(Default)]
 pub struct PresentCadence {
     last: Option<PresentSample>,
-    /// Intervals between accepted presents, in milliseconds.
-    intervals: Vec<f64>,
+    /// Rolling window of intervals between accepted presents, in milliseconds.
+    intervals: std::collections::VecDeque<f64>,
     presents: u64,
     missed_vsync: u64,
     over_8_33: u64,
@@ -117,7 +120,10 @@ impl PresentCadence {
                 if delta_ticks > 0 {
                     let ms = delta_ticks as f64 * 1000.0 / self.hz;
                     if ms > 0.0 && ms < 5_000.0 {
-                        self.intervals.push(ms);
+                        if self.intervals.len() >= MAX_CADENCE_SAMPLES {
+                            self.intervals.pop_front();
+                        }
+                        self.intervals.push_back(ms);
                         if ms > 8.33 {
                             self.over_8_33 += 1;
                         }
@@ -157,7 +163,7 @@ impl PresentCadence {
         if self.intervals.is_empty() {
             return (0.0, 0.0, 0.0, 0.0);
         }
-        let mut sorted = self.intervals.clone();
+        let mut sorted: Vec<f64> = self.intervals.iter().copied().collect();
         sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         let pick = |q: f64| -> f64 {
             let idx = ((sorted.len() as f64 - 1.0) * q).round() as usize;

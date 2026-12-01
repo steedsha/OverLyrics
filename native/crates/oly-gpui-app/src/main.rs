@@ -339,11 +339,9 @@ impl PresentCadence {
             if dp == 0 {
                 self.stagnant += 1;
             } else {
-                // QPC deltas are in the same units as the swap chain's own
-                // clock; the app never assumes a frequency, it takes the
-                // ratio of QPC ticks to presents the display accepted.
-                // 10,000 units per ms at the 10 MHz counter DXGI uses.
-                let dt = (sample.sync_qpc_time - last.sync_qpc_time) as f64 / 10_000.0;
+                // Query the actual QPC frequency rather than assuming 10 MHz.
+                let hz = oly_gpui_app::player::cadence::qpc_hz();
+                let dt = (sample.sync_qpc_time - last.sync_qpc_time) as f64 * 1000.0 / hz;
                 let wall = (sample.t_ms - last.t_ms).max(0.0);
                 // A sample whose present clock advanced further than the
                 // plate's own wall clock cannot describe a frame: the two
@@ -354,6 +352,10 @@ impl PresentCadence {
                 if !(dt > 0.0) || dt > wall + 50.0 {
                     self.discontinuities += 1;
                 } else {
+                    if self.intervals.len() >= 3_600 {
+                        self.intervals.remove(0);
+                        self.missed.remove(0);
+                    }
                     self.intervals.push(dt / dp as f64);
                     self.missed.push(dr.saturating_sub(dp));
                     self.presents += dp;

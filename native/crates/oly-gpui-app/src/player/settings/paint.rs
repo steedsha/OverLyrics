@@ -109,7 +109,7 @@ pub struct Presentation {
 }
 impl Settings {
     pub fn presentation(&self, rect: Box4) -> Presentation {
-        let accent_hex = Display::from_config(&self.config).accent_hex;
+        let accent_hex = Display::accent_hex_from_config(&self.config);
         let mut values = self.effective();
         for item in self.items() { values[item.key] = self.value(item.key); }
         let mut switch_fractions = std::collections::HashMap::new();
@@ -268,7 +268,7 @@ impl Settings {
             modal: self.modal.clone(),
             modal_offset: [0.0, 0.0],
             modal_glass: None,
-            theme_mode: Display::from_config(&self.config).theme_mode,
+            theme_mode: Display::theme_mode_from_config(&self.config),
             status_alpha: self.status_alpha,
             reset_armed: self
                 .reset_confirm_until_ms

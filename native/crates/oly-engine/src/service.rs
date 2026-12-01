@@ -857,6 +857,7 @@ impl LyricsService {
                     entry.list.push(row.clone());
                 }
             }
+            evict_search_cache(&mut cache);
         }
 
         RescueResult {
@@ -870,15 +871,7 @@ impl LyricsService {
     fn store(&self, key: &str, entry: CacheEntry, _probed: bool) {
         let mut cache = Self::lock(&self.search_cache);
         cache.insert(key.to_string(), entry);
-        while cache.len() > SEARCH_CACHE_MAX {
-            let oldest = cache.keys().next().cloned();
-            match oldest {
-                Some(oldest) => {
-                    cache.remove(&oldest);
-                }
-                None => break,
-            }
-        }
+        evict_search_cache(&mut cache);
     }
 
     // ---------------------------------------------------------------- probe ---
@@ -891,20 +884,22 @@ impl LyricsService {
             groups.entry(row.source.clone()).or_default().push(index);
         }
         if groups.len()>1 {
+            let shared_budget = BudgetTransport::new(transport, PROBE_TOTAL_BUDGET_MS, epoch, &self.cache_epoch);
             let mut batches=std::thread::scope(|scope| {
                 let jobs:Vec<_>=groups.values().map(|indices| {
                     let mut rows:Vec<_>=indices.iter().map(|i|list[*i].clone()).collect();
+                    let budget = &shared_budget;
                     scope.spawn(move || {
-                        let per_probe_ms = rows
-                            .first()
-                            .and_then(|r| self.by_id.get(r.source.as_str()))
-                            .map(|&idx| self.sources[idx].probe_budget_ms())
-                            .unwrap_or(PROBE_BUDGET_MS);
-                        let budget=BudgetTransport::new(transport,PROBE_TOTAL_BUDGET_MS.max(per_probe_ms),epoch,&self.cache_epoch);
-                        let ok=self.probe_round(&budget,_track,&mut rows,epoch);(rows,ok)
+                        let ok=self.probe_round(budget,_track,&mut rows,epoch);(rows,ok)
                     })
                 }).collect();
-                jobs.into_iter().map(|job|job.join().expect("lyric probe worker")).collect::<Vec<_>>()
+                jobs.into_iter().map(|job| match job.join() {
+                    Ok(batch) => batch,
+                    Err(_) => {
+                        log::error!("[lyrics] probe worker thread panicked; degrading batch");
+                        (Vec::new(), false)
+                    }
+                }).collect::<Vec<_>>()
             });
             if !self.current(epoch){return false;}
             let ok=batches.iter().all(|(_,ok)|*ok);
@@ -1588,9 +1583,27 @@ fn enforce_doc_cache_budget(dir: &Path, limit_bytes: u64) {
     }
 }
 
+fn evict_search_cache(cache: &mut BTreeMap<String, CacheEntry>) {
+    while cache.len() > SEARCH_CACHE_MAX {
+        let oldest = cache
+            .iter()
+            .min_by_key(|(_, entry)| entry.at_ms)
+            .map(|(k, _)| k.clone());
+        match oldest {
+            Some(oldest) => {
+                cache.remove(&oldest);
+            }
+            None => break,
+        }
+    }
+}
+
 fn evict_memory(memory: &mut BTreeMap<String, MemoryEntry>) {
     while memory.len() > SOURCE_MEMORY_MAX {
-        let oldest = memory.keys().next().cloned();
+        let oldest = memory
+            .iter()
+            .min_by_key(|(_, entry)| entry.at_ms)
+            .map(|(k, _)| k.clone());
         match oldest {
             Some(oldest) => {
                 memory.remove(&oldest);

@@ -609,13 +609,13 @@ impl PlayerView {
         self.translation_signature=None;self.translated_rows.clear();
         self.lines = super::playback::prepare_lines(&doc);
         self.rows = model::rows_from(&self.lines);
-        self.desktop_rows_cache = Arc::new(self.rows.clone());
         for row in &mut self.rows {
             row.word_timed = doc.lines.get(row.group).is_some_and(|line| {
                 let words = if row.is_bg && !line.bg_words.is_empty() { &line.bg_words } else { &line.words };
                 words.iter().any(|w| w.start.is_some() && w.end.is_some())
             });
         }
+        self.desktop_rows_cache = Arc::new(self.rows.clone());
         self.bottom_text = oly_contracts::credit_names(&doc);
         self.lyric_timeline = super::playback::LyricTimeline::new(&self.rows);
         self.follow = model::FollowMotion::default();

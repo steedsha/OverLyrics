@@ -163,7 +163,7 @@ pub fn parse_lrc(raw: &str) -> Option<ParsedLyrics> {
         let mut rest = line.to_string();
         while let Some(m) = STAMP.captures(&rest) {
             stamps.push(m[1].to_string());
-            let whole = m.get(0).unwrap();
+            let Some(whole) = m.get(0) else { break; };
             rest = rest[whole.end()..].to_string();
         }
         if stamps.is_empty() {
@@ -309,7 +309,7 @@ pub fn parse_qrc(raw: &str) -> Option<ParsedLyrics> {
         if HAS_PAIR.is_match(&rest) {
             let mut cursor = 0usize;
             for m in PAIR.captures_iter(&rest.clone()) {
-                let whole = m.get(0).unwrap();
+                let Some(whole) = m.get(0) else { continue; };
                 let st: i64 = m[1].parse::<i64>().ok()? + offset;
                 let wdur: i64 = m[2].parse::<i64>().ok()?;
                 words.push(Word {
