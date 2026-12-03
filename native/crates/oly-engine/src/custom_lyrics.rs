@@ -109,8 +109,9 @@ impl CustomLyricsStore {
         if !is_supported_lyric_file(path) {
             return Err("不支持的歌词文件格式".into());
         }
-        let raw = fs::read_to_string(path).map_err(|e| format!("读取歌词文件失败: {e}"))?;
-        let raw = raw.strip_prefix('\u{FEFF}').unwrap_or(&raw);
+        let raw = crate::parsers::read_lyric_file_to_string(path)
+            .map_err(|e| format!("读取歌词文件失败: {e}"))?;
+        let raw = raw.as_str();
         let ext = path
             .extension()
             .and_then(|e| e.to_str())

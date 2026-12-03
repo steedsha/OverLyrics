@@ -142,7 +142,7 @@ impl WallpaperControlBar {
             .map(|(b, _)| *b)
     }
 
-    fn close_popovers(&mut self, cx: &mut App) {
+    pub(crate) fn close_popovers(&mut self, cx: &mut App) {
         for slot in [
             &mut self.volume_popover,
             &mut self.more_popover,

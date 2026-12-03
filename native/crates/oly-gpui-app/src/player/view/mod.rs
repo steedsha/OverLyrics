@@ -43,6 +43,11 @@ use super::paint::{self, RowLight};
 use super::rows::{RowLines, Shaper};
 use super::scene::{decode_cover_file, Cover, PlayerScene};
 
+fn lyric_source_rank(config: &serde_json::Value, provider: &str) -> usize {
+    let order = oly_engine::picker::SortPolicy::from_config(config).display_source_order(true);
+    order.iter().position(|s| s == provider).unwrap_or(order.len())
+}
+
 
 mod frame_paint;
 mod handlers;
@@ -61,6 +66,7 @@ pub struct PlayerView {
     settings_child:Option<AnyWindowHandle>,
     settings_child_view:Option<WeakEntity<PlayerView>>,
     desktop_child: Option<AnyWindowHandle>,
+    desktop_child_view: Option<WeakEntity<super::desktop_lyrics::DesktopLyricsView>>,
     desktop_bridge: Arc<super::desktop_lyrics::SharedDesktopBridge>,
     desktop_rows_cache: Arc<Vec<Row>>,
     desktop_candidates_cache: Arc<Vec<PickerEntry>>,
@@ -76,6 +82,7 @@ pub struct PlayerView {
     pending_minimize_to_tray: bool,
     wallpaper_mode: bool,
     wallpaper_control_bar: Option<AnyWindowHandle>,
+    wallpaper_control_bar_view: Option<WeakEntity<super::wallpaper::control_bar::WallpaperControlBar>>,
     wallpaper_bridge: Arc<super::wallpaper::SharedWallpaperBridge>,
     wallpaper_taskbar_listener: Option<super::wallpaper::win32_workerw::TaskbarCreatedListener>,
     wallpaper_saved_win: Option<super::wallpaper::win32_workerw::SavedWindowState>,
@@ -131,6 +138,7 @@ pub struct PlayerView {
     window_controls_alpha: f32,
     pending_minimize: bool,
     pending_quit: bool,
+    quitting: bool,
     picker_scroll_spring: oly_core::scroll::Spring,
     picker_capacity:usize,
     picker_kind: PickerKind,
@@ -332,7 +340,7 @@ impl PlayerView {
         } else {
             None
         };
-        let mut this = Self {settings_host:None,settings_child:None,settings_child_view:None,desktop_child:None,desktop_bridge:super::desktop_lyrics::SharedDesktopBridge::new(),desktop_rows_cache:Arc::new(Vec::new()),desktop_candidates_cache:Arc::new(Vec::new()),desktop_candidates_next_ms:0.0,pending_desktop_lyrics:false,main_hwnd:None,tray,tray_menu:None,tray_bridge:tray_bridge.clone(),close_dialog:None,close_dialog_bridge:super::close_dialog::SharedCloseDialogBridge::new(),pending_close_dialog:false,pending_minimize_to_tray:false,wallpaper_mode:false,wallpaper_control_bar:None,wallpaper_bridge:super::wallpaper::SharedWallpaperBridge::new(),wallpaper_taskbar_listener:None,wallpaper_saved_win:None,wallpaper_target_phys:(0,0,1,1),wallpaper_attached_gen:u64::MAX,wallpaper_paused_since_ms:None,wallpaper_last_occlusion_ms:-1000.0,wallpaper_occluded:false,wallpaper_sleeping:false,pending_wallpaper_enter:false,pending_wallpaper_exit:false,pending_wallpaper_reattach:false,last_wallpaper_display:String::new(),last_local_scan_version:0,pending_settings_window:None,pending_settings_after_mode:false,sync_settings_child_config:false,pending_import_rx:None,pending_folder_rx:None,native_background:None,doc_auto_picked:false,auto_pick_persisted:false,qa_frame_sample:None,smart_translation_worker:None,translation_signature:None,translated_rows:Vec::new(),search_config:None,priority_config:None,pressed_candidate:None,
+        let mut this = Self {settings_host:None,settings_child:None,settings_child_view:None,desktop_child:None,desktop_child_view:None,desktop_bridge:super::desktop_lyrics::SharedDesktopBridge::new(),desktop_rows_cache:Arc::new(Vec::new()),desktop_candidates_cache:Arc::new(Vec::new()),desktop_candidates_next_ms:0.0,pending_desktop_lyrics:false,main_hwnd:None,tray,tray_menu:None,tray_bridge:tray_bridge.clone(),close_dialog:None,close_dialog_bridge:super::close_dialog::SharedCloseDialogBridge::new(),pending_close_dialog:false,pending_minimize_to_tray:false,wallpaper_mode:false,wallpaper_control_bar:None,wallpaper_control_bar_view:None,wallpaper_bridge:super::wallpaper::SharedWallpaperBridge::new(),wallpaper_taskbar_listener:None,wallpaper_saved_win:None,wallpaper_target_phys:(0,0,1,1),wallpaper_attached_gen:u64::MAX,wallpaper_paused_since_ms:None,wallpaper_last_occlusion_ms:-1000.0,wallpaper_occluded:false,wallpaper_sleeping:false,pending_wallpaper_enter:false,pending_wallpaper_exit:false,pending_wallpaper_reattach:false,last_wallpaper_display:String::new(),last_local_scan_version:0,pending_settings_window:None,pending_settings_after_mode:false,sync_settings_child_config:false,pending_import_rx:None,pending_folder_rx:None,native_background:None,doc_auto_picked:false,auto_pick_persisted:false,qa_frame_sample:None,smart_translation_worker:None,translation_signature:None,translated_rows:Vec::new(),search_config:None,priority_config:None,pressed_candidate:None,
             cfg,
             focus: cx.focus_handle(),
             scene: None,
@@ -347,7 +355,7 @@ impl PlayerView {
             shaper,
             display: Display::default(),
             settings:Settings::default(),
-            sync,pending_mode:None,switch_drag:None,segmented_drag:None,source_reorder_drag:None,pre_fullscreen_mode:2,last_fullscreen:false,always_on_top:false,applied_always_on_top:None,window_controls_alpha:0.0,pending_minimize:false,pending_quit:false,picker_scroll_spring:{let mut s=oly_core::scroll::Spring::new(0.0);s.update_params(oly_core::scroll::SpringParams::new(220.0,26.0));s},picker_capacity:4,picker_kind:PickerKind::Lyrics,chrome_wake_ms:0.,cursor_idle_ms:0.,cursor_hide_pending:false,browse_idle_ms:0.,lyrics_user_hidden:false,lyrics_auto_hidden:start_idle,lyrics_user_force_shown:false,lyrics_center:{let mut s=oly_core::scroll::Spring::new(if start_idle {1.0} else {0.0});s.update_params(oly_core::scroll::SpringParams::new(140.0,22.0));s},lyrics_reveal_alpha:if start_idle {0.0} else {1.0},staged_mode:None,wide_size:None,last_window_bounds:None,
+            sync,pending_mode:None,switch_drag:None,segmented_drag:None,source_reorder_drag:None,pre_fullscreen_mode:2,last_fullscreen:false,always_on_top:false,applied_always_on_top:None,window_controls_alpha:0.0,pending_minimize:false,pending_quit:false,quitting:false,picker_scroll_spring:{let mut s=oly_core::scroll::Spring::new(0.0);s.update_params(oly_core::scroll::SpringParams::new(220.0,26.0));s},picker_capacity:4,picker_kind:PickerKind::Lyrics,chrome_wake_ms:0.,cursor_idle_ms:0.,cursor_hide_pending:false,browse_idle_ms:0.,lyrics_user_hidden:false,lyrics_auto_hidden:start_idle,lyrics_user_force_shown:false,lyrics_center:{let mut s=oly_core::scroll::Spring::new(if start_idle {1.0} else {0.0});s.update_params(oly_core::scroll::SpringParams::new(140.0,22.0));s},lyrics_reveal_alpha:if start_idle {0.0} else {1.0},staged_mode:None,wide_size:None,last_window_bounds:None,
             mode_transition:None,geometry_memory:Default::default(),
             volume_req_id:0,volume_read_id:None,volume_read_deadline_ms:None,volume_cached:None,
             pending_motion_path:None,motion_debounce_deadline_ms:None,motion_dispatched:None,motion_needs_clear:false,motion_last_enabled:true,motion_fade:0.0,inline_switch_drag:None,bg_cover_hash:None,cover_fade:1.0,cover_accent_hex:None,island_wake_ms:-10_000.0,island_drop:0.0,cover_gone_at_ms:None,compact_chrome_alpha:1.0,album_meta_alpha:1.0,
@@ -523,8 +531,15 @@ impl PlayerView {
                     let alive = weak
                         .update(cx, |pv, cx| {
                             let mut changed = false;
+                            if crate::updater::global().take_restart_ready() {
+                                pv.quit_app(cx);
+                                return;
+                            }
                             if tray_pending {
                                 pv.handle_tray_pending(scale_factor, cx);
+                                if pv.quitting {
+                                    return;
+                                }
                                 changed = true;
                             }
                             if pv.wallpaper_mode || pv.pending_wallpaper_exit {
@@ -557,8 +572,7 @@ impl PlayerView {
         window.on_window_should_close(cx,move|_,cx|{
             let Some(view)=owner.upgrade() else{return true;};
             if view.read(cx).settings_host.is_some(){view.update(cx,|v,cx|{v.settings.close_choice();v.settings.open=false;cx.notify();});return false;}
-            let child=view.read(cx).settings_child;
-            if let Some(child)=child{let _=child.update(cx,|_,w,_|w.remove_window());}
+            view.update(cx,|v,cx|v.quit_app(cx));
             true
         });
         cx.observe_window_activation(window,|view,w,cx|{
@@ -943,25 +957,39 @@ impl PlayerView {
                     live.status = answer.error.clone();
                 }
                 if let Some(doc) = answer.doc {
-                    log::info!("live lyrics installed: provider={} selected={:?} rows={}",answer.provider,answer.selected,doc.lines.len());
-                    self.picked = self
-                        .live
-                        .as_ref()
-                        .and_then(|live| {
-                            answer.selected.as_ref().and_then(|(source, id)| {
-                                live.candidates.iter().position(|c| &c.source == source && &c.id == id)
+                    let keep_local = answer.auto_picked
+                        && !answer.manual
+                        && self.doc.is_some()
+                        && self.doc_provider == "custom"
+                        && answer.provider != "custom"
+                        && lyric_source_rank(&self.settings.config, "custom")
+                            <= lyric_source_rank(&self.settings.config, &answer.provider);
+                    if keep_local {
+                        log::info!(
+                            "live lyrics kept local custom over auto online provider={}",
+                            answer.provider
+                        );
+                    } else {
+                        log::info!("live lyrics installed: provider={} selected={:?} rows={}",answer.provider,answer.selected,doc.lines.len());
+                        self.picked = self
+                            .live
+                            .as_ref()
+                            .and_then(|live| {
+                                answer.selected.as_ref().and_then(|(source, id)| {
+                                    live.candidates.iter().position(|c| &c.source == source && &c.id == id)
+                                })
                             })
-                        })
-                        .unwrap_or(usize::MAX);
-                    let unchanged=self.doc_identity.is_some() && self.doc_identity==answer.selected;
-                    self.doc_auto_picked = answer.auto_picked;
-                    if !unchanged {
-                        self.auto_pick_persisted = false;
+                            .unwrap_or(usize::MAX);
+                        let unchanged=self.doc_identity.is_some() && self.doc_identity==answer.selected;
+                        self.doc_auto_picked = answer.auto_picked;
+                        if !unchanged {
+                            self.auto_pick_persisted = false;
+                        }
+                        self.doc_identity=answer.selected;
+                        self.doc_provider=answer.provider;
+                        self.lyrics_auto_hidden = doc.instrumental;
+                        if !unchanged{self.install_document(doc, false);}
                     }
-                    self.doc_identity=answer.selected;
-                    self.doc_provider=answer.provider;
-                    self.lyrics_auto_hidden = doc.instrumental;
-                    if !unchanged{self.install_document(doc, false);}
                 } else if (no_candidates
                     || answer.error == "未找到匹配歌词"
                     || answer.error == "离线模式"
@@ -987,7 +1015,12 @@ impl PlayerView {
                 .pointer("/lyrics/enabledSources/custom")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(true);
-            if custom_enabled && self.doc.is_none() {
+            let can_upgrade_to_local = self.doc.is_none()
+                || (self.doc_auto_picked
+                    && self.doc_provider != "custom"
+                    && lyric_source_rank(&self.settings.config, "custom")
+                        <= lyric_source_rank(&self.settings.config, &self.doc_provider));
+            if custom_enabled && can_upgrade_to_local {
                 let threshold = self
                     .settings
                     .config
@@ -2663,6 +2696,44 @@ impl PlayerView {
         self.save_desktop_lyrics_cfg(&cfg);
     }
 
+    pub(super) fn close_desktop_child(&mut self, cx: &mut App) -> bool {
+        let Some(child) = self.desktop_child.take() else {
+            self.desktop_child_view = None;
+            return false;
+        };
+        if let Some(view) = self.desktop_child_view.take().and_then(|v| v.upgrade()) {
+            view.update(cx, |dl, cx| dl.close_popovers(cx));
+        }
+        self.persist_desktop_child_bounds(child, cx);
+        let _ = child.update(cx, |_, w, _| w.remove_window());
+        true
+    }
+
+    pub(super) fn quit_app(&mut self, cx: &mut App) {
+        if self.quitting {
+            return;
+        }
+        self.quitting = true;
+        self.settings.finish_edit(self.now_ms(), true);
+        self.exit_wallpaper_mode(cx, false);
+        if let Some(child) = self.settings_child.take() {
+            let _ = child.update(cx, |_, w, _| w.remove_window());
+        }
+        self.close_desktop_child(cx);
+        if let Some(child) = self.tray_menu.take() {
+            let _ = child.update(cx, |_, w, _| w.remove_window());
+        }
+        if let Some(child) = self.close_dialog.take() {
+            let _ = child.update(cx, |_, w, _| w.remove_window());
+        }
+        // Close any stray popover windows (currently leased windows return Err and are skipped).
+        for win in cx.windows() {
+            let _ = win.update(cx, |_, w, _| w.remove_window());
+        }
+        self.tray = None;
+        cx.quit();
+    }
+
     pub(super) fn minimize_to_tray(&mut self, cx: &mut App) {
         if let Some(child) = self.settings_child.take() {
             let _ = child.update(cx, |_, w, _| w.remove_window());
@@ -2709,10 +2780,7 @@ impl PlayerView {
                     self.open_standalone_settings_window(cx);
                 }
                 super::wallpaper::WallpaperCommand::SwitchToDesktopLyrics => {
-                    if let Some(child) = self.desktop_child.take() {
-                        self.persist_desktop_child_bounds(child, cx);
-                        let _ = child.update(cx, |_, w, _| w.remove_window());
-                    } else {
+                    if !self.close_desktop_child(cx) {
                         self.pending_desktop_lyrics = true;
                     }
                 }
@@ -2874,7 +2942,7 @@ impl PlayerView {
         };
         let wp_bridge = self.wallpaper_bridge.clone();
         let dl_bridge = self.desktop_bridge.clone();
-        if let Ok((bar, _)) = gpui_kit::open_window(options, cx, move |_, cx| {
+        if let Ok((bar, bar_view)) = gpui_kit::open_window(options, cx, move |_, cx| {
             cx.new(|_| {
                 super::wallpaper::control_bar::WallpaperControlBar::new(wp_bridge, dl_bridge)
             })
@@ -2886,12 +2954,20 @@ impl PlayerView {
                 });
             }
             self.wallpaper_control_bar = Some(bar);
+            self.wallpaper_control_bar_view = Some(bar_view.downgrade());
         }
     }
 
     pub(super) fn exit_wallpaper_mode(&mut self, cx: &mut App, restore_main: bool) {
         if !self.wallpaper_mode && self.wallpaper_control_bar.is_none() {
             return;
+        }
+        if let Some(view) = self
+            .wallpaper_control_bar_view
+            .take()
+            .and_then(|v| v.upgrade())
+        {
+            view.update(cx, |bar, cx| bar.close_popovers(cx));
         }
         if let Some(bar) = self.wallpaper_control_bar.take() {
             let _ = bar.update(cx, |_, w, _| w.remove_window());
@@ -2954,7 +3030,8 @@ impl PlayerView {
 
     pub fn restore_from_desktop_lyrics(&mut self) {
         self.desktop_child = None;
-        if self.wallpaper_mode {
+        self.desktop_child_view = None;
+        if self.wallpaper_mode || self.quitting {
             return;
         }
         if let Some(h) = self.main_hwnd {
@@ -2988,9 +3065,7 @@ impl PlayerView {
                     }
                 }
                 super::tray::TrayAction::ToggleDesktopLyrics => {
-                    if let Some(child) = self.desktop_child.take() {
-                        self.persist_desktop_child_bounds(child, cx);
-                        let _ = child.update(cx, |_, w, _| w.remove_window());
+                    if self.close_desktop_child(cx) {
                         self.restore_from_desktop_lyrics();
                     } else {
                         self.pending_desktop_lyrics = true;
@@ -3065,10 +3140,8 @@ impl PlayerView {
                     }
                 }
                 super::tray::TrayAction::Quit => {
-                    self.pending_quit = true;
-                    if let Some(h) = self.main_hwnd {
-                        super::win32_window::set_window_visible(h, true);
-                    }
+                    self.quit_app(cx);
+                    return;
                 }
             }
         }
@@ -3557,11 +3630,13 @@ impl PlayerView {
         let bridge = self.desktop_bridge.clone();
         let parent = cx.entity().downgrade();
         self.tick_live_for_desktop();
-        match gpui_kit::open_window(options, cx, move |_, cx| {
+        match gpui_kit::open_window(options, cx, move |w, cx| {
             let text_system = cx.text_system().clone();
-            cx.new(|_| super::desktop_lyrics::DesktopLyricsView::new(bridge, parent, cfg, text_system))
+            cx.new(|cx| {
+                super::desktop_lyrics::DesktopLyricsView::new(bridge, parent, cfg, text_system, w, cx)
+            })
         }) {
-            Ok((child, _)) => {
+            Ok((child, view)) => {
                 if let Some(root) = child.downcast::<gpui_kit::base::Root>() {
                     let _ = root.update(cx, |r, _, cx| {
                         r.style().background = Some(gpui_kit::transparent_black().into());
@@ -3569,6 +3644,7 @@ impl PlayerView {
                     });
                 }
                 self.desktop_child = Some(child);
+                self.desktop_child_view = Some(view.downgrade());
                 if !self.wallpaper_mode {
                     if let Some(hwnd) = self.main_hwnd {
                         cx.defer(move |_| {

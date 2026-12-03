@@ -51,23 +51,7 @@ impl Render for PlayerView {
         }
         if self.pending_quit {
             self.pending_quit = false;
-            self.settings.finish_edit(self.now_ms(), true);
-            self.exit_wallpaper_mode(cx, false);
-            if let Some(child) = self.settings_child.take() {
-                let _ = child.update(cx, |_, w, _| w.remove_window());
-            }
-            if let Some(child) = self.desktop_child.take() {
-                self.persist_desktop_child_bounds(child, cx);
-                let _ = child.update(cx, |_, w, _| w.remove_window());
-            }
-            if let Some(child) = self.tray_menu.take() {
-                let _ = child.update(cx, |_, w, _| w.remove_window());
-            }
-            if let Some(child) = self.close_dialog.take() {
-                let _ = child.update(cx, |_, w, _| w.remove_window());
-            }
-            self.tray = None;
-            cx.quit();
+            self.quit_app(cx);
         }
         if self.settings_host.is_none() {
             if self.main_hwnd.is_none() {

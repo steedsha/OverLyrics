@@ -62,8 +62,36 @@ pub fn is_placeholder(s: &str) -> bool {
     SLASHES.is_match(t)
 }
 
+/// Read a local lyric file with automatic encoding detection:
+/// UTF-8 (with or without BOM), UTF-16 LE/BE (with BOM), falling back to GB18030
+/// (superset of GBK/GB2312) for legacy Windows ANSI `.lrc` files.
+pub fn read_lyric_file_to_string(path: &std::path::Path) -> std::io::Result<String> {
+    let bytes = std::fs::read(path)?;
+    Ok(decode_lyric_bytes(&bytes))
+}
+
+pub fn decode_lyric_bytes(bytes: &[u8]) -> String {
+    if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        return String::from_utf8_lossy(rest).into_owned();
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        let (cow, _, _) = encoding_rs::UTF_16LE.decode(rest);
+        return cow.into_owned();
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        let (cow, _, _) = encoding_rs::UTF_16BE.decode(rest);
+        return cow.into_owned();
+    }
+    if let Ok(s) = std::str::from_utf8(bytes) {
+        return s.strip_prefix('\u{FEFF}').unwrap_or(s).to_string();
+    }
+    let (cow, _, _) = encoding_rs::GB18030.decode(bytes);
+    let s = cow.as_ref();
+    s.strip_prefix('\u{FEFF}').unwrap_or(s).to_string()
+}
+
 /// A row with no end (or an end at/before its start) runs until the next row
-/// starts; the last row gets five seconds.
+/// with a strictly later start; the last row gets five seconds.
 fn fill_gaps(lines: &mut [ParsedLine]) {
     for i in 0..lines.len() {
         let invalid = match (lines[i].start, lines[i].end) {
@@ -73,7 +101,10 @@ fn fill_gaps(lines: &mut [ParsedLine]) {
         };
         if invalid {
             let start = lines[i].start.unwrap_or(0);
-            let next = lines.get(i + 1).and_then(|l| l.start);
+            let next = lines[i + 1..]
+                .iter()
+                .filter_map(|l| l.start)
+                .find(|&s| s > start);
             lines[i].end = Some(next.unwrap_or(start + 5000));
         }
     }
@@ -131,6 +162,150 @@ fn split_keep(rest: &str, delim: &Regex) -> Vec<String> {
     parts
 }
 
+fn script_signature(s: &str) -> (bool, bool, bool, bool) {
+    let (mut latin, mut han, mut kana, mut hangul) = (false, false, false, false);
+    for c in s.chars() {
+        if c.is_ascii_alphabetic() {
+            latin = true;
+        } else if ('\u{3040}'..='\u{30FF}').contains(&c) {
+            kana = true;
+        } else if ('\u{AC00}'..='\u{D7AF}').contains(&c) {
+            hangul = true;
+        } else if ('\u{4E00}'..='\u{9FFF}').contains(&c)
+            || ('\u{3400}'..='\u{4DBF}').contains(&c)
+        {
+            han = true;
+        }
+    }
+    (latin, han, kana, hangul)
+}
+
+fn is_cross_script_pair(a: &str, b: &str) -> bool {
+    let (al, ah, ak, ahg) = script_signature(a);
+    let (bl, bh, bk, bhg) = script_signature(b);
+    let a_cjk_only = ah && !al && !ak && !ahg;
+    let b_cjk_only = bh && !bl && !bk && !bhg;
+    let a_latin_only = al && !ah && !ak && !ahg;
+    let b_latin_only = bl && !bh && !bk && !bhg;
+    (a_latin_only && (bh || bk || bhg))
+        || (b_latin_only && (ah || ak || ahg))
+        || ((ak || ahg) && b_cjk_only)
+        || ((bk || bhg) && a_cjk_only)
+}
+
+fn is_latin_romanization(s: &str) -> bool {
+    let (l, h, k, hg) = script_signature(s);
+    l && !h && !k && !hg
+}
+
+fn merge_same_timestamp_bilingual(lines: Vec<ParsedLine>) -> (Vec<ParsedLine>, bool, bool) {
+    // Partition into contiguous groups sharing the exact same start timestamp.
+    let mut groups: Vec<Vec<ParsedLine>> = Vec::new();
+    for line in lines {
+        if let Some(last_group) = groups.last_mut() {
+            if last_group[0].start == line.start && line.start.is_some() {
+                last_group.push(line);
+                continue;
+            }
+        }
+        groups.push(vec![line]);
+    }
+
+    // Never count `[00:00.00]` credit stacks as bilingual evidence so online
+    // tracks with multi-line credits keep `has_translation = false` and still
+    // attach their separate translation LRC track in `build_doc`.
+    let mut non_zero_groups = 0usize;
+    let mut multi_groups = 0usize;
+    let mut has_cross_script = false;
+    for g in &groups {
+        if g[0].start == Some(0) {
+            continue;
+        }
+        non_zero_groups += 1;
+        if g.len() >= 2 {
+            multi_groups += 1;
+            if is_cross_script_pair(&g[0].text, &g[1].text)
+                || (g.len() >= 3 && is_cross_script_pair(&g[0].text, &g[2].text))
+            {
+                has_cross_script = true;
+            }
+        }
+    }
+
+    let should_merge = (multi_groups >= 2 && multi_groups * 2 >= non_zero_groups)
+        || (multi_groups >= 1 && has_cross_script);
+    if !should_merge {
+        return (groups.into_iter().flatten().collect(), false, false);
+    }
+
+    let mut out = Vec::with_capacity(groups.len());
+    let mut has_trans = false;
+    let mut has_roma = false;
+    for mut g in groups {
+        if g.len() < 2 || g[0].start == Some(0) {
+            out.extend(g);
+            continue;
+        }
+        let mut primary = g.remove(0);
+        if g.len() == 1 {
+            primary.trans = Some(g.remove(0).text);
+            has_trans = true;
+        } else {
+            let second = g.remove(0).text;
+            let third = g.remove(0).text;
+            let (_, ph, pk, phg) = script_signature(&primary.text);
+            let primary_non_latin = ph || pk || phg;
+            if primary_non_latin && is_latin_romanization(&second) && !is_latin_romanization(&third) {
+                primary.roma = Some(second);
+                primary.trans = Some(third);
+                has_roma = true;
+                has_trans = true;
+            } else if primary_non_latin && !is_latin_romanization(&second) && is_latin_romanization(&third) {
+                primary.trans = Some(second);
+                primary.roma = Some(third);
+                has_trans = true;
+                has_roma = true;
+            } else {
+                primary.trans = Some(second);
+                primary.roma = Some(third);
+                has_trans = true;
+                has_roma = true;
+            }
+        }
+        out.push(primary);
+    }
+    (out, has_trans, has_roma)
+}
+
+fn apply_end_markers(lines: &mut [ParsedLine], end_markers: &mut Vec<i64>) {
+    if end_markers.is_empty() || lines.is_empty() {
+        return;
+    }
+    end_markers.sort_unstable();
+    end_markers.dedup();
+    let mut m_idx = 0usize;
+    for i in 0..lines.len() {
+        let Some(start) = lines[i].start else {
+            continue;
+        };
+        let next_start = lines[i + 1..]
+            .iter()
+            .filter_map(|l| l.start)
+            .find(|&s| s > start);
+        while m_idx < end_markers.len() && end_markers[m_idx] <= start {
+            m_idx += 1;
+        }
+        if m_idx < end_markers.len() {
+            let marker = end_markers[m_idx];
+            if next_start.is_none_or(|ns| marker < ns) {
+                if lines[i].end.is_none_or(|e| marker < e) {
+                    lines[i].end = Some(marker);
+                }
+            }
+        }
+    }
+}
+
 /// Parse LRC, including the enhanced `<mm:ss.xx>` per-word stamps.
 pub fn parse_lrc(raw: &str) -> Option<ParsedLyrics> {
     static GATE: LazyLock<Regex> =
@@ -150,6 +325,7 @@ pub fn parse_lrc(raw: &str) -> Option<ParsedLyrics> {
 
     let offset = lrc_offset(&text);
     let mut lines: Vec<ParsedLine> = Vec::new();
+    let mut end_markers: Vec<i64> = Vec::new();
     let mut meta: BTreeMap<String, String> = BTreeMap::new();
 
     for raw_line in text.split('\n') {
@@ -206,6 +382,11 @@ pub fn parse_lrc(raw: &str) -> Option<ParsedLyrics> {
 
         let body = rest.trim().to_string();
         if is_placeholder(&body) && words.is_empty() {
+            for s in &stamps {
+                if let Some(t) = parse_lrc_time(s) {
+                    end_markers.push(t + offset);
+                }
+            }
             continue;
         }
 
@@ -233,6 +414,9 @@ pub fn parse_lrc(raw: &str) -> Option<ParsedLyrics> {
         return None;
     }
     lines.sort_by_key(|l| l.start.unwrap_or(i64::MIN));
+    let lines = dedupe(lines);
+    let (mut lines, has_translation, has_romanization) = merge_same_timestamp_bilingual(lines);
+    apply_end_markers(&mut lines, &mut end_markers);
     fill_gaps(&mut lines);
 
     let word_lines = lines.iter().filter(|l| l.words.len() > 1).count();
@@ -243,12 +427,12 @@ pub fn parse_lrc(raw: &str) -> Option<ParsedLyrics> {
         format: "lrc".to_string(),
         timing: Some(if word_lines > 0 { "Word" } else { "Line" }.to_string()),
         lang: Some(String::new()),
-        lines: dedupe(lines),
+        lines,
         has_word_level: word_lines > 0,
-        has_translation: false,
+        has_translation,
         meta: Some(meta),
         plain_only: false,
-        has_romanization: None,
+        has_romanization: has_romanization.then_some(true),
         has_background: None,
         duet: None,
         credits: None,
@@ -1078,5 +1262,83 @@ mod krc_word_duration_tests {
         assert_eq!(parsed.lines[0].roma.as_deref(), Some("yu me na ra ba"));
         assert_eq!(parsed.lines[0].trans.as_deref(), Some("如果是梦"));
         assert_eq!(parsed.has_romanization, Some(true));
+    }
+
+    #[test]
+    fn parse_lrc_merges_same_timestamp_bilingual_and_honors_blank_end_markers() {
+        let raw = "\
+[00:15.876] I feel so unsure
+[00:15.876] 心是那么犹豫
+[00:19.200] As I take your hand
+[00:19.200] 当我牵起你的手
+[00:24.500]
+[00:40.000] Tonight the music seems so loud
+[00:40.000] 今夜的音乐显得如此喧嚣
+";
+        let parsed = parse_lrc(raw).expect("bilingual lrc");
+        assert!(parsed.has_translation);
+        assert_eq!(parsed.lines.len(), 3);
+        assert_eq!(parsed.lines[0].text, "I feel so unsure");
+        assert_eq!(parsed.lines[0].trans.as_deref(), Some("心是那么犹豫"));
+        assert_eq!(parsed.lines[0].end, Some(19_200));
+        assert_eq!(parsed.lines[1].text, "As I take your hand");
+        assert_eq!(parsed.lines[1].trans.as_deref(), Some("当我牵起你的手"));
+        // Blank end-marker closes line 1 before the interlude.
+        assert_eq!(parsed.lines[1].end, Some(24_500));
+        assert_eq!(parsed.lines[2].start, Some(40_000));
+    }
+
+    #[test]
+    fn parse_lrc_does_not_merge_zero_timestamp_credits_as_translation() {
+        let raw = "\
+[00:00.00] 作词 : 周杰伦
+[00:00.00] 作曲 : 周杰伦
+[00:05.00] 窗外的麻雀
+[00:10.00] 在电线杆上多嘴
+";
+        let parsed = parse_lrc(raw).expect("lrc with credits");
+        assert!(!parsed.has_translation);
+        assert_eq!(parsed.lines.len(), 4);
+        assert!(parsed.lines[0].trans.is_none());
+        assert_eq!(parsed.lines[0].end, Some(5_000));
+        assert_eq!(parsed.lines[1].end, Some(5_000));
+    }
+
+    #[test]
+    fn parse_lrc_trilingual_separates_roma_and_trans() {
+        let raw = "\
+[00:01.00] 夢ならばどれほどよかったでしょう
+[00:01.00] yume naraba dorehodo yokatta deshou
+[00:01.00] 如果是梦的话该有多好
+[00:06.00] 未だにあなたのことを夢にみる
+[00:06.00] imada ni anata no koto o yume ni miru
+[00:06.00] 至今仍会在梦中见到你
+";
+        let parsed = parse_lrc(raw).expect("trilingual lrc");
+        assert!(parsed.has_translation);
+        assert_eq!(parsed.has_romanization, Some(true));
+        assert_eq!(parsed.lines.len(), 2);
+        assert_eq!(parsed.lines[0].roma.as_deref(), Some("yume naraba dorehodo yokatta deshou"));
+        assert_eq!(parsed.lines[0].trans.as_deref(), Some("如果是梦的话该有多好"));
+    }
+
+    #[test]
+    fn decode_lyric_bytes_handles_utf8_utf16_and_gbk() {
+        let text = "[00:01.00]你好世界";
+        // UTF-8 with BOM
+        let mut utf8_bom = vec![0xEF, 0xBB, 0xBF];
+        utf8_bom.extend_from_slice(text.as_bytes());
+        assert_eq!(decode_lyric_bytes(&utf8_bom), text);
+
+        // UTF-16 LE with BOM
+        let mut utf16_le = vec![0xFF, 0xFE];
+        for u in text.encode_utf16() {
+            utf16_le.extend_from_slice(&u.to_le_bytes());
+        }
+        assert_eq!(decode_lyric_bytes(&utf16_le), text);
+
+        // GB18030 / GBK
+        let (gbk, _, _) = encoding_rs::GB18030.encode(text);
+        assert_eq!(decode_lyric_bytes(&gbk), text);
     }
 }

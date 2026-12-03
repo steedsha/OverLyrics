@@ -183,10 +183,34 @@ impl DesktopLyricsView {
         parent: WeakEntity<crate::player::view::PlayerView>,
         cfg: DesktopLyricsConfig,
         text_system: Arc<TextSystem>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> Self {
         bridge.set_cfg(cfg.clone());
         let hotkey = LockHotkeyListener::start();
         let last_hotkey_count = hotkey.counter.load(Ordering::SeqCst);
+        let owner = cx.weak_entity();
+        window.on_window_should_close(cx, move |w, cx| {
+            if let Some(view) = owner.upgrade() {
+                view.update(cx, |dl, cx| {
+                    let wb = w.bounds();
+                    dl.cfg
+                        .set_pos(f32::from(wb.origin.x), f32::from(wb.origin.y));
+                    dl.cfg
+                        .set_size(f32::from(wb.size.width), f32::from(wb.size.height));
+                    dl.bridge.set_cfg(dl.cfg.clone());
+                    let saved_cfg = dl.cfg.clone();
+                    dl.close_popovers(cx);
+                    if let Some(parent) = dl.parent.upgrade() {
+                        parent.update(cx, |pv, _| {
+                            pv.save_desktop_lyrics_cfg(&saved_cfg);
+                            pv.restore_from_desktop_lyrics();
+                        });
+                    }
+                });
+            }
+            true
+        });
         Self {
             bridge,
             parent,
@@ -319,7 +343,7 @@ impl DesktopLyricsView {
         }
     }
 
-    fn close_popovers(&mut self, cx: &mut App) {
+    pub(crate) fn close_popovers(&mut self, cx: &mut App) {
         self.close_display_popover(cx);
         if let Some(h) = self.volume_popover.take() {
             let _ = h.update(cx, |_, w, _| w.remove_window());
@@ -1488,6 +1512,11 @@ fn paint_horiz_translation(
 
 impl Render for DesktopLyricsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.parent.upgrade().is_none() {
+            self.close_popovers(cx);
+            window.remove_window();
+            return div().into_any_element();
+        }
         let now = self.now_ms();
         let dt = (now - self.last_ms).clamp(1.0, 33.0);
         self.last_ms = now;

@@ -5072,6 +5072,7 @@ name = "oly-engine"
 version = "1.2.1"
 dependencies = [
  "base64 0.22.1",
+ "encoding_rs",
  "flate2",
  "log",
  "oly-contracts",

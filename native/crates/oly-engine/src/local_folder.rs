@@ -17,9 +17,10 @@ use oly_contracts::LyricDoc;
 
 use crate::custom_lyrics::is_supported_lyric_file;
 use crate::doc::{RawLyrics, ScoredCandidate, build_doc};
-use crate::identity::identity_gate;
-use crate::matching::compare_track;
-use crate::parsers::parse_imported_lyrics;
+use crate::identity::{artist_ok, identity_gate, is_cross_script, title_ok};
+use crate::matching::{HIGH, PERFECT, VERY_HIGH, compare_name, compare_track};
+use crate::parsers::{parse_imported_lyrics, read_lyric_file_to_string};
+use crate::strings::primary_artist;
 use crate::types::{Candidate, Track};
 
 const MAX_SCAN_DEPTH: usize = 8;
@@ -165,31 +166,47 @@ impl LocalFolderScanner {
         if track.title.trim().is_empty() {
             return Vec::new();
         }
-        let ranked: Vec<(f64, IndexedFile)> = {
+        let norm_track = normalize_local_track(track);
+        let want_artist = primary_artist(&norm_track);
+        let ranked: Vec<(f64, bool, IndexedFile)> = {
             let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if st.files.is_empty() {
                 return Vec::new();
             }
             let mut hits = Vec::new();
             for file in &st.files {
-                if let Some(percent) = score_indexed_file(track, file) {
+                if let Some((percent, artist_verified)) = score_indexed_file(&norm_track, file) {
                     if percent >= threshold {
-                        hits.push((percent, file.clone()));
+                        hits.push((percent, artist_verified, file.clone()));
                     }
                 }
             }
             hits.sort_by(|a, b| {
                 b.0.partial_cmp(&a.0)
                     .unwrap_or(std::cmp::Ordering::Equal)
-                    .then_with(|| ext_priority(&b.1.ext).cmp(&ext_priority(&a.1.ext)))
+                    .then_with(|| b.1.cmp(&a.1))
+                    .then_with(|| ext_priority(&b.2.ext).cmp(&ext_priority(&a.2.ext)))
             });
-            hits.truncate(3);
+            hits.truncate(5);
             hits
         };
 
-        let mut out = Vec::with_capacity(ranked.len());
-        for (percent, file) in ranked {
-            if let Some(doc) = self.load_or_parse(&file, track) {
+        let mut out = Vec::with_capacity(ranked.len().min(3));
+        for (mut percent, artist_verified, file) in ranked {
+            if out.len() >= 3 {
+                break;
+            }
+            if !artist_verified && !want_artist.is_empty() {
+                if let Some(tag_artist) = read_lrc_artist_tag(&file.path) {
+                    let cand_artists = vec![tag_artist];
+                    if artist_ok(&cand_artists, &want_artist) {
+                        percent = percent.max(100.0);
+                    } else if !is_cross_script(&want_artist, &cand_artists) {
+                        continue;
+                    }
+                }
+            }
+            if let Some(doc) = self.load_or_parse(&file, &norm_track) {
                 let word_timed = doc.lines.iter().any(|l| !l.words.is_empty());
                 let has_translation = doc.lines.iter().any(|l| !l.trans.trim().is_empty());
                 let line_count = doc.lines.len();
@@ -206,6 +223,12 @@ impl LocalFolderScanner {
                 });
             }
         }
+        out.sort_by(|a, b| {
+            b.percent
+                .partial_cmp(&a.percent)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| ext_priority(&b.ext).cmp(&ext_priority(&a.ext)))
+        });
         out
     }
 
@@ -229,9 +252,8 @@ impl LocalFolderScanner {
                 return Some(doc.clone());
             }
         }
-        let raw = fs::read_to_string(&file.path).ok()?;
-        let raw = raw.strip_prefix('\u{FEFF}').unwrap_or(&raw);
-        let parsed = parse_imported_lyrics(raw, &file.ext)?;
+        let raw = read_lyric_file_to_string(&file.path).ok()?;
+        let parsed = parse_imported_lyrics(&raw, &file.ext)?;
         if parsed.lines.is_empty() {
             return None;
         }
@@ -402,27 +424,122 @@ fn parent_artist_hint(parent: &str) -> Option<String> {
     Some(p.to_string())
 }
 
-fn score_indexed_file(track: &Track, file: &IndexedFile) -> Option<f64> {
-    let clean_stem = strip_leading_track_num(&file.stem);
-    let mut variants: Vec<(String, Option<String>)> = Vec::with_capacity(3);
-    if let Some((left, right)) = clean_stem.split_once(" - ") {
-        let l = left.trim();
-        let r = right.trim();
-        if !l.is_empty() && !r.is_empty() {
-            // Try both "Artist - Title" and "Title - Artist"
-            variants.push((r.to_string(), Some(l.to_string())));
-            variants.push((l.to_string(), Some(r.to_string())));
+fn strip_audio_extension(title: &str) -> &str {
+    const AUDIO_EXTS: &[&str] = &[
+        ".mp3", ".flac", ".wav", ".m4a", ".aac", ".ogg", ".opus", ".ape", ".wma", ".alac",
+    ];
+    let trimmed = title.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    for ext in AUDIO_EXTS {
+        if lower.ends_with(ext) && trimmed.len() > ext.len() {
+            return trimmed[..trimmed.len() - ext.len()].trim();
         }
-    } else {
-        let hint = parent_artist_hint(&file.parent_name);
-        if hint.is_some() {
-            variants.push((clean_stem.to_string(), hint));
+    }
+    trimmed
+}
+
+fn normalize_local_track(track: &Track) -> Track {
+    let mut out = track.clone();
+    let clean_title = strip_audio_extension(&track.title).to_string();
+    let has_artist = track
+        .artist
+        .as_deref()
+        .is_some_and(|a| !a.trim().is_empty())
+        || track
+            .artists
+            .as_ref()
+            .is_some_and(|list| list.iter().any(|a| !a.trim().is_empty()));
+    if !has_artist {
+        if let Some((left, right)) = clean_title.split_once(" - ") {
+            let l = left.trim();
+            let r = right.trim();
+            if !l.is_empty() && !r.is_empty() {
+                out.artist = Some(l.to_string());
+                out.title = r.to_string();
+                return out;
+            }
+        }
+    }
+    out.title = clean_title;
+    out
+}
+
+fn read_lrc_artist_tag(path: &Path) -> Option<String> {
+    let raw = read_lyric_file_to_string(path).ok()?;
+    for line in raw.lines().take(24) {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix('[') else {
+            continue;
+        };
+        let Some(inner) = rest.strip_suffix(']') else {
+            continue;
+        };
+        if let Some((tag, val)) = inner.split_once(':') {
+            if tag.trim().eq_ignore_ascii_case("ar") {
+                let v = val.trim();
+                if !v.is_empty() {
+                    return Some(v.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn split_stem_artist_title(stem: &str) -> (Vec<(String, String)>, bool) {
+    // Explicit " - " or spaced em/en-dash strongly indicates "Artist - Title" / "Title - Artist".
+    for sep in [" - ", " — ", " – ", " － "] {
+        if let Some((left, right)) = stem.split_once(sep) {
+            let l = left.trim();
+            let r = right.trim();
+            if !l.is_empty() && !r.is_empty() {
+                return (
+                    vec![
+                        (r.to_string(), l.to_string()),
+                        (l.to_string(), r.to_string()),
+                    ],
+                    true,
+                );
+            }
+        }
+    }
+    // Compact separators (e.g. "周杰伦-七里香.lrc" or "周杰伦_七里香.lrc") are tried
+    // without disqualifying the whole stem as a title-only candidate (e.g. "Spider-Man.lrc").
+    for sep in ['－', '—', '–', '-', '_'] {
+        if let Some((left, right)) = stem.split_once(sep) {
+            let l = left.trim();
+            let r = right.trim();
+            if !l.is_empty() && !r.is_empty() {
+                return (
+                    vec![
+                        (r.to_string(), l.to_string()),
+                        (l.to_string(), r.to_string()),
+                    ],
+                    false,
+                );
+            }
+        }
+    }
+    (Vec::new(), false)
+}
+
+fn score_indexed_file(track: &Track, file: &IndexedFile) -> Option<(f64, bool)> {
+    let clean_stem = strip_leading_track_num(&file.stem);
+    let (pairs, explicit_artist_sep) = split_stem_artist_title(clean_stem);
+    let mut variants: Vec<(String, Option<String>)> = Vec::with_capacity(pairs.len() + 2);
+    for (title, artist) in pairs {
+        variants.push((title, Some(artist)));
+    }
+    if !explicit_artist_sep {
+        if let Some(hint) = parent_artist_hint(&file.parent_name) {
+            variants.push((clean_stem.to_string(), Some(hint)));
         }
         variants.push((clean_stem.to_string(), None));
     }
 
-    let mut best: Option<f64> = None;
+    let mut best: Option<(f64, bool)> = None;
     for (cand_title, cand_artist) in variants {
+        let has_artist = cand_artist.is_some();
         let cand = Candidate {
             source: "custom".into(),
             id: file.id.clone(),
@@ -435,10 +552,31 @@ fn score_indexed_file(track: &Track, file: &IndexedFile) -> Option<f64> {
         }
         let cmp = compare_track(track, &cand);
         let pct = cmp.percent;
-        if best.is_none_or(|b| pct > b) {
-            best = Some(pct);
+        if best.is_none_or(|(b, _)| pct > b) {
+            best = Some((pct, has_artist));
         }
     }
+
+    // Title-only local files (e.g. `Careless whisper（HEST remix）.lrc`) carry no artist in their
+    // filename. Allow a strong title match here (kept below artist-verified 95-100% scores so
+    // artist-tagged files always win ties; `[ar:]` conflict is checked before loading).
+    if best.is_none() && !explicit_artist_sep {
+        let want_artist = primary_artist(track);
+        let artist_opt = (!want_artist.is_empty()).then_some(want_artist.as_str());
+        if title_ok(clean_stem, &track.title, artist_opt) {
+            let level = compare_name(Some(&track.title), Some(clean_stem));
+            let title_only_pct = match level.as_deref() {
+                Some(PERFECT) => Some(92.0),
+                Some(VERY_HIGH) => Some(88.0),
+                Some(HIGH) => Some(84.0),
+                _ => None,
+            };
+            if let Some(pct) = title_only_pct {
+                best = Some((pct, false));
+            }
+        }
+    }
+
     best
 }
 
@@ -486,6 +624,74 @@ mod tests {
         // Original files remain untouched
         assert!(f1.exists());
         assert!(f2.exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn matches_title_only_bilingual_compact_sep_and_rejects_wrong_artist() {
+        let root = std::env::temp_dir().join(format!(
+            "oly-local-folder-title-only-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+
+        let f_title_only = root.join("Careless whisper（HEST remix）.lrc");
+        fs::write(
+            &f_title_only,
+            "[00:15.876] I feel so unsure\n[00:15.876] 心是那么犹豫\n[00:47.772]\n",
+        )
+        .unwrap();
+
+        let f_wrong_artist_name = root.join("再见 - 张震岳.lrc");
+        fs::write(&f_wrong_artist_name, "[00:01.00]我怕我没有机会\n").unwrap();
+
+        let f_wrong_artist_tag = root.join("晴天.lrc");
+        fs::write(&f_wrong_artist_tag, "[ar:林俊杰]\n[00:01.00]故事的小黄花\n").unwrap();
+
+        let f_compact = root.join("周杰伦-夜曲.lrc");
+        fs::write(&f_compact, "[00:01.00]一群嗜血的蚂蚁\n").unwrap();
+
+        let scanner = LocalFolderScanner::new(None);
+        scanner.set_dir_sync(Some(root.clone()));
+
+        // Title-only file matches even when playing track has an artist and parent folder is unrelated.
+        let t_careless = Track {
+            title: "Careless whisper（HEST remix）".into(),
+            artist: Some("George Michael; HEST".into()),
+            ..Default::default()
+        };
+        let m_careless = scanner.matches_for(&t_careless, 70.0);
+        assert_eq!(m_careless.len(), 1);
+        assert_eq!(m_careless[0].file_name, "Careless whisper（HEST remix）.lrc");
+        assert!(m_careless[0].has_translation);
+
+        // Explicit wrong artist in filename is strictly rejected.
+        let t_gem = Track {
+            title: "再见（good bye）".into(),
+            artist: Some("G.E.M.邓紫棋".into()),
+            ..Default::default()
+        };
+        assert!(scanner.matches_for(&t_gem, 70.0).is_empty());
+
+        // Title-only file with conflicting `[ar:]` tag is rejected.
+        let t_jay = Track {
+            title: "晴天".into(),
+            artist: Some("周杰伦".into()),
+            ..Default::default()
+        };
+        assert!(scanner.matches_for(&t_jay, 70.0).is_empty());
+
+        // Compact separator "Artist-Title.lrc" matches, and `.mp3` suffix on track title is stripped.
+        let t_compact = Track {
+            title: "夜曲.mp3".into(),
+            artist: Some("周杰伦".into()),
+            ..Default::default()
+        };
+        let m_compact = scanner.matches_for(&t_compact, 70.0);
+        assert_eq!(m_compact.len(), 1);
+        assert_eq!(m_compact[0].file_name, "周杰伦-夜曲.lrc");
+
         let _ = fs::remove_dir_all(&root);
     }
 }

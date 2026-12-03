@@ -506,3 +506,134 @@ fn apple_music_anchors_once_on_first_advance_and_ignores_pos_zero_timestamp_chur
         "steady playback after initial anchor must remain locked, got {steady}"
     );
 }
+
+#[test]
+fn apple_music_realigns_after_premature_startup_hiccup_and_keeps_clean_start_locked() {
+    let apple = |title: &str, dur: f64, pos: f64, upd: f64| PlayerPacket {
+        title: title.into(),
+        artist: "Artist".into(),
+        app: "AppleInc.AppleMusicWin_nzyj5cx40ttqa!App".into(),
+        position_ms: pos,
+        duration_ms: dur,
+        last_updated_unix_ms: upd,
+        position_available: Some(true),
+        rate: 1.0,
+        status: Some(PlaybackStatus::Code(4)),
+        timeline_source: "smtc".into(),
+        ..Default::default()
+    };
+
+    // Captured trace 1 ("So Far Away"): premature 1000/2000/3000 ticks leave initial
+    // anchor ~933 ms too fast; first clean 3000->4000 steady step realigns it.
+    let mut m = LiveModel::default();
+    let so_far_away = [
+        (0.0, 1_796_209_118_586.0, 1_796_209_118_589.0),
+        (0.0, 1_796_209_119_950.0, 1_796_209_119_982.0),
+        (1000.0, 1_796_209_120_977.0, 1_796_209_121_007.0),
+        (2000.0, 1_796_209_121_646.0, 1_796_209_121_661.0),
+        (2000.0, 1_796_209_122_670.0, 1_796_209_122_700.0),
+        (3000.0, 1_796_209_122_869.0, 1_796_209_122_884.0),
+        (3000.0, 1_796_209_123_890.0, 1_796_209_123_921.0),
+        (4000.0, 1_796_209_124_910.0, 1_796_209_124_940.0),
+    ];
+    for &(pos, upd, now) in &so_far_away {
+        m.feed(apple("So Far Away", 183_000.0, pos, upd), now);
+    }
+    let aligned = m.media_position(1_796_209_124_940.0);
+    assert!(
+        (aligned - 4030.0).abs() < 20.0,
+        "So Far Away should realign on first steady 3000->4000 step, got {aligned}"
+    );
+
+    // Captured trace 2 ("Panda"): premature pos=1000 stalls for 1030 ms before steady 2000.
+    let mut m = LiveModel::default();
+    let panda = [
+        (0.0, 1_796_209_149_646.0, 1_796_209_149_691.0),
+        (1000.0, 1_796_209_150_174.0, 1_796_209_150_203.0),
+        (1000.0, 1_796_209_151_204.0, 1_796_209_151_219.0),
+        (2000.0, 1_796_209_152_232.0, 1_796_209_152_247.0),
+    ];
+    for &(pos, upd, now) in &panda {
+        m.feed(apple("Panda", 247_000.0, pos, upd), now);
+    }
+    let aligned_panda = m.media_position(1_796_209_152_247.0);
+    assert!(
+        (aligned_panda - 2015.0).abs() < 20.0,
+        "Panda should realign on first steady 1000->2000 step, got {aligned_panda}"
+    );
+
+    // Captured trace 3 ("Houdini"): clean start stays locked without re-anchoring.
+    let mut m = LiveModel::default();
+    m.feed(apple("Houdini", 185_000.0, 0.0, 1_796_209_129_937.0), 1_796_209_129_952.0);
+    m.feed(apple("Houdini", 185_000.0, 1000.0, 1_796_209_130_954.0), 1_796_209_130_985.0);
+    let initial = m.media_position(1_796_209_130_985.0);
+    m.feed(apple("Houdini", 185_000.0, 2000.0, 1_796_209_131_984.0), 1_796_209_132_014.0);
+    let after = m.media_position(1_796_209_132_014.0);
+    assert!(
+        (after - (initial + (1_796_209_132_014.0 - 1_796_209_130_985.0))).abs() < 1e-6,
+        "Clean Houdini start must stay strictly linear without jumping, got {after}"
+    );
+}
+
+#[test]
+fn apple_music_vernier_edge_calibrates_subsecond_quantization_and_stays_locked() {
+    let apple = |pos: f64, upd: f64| PlayerPacket {
+        title: "Turn Down for What".into(),
+        artist: "DJ Snake".into(),
+        app: "AppleInc.AppleMusicWin_nzyj5cx40ttqa!App".into(),
+        position_ms: pos,
+        duration_ms: 213_000.0,
+        last_updated_unix_ms: upd,
+        position_available: Some(true),
+        rate: 1.0,
+        status: Some(PlaybackStatus::Code(4)),
+        timeline_source: "smtc".into(),
+        ..Default::default()
+    };
+
+    // Captured trace ("Turn Down for What"): steady 1020 ms ticks until 7000->9000 Vernier edge.
+    let mut m = LiveModel::default();
+    let trace = [
+        (0.0, 1_796_209_139_193.0, 1_796_209_139_223.0),
+        (1000.0, 1_796_209_140_213.0, 1_796_209_140_242.0),
+        (2000.0, 1_796_209_141_231.0, 1_796_209_141_245.0),
+        (3000.0, 1_796_209_142_249.0, 1_796_209_142_278.0),
+        (4000.0, 1_796_209_143_266.0, 1_796_209_143_295.0),
+        (5000.0, 1_796_209_144_287.0, 1_796_209_144_332.0),
+        (6000.0, 1_796_209_145_310.0, 1_796_209_145_325.0),
+        (7000.0, 1_796_209_146_338.0, 1_796_209_146_352.0),
+        // Vernier +2000 ms edge: 7000 -> 9000 in 1040 ms; collapses truncation loss to ~20 ms.
+        (9000.0, 1_796_209_147_378.0, 1_796_209_147_393.0),
+    ];
+    for &(pos, upd, now) in &trace[..trace.len() - 1] {
+        m.feed(apple(pos, upd), now);
+    }
+    let edge_now = 1_796_209_147_393.0;
+    let before_edge = m.media_position(edge_now);
+    let (pos, upd, now) = trace[trace.len() - 1];
+    m.feed(apple(pos, upd), now);
+    // At the exact Vernier edge, slew keeps displayed position continuous (zero jump).
+    let at_edge = m.media_position(edge_now);
+    assert!(
+        (at_edge - before_edge).abs() < 1e-6,
+        "Vernier slew must not jump on the calibration frame: before={before_edge}, at={at_edge}"
+    );
+    // Subsequent normal 10000 ms tick advances smoothly while slewing toward the Vernier target.
+    let mid_now = 1_796_209_148_413.0;
+    m.feed(apple(10_000.0, 1_796_209_148_398.0), mid_now);
+    m.tick(mid_now);
+    let mid = m.media_position(mid_now);
+    assert!(
+        mid > at_edge && mid < before_edge + (mid_now - edge_now) + 200.0,
+        "Vernier slew must remain strictly monotonic forward, got {mid}"
+    );
+    // Once slew finishes (~4s later), displayed position converges cleanly to the Vernier target.
+    let settled_now = edge_now + 5_000.0;
+    m.tick(settled_now);
+    let settled = m.media_position(settled_now);
+    let expected_settled = 8615.0 + 5_000.0;
+    assert!(
+        (settled - expected_settled).abs() < 20.0,
+        "Vernier slew should converge to ~{expected_settled} ms, got {settled}"
+    );
+}

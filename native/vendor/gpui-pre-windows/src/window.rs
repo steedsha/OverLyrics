@@ -431,7 +431,8 @@ impl WindowsWindowInner {
                                 | WS_SYSMENU
                                 | WS_MAXIMIZEBOX
                                 | WS_MINIMIZEBOX
-                                | WS_CAPTION);
+                                | WS_CAPTION
+                                | WS_MAXIMIZE);
                         let physical_bounds = this.state.display.get().physical_bounds();
                         StyleAndBounds {
                             style,
@@ -442,20 +443,16 @@ impl WindowsWindowInner {
                         }
                     }
                 };
-                set_non_rude_hwnd(this.hwnd, !this.state.is_fullscreen());
+                let is_fullscreen = this.state.is_fullscreen();
+                set_non_rude_hwnd(this.hwnd, !is_fullscreen);
                 unsafe { set_window_long(this.hwnd, GWL_STYLE, style.0 as isize) };
-                unsafe {
-                    SetWindowPos(
-                        this.hwnd,
-                        None,
-                        x,
-                        y,
-                        cx,
-                        cy,
-                        SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOZORDER,
-                    )
-                }
-                .log_err();
+                let (insert_after, flags) = if is_fullscreen {
+                    (Some(HWND_TOP), SWP_FRAMECHANGED)
+                } else {
+                    (None, SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOZORDER)
+                };
+                unsafe { SetWindowPos(this.hwnd, insert_after, x, y, cx, cy, flags) }.log_err();
+                mark_fullscreen_window(this.hwnd, is_fullscreen);
             })
             .detach();
     }
@@ -1996,6 +1993,16 @@ fn set_non_rude_hwnd(hwnd: HWND, non_rude: bool) {
         unsafe { SetPropW(hwnd, w!("NonRudeHWND"), Some(HANDLE(1 as _))) }.log_err();
     } else {
         unsafe { RemovePropW(hwnd, w!("NonRudeHWND")) }.log_err();
+    }
+}
+
+fn mark_fullscreen_window(hwnd: HWND, fullscreen: bool) {
+    let taskbar: windows::core::Result<ITaskbarList2> =
+        unsafe { CoCreateInstance(&TaskbarList, None, CLSCTX_INPROC_SERVER) };
+    if let Ok(taskbar) = taskbar {
+        if unsafe { taskbar.HrInit() }.is_ok() {
+            unsafe { taskbar.MarkFullscreenWindow(hwnd, fullscreen) }.log_err();
+        }
     }
 }
 

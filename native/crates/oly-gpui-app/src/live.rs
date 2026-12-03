@@ -58,6 +58,11 @@ pub struct LiveModel {
     song_started_at: f64,
     initial_zero_reanchored: bool,
     apple_initial_advance_anchored: bool,
+    apple_steady_anchored: bool,
+    apple_vernier_locked: bool,
+    apple_steady_prev: bool,
+    apple_last_tick: Option<(f64, f64)>,
+    apple_slew: Option<(f64, f64)>,
 }
 impl LiveModel {
     /// Call after `prepare_control` succeeds, before dispatch, using the same
@@ -214,9 +219,34 @@ impl LiveModel {
     pub fn control_pending(&self) -> bool {
         self.pending_control.is_some_and(|(_, generation)| self.accepts(generation))
     }
+    fn apple_slew_offset_at(&self, now: f64) -> f64 {
+        const SLEW_RATE_PER_MS: f64 = 0.15;
+        let Some((rem, at)) = self.apple_slew else {
+            return 0.0;
+        };
+        let step = (now - at).max(0.0) * SLEW_RATE_PER_MS;
+        if rem.abs() <= step {
+            0.0
+        } else {
+            rem - rem.signum() * step
+        }
+    }
+    fn advance_apple_slew(&mut self, now: f64) {
+        if self.apple_slew.is_some() {
+            let next = self.apple_slew_offset_at(now);
+            if next.abs() <= 1e-3 {
+                self.apple_slew = None;
+            } else {
+                self.apple_slew = Some((next, now));
+            }
+        }
+    }
     /// Media time before lyric synchronization or manual delay offsets.
     pub fn media_position(&self, now: f64) -> f64 {
-        self.preview.as_ref().map_or_else(|| self.clock.local_pos_at(now), |p| p.position(now))
+        self.preview.as_ref().map_or_else(
+            || (self.clock.local_pos_at(now) + self.apple_slew_offset_at(now)).max(0.0),
+            |p| p.position(now),
+        )
     }
     pub fn generation(&self) -> u64 {
         self.generation
@@ -267,6 +297,11 @@ impl LiveModel {
             self.song_started_at = now;
             self.initial_zero_reanchored = false;
             self.apple_initial_advance_anchored = false;
+            self.apple_steady_anchored = false;
+            self.apple_vernier_locked = false;
+            self.apple_steady_prev = false;
+            self.apple_last_tick = None;
+            self.apple_slew = None;
         }
         // Guard against stale SMTC timeline metadata when a new track starts:
         // players frequently keep the previous track's `last_updated_unix_ms`
@@ -276,6 +311,7 @@ impl LiveModel {
         } else {
             now
         };
+        let mut apple_vernier_pos: Option<f64> = None;
         if song_changed || packet.track_changed {
             let mut clamped_prev_pos = false;
             if let Some((prev_raw, prev_clock)) = prev_positions {
@@ -299,6 +335,13 @@ impl LiveModel {
             if stale_ts {
                 packet.last_updated_unix_ms = now;
             }
+            if oly_core::mapping::player_offset_key(Some(packet.app.as_str())) == "apple"
+                && packet.is_playing()
+                && packet.position_ms > 250.0
+                && packet.last_updated_unix_ms > 0.0
+            {
+                self.apple_last_tick = Some((packet.position_ms, packet.last_updated_unix_ms));
+            }
         } else {
             let is_apple =
                 oly_core::mapping::player_offset_key(Some(packet.app.as_str())) == "apple";
@@ -309,10 +352,11 @@ impl LiveModel {
                 packet.last_updated_unix_ms = effective_start;
             }
             if is_apple {
-                // Apple Music quantizes SMTC Position to whole seconds while
-                // refreshing LastUpdatedTime every ~100 ms even at pos=0.
-                // Never rewind repeatedly on pos=0; instead anchor once when
-                // pos first advances from 0 to >0 after buffering completes.
+                // Apple Music quantizes SMTC Position to whole seconds and often emits
+                // a premature pos=1000..3000 tick right at startup before stalling ~1 s
+                // and settling into its steady ~1020 ms cadence. Anchor once on first
+                // 0->N advance, then confirm once against the first clean ~1 s step
+                // within 15 s so a premature tick cannot lock the whole track ahead.
                 if !self.apple_initial_advance_anchored && packet.position_ms > 250.0 {
                     if packet.is_playing()
                         && (now - effective_start) <= 10_000.0
@@ -321,6 +365,74 @@ impl LiveModel {
                         packet.position_discontinuity = true;
                     }
                     self.apple_initial_advance_anchored = true;
+                }
+                if !packet.is_playing() {
+                    self.apple_last_tick = None;
+                    self.apple_steady_prev = false;
+                    self.apple_slew = None;
+                } else {
+                    let upd = packet.last_updated_unix_ms;
+                    if upd > 0.0 {
+                        let is_new_pub = self
+                            .apple_last_tick
+                            .is_none_or(|(_, prev_upd)| upd > prev_upd + 5.0);
+                        if is_new_pub {
+                            let mut steady_now = false;
+                            if let Some((prev_pos, prev_upd)) = self.apple_last_tick {
+                                let d_pos = packet.position_ms - prev_pos;
+                                let d_upd = upd - prev_upd;
+                                let rate = if packet.rate.is_finite() && packet.rate > 0.0 {
+                                    packet.rate
+                                } else {
+                                    1.0
+                                };
+                                let in_tick_window = (850.0..=1250.0).contains(&d_upd);
+                                if prev_pos > 250.0
+                                    && (850.0..=1150.0).contains(&d_pos)
+                                    && in_tick_window
+                                {
+                                    steady_now = true;
+                                    if !self.apple_steady_anchored
+                                        && (now - effective_start) <= 15_000.0
+                                    {
+                                        let incoming =
+                                            packet.position_ms + (now - now.min(upd)) * rate;
+                                        if (incoming - self.clock.local_pos_at(now)).abs() > 250.0
+                                        {
+                                            packet.position_discontinuity = true;
+                                        }
+                                        self.apple_steady_anchored = true;
+                                    }
+                                } else if !self.apple_vernier_locked
+                                    && self.apple_steady_prev
+                                    && prev_pos > 250.0
+                                    && (1850.0..=2150.0).contains(&d_pos)
+                                    && in_tick_window
+                                {
+                                    // Vernier edge: Apple's ~1021 ms timer just crossed a whole-second
+                                    // boundary (+2000 ms in one tick), collapsing truncation loss from
+                                    // 0..999 ms down to ~20 ms. Base edge lag (~1000 ms) vs APPLE_PROFILE
+                                    // (1400 ms) is -400 ms.
+                                    const APPLE_VERNIER_EDGE_SHIFT_MS: f64 = -400.0;
+                                    let target_pos =
+                                        (packet.position_ms + APPLE_VERNIER_EDGE_SHIFT_MS).max(0.0);
+                                    let incoming = target_pos + (now - now.min(upd)) * rate;
+                                    if (incoming - self.clock.local_pos_at(now)).abs() > 150.0 {
+                                        apple_vernier_pos = Some(target_pos);
+                                        packet.position_discontinuity = true;
+                                    }
+                                    self.apple_steady_anchored = true;
+                                    self.apple_vernier_locked = true;
+                                } else if d_pos < 0.0 || d_pos > 2500.0 {
+                                    // Real user seek: allow Vernier calibration to re-verify once settled.
+                                    self.apple_vernier_locked = false;
+                                    self.apple_slew = None;
+                                }
+                            }
+                            self.apple_steady_prev = steady_now;
+                            self.apple_last_tick = Some((packet.position_ms, upd));
+                        }
+                    }
                 }
             } else if packet.position_ms > 250.0 {
                 self.initial_zero_reanchored = true;
@@ -337,21 +449,40 @@ impl LiveModel {
                 }
             }
         }
-        let display_packet = self.confirmed_sample.as_ref().and_then(|sample| {
-            (packet.position_ms == sample.raw
-                && packet.timeline_source == sample.source
-                && packet.status == sample.status
-                && !packet.position_discontinuity)
-                .then(|| {
-                    let mut display = packet.clone();
-                    display.position_ms = sample.displayed;
-                    display
-                })
-        });
-        if display_packet.is_none() {
+        let display_packet = if let Some(vernier_pos) = apple_vernier_pos {
+            let mut display = packet.clone();
+            display.position_ms = vernier_pos;
+            Some(display)
+        } else {
+            self.confirmed_sample.as_ref().and_then(|sample| {
+                (packet.position_ms == sample.raw
+                    && packet.timeline_source == sample.source
+                    && packet.status == sample.status
+                    && !packet.position_discontinuity)
+                    .then(|| {
+                        let mut display = packet.clone();
+                        display.position_ms = sample.displayed;
+                        display
+                    })
+            })
+        };
+        if apple_vernier_pos.is_some() || display_packet.is_none() {
             self.confirmed_sample = None;
         }
+        let vernier_before = apple_vernier_pos.map(|_| {
+            self.advance_apple_slew(now);
+            self.clock.local_pos_at(now) + self.apple_slew_offset_at(now)
+        });
         self.clock.feed(Some(display_packet.as_ref().unwrap_or(&packet)), now);
+        if let Some(before) = vernier_before {
+            let rem = before - self.clock.local_pos_at(now);
+            if rem.abs() > 1e-3 && rem.abs() <= 1500.0 {
+                self.apple_slew = Some((rem, now));
+                let _ = self.clock.take_seek_pending();
+            } else {
+                self.apple_slew = None;
+            }
+        }
         let track = Track {
             title: packet.title.clone(),
             artist: Some(packet.artist.clone()),
@@ -392,14 +523,23 @@ impl LiveModel {
         self.song_started_at = 0.0;
         self.initial_zero_reanchored = false;
         self.apple_initial_advance_anchored = false;
+        self.apple_steady_anchored = false;
+        self.apple_vernier_locked = false;
+        self.apple_steady_prev = false;
+        self.apple_last_tick = None;
+        self.apple_slew = None;
         self.clock = TransportClock::new();
     }
     pub fn tick(&mut self, now: f64) {
         self.expire_preview(now);
+        self.advance_apple_slew(now);
         self.clock.tick(now, None);
     }
     pub fn position(&self, now: f64) -> f64 {
-        self.preview.as_ref().map_or_else(|| self.clock.lyric_position(now), |p| p.position(now) + p.lyric_offset)
+        self.preview.as_ref().map_or_else(
+            || (self.clock.lyric_position(now) + self.apple_slew_offset_at(now)).max(0.0),
+            |p| p.position(now) + p.lyric_offset,
+        )
     }
 }
 
