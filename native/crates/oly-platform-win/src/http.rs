@@ -1,6 +1,7 @@
 //! Native Rust HTTP, used exclusively by background workers. No WebView.
-use oly_engine::motion_cover::MIN_ASSET_BYTES;
-use oly_engine::net::{HttpError, HttpRequest, HttpResponse, Transport};
+use oly_contracts::net::{
+    DEFAULT_UA, HttpError, HttpRequest, HttpResponse, MIN_MOTION_ASSET_BYTES, Transport,
+};
 use reqwest::blocking::Client;
 use std::{
     fs::File,
@@ -22,7 +23,7 @@ fn http_client() -> Result<&'static Client, String> {
     CLIENT
         .get_or_init(|| {
             Client::builder()
-                .user_agent(oly_engine::net::DEFAULT_UA)
+                .user_agent(DEFAULT_UA)
                 .pool_max_idle_per_host(2)
                 .pool_idle_timeout(Duration::from_secs(30))
                 .redirect(reqwest::redirect::Policy::custom(|attempt| {
@@ -98,7 +99,7 @@ pub fn download_motion_mp4(url: &str, dest: &Path, timeout_ms: u64) -> Result<u6
             }
             file.write_all(&buf[..n]).map_err(|e| e.to_string())?;
         }
-        if total < MIN_ASSET_BYTES || !has_ftyp_box(&head) {
+        if total < MIN_MOTION_ASSET_BYTES || !has_ftyp_box(&head) {
             return Err(format!("invalid motion mp4 ({total} bytes)"));
         }
         file.flush().map_err(|e| e.to_string())?;

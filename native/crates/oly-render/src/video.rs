@@ -11,35 +11,7 @@
 
 use oly_core::cache::video_sample_budget;
 
-/// The YCbCr matrix the stream declares.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ColourMatrix {
-    /// ITU-R BT.601 (SD, `smpte170m`).
-    Bt601,
-    /// ITU-R BT.709 (HD).
-    Bt709,
-}
-
-/// The nominal range the stream declares.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ColourRange {
-    /// Studio swing: Y 16..235, C 16..240.
-    Limited,
-    /// PC swing: 0..255.
-    Full,
-}
-
-/// The colour facts a stream declares, straight from the media type.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ColourSpace {
-    pub matrix: ColourMatrix,
-    pub range: ColourRange,
-    /// Transfer characteristic as a raw string ("bt709", "smpte170m", ...).
-    /// Recorded for diagnostics; the pass converts to linear-light display
-    /// values the way the shipped poster does (none: it displays the decoded
-    /// RGB as-is, sRGB-encoded output of the studio-swing decode).
-    pub transfer: String,
-}
+pub use oly_contracts::video::{ColourMatrix, ColourRange, ColourSpace};
 
 /// One sample-point conversion kernel. The HLSL constant block and the CPU
 /// reference both derive from this, so GPU and CPU can never disagree.

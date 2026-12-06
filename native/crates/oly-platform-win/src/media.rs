@@ -339,9 +339,9 @@ impl<H: VideoHost> MotionPlayback<H> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VideoColourInfo {
     /// `MF_MT_YUV_MATRIX`: BT.601 vs BT.709.
-    pub matrix: oly_render::video::ColourMatrix,
+    pub matrix: oly_contracts::video::ColourMatrix,
     /// `MF_MT_VIDEO_NOMINAL_RANGE` (0..255 vs 16..235).
-    pub range: oly_render::video::ColourRange,
+    pub range: oly_contracts::video::ColourRange,
     /// `MF_MT_TRANSFER_FUNCTION` named for diagnostics.
     pub transfer: &'static str,
 }
@@ -914,8 +914,8 @@ impl Drop for VideoDecoder {
 /// falls back to the industry-standard resolution heuristic — BT.709 for HD
 /// (≥720 rows), BT.601 for SD — the same default ffmpeg/mpv apply. A stream
 /// that *declares* BT.709 or BT.601 always wins over the heuristic.
-fn matrix_from_mf(value: u32, height: u32) -> oly_render::video::ColourMatrix {
-    use oly_render::video::ColourMatrix;
+fn matrix_from_mf(value: u32, height: u32) -> oly_contracts::video::ColourMatrix {
+    use oly_contracts::video::ColourMatrix;
     if value as i32 == MFVideoTransferMatrix_BT709.0 {
         ColourMatrix::Bt709
     } else if value as i32 == MFVideoTransferMatrix_BT601.0 {
@@ -928,12 +928,12 @@ fn matrix_from_mf(value: u32, height: u32) -> oly_render::video::ColourMatrix {
 }
 
 /// Maps an `MFNominalRange` onto the renderer's range enum.
-fn range_from_mf(value: u32) -> oly_render::video::ColourRange {
+fn range_from_mf(value: u32) -> oly_contracts::video::ColourRange {
     if value as i32 == MFNominalRange_0_255.0 {
-        oly_render::video::ColourRange::Full
+        oly_contracts::video::ColourRange::Full
     } else {
         // 16_235 and Unknown both mean studio swing for this pipeline.
-        oly_render::video::ColourRange::Limited
+        oly_contracts::video::ColourRange::Limited
     }
 }
 

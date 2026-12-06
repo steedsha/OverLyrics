@@ -5113,7 +5113,6 @@ dependencies = [
  "oly-contracts",
  "oly-core",
  "oly-engine",
- "oly-render",
  "reqwest",
  "serde",
  "serde_json",

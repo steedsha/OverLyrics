@@ -1,5 +1,5 @@
 #![cfg(windows)]
-use oly_engine::net::{HttpError, HttpRequest, Transport};
+use oly_contracts::net::{HttpError, HttpRequest, Transport};
 use oly_platform_win::http::NativeHttp;
 use std::{
     io::{Read, Write},

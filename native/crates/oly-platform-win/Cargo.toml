@@ -10,14 +10,10 @@ anyhow.workspace = true
 log.workspace = true
 oly-contracts.workspace = true
 oly-core.workspace = true
-oly-engine.workspace = true
 reqwest = { version = "=0.12.28", default-features = false, features = ["blocking", "rustls-tls-native-roots", "gzip", "deflate", "system-proxy"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-# The decoder publishes colour facts as `oly_render::video` types so the render
-# pass and the decoder can never disagree on the enum shape.
-oly-render.workspace = true
 
 # Media Foundation decoder + SMTC bridge + per-app volume.
 #
@@ -54,3 +50,7 @@ features = [
     "Win32_UI_Controls_Dialogs",
     "Win32_UI_Shell",
 ]
+
+[dev-dependencies]
+# Only used by examples/lyrics_readonly.rs; library code stays engine/render-free.
+oly-engine.workspace = true

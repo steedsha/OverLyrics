@@ -13,8 +13,10 @@ use std::fmt;
 pub mod chunks;
 pub mod config;
 pub mod lyrics;
+pub mod net;
 pub mod optimize;
 pub mod state;
+pub mod video;
 
 pub use chunks::{ChunkAtom, WordChunk, chunk_and_split_lyric_words, is_chunker_cjk};
 pub use config::{AI_PRESETS, AiModel, AiPreset, TranslationSettings, translation_settings};

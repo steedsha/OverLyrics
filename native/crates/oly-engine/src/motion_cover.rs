@@ -27,7 +27,7 @@ pub const MAX_HEIGHT: u32 = 1080;
 pub const MEMO_LIMIT: usize = 256;
 pub const MISSING_TTL_MS: f64 = 30.0 * 60.0 * 1000.0;
 pub const URL_TTL_MS: f64 = 6.0 * 60.0 * 60.0 * 1000.0;
-pub const MIN_ASSET_BYTES: u64 = 50_000;
+pub const MIN_ASSET_BYTES: u64 = oly_contracts::net::MIN_MOTION_ASSET_BYTES;
 // Match the browser UA Apple Music SSR expects before embedding `motionDetailSquare`.
 const MOTION_UA: (&str, &str) = (
     "User-Agent",
