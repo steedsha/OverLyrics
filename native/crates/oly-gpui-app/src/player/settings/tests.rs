@@ -310,6 +310,22 @@ mod separation_tests {
         settings.set_kind(SettingsKind::Application);
         settings.page = 0;
 
+        assert_eq!(settings.value("beatFollow"), json!(false));
+        let keys_default: Vec<_> = settings.items().into_iter().map(|i| i.key).collect();
+        assert!(keys_default.contains(&"beatFollow"));
+        for hidden in [
+            "beatFlashThreshold",
+            "beatFlashStrength",
+            "beatWobbleThreshold",
+            "beatWobbleStrength",
+        ] {
+            assert!(
+                !keys_default.contains(&hidden),
+                "{hidden} should be hidden by default when beatFollow is off"
+            );
+        }
+
+        settings.set("beatFollow", json!(true), 0.5, false);
         let keys_on: Vec<_> = settings.items().into_iter().map(|i| i.key).collect();
         let follow_pos = keys_on
             .iter()
@@ -327,7 +343,7 @@ mod separation_tests {
         assert_eq!(settings.value("beatFollow"), json!(true));
         assert_eq!(settings.value("beatFlashThreshold"), json!(1.08));
         assert_eq!(settings.value("beatFlashStrength"), json!(1.2));
-        assert_eq!(settings.value("beatWobbleThreshold"), json!(1.25));
+        assert_eq!(settings.value("beatWobbleThreshold"), json!(1.2));
         assert_eq!(settings.value("beatWobbleStrength"), json!(1.2));
 
         settings.set("beatFlashThreshold", json!(1.35), 1., false);

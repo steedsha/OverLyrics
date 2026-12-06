@@ -903,6 +903,7 @@ pub(super) fn paint_frame(
                         snapshot: g.snapshot,
                         hook: g.hook,
                     }),
+                    show_cover_row: plan.show_cover_row,
                     show_wallpaper_row: plan.show_wallpaper_row,
                     show_media_row: plan.show_media_row,
                     sync_label: &plan.sync_label,
@@ -1129,48 +1130,50 @@ pub(in crate::player) fn paint_lyrics_picker_contents(
     let top = panel_rect.top as f32;
     chrome::paint_text(window, picker_title, x, top + 12.0, 13.5, 650.0, text(0.95));
     if show_lyrics_actions {
+        let paint_icon_lens = |window: &mut Window, box_r: Box4, fb: Feedback| {
+            let swell = (fb.press * 0.95 + fb.hover * 0.30).clamp(0.0, 1.15);
+            if swell > 0.01 {
+                let sx = (1.0 + fb.squeeze[0] * 0.45).max(0.75);
+                let sy = (1.0 + fb.squeeze[1] * 0.45).max(0.75);
+                let lw = box_r.w * sx;
+                let lh = box_r.h * sy;
+                let (rcx, rcy) = box_r.centre();
+                let lens_r = Box4::new(
+                    rcx - lw * 0.5 + fb.pull[0] * 0.65,
+                    rcy - lh * 0.5 + fb.pull[1] * 0.65,
+                    lw,
+                    lh,
+                );
+                chrome::paint_segmented_lens(
+                    window,
+                    lens_r,
+                    lens_r.w.min(lens_r.h) * 0.5,
+                    swell,
+                    fb,
+                    content_alpha,
+                );
+            }
+        };
         let import_box = picker_import_rect(panel_rect);
-        if import_fb.hover > 0.01 || import_fb.press > 0.01 {
-            let (icx, icy) = import_box.centre();
-            chrome::fill_round(
-                window,
-                icx - 12.0,
-                icy - 12.0,
-                24.0,
-                24.0,
-                12.0,
-                text(0.08 * import_fb.hover + 0.06 * import_fb.press),
-            );
-        }
+        paint_icon_lens(window, import_box, import_fb);
         let (icx, icy) = import_box.centre();
         icons::paint_elastic(
             window,
             cx,
             Icon::Plus,
             Box4::new(icx - 8.0, icy - 8.0, 16.0, 16.0),
-            text(0.72 + 0.24 * import_fb.hover),
+            text(0.78 + 0.22 * import_fb.hover),
             import_fb,
         );
         let refresh_box = picker_refresh_rect(panel_rect);
-        if refresh_fb.hover > 0.01 || refresh_fb.press > 0.01 {
-            let (rcx, rcy) = refresh_box.centre();
-            chrome::fill_round(
-                window,
-                rcx - 12.0,
-                rcy - 12.0,
-                24.0,
-                24.0,
-                12.0,
-                text(0.08 * refresh_fb.hover + 0.06 * refresh_fb.press),
-            );
-        }
+        paint_icon_lens(window, refresh_box, refresh_fb);
         let (rcx, rcy) = refresh_box.centre();
         icons::paint_elastic_rotated(
             window,
             cx,
             Icon::Refresh,
             Box4::new(rcx - 8.0, rcy - 8.0, 16.0, 16.0),
-            text(0.72 + 0.24 * refresh_fb.hover),
+            text(0.78 + 0.22 * refresh_fb.hover),
             refresh_fb,
             picker_refresh_angle,
         );
@@ -1317,7 +1320,8 @@ pub(in crate::player) fn paint_lyrics_picker_contents(
         chrome::paint_text(window, "当前空间不足，请调大窗口或切换模式", x, top + VERSION_HEADER + 5.0, 11.0, 500.0, text(0.55));
     }
     if candidates.is_empty() {
-        if show_lyrics_actions && track_title != "未在播放" {
+        let idle = track_title.trim().is_empty() || track_title == "未在播放";
+        if show_lyrics_actions && !idle {
             let row_y = top + VERSION_HEADER + 6.0;
             let row_h = 34.0_f32;
             chrome::paint_text_vcentred(
@@ -1344,7 +1348,7 @@ pub(in crate::player) fn paint_lyrics_picker_contents(
                 text(0.90),
             );
         } else {
-            let empty_msg = if track_title == "未在播放" { "未在播放" } else { "暂无匹配歌词" };
+            let empty_msg = if idle { "未在播放" } else { "暂无匹配歌词" };
             chrome::paint_text(window, empty_msg, x, top + VERSION_HEADER + 12.0, 12.0, 500.0, text(0.55));
         }
     }

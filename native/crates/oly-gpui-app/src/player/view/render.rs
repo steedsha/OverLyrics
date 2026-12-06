@@ -1192,10 +1192,15 @@ impl Render for PlayerView {
         let mut mode_lens_rect = Box4::default();
         let mut mode_swell = 0.0;
         let mut mode_content_alpha = 1.0_f32;
+        let show_cover_row = !matches!(render_mode, Mode::Lyrics | Mode::Album);
+        if !show_cover_row && self.picker_open && self.picker_kind == PickerKind::Cover {
+            self.picker_open = false;
+        }
         let show_media = self.has_multiple_media_sessions();
         let show_wallpaper = self.settings_host.is_none()
             && (render_mode == Mode::Window || render_fullscreen);
-        let more_row_count = 5 + usize::from(show_wallpaper) + usize::from(show_media);
+        let more_row_count =
+            4 + usize::from(show_cover_row) + usize::from(show_wallpaper) + usize::from(show_media);
         if self.panel_motion[0].visible() {
             let size = input::more_size_for_rows(m.win_h, more_row_count);
             let (mut rect, side) = self.panel_rect(chrome.more, size, viewport);
@@ -1417,7 +1422,9 @@ impl Render for PlayerView {
                         if self.picker_kind == PickerKind::Lyrics {
                             hot.push((Hot::PickerImport, picker_import_rect(rect)));
                             hot.push((Hot::PickerRefresh, picker_refresh_rect(rect)));
-                            if list.is_empty() {
+                            let has_track = self.live.as_ref().is_some_and(|l| l.model.packet.is_some())
+                                || self.doc.is_some();
+                            if list.is_empty() && has_track {
                                 hot.push((Hot::PickerPickFolder, picker_offline_folder_btn_rect(rect)));
                             }
                         }
@@ -1479,17 +1486,32 @@ impl Render for PlayerView {
                     base_r.h.round(),
                 )
             } else {
-                let displacement = base_r.w * (offset / 14.0).clamp(0.0, 1.0);
-                let direction = match self.settings_host.as_ref().map(|h| h.side) {
-                    Some(oly_ui::details::PanelSide::Left) => 1.,
-                    _ => -1.,
-                };
-                Box4::new(
-                    (base_r.x + direction * displacement).round(),
-                    base_r.y.round(),
-                    base_r.w.round(),
-                    base_r.h.round(),
-                )
+                let frac = (offset / 14.0).clamp(0.0, 1.0);
+                match self.settings_host.as_ref().and_then(|h| h.side) {
+                    Some(side) => {
+                        let displacement = base_r.w * frac;
+                        let direction = match side {
+                            oly_ui::details::PanelSide::Left => 1.,
+                            oly_ui::details::PanelSide::Right => -1.,
+                        };
+                        Box4::new(
+                            (base_r.x + direction * displacement).round(),
+                            base_r.y.round(),
+                            base_r.w.round(),
+                            base_r.h.round(),
+                        )
+                    }
+                    None => {
+                        // Centered standalone settings window: gentle rise + fade instead of horizontal slide.
+                        let rise = 14.0 * frac;
+                        Box4::new(
+                            base_r.x.round(),
+                            (base_r.y + rise).round(),
+                            base_r.w.round(),
+                            base_r.h.round(),
+                        )
+                    }
+                }
             };
             let tab_held = matches!(self.pressed, Some(Hot::SettingsPage(_)));
             self.settings.step_tabs(r, tab_held, dt);
@@ -2355,6 +2377,7 @@ impl Render for PlayerView {
             cover_vis,
             picker_scroll_px: self.picker_scroll_spring.position().max(0.0) as f32,
             picker_kind: self.picker_kind,
+            show_cover_row,
             show_media_row: show_media,
             show_wallpaper_row: show_wallpaper,
             wallpaper_mode: self.wallpaper_mode,
@@ -2475,6 +2498,8 @@ impl Render for PlayerView {
         let cursor_can_hide = self.settings_host.is_none()
             && !self.wallpaper_mode
             && !sidecar_open
+            && self.children.close_dialog.is_none()
+            && window.is_window_active()
             && matches!(render_mode, Mode::Window | Mode::Lyrics)
             && !self.tool.panels().any_open()
             && !self.settings.open
@@ -2483,7 +2508,7 @@ impl Render for PlayerView {
             && self.drag_thumb.is_none()
             && self.switch_drag.is_none()
             && self.settings.editing_key.is_none()
-            && (self.cursor.is_some() || (window.is_fullscreen() && window.is_window_active()));
+            && (self.cursor.is_some() || window.is_fullscreen());
         if cursor_can_hide && now - self.cursor_idle_ms >= 3000.0 && cx.is_cursor_visible() {
             window.hide_cursor_until_mouse_moves(cx);
         }

@@ -38,6 +38,7 @@ pub struct MoreMenuProps<'a> {
     pub mode_swell: f32,
     pub active_mode: u8,
     pub mode_lens_glass: Option<ModeLensGlass>,
+    pub show_cover_row: bool,
     pub show_wallpaper_row: bool,
     pub show_media_row: bool,
     pub sync_label: &'a str,
@@ -144,9 +145,11 @@ pub fn paint_more_menu(
     let mut rows: Vec<(&str, Icon)> = vec![
         (input::MORE_LABELS[0], Icon::Sync),
         (input::MORE_LABELS[1], Icon::List),
-        (input::MORE_LABELS[2], Icon::MotionCover),
-        (input::MORE_DESKTOP_LABEL, Icon::DesktopLyrics),
     ];
+    if props.show_cover_row {
+        rows.push((input::MORE_LABELS[2], Icon::MotionCover));
+    }
+    rows.push((input::MORE_DESKTOP_LABEL, Icon::DesktopLyrics));
     if props.show_wallpaper_row {
         rows.push((input::MORE_WALLPAPER_LABEL, Icon::Wallpaper));
     }

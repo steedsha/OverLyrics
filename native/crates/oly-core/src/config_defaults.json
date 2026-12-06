@@ -82,18 +82,20 @@
     "glassRenderer": "css",
     "windowBackground": "immersion",
     "immersionCompact": false,
-    "beatFollow": true,
+    "beatFollow": false,
     "beatFlashThreshold": 1.08,
     "beatFlashStrength": 1.2,
-    "beatWobbleThreshold": 1.25,
+    "beatWobbleThreshold": 1.2,
     "beatWobbleStrength": 1.2,
-    "coverRadius": 40,
+    "coverRadius": 20,
     "coverShadow": true,
     "cornerRadius": 20,
     "motionCover": true,
     "motionCoverCacheMB": 500,
     "oddRowsMigrated": false,
     "themeMode": "glass",
+    "desktopRefraction": false,
+    "panelGlassPreset": "frost_veil",
     "typeProfiles": {
       "cover": {
         "transFontFamily": "檎风黑体 CHS",
@@ -250,7 +252,7 @@
     "aiKey": "",
     "aiModel": "deepseek-flash",
     "aiLadderOn": 1,
-    "aiFallback": false,
+    "aiFallback": true,
     "aiCustomModels": {
       "deepseek": []
     }

@@ -2777,8 +2777,8 @@ pub fn paint_sidecar_glass_frame(
             Hsla::from(rgb(0xFF_FF_FF)).opacity(0.16 * a),
         ),
         crate::theme::ThemeMode::Clear => (
-            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.24 * a),
-            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.74 * a),
+            Hsla::from(rgb(0x12_14_1A)).opacity(0.29 * a),
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.18 * a),
         ),
     };
     window.paint_quad(quad(

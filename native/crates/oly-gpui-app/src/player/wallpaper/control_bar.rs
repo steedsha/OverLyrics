@@ -221,13 +221,16 @@ impl WallpaperControlBar {
             crate::player::desktop_lyrics::VOLUME_POPOVER_H,
         );
         let pos = self.popover_origin(anchor, pw, ph, window, cx);
-        let dda = self.dl_bridge.read_snapshot().display.desktop_refraction;
+        let snap = self.dl_bridge.read_snapshot();
+        let dda = snap.display.desktop_refraction;
+        let clear = snap.display.theme_mode == ThemeMode::LiquidGlass;
         let bridge = self.dl_bridge.clone();
         self.volume_popover = DesktopLyricsView::spawn_glass_popover(
             "OverLyrics Wallpaper Volume",
             pos,
             (pw, ph),
             dda,
+            clear,
             window,
             cx,
             move |_, _| DesktopVolumePopover::new(bridge),
@@ -246,7 +249,9 @@ impl WallpaperControlBar {
         self.close_popovers(cx);
         let (pw, ph) = (MORE_WIN_W, MORE_WIN_H);
         let pos = self.popover_origin(anchor, pw, ph, window, cx);
-        let dda = self.dl_bridge.read_snapshot().display.desktop_refraction;
+        let snap = self.dl_bridge.read_snapshot();
+        let dda = snap.display.desktop_refraction;
+        let clear = snap.display.theme_mode == ThemeMode::LiquidGlass;
         let wp = self.wp_bridge.clone();
         let dl = self.dl_bridge.clone();
         let open_picker = self.pending_open_picker.clone();
@@ -257,6 +262,7 @@ impl WallpaperControlBar {
             pos,
             (pw, ph),
             dda,
+            clear,
             window,
             cx,
             move |_, _| WallpaperMorePopover::new(wp, dl, open_picker, open_cover, closed_flag),
@@ -273,7 +279,9 @@ impl WallpaperControlBar {
             .unwrap_or_else(|| Box4::new(CONTROL_BAR_W - 76.0, 6.0, 32.0, 44.0));
         let (pw, ph) = (COVER_CARD_W + COVER_PAD * 2.0, COVER_CARD_H + COVER_PAD * 2.0);
         let pos = self.popover_origin(anchor, pw, ph, window, cx);
-        let dda = self.dl_bridge.read_snapshot().display.desktop_refraction;
+        let snap = self.dl_bridge.read_snapshot();
+        let dda = snap.display.desktop_refraction;
+        let clear = snap.display.theme_mode == ThemeMode::LiquidGlass;
         let wp = self.wp_bridge.clone();
         let dl = self.dl_bridge.clone();
         self.cover_popover = DesktopLyricsView::spawn_glass_popover(
@@ -281,6 +289,7 @@ impl WallpaperControlBar {
             pos,
             (pw, ph),
             dda,
+            clear,
             window,
             cx,
             move |_, _| WallpaperCoverPopover::new(wp, dl),
@@ -302,12 +311,14 @@ impl WallpaperControlBar {
             .unwrap_or_else(|| Box4::new(CONTROL_BAR_W - 76.0, 6.0, 32.0, 44.0));
         let pos = self.popover_origin(anchor, pw, ph, window, cx);
         let dda = snap.display.desktop_refraction;
+        let clear = snap.display.theme_mode == ThemeMode::LiquidGlass;
         let bridge = self.dl_bridge.clone();
         self.picker_popover = DesktopLyricsView::spawn_glass_popover(
             "OverLyrics Wallpaper Lyrics",
             pos,
             (pw, ph),
             dda,
+            clear,
             window,
             cx,
             move |_, _| DesktopLyricsPickerPopover::new(bridge),
@@ -897,6 +908,7 @@ struct WallpaperMorePopover {
     plus_fb: Feedback,
     card_rect: Box4,
     dda_window: bool,
+    clear_transparent: bool,
     dda_glass: ui_v2::SidecarDdaGlass,
     was_active: bool,
     configured: bool,
@@ -912,7 +924,9 @@ impl WallpaperMorePopover {
         open_cover_flag: Arc<AtomicBool>,
         closed_flag: Arc<AtomicBool>,
     ) -> Self {
-        let dda_window = dl_bridge.read_snapshot().display.desktop_refraction;
+        let snap = dl_bridge.read_snapshot();
+        let dda_window = snap.display.desktop_refraction;
+        let clear_transparent = !dda_window && snap.display.theme_mode == ThemeMode::LiquidGlass;
         Self {
             wp_bridge,
             dl_bridge,
@@ -929,6 +943,7 @@ impl WallpaperMorePopover {
             plus_fb: Feedback::default(),
             card_rect: Box4::new(MORE_PAD, MORE_PAD, MORE_CARD_W, MORE_CARD_H),
             dda_window,
+            clear_transparent,
             dda_glass: ui_v2::SidecarDdaGlass::default(),
             was_active: false,
             configured: false,
@@ -961,9 +976,9 @@ impl Render for WallpaperMorePopover {
         if let Some(hwnd) = win32_window::hwnd_from_window(window) {
             if !self.configured {
                 self.configured = true;
-                let dda = self.dda_window;
+                let transparent = self.dda_window || self.clear_transparent;
                 window.defer(cx, move |_, _| {
-                    if dda {
+                    if transparent {
                         win32_window::configure_desktop_overlay(hwnd);
                     } else {
                         win32_window::configure_blurred_popover(hwnd);
@@ -1037,6 +1052,8 @@ impl Render for WallpaperMorePopover {
         let cont_a = self.motion.content_alpha();
         let theme_mode = snap.display.theme_mode;
         let panel_radius = 8.0_f32;
+        let transparent_radius = snap.display.corner_radius.clamp(12.0, 22.0);
+        let clear_transparent = self.clear_transparent;
         let sync_text = offset_label(snap.sync_offset_ms);
         let row_fb = self.row_fb;
         let minus_fb = self.minus_fb;
@@ -1159,7 +1176,15 @@ impl Render for WallpaperMorePopover {
                             if let Some(frame) = dda_frame {
                                 ui_v2::paint_sidecar_dda_glass(window, frame);
                             } else {
-                                ui_v2::paint_dwm_popover_rim(window, card, panel_radius, theme_mode.to_ui());
+                                ui_v2::paint_popover_fallback(
+                                    window,
+                                    card,
+                                    panel_radius,
+                                    transparent_radius,
+                                    theme_mode.to_ui(),
+                                    surf_a,
+                                    clear_transparent,
+                                );
                             }
                             let rows: [(&str, Icon, bool); 5] = [
                                 ("歌词同步", Icon::Sync, false),
@@ -1237,6 +1262,7 @@ struct WallpaperCoverPopover {
     pressed_row: Option<usize>,
     card_rect: Box4,
     dda_window: bool,
+    clear_transparent: bool,
     dda_glass: ui_v2::SidecarDdaGlass,
     was_active: bool,
     configured: bool,
@@ -1248,6 +1274,7 @@ impl WallpaperCoverPopover {
     fn new(wp_bridge: Arc<SharedWallpaperBridge>, dl_bridge: Arc<SharedDesktopBridge>) -> Self {
         let snap = dl_bridge.read_snapshot();
         let dda_window = snap.display.desktop_refraction;
+        let clear_transparent = !dda_window && snap.display.theme_mode == ThemeMode::LiquidGlass;
         Self {
             wp_bridge,
             dl_bridge,
@@ -1261,6 +1288,7 @@ impl WallpaperCoverPopover {
             pressed_row: None,
             card_rect: Box4::new(COVER_PAD, COVER_PAD, COVER_CARD_W, COVER_CARD_H),
             dda_window,
+            clear_transparent,
             dda_glass: ui_v2::SidecarDdaGlass::default(),
             was_active: false,
             configured: false,
@@ -1285,9 +1313,9 @@ impl Render for WallpaperCoverPopover {
         if let Some(hwnd) = win32_window::hwnd_from_window(window) {
             if !self.configured {
                 self.configured = true;
-                let dda = self.dda_window;
+                let transparent = self.dda_window || self.clear_transparent;
                 window.defer(cx, move |_, _| {
-                    if dda {
+                    if transparent {
                         win32_window::configure_desktop_overlay(hwnd);
                     } else {
                         win32_window::configure_blurred_popover(hwnd);
@@ -1339,6 +1367,8 @@ impl Render for WallpaperCoverPopover {
         let cont_a = self.motion.content_alpha();
         let theme_mode = snap.display.theme_mode;
         let panel_radius = 8.0_f32;
+        let transparent_radius = snap.display.corner_radius.clamp(12.0, 22.0);
+        let clear_transparent = self.clear_transparent;
         let accent_hex = snap.display.accent_hex;
         let row_fb = self.row_fb;
         let fracs = [
@@ -1420,7 +1450,15 @@ impl Render for WallpaperCoverPopover {
                             if let Some(frame) = dda_frame {
                                 ui_v2::paint_sidecar_dda_glass(window, frame);
                             } else {
-                                ui_v2::paint_dwm_popover_rim(window, card, panel_radius, theme_mode.to_ui());
+                                ui_v2::paint_popover_fallback(
+                                    window,
+                                    card,
+                                    panel_radius,
+                                    transparent_radius,
+                                    theme_mode.to_ui(),
+                                    surf_a,
+                                    clear_transparent,
+                                );
                             }
                             let items = [
                                 ("显示封面", Icon::CoverArt, states[0], fracs[0]),

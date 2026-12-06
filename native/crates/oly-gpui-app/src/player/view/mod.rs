@@ -2577,7 +2577,7 @@ impl PlayerView {
                 |_, cx| cx.new(|_| CornerBackdrop),
             );
         }
-        self.open_settings_window_at(rect, side, window.display(cx).map(|d| d.id()), true, cx);
+        self.open_settings_window_at(rect, Some(side), window.display(cx).map(|d| d.id()), true, cx);
     }
 
     /// Single unified entry point for all independent Settings windows (sidecar next
@@ -2585,7 +2585,7 @@ impl PlayerView {
     fn open_settings_window_at(
         &mut self,
         rect: Box4,
-        side: oly_ui::details::PanelSide,
+        side: Option<oly_ui::details::PanelSide>,
         display_id: Option<gpui_kit::DisplayId>,
         reposition_existing: bool,
         cx: &mut Context<Self>,
@@ -2616,6 +2616,9 @@ impl PlayerView {
             {
                 if let Some(view) = &self.children.settings_child_view {
                     let _ = view.update(cx, |v, cx| {
+                        if let Some(host) = v.settings_host.as_mut() {
+                            host.side = side;
+                        }
                         v.settings.profile = profile;
                         v.settings.active_player = active_player;
                         v.settings.has_local_lyrics = has_local_lyrics;
@@ -3039,6 +3042,8 @@ impl PlayerView {
         if let Some(old) = self.children.close_dialog.take() {
             let _ = old.update(cx, |_, w, _| w.remove_window());
         }
+        self.cursor = None;
+        self.cursor_idle_ms = self.now_ms();
         let dda = self.display.desktop_refraction;
         let origin = super::close_dialog::dialog_origin_for(window, cx, dda);
         let bounds = super::close_dialog::dialog_bounds(origin, dda);
@@ -3252,7 +3257,20 @@ impl PlayerView {
             })
             .unwrap_or((0.0, 0.0, 1920.0, 1040.0, None));
         let rect = Box4::new(dx + (dw - sw) * 0.5, dy + (dh - sh) * 0.5, sw, sh);
-        self.open_settings_window_at(rect, oly_ui::details::PanelSide::Left, display_id, true, cx);
+        self.open_settings_window_at(rect, None, display_id, true, cx);
+    }
+
+    pub(super) fn trigger_picker_folder(&mut self) {
+        if self.pending_folder_rx.is_none() {
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.pending_folder_rx = Some(rx);
+            std::thread::Builder::new()
+                .name("lyric-folder-dialog".into())
+                .spawn(move || {
+                    let _ = tx.send(oly_platform_win::file_dialog::pick_lyrics_folder());
+                })
+                .ok();
+        }
     }
 
     fn open_tray_menu(&mut self, screen_x: i32, screen_y: i32, scale_factor: f32, cx: &mut Context<Self>) {
@@ -3424,6 +3442,10 @@ impl PlayerView {
                 }
                 super::desktop_lyrics::DesktopCommand::ImportLyrics => {
                     self.trigger_picker_import();
+                    candidates_dirty = true;
+                }
+                super::desktop_lyrics::DesktopCommand::PickLyricsFolder => {
+                    self.trigger_picker_folder();
                     candidates_dirty = true;
                 }
                 super::desktop_lyrics::DesktopCommand::ReturnToMain

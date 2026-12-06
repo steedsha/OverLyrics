@@ -312,6 +312,30 @@ pub fn paint_dwm_popover_rim(
     ));
 }
 
+/// Fallback backdrop for desktop-lyrics and wallpaper popovers when DDA refraction is off:
+/// Clear glass theme uses a plain translucent overlay frame without DWM blur; Light/Dark keep DWM blur.
+pub fn paint_popover_fallback(
+    window: &mut Window,
+    rect: Box4,
+    dwm_radius: f32,
+    transparent_radius: f32,
+    theme_mode: UiThemeMode,
+    surface_alpha: f32,
+    transparent_clear: bool,
+) {
+    if transparent_clear {
+        oly_ui::chrome::paint_sidecar_glass_frame(
+            window,
+            rect,
+            transparent_radius,
+            theme_mode,
+            surface_alpha,
+        );
+    } else {
+        paint_dwm_popover_rim(window, rect, dwm_radius, theme_mode);
+    }
+}
+
 /// Reusable per-window experimental DDA desktop refraction state for standalone
 /// sidecar/popover windows (wallpaper control bar, desktop lyrics bar & popovers).
 #[derive(Default)]

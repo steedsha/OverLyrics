@@ -60,6 +60,7 @@ pub enum DesktopCommand {
     ToggleSmartTranslation(usize),
     RefreshLyrics,
     ImportLyrics,
+    PickLyricsFolder,
     ReturnToMain,
     Close,
     SaveConfig(DesktopLyricsConfig),

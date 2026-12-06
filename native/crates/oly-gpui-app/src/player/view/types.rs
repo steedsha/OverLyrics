@@ -475,6 +475,7 @@ pub(super) struct Plan {
     pub(super) cover_vis: f32,
     pub(super) picker_scroll_px: f32,
     pub(super) picker_kind: PickerKind,
+    pub(super) show_cover_row: bool,
     pub(super) show_media_row: bool,
     pub(super) show_wallpaper_row: bool,
     pub(super) wallpaper_mode: bool,
@@ -492,7 +493,7 @@ pub(super) struct Plan {
 }
 
 
-pub(super) struct SettingsHost {pub(super) parent:WeakEntity<PlayerView>,pub(super) side:oly_ui::details::PanelSide,pub(super) last_config:serde_json::Value}
+pub(super) struct SettingsHost {pub(super) parent:WeakEntity<PlayerView>,pub(super) side:Option<oly_ui::details::PanelSide>,pub(super) last_config:serde_json::Value}
 
 #[derive(Clone)]
 pub(super) struct InlineSwitchDrag {

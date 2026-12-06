@@ -6,6 +6,7 @@ pub(crate) const PICKER_PAD: f32 = 0.0;
 enum PickerDown {
     Import,
     Refresh,
+    PickFolder,
     Smart(usize),
     Candidate(usize),
 }
@@ -30,6 +31,7 @@ pub(crate) struct DesktopLyricsPickerPopover {
     keep_open_for_dialog: bool,
     configured: bool,
     dda_window: bool,
+    clear_transparent: bool,
     dda_glass: crate::player::ui_v2::SidecarDdaGlass,
     started: Instant,
     last_ms: f64,
@@ -39,7 +41,9 @@ impl DesktopLyricsPickerPopover {
     pub(crate) fn new(bridge: Arc<SharedDesktopBridge>) -> Self {
         let mut scroll_spring = Spring::new(0.0);
         scroll_spring.update_params(SpringParams::new(220.0, 26.0));
-        let dda_window = bridge.read_snapshot().display.desktop_refraction;
+        let snap = bridge.read_snapshot();
+        let dda_window = snap.display.desktop_refraction;
+        let clear_transparent = !dda_window && snap.display.theme_mode == ThemeMode::LiquidGlass;
         Self {
             bridge,
             motion: PanelMotion::default(),
@@ -59,6 +63,7 @@ impl DesktopLyricsPickerPopover {
             keep_open_for_dialog: false,
             configured: false,
             dda_window,
+            clear_transparent,
             dda_glass: crate::player::ui_v2::SidecarDdaGlass::default(),
             started: Instant::now(),
             last_ms: 0.0,
@@ -72,9 +77,9 @@ impl Render for DesktopLyricsPickerPopover {
         if let Some(hwnd) = win32_window::hwnd_from_window(window) {
             if !self.configured {
                 self.configured = true;
-                let dda = self.dda_window;
+                let transparent = self.dda_window || self.clear_transparent;
                 window.defer(cx, move |_, _| {
-                    if dda {
+                    if transparent {
                         win32_window::configure_desktop_overlay(hwnd);
                     } else {
                         win32_window::configure_blurred_popover(hwnd);
@@ -242,7 +247,11 @@ impl Render for DesktopLyricsPickerPopover {
         let refresh_fb = self.refresh_fb;
         let cand_fb = self.cand_fb.clone();
         let smart_fb = self.smart_fb.clone();
+        let clear_transparent = self.clear_transparent;
         let candidates_for_click = snap.candidates.clone();
+        let can_pick_folder = snap.candidates.is_empty()
+            && !snap.track_title.trim().is_empty()
+            && snap.track_title != "未在播放";
 
         div()
             .size_full()
@@ -284,6 +293,12 @@ impl Render for DesktopLyricsPickerPopover {
                     }
                     if picker_refresh_rect(pr).contains(x, y) {
                         this.pressed_down = Some(PickerDown::Refresh);
+                        this.press_gesture.begin(x, y);
+                        cx.notify();
+                        return;
+                    }
+                    if can_pick_folder && picker_offline_folder_btn_rect(pr).contains(x, y) {
+                        this.pressed_down = Some(PickerDown::PickFolder);
                         this.press_gesture.begin(x, y);
                         cx.notify();
                         return;
@@ -340,6 +355,10 @@ impl Render for DesktopLyricsPickerPopover {
                             this.refresh_fb.trigger_hop(1.8);
                             this.bridge.push(DesktopCommand::RefreshLyrics);
                         }
+                        Some(PickerDown::PickFolder) => {
+                            this.keep_open_for_dialog = true;
+                            this.bridge.push(DesktopCommand::PickLyricsFolder);
+                        }
                         Some(PickerDown::Smart(i)) => {
                             this.bridge.push(DesktopCommand::ToggleSmartTranslation(i));
                         }
@@ -355,16 +374,18 @@ impl Render for DesktopLyricsPickerPopover {
                 canvas(
                     |_, _, _| (),
                     move |_, _, window, cx| {
-                        let _ = (surf_a, panel_radius);
                         chrome::with_theme_mode(theme_mode.to_ui(), || {
                             if let Some(frame) = dda_frame {
                                 crate::player::ui_v2::paint_sidecar_dda_glass(window, frame);
                             } else {
-                                crate::player::ui_v2::paint_dwm_popover_rim(
+                                crate::player::ui_v2::paint_popover_fallback(
                                     window,
                                     card,
                                     8.0,
+                                    panel_radius,
                                     theme_mode.to_ui(),
+                                    surf_a,
+                                    clear_transparent,
                                 );
                             }
                             paint_lyrics_picker_contents(

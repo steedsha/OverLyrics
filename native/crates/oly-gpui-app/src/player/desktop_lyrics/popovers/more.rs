@@ -44,6 +44,7 @@ pub(in crate::player::desktop_lyrics) struct DesktopMorePopover {
     cursor: Option<(f32, f32)>,
     hits: Vec<(MoreHit, Box4)>,
     dda_window: bool,
+    clear_transparent: bool,
     dda_glass: crate::player::ui_v2::SidecarDdaGlass,
     started: Instant,
     last_ms: f64,
@@ -51,7 +52,9 @@ pub(in crate::player::desktop_lyrics) struct DesktopMorePopover {
 
 impl DesktopMorePopover {
     pub(in crate::player::desktop_lyrics) fn new(bridge: Arc<SharedDesktopBridge>) -> Self {
-        let dda_window = bridge.read_snapshot().display.desktop_refraction;
+        let snap = bridge.read_snapshot();
+        let dda_window = snap.display.desktop_refraction;
+        let clear_transparent = !dda_window && snap.display.theme_mode == ThemeMode::LiquidGlass;
         Self {
             bridge,
             motion: PanelMotion::default(),
@@ -70,6 +73,7 @@ impl DesktopMorePopover {
             cursor: None,
             hits: Vec::new(),
             dda_window,
+            clear_transparent,
             dda_glass: crate::player::ui_v2::SidecarDdaGlass::default(),
             started: Instant::now(),
             last_ms: 0.0,
@@ -83,9 +87,9 @@ impl Render for DesktopMorePopover {
         if let Some(hwnd) = win32_window::hwnd_from_window(window) {
             if !self.configured {
                 self.configured = true;
-                let dda = self.dda_window;
+                let transparent = self.dda_window || self.clear_transparent;
                 window.defer(cx, move |_, _| {
-                    if dda {
+                    if transparent {
                         win32_window::configure_desktop_overlay(hwnd);
                     } else {
                         win32_window::configure_blurred_popover(hwnd);
@@ -257,6 +261,8 @@ impl Render for DesktopMorePopover {
         let cont_a = self.motion.content_alpha();
         let theme_mode = snap.display.theme_mode;
         let light_panel = theme_mode == ThemeMode::Light;
+        let panel_radius = snap.display.corner_radius.clamp(12.0, 22.0);
+        let clear_transparent = self.clear_transparent;
         let accent_hex = snap.display.accent_hex;
         let sync_label = if snap.sync_offset_ms == 0 {
             "0ms".into()
@@ -412,11 +418,14 @@ impl Render for DesktopMorePopover {
                         if let Some(frame) = dda_frame {
                             crate::player::ui_v2::paint_sidecar_dda_glass(window, frame);
                         } else {
-                            crate::player::ui_v2::paint_dwm_popover_rim(
+                            crate::player::ui_v2::paint_popover_fallback(
                                 window,
                                 card_rect,
                                 8.0,
+                                panel_radius,
                                 theme_mode.to_ui(),
+                                surf_a,
+                                clear_transparent,
                             );
                         }
 
@@ -611,6 +620,7 @@ pub(in crate::player::desktop_lyrics) struct DesktopDisplayPopover {
     cursor: Option<(f32, f32)>,
     hits: Vec<(DisplayHit, Box4)>,
     dda_window: bool,
+    clear_transparent: bool,
     dda_glass: crate::player::ui_v2::SidecarDdaGlass,
     started: Instant,
     last_ms: f64,
@@ -619,7 +629,9 @@ pub(in crate::player::desktop_lyrics) struct DesktopDisplayPopover {
 impl DesktopDisplayPopover {
     pub(in crate::player::desktop_lyrics) fn new(bridge: Arc<SharedDesktopBridge>) -> Self {
         let cfg = bridge.read_cfg();
-        let dda_window = bridge.read_snapshot().display.desktop_refraction;
+        let snap = bridge.read_snapshot();
+        let dda_window = snap.display.desktop_refraction;
+        let clear_transparent = !dda_window && snap.display.theme_mode == ThemeMode::LiquidGlass;
         Self {
             bridge,
             motion: PanelMotion::default(),
@@ -643,6 +655,7 @@ impl DesktopDisplayPopover {
             cursor: None,
             hits: Vec::new(),
             dda_window,
+            clear_transparent,
             dda_glass: crate::player::ui_v2::SidecarDdaGlass::default(),
             started: Instant::now(),
             last_ms: 0.0,
@@ -656,9 +669,9 @@ impl Render for DesktopDisplayPopover {
         if let Some(hwnd) = win32_window::hwnd_from_window(window) {
             if !self.configured {
                 self.configured = true;
-                let dda = self.dda_window;
+                let transparent = self.dda_window || self.clear_transparent;
                 window.defer(cx, move |_, _| {
-                    if dda {
+                    if transparent {
                         win32_window::configure_desktop_overlay(hwnd);
                     } else {
                         win32_window::configure_blurred_popover(hwnd);
@@ -833,6 +846,8 @@ impl Render for DesktopDisplayPopover {
         let cont_a = self.motion.content_alpha();
         let theme_mode = snap.display.theme_mode;
         let light_panel = theme_mode == ThemeMode::Light;
+        let panel_radius = snap.display.corner_radius.clamp(12.0, 22.0);
+        let clear_transparent = self.clear_transparent;
         let accent_hex = snap.display.accent_hex;
         let font_label = format!("{}px", cfg.font_size.round() as i32);
         let color_name = color_preset_label(cfg.text_color);
@@ -962,11 +977,14 @@ impl Render for DesktopDisplayPopover {
                         if let Some(frame) = dda_frame {
                             crate::player::ui_v2::paint_sidecar_dda_glass(window, frame);
                         } else {
-                            crate::player::ui_v2::paint_dwm_popover_rim(
+                            crate::player::ui_v2::paint_popover_fallback(
                                 window,
                                 card_rect,
                                 8.0,
+                                panel_radius,
                                 theme_mode.to_ui(),
+                                surf_a,
+                                clear_transparent,
                             );
                         }
 
@@ -1147,6 +1165,7 @@ pub(in crate::player::desktop_lyrics) struct DesktopOrientPopover {
     cursor: Option<(f32, f32)>,
     hits: [(DesktopOrientation, Box4); 2],
     dda_window: bool,
+    clear_transparent: bool,
     dda_glass: crate::player::ui_v2::SidecarDdaGlass,
     started: Instant,
     last_ms: f64,
@@ -1154,7 +1173,9 @@ pub(in crate::player::desktop_lyrics) struct DesktopOrientPopover {
 
 impl DesktopOrientPopover {
     pub(in crate::player::desktop_lyrics) fn new(bridge: Arc<SharedDesktopBridge>) -> Self {
-        let dda_window = bridge.read_snapshot().display.desktop_refraction;
+        let snap = bridge.read_snapshot();
+        let dda_window = snap.display.desktop_refraction;
+        let clear_transparent = !dda_window && snap.display.theme_mode == ThemeMode::LiquidGlass;
         Self {
             bridge,
             motion: PanelMotion::default(),
@@ -1171,6 +1192,7 @@ impl DesktopOrientPopover {
                 (DesktopOrientation::Vertical, Box4::default()),
             ],
             dda_window,
+            clear_transparent,
             dda_glass: crate::player::ui_v2::SidecarDdaGlass::default(),
             started: Instant::now(),
             last_ms: 0.0,
@@ -1184,9 +1206,9 @@ impl Render for DesktopOrientPopover {
         if let Some(hwnd) = win32_window::hwnd_from_window(window) {
             if !self.configured {
                 self.configured = true;
-                let dda = self.dda_window;
+                let transparent = self.dda_window || self.clear_transparent;
                 window.defer(cx, move |_, _| {
-                    if dda {
+                    if transparent {
                         win32_window::configure_desktop_overlay(hwnd);
                     } else {
                         win32_window::configure_blurred_popover(hwnd);
@@ -1270,6 +1292,8 @@ impl Render for DesktopOrientPopover {
         let cont_a = self.motion.content_alpha();
         let theme_mode = snap.display.theme_mode;
         let light_panel = theme_mode == ThemeMode::Light;
+        let panel_radius = snap.display.corner_radius.clamp(12.0, 22.0);
+        let clear_transparent = self.clear_transparent;
         let accent_hex = snap.display.accent_hex;
         let cur_orient = cfg.orientation;
         let dda_enabled = self.dda_window && snap.display.desktop_refraction;
@@ -1353,11 +1377,14 @@ impl Render for DesktopOrientPopover {
                             if let Some(frame) = dda_frame {
                                 crate::player::ui_v2::paint_sidecar_dda_glass(window, frame);
                             } else {
-                                crate::player::ui_v2::paint_dwm_popover_rim(
+                                crate::player::ui_v2::paint_popover_fallback(
                                     window,
                                     card_rect,
                                     8.0,
+                                    panel_radius,
                                     theme_mode.to_ui(),
+                                    surf_a,
+                                    clear_transparent,
                                 );
                             }
                             for (idx, &(orient, r)) in hits.iter().enumerate() {
@@ -1410,6 +1437,7 @@ pub(in crate::player::desktop_lyrics) struct DesktopLinesPopover {
     cursor: Option<(f32, f32)>,
     hits: [(u8, Box4); 3],
     dda_window: bool,
+    clear_transparent: bool,
     dda_glass: crate::player::ui_v2::SidecarDdaGlass,
     started: Instant,
     last_ms: f64,
@@ -1417,7 +1445,9 @@ pub(in crate::player::desktop_lyrics) struct DesktopLinesPopover {
 
 impl DesktopLinesPopover {
     pub(in crate::player::desktop_lyrics) fn new(bridge: Arc<SharedDesktopBridge>) -> Self {
-        let dda_window = bridge.read_snapshot().display.desktop_refraction;
+        let snap = bridge.read_snapshot();
+        let dda_window = snap.display.desktop_refraction;
+        let clear_transparent = !dda_window && snap.display.theme_mode == ThemeMode::LiquidGlass;
         Self {
             bridge,
             motion: PanelMotion::default(),
@@ -1431,6 +1461,7 @@ impl DesktopLinesPopover {
             cursor: None,
             hits: [(1, Box4::default()), (2, Box4::default()), (3, Box4::default())],
             dda_window,
+            clear_transparent,
             dda_glass: crate::player::ui_v2::SidecarDdaGlass::default(),
             started: Instant::now(),
             last_ms: 0.0,
@@ -1444,9 +1475,9 @@ impl Render for DesktopLinesPopover {
         if let Some(hwnd) = win32_window::hwnd_from_window(window) {
             if !self.configured {
                 self.configured = true;
-                let dda = self.dda_window;
+                let transparent = self.dda_window || self.clear_transparent;
                 window.defer(cx, move |_, _| {
-                    if dda {
+                    if transparent {
                         win32_window::configure_desktop_overlay(hwnd);
                     } else {
                         win32_window::configure_blurred_popover(hwnd);
@@ -1524,6 +1555,8 @@ impl Render for DesktopLinesPopover {
         let cont_a = self.motion.content_alpha();
         let theme_mode = snap.display.theme_mode;
         let light_panel = theme_mode == ThemeMode::Light;
+        let panel_radius = snap.display.corner_radius.clamp(12.0, 22.0);
+        let clear_transparent = self.clear_transparent;
         let accent_hex = snap.display.accent_hex;
         let cur_lines = cfg.display_lines.clamp(1, 3);
         let dda_enabled = self.dda_window && snap.display.desktop_refraction;
@@ -1607,11 +1640,14 @@ impl Render for DesktopLinesPopover {
                             if let Some(frame) = dda_frame {
                                 crate::player::ui_v2::paint_sidecar_dda_glass(window, frame);
                             } else {
-                                crate::player::ui_v2::paint_dwm_popover_rim(
+                                crate::player::ui_v2::paint_popover_fallback(
                                     window,
                                     card_rect,
                                     8.0,
+                                    panel_radius,
                                     theme_mode.to_ui(),
+                                    surf_a,
+                                    clear_transparent,
                                 );
                             }
                             for (idx, &(n, r)) in hits.iter().enumerate() {

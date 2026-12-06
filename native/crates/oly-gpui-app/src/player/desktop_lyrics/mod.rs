@@ -35,7 +35,7 @@ use oly_ui::panel_motion::PanelMotion;
 use super::rows::{RowLines, Shaper};
 use super::view::{
     PickerEntry, VERSION_HEADER, VERSION_ROW, paint_lyrics_picker_contents,
-    paint_volume_panel_contents, picker_import_rect,
+    paint_volume_panel_contents, picker_import_rect, picker_offline_folder_btn_rect,
     picker_refresh_rect, picker_smart_btn_rect,
 };
 use oly_ui::win32_window::{self, LockHotkeyListener};

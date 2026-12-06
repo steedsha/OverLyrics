@@ -35,6 +35,7 @@ pub(in crate::player::desktop_lyrics) struct DesktopColorPopover {
     was_active: bool,
     configured: bool,
     dda_window: bool,
+    clear_transparent: bool,
     dda_glass: crate::player::ui_v2::SidecarDdaGlass,
     started: Instant,
     last_ms: f64,
@@ -43,7 +44,9 @@ pub(in crate::player::desktop_lyrics) struct DesktopColorPopover {
 impl DesktopColorPopover {
     pub(in crate::player::desktop_lyrics) fn new(bridge: Arc<SharedDesktopBridge>) -> Self {
         let cfg = bridge.read_cfg();
-        let dda_window = bridge.read_snapshot().display.desktop_refraction;
+        let snap = bridge.read_snapshot();
+        let dda_window = snap.display.desktop_refraction;
+        let clear_transparent = !dda_window && snap.display.theme_mode == ThemeMode::LiquidGlass;
         Self {
             bridge,
             motion: PanelMotion::default(),
@@ -63,6 +66,7 @@ impl DesktopColorPopover {
             was_active: false,
             configured: false,
             dda_window,
+            clear_transparent,
             dda_glass: crate::player::ui_v2::SidecarDdaGlass::default(),
             started: Instant::now(),
             last_ms: 0.0,
@@ -93,9 +97,9 @@ impl Render for DesktopColorPopover {
         if let Some(hwnd) = win32_window::hwnd_from_window(window) {
             if !self.configured {
                 self.configured = true;
-                let dda = self.dda_window;
+                let transparent = self.dda_window || self.clear_transparent;
                 window.defer(cx, move |_, _| {
-                    if dda {
+                    if transparent {
                         win32_window::configure_desktop_overlay(hwnd);
                     } else {
                         win32_window::configure_blurred_popover(hwnd);
@@ -261,6 +265,7 @@ impl Render for DesktopColorPopover {
             |v| &mut v.dda_glass,
             &mut self.dda_glass,
         );
+        let clear_transparent = self.clear_transparent;
         let accent_hex = snap.display.accent_hex;
 
         div()
@@ -359,7 +364,7 @@ impl Render for DesktopColorPopover {
                 canvas(
                     |_, _, _| (),
                     move |_, _, window, _| {
-                        let _ = (light_panel, surf_a, panel_radius);
+                        let _ = light_panel;
                         chrome::with_theme_mode(theme_mode.to_ui(), || {
                         let fb = |h: ColorHit| fb_map.get(&h).copied().unwrap_or_default();
                         let text = |a: f32| chrome::text(a * cont_a);
@@ -367,11 +372,14 @@ impl Render for DesktopColorPopover {
                         if let Some(frame) = dda_frame {
                             crate::player::ui_v2::paint_sidecar_dda_glass(window, frame);
                         } else {
-                            crate::player::ui_v2::paint_dwm_popover_rim(
+                            crate::player::ui_v2::paint_popover_fallback(
                                 window,
                                 card_rect,
                                 8.0,
+                                panel_radius,
                                 theme_mode.to_ui(),
+                                surf_a,
+                                clear_transparent,
                             );
                         }
 

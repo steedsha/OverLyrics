@@ -21,12 +21,15 @@ pub(crate) struct DesktopVolumePopover {
     card: Box4,
     track: Box4,
     dda_window: bool,
+    clear_transparent: bool,
     dda_glass: crate::player::ui_v2::SidecarDdaGlass,
 }
 
 impl DesktopVolumePopover {
     pub(crate) fn new(bridge: Arc<SharedDesktopBridge>) -> Self {
-        let dda_window = bridge.read_snapshot().display.desktop_refraction;
+        let snap = bridge.read_snapshot();
+        let dda_window = snap.display.desktop_refraction;
+        let clear_transparent = !dda_window && snap.display.theme_mode == ThemeMode::LiquidGlass;
         Self {
             bridge,
             motion: PanelMotion::default(),
@@ -43,6 +46,7 @@ impl DesktopVolumePopover {
             card: Box4::new(POPOVER_ELASTIC_PAD, POPOVER_ELASTIC_PAD, 240.0, 96.0),
             track: Box4::new(POPOVER_ELASTIC_PAD + 14.0, POPOVER_ELASTIC_PAD + 50.0, 212.0, 24.0),
             dda_window,
+            clear_transparent,
             dda_glass: crate::player::ui_v2::SidecarDdaGlass::default(),
         }
     }
@@ -61,9 +65,9 @@ impl Render for DesktopVolumePopover {
         if let Some(hwnd) = win32_window::hwnd_from_window(window) {
             if !self.configured {
                 self.configured = true;
-                let dda = self.dda_window;
+                let transparent = self.dda_window || self.clear_transparent;
                 window.defer(cx, move |_, _| {
-                    if dda {
+                    if transparent {
                         win32_window::configure_desktop_overlay(hwnd);
                     } else {
                         win32_window::configure_blurred_popover(hwnd);
@@ -156,6 +160,7 @@ impl Render for DesktopVolumePopover {
             |v| &mut v.dda_glass,
             &mut self.dda_glass,
         );
+        let clear_transparent = self.clear_transparent;
         let panel_rect = GlassRect {
             left: card.x as f64,
             top: card.y as f64,
@@ -210,16 +215,19 @@ impl Render for DesktopVolumePopover {
                 canvas(
                     |_, _, _| (),
                     move |_, _, window, _| {
-                        let _ = (light_panel, surf_a, panel_radius);
+                        let _ = light_panel;
                         chrome::with_theme_mode(theme_mode.to_ui(), || {
                             if let Some(frame) = dda_frame {
                                 crate::player::ui_v2::paint_sidecar_dda_glass(window, frame);
                             } else {
-                                crate::player::ui_v2::paint_dwm_popover_rim(
+                                crate::player::ui_v2::paint_popover_fallback(
                                     window,
                                     card,
                                     8.0,
+                                    panel_radius,
                                     theme_mode.to_ui(),
+                                    surf_a,
+                                    clear_transparent,
                                 );
                             }
                             paint_volume_panel_contents(

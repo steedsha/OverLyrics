@@ -1099,17 +1099,21 @@ impl PlayerView {
                 self.picker_scroll_spring.set_target_position(0.0);
                 self.picker_open = true;
             }
-            Some(Hot::MoreRow(2)) => {
-                self.picker_kind = PickerKind::Cover;
-                self.picker_scroll_spring.set_position(0.0);
-                self.picker_scroll_spring.set_target_position(0.0);
-                self.picker_open = true;
-            }
             Some(Hot::MoreRow(i)) => {
+                let show_cover = !matches!(self.tool.mode(), Some(Mode::Lyrics | Mode::Album));
                 let show_wallpaper = self.settings_host.is_none()
                     && (self.tool.mode() == Some(Mode::Window) || self.last_fullscreen);
                 let has_media = self.has_multiple_media_sessions();
-                let mut cur = 4u8;
+                let mut cur = 2u8;
+                let cover_idx = if show_cover {
+                    let idx = cur;
+                    cur += 1;
+                    Some(idx)
+                } else {
+                    None
+                };
+                let desktop_idx = cur;
+                cur += 1;
                 let wallpaper_idx = if show_wallpaper {
                     let idx = cur;
                     cur += 1;
@@ -1125,7 +1129,12 @@ impl PlayerView {
                     None
                 };
                 let settings_idx = cur;
-                if i == 3 && self.settings_host.is_none() {
+                if Some(i) == cover_idx {
+                    self.picker_kind = PickerKind::Cover;
+                    self.picker_scroll_spring.set_position(0.0);
+                    self.picker_scroll_spring.set_target_position(0.0);
+                    self.picker_open = true;
+                } else if i == desktop_idx && self.settings_host.is_none() {
                     self.children.pending_desktop_lyrics = true;
                     self.tool.set_more_open(false);
                     self.picker_open = false;
@@ -1264,16 +1273,7 @@ impl PlayerView {
                 self.trigger_picker_import();
             }
             Some(Hot::PickerPickFolder) => {
-                if self.pending_folder_rx.is_none() {
-                    let (tx, rx) = std::sync::mpsc::channel();
-                    self.pending_folder_rx = Some(rx);
-                    std::thread::Builder::new()
-                        .name("lyric-folder-dialog".into())
-                        .spawn(move || {
-                            let _ = tx.send(oly_platform_win::file_dialog::pick_lyrics_folder());
-                        })
-                        .ok();
-                }
+                self.trigger_picker_folder();
             }
             Some(Hot::PickerRefresh) => {
                 if let Some((_, fb)) = self.feedback.iter_mut().find(|(h, _)| *h == Hot::PickerRefresh) {

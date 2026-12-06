@@ -505,10 +505,12 @@ impl DesktopLyricsView {
         pos: (f32, f32),
         size_px: (f32, f32),
         dda_transparent: bool,
+        clear_theme: bool,
         window: &Window,
         cx: &mut App,
         build: impl FnOnce(&mut Window, &mut Context<V>) -> V + 'static,
     ) -> Option<AnyWindowHandle> {
+        let transparent_window = dda_transparent || clear_theme;
         let (win_pos, win_size, bg_appearance) = if dda_transparent {
             (
                 (
@@ -523,6 +525,8 @@ impl DesktopLyricsView {
                 ),
                 WindowBackgroundAppearance::Transparent,
             )
+        } else if clear_theme {
+            (pos, size_px, WindowBackgroundAppearance::Transparent)
         } else {
             (pos, size_px, WindowBackgroundAppearance::Blurred)
         };
@@ -551,7 +555,7 @@ impl DesktopLyricsView {
                 let _ = root.update(cx, |r, w, cx| {
                     r.style().background = Some(gpui_kit::transparent_black().into());
                     if let Some(h) = win32_window::hwnd_from_window(w) {
-                        if dda_transparent {
+                        if transparent_window {
                             win32_window::configure_desktop_overlay(h);
                         } else {
                             win32_window::configure_blurred_popover(h);
@@ -579,13 +583,16 @@ impl DesktopLyricsView {
         self.bridge.push(DesktopCommand::OpenVolume);
         let (pw, ph) = (VOLUME_POPOVER_W, VOLUME_POPOVER_H);
         let pos = self.open_popover_rect(anchor, pw, ph, window, cx);
-        let dda = self.bridge.read_snapshot().display.desktop_refraction;
+        let snap = self.bridge.read_snapshot();
+        let dda = snap.display.desktop_refraction;
+        let clear = snap.display.theme_mode == ThemeMode::LiquidGlass;
         let bridge = self.bridge.clone();
         self.volume_popover = Self::spawn_glass_popover(
             "OverLyrics Desktop Volume",
             pos,
             (pw, ph),
             dda,
+            clear,
             window,
             cx,
             move |_, _| DesktopVolumePopover::new(bridge),
@@ -607,13 +614,16 @@ impl DesktopLyricsView {
         self.close_popovers(cx);
         let (pw, ph) = (252.0_f32 + POPOVER_ELASTIC_PAD * 2.0, 212.0_f32 + POPOVER_ELASTIC_PAD * 2.0);
         let pos = self.open_popover_rect(anchor, pw, ph, window, cx);
-        let dda = self.bridge.read_snapshot().display.desktop_refraction;
+        let snap = self.bridge.read_snapshot();
+        let dda = snap.display.desktop_refraction;
+        let clear = snap.display.theme_mode == ThemeMode::LiquidGlass;
         let bridge = self.bridge.clone();
         self.more_popover = Self::spawn_glass_popover(
             "OverLyrics Desktop Settings",
             pos,
             (pw, ph),
             dda,
+            clear,
             window,
             cx,
             move |_, _| DesktopMorePopover::new(bridge),
@@ -738,13 +748,16 @@ impl DesktopLyricsView {
         );
         self.bridge.orient_popover_open.store(true, Ordering::SeqCst);
         self.bridge.orient_popover_side.store(side, Ordering::SeqCst);
-        let dda = self.bridge.read_snapshot().display.desktop_refraction;
+        let snap = self.bridge.read_snapshot();
+        let dda = snap.display.desktop_refraction;
+        let clear = snap.display.theme_mode == ThemeMode::LiquidGlass;
         let bridge = self.bridge.clone();
         self.orient_popover = Self::spawn_glass_popover(
             "OverLyrics Desktop Orientation",
             pos,
             (pw, ph),
             dda,
+            clear,
             window,
             cx,
             move |_, _| DesktopOrientPopover::new(bridge),
@@ -811,13 +824,16 @@ impl DesktopLyricsView {
         );
         self.bridge.display_popover_open.store(true, Ordering::SeqCst);
         self.bridge.display_popover_side.store(side, Ordering::SeqCst);
-        let dda = self.bridge.read_snapshot().display.desktop_refraction;
+        let snap = self.bridge.read_snapshot();
+        let dda = snap.display.desktop_refraction;
+        let clear = snap.display.theme_mode == ThemeMode::LiquidGlass;
         let bridge = self.bridge.clone();
         self.display_popover = Self::spawn_glass_popover(
             "OverLyrics Desktop Display",
             pos,
             (pw, ph),
             dda,
+            clear,
             window,
             cx,
             move |_, _| DesktopDisplayPopover::new(bridge),
@@ -877,13 +893,16 @@ impl DesktopLyricsView {
         );
         self.bridge.color_popover_open.store(true, Ordering::SeqCst);
         self.bridge.color_popover_side.store(side, Ordering::SeqCst);
-        let dda = self.bridge.read_snapshot().display.desktop_refraction;
+        let snap = self.bridge.read_snapshot();
+        let dda = snap.display.desktop_refraction;
+        let clear = snap.display.theme_mode == ThemeMode::LiquidGlass;
         let bridge = self.bridge.clone();
         self.color_popover = Self::spawn_glass_popover(
             "OverLyrics Desktop Color",
             pos,
             (pw, ph),
             dda,
+            clear,
             window,
             cx,
             move |_, _| DesktopColorPopover::new(bridge),
@@ -935,13 +954,16 @@ impl DesktopLyricsView {
         );
         self.bridge.lines_popover_open.store(true, Ordering::SeqCst);
         self.bridge.lines_popover_side.store(side, Ordering::SeqCst);
-        let dda = self.bridge.read_snapshot().display.desktop_refraction;
+        let snap = self.bridge.read_snapshot();
+        let dda = snap.display.desktop_refraction;
+        let clear = snap.display.theme_mode == ThemeMode::LiquidGlass;
         let bridge = self.bridge.clone();
         self.lines_popover = Self::spawn_glass_popover(
             "OverLyrics Desktop Lines",
             pos,
             (pw, ph),
             dda,
+            clear,
             window,
             cx,
             move |_, _| DesktopLinesPopover::new(bridge),
@@ -962,12 +984,14 @@ impl DesktopLyricsView {
         };
         let pos = self.open_popover_rect(anchor, pw, ph, window, cx);
         let dda = snap.display.desktop_refraction;
+        let clear = snap.display.theme_mode == ThemeMode::LiquidGlass;
         let bridge = self.bridge.clone();
         self.picker_popover = Self::spawn_glass_popover(
             "OverLyrics Desktop Lyrics Picker",
             pos,
             (pw, ph),
             dda,
+            clear,
             window,
             cx,
             move |_, _| DesktopLyricsPickerPopover::new(bridge),
