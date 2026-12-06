@@ -32,7 +32,7 @@
 - **Desktop Lyrics**: Borderless always-on-top transparent overlay supporting horizontal and vertical layouts, single/multi-line display, harmony rows, interlude dots, and click-through lock (`Ctrl+L`).
 - **Multi-Source & Offline**: Aggregates **AMLL TTML DB**, **QQ Music**, **Kugou**, **NetEase Cloud Music**, and **LRCLIB**, with manual version switching, automatic local lyrics folder matching, and drag-and-drop import (`.ttml` / `.lrc` / `.qrc` / `.yrc` / `.txt`).
 - **Word Motion & Translation**: Per-syllable sweep, held-note glow and lift emphasis, harmony and duet layouts, plus built-in free and configurable AI translation.
-- **Portable & Auto-Update**: Bundles `Pretendard` and `Qinfeng Hei CHS` fonts inside a single portable `overlyrics.exe` with built-in update checks and one-click self-update.
+- **Portable & Auto-Update**: Bundles `Pretendard` and `Qinfeng Hei CHS` fonts inside a single portable `overlyrics.exe` with one-shot tray update notifications and one-click self-update.
 
 ## Quick Start
 
@@ -54,13 +54,16 @@ The standalone binary is produced at `native/target/release/overlyrics.exe`.
 
 ## Keyboard Shortcuts
 
-| Key | Action |
+| Key / Action | Description |
 | :--- | :--- |
 | `Space` | Play / Pause |
 | `F11` | Toggle fullscreen |
 | `Esc` | Step-by-step close active dropdown / settings / sub-panel / popover, or exit fullscreen |
 | `Ctrl + L` | Lock / unlock Desktop Lyrics click-through |
-| `Left` / `Right` | Seek `-5s` / `+5s` (replay mode) |
+| `Left` / `Right` | Seek `-5s` / `+5s` (seek-capable players and replay mode) |
+| `Ctrl + Left` / `Right` | Previous / Next track |
+| `Up` / `Down` | Adjust volume `±5%` (hold `Shift` for `±1%`) |
+| Double-click / `Shift`-drag slider | Reset single slider to default / fine-tune |
 
 ## FAQ
 

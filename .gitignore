@@ -12,3 +12,4 @@ tmp-*.ps1
 tmp-*.py
 tmp-*.mjs
 tmp-*.png
+docs/gpui/results/
