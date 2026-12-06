@@ -625,8 +625,8 @@ impl PlayerView {
         let local_x = (lens_box.x - left).max(2.0);
         let local_y = (lens_box.y - top).max(2.0);
         let slot = match kind {
-            PanelKind::TabLens => &mut self.tab_lens_glass,
-            _ => &mut self.segmented_lens_glass,
+            PanelKind::TabLens => &mut self.glass.tab_lens,
+            _ => &mut self.glass.segmented_lens,
         };
         let handle = crate::player::ui_v2::ensure_pill_glass(
             slot,
@@ -1126,7 +1126,7 @@ impl PlayerView {
                 };
                 let settings_idx = cur;
                 if i == 3 && self.settings_host.is_none() {
-                    self.pending_desktop_lyrics = true;
+                    self.children.pending_desktop_lyrics = true;
                     self.tool.set_more_open(false);
                     self.picker_open = false;
                 } else if Some(i) == wallpaper_idx {
@@ -1148,7 +1148,7 @@ impl PlayerView {
                     self.settings.close_choice();
                     if matches!(self.tool.mode(),Some(Mode::Mini|Mode::Lyrics|Mode::Album)) && self.settings_host.is_none() {
                         self.settings.open = false;
-                        self.pending_settings_window = Some(0);
+                        self.children.pending_settings_window = Some(0);
                     } else {
                         self.settings_sheet_offset = [0.0, 0.0];
                         self.settings_sheet_drag = None;
@@ -1211,13 +1211,13 @@ impl PlayerView {
                         .unwrap_or("ask")
                     {
                         "minimize" => {
-                            self.pending_minimize_to_tray = true;
+                            self.children.pending_minimize_to_tray = true;
                         }
                         "quit" => {
                             self.pending_quit = true;
                         }
                         _ => {
-                            self.pending_close_dialog = true;
+                            self.children.pending_close_dialog = true;
                         }
                     }
                 }
@@ -1301,7 +1301,7 @@ impl PlayerView {
     pub(super) fn change_setting(&mut self,key:&str,value:serde_json::Value) {
         self.settings.set(key,value,self.now_ms(),false);
         self.sync_profile_display();
-        self.sync_settings_child_config = true;
+        self.children.sync_settings_child_config = true;
     }
     pub(super) fn slide_setting(&mut self,index:u8,x:f32) {
         if let Some((_,r))=self.hot.iter().find(|(h,_)|*h==Hot::SettingSlider(index)) {

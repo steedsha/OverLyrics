@@ -59,31 +59,39 @@ mod types;
 pub(super) use frame_paint::*;
 pub use types::*;
 
+/// Handles, bridges, and pending-launch flags for standalone sidecar/child windows.
+pub(super) struct ChildWindows {
+    pub(super) settings_child: Option<AnyWindowHandle>,
+    pub(super) settings_child_view: Option<WeakEntity<PlayerView>>,
+    pub(super) pending_settings_window: Option<usize>,
+    pub(super) pending_settings_after_mode: bool,
+    pub(super) sync_settings_child_config: bool,
+    pub(super) desktop_child: Option<AnyWindowHandle>,
+    pub(super) desktop_child_view: Option<WeakEntity<super::desktop_lyrics::DesktopLyricsView>>,
+    pub(super) desktop_bridge: Arc<super::desktop_lyrics::SharedDesktopBridge>,
+    pub(super) desktop_rows_cache: Arc<Vec<Row>>,
+    pub(super) desktop_candidates_cache: Arc<Vec<PickerEntry>>,
+    pub(super) desktop_candidates_next_ms: f64,
+    pub(super) pending_desktop_lyrics: bool,
+    pub(super) tray: Option<super::tray::TrayService>,
+    pub(super) tray_menu: Option<AnyWindowHandle>,
+    pub(super) tray_bridge: Arc<super::tray::SharedTrayBridge>,
+    pub(super) close_dialog: Option<AnyWindowHandle>,
+    pub(super) close_dialog_bridge: Arc<super::close_dialog::SharedCloseDialogBridge>,
+    pub(super) pending_close_dialog: bool,
+    pub(super) pending_minimize_to_tray: bool,
+    pub(super) wallpaper_control_bar: Option<AnyWindowHandle>,
+    pub(super) wallpaper_control_bar_view: Option<WeakEntity<super::wallpaper::control_bar::WallpaperControlBar>>,
+    pub(super) wallpaper_bridge: Arc<super::wallpaper::SharedWallpaperBridge>,
+}
+
 /// The player.
 pub struct PlayerView {
     cfg: ViewConfig,
-    settings_host:Option<SettingsHost>,
-    settings_child:Option<AnyWindowHandle>,
-    settings_child_view:Option<WeakEntity<PlayerView>>,
-    desktop_child: Option<AnyWindowHandle>,
-    desktop_child_view: Option<WeakEntity<super::desktop_lyrics::DesktopLyricsView>>,
-    desktop_bridge: Arc<super::desktop_lyrics::SharedDesktopBridge>,
-    desktop_rows_cache: Arc<Vec<Row>>,
-    desktop_candidates_cache: Arc<Vec<PickerEntry>>,
-    desktop_candidates_next_ms: f64,
-    pending_desktop_lyrics: bool,
+    settings_host: Option<SettingsHost>,
+    children: ChildWindows,
     main_hwnd: Option<isize>,
-    tray: Option<super::tray::TrayService>,
-    tray_menu: Option<AnyWindowHandle>,
-    tray_bridge: Arc<super::tray::SharedTrayBridge>,
-    close_dialog: Option<AnyWindowHandle>,
-    close_dialog_bridge: Arc<super::close_dialog::SharedCloseDialogBridge>,
-    pending_close_dialog: bool,
-    pending_minimize_to_tray: bool,
     wallpaper_mode: bool,
-    wallpaper_control_bar: Option<AnyWindowHandle>,
-    wallpaper_control_bar_view: Option<WeakEntity<super::wallpaper::control_bar::WallpaperControlBar>>,
-    wallpaper_bridge: Arc<super::wallpaper::SharedWallpaperBridge>,
     wallpaper_taskbar_listener: Option<super::wallpaper::win32_workerw::TaskbarCreatedListener>,
     wallpaper_saved_win: Option<super::wallpaper::win32_workerw::SavedWindowState>,
     wallpaper_target_phys: (i32, i32, i32, i32),
@@ -97,9 +105,6 @@ pub struct PlayerView {
     pending_wallpaper_reattach: bool,
     last_wallpaper_display: String,
     last_local_scan_version: u64,
-    pending_settings_window:Option<usize>,
-    pending_settings_after_mode: bool,
-    sync_settings_child_config: bool,
     pending_import_rx: Option<std::sync::mpsc::Receiver<Option<PathBuf>>>,
     pending_folder_rx: Option<std::sync::mpsc::Receiver<Option<PathBuf>>>,
     native_background: Option<bool>,
@@ -216,7 +221,6 @@ pub struct PlayerView {
     prev_display: Option<Display>,
     browse_state: Option<(usize, bool, bool)>,
     thumb_elastic: oly_ui::elastic::Elastic,
-    thumb_glass: Option<GlassPanel>,
     tool: ToolBarState,
     volume: VolumePanel,
 
@@ -249,24 +253,8 @@ pub struct PlayerView {
     smart_switch_springs: std::collections::HashMap<String, oly_ui::spring::Spring>,
     lyric_hover: super::interaction::LyricHover,
     mode_lens: chrome::SegmentedLens,
-    more_glass: Option<GlassPanel>,
-    volume_glass: Option<GlassPanel>,
-    picker_glass: Option<GlassPanel>,
-    settings_glass: Option<GlassPanel>,
-    slider_lens_glass: Option<GlassPanel>,
-    button_lens_glass: Option<GlassPanel>,
-    segmented_lens_glass: Option<GlassPanel>,
-    tab_lens_glass: Option<GlassPanel>,
-    dropdown_glass: Option<GlassPanel>,
-    island_glass: Option<GlassPanel>,
-    dda_backdrop: oly_ui::dda::DdaBackdrop,
-    dda_window_glass: Option<GlassPanel>,
-    dda_exclude_applied: bool,
-    dda_reset_pending: bool,
-    dda_visible_frames: u8,
+    glass: GlassSlots,
     sync_repeat: oly_ui::interaction::StepperRepeat,
-    dda_pacer: oly_ui::dda::DdaIdlePacer,
-    dda_poll_pending: bool,
     play_morph: oly_ui::spring::Spring,
 
     /// The scripted interaction pass. `None` on every normal launch; the QA
@@ -347,7 +335,31 @@ impl PlayerView {
         } else {
             None
         };
-        let mut this = Self {settings_host:None,settings_child:None,settings_child_view:None,desktop_child:None,desktop_child_view:None,desktop_bridge:super::desktop_lyrics::SharedDesktopBridge::new(),desktop_rows_cache:Arc::new(Vec::new()),desktop_candidates_cache:Arc::new(Vec::new()),desktop_candidates_next_ms:0.0,pending_desktop_lyrics:false,main_hwnd:None,tray,tray_menu:None,tray_bridge:tray_bridge.clone(),close_dialog:None,close_dialog_bridge:super::close_dialog::SharedCloseDialogBridge::new(),pending_close_dialog:false,pending_minimize_to_tray:false,wallpaper_mode:false,wallpaper_control_bar:None,wallpaper_control_bar_view:None,wallpaper_bridge:super::wallpaper::SharedWallpaperBridge::new(),wallpaper_taskbar_listener:None,wallpaper_saved_win:None,wallpaper_target_phys:(0,0,1,1),wallpaper_attached_gen:u64::MAX,wallpaper_paused_since_ms:None,wallpaper_last_occlusion_ms:-1000.0,wallpaper_occluded:false,wallpaper_sleeping:false,pending_wallpaper_enter:false,pending_wallpaper_exit:false,pending_wallpaper_reattach:false,last_wallpaper_display:String::new(),last_local_scan_version:0,pending_settings_window:None,pending_settings_after_mode:false,sync_settings_child_config:false,pending_import_rx:None,pending_folder_rx:None,native_background:None,doc_auto_picked:false,auto_pick_persisted:false,qa_frame_sample:None,smart_translation_worker:None,translation_signature:None,translated_rows:Vec::new(),search_config:None,priority_config:None,pressed_candidate:None,
+        let children = ChildWindows {
+            settings_child: None,
+            settings_child_view: None,
+            pending_settings_window: None,
+            pending_settings_after_mode: false,
+            sync_settings_child_config: false,
+            desktop_child: None,
+            desktop_child_view: None,
+            desktop_bridge: super::desktop_lyrics::SharedDesktopBridge::new(),
+            desktop_rows_cache: Arc::new(Vec::new()),
+            desktop_candidates_cache: Arc::new(Vec::new()),
+            desktop_candidates_next_ms: 0.0,
+            pending_desktop_lyrics: false,
+            tray,
+            tray_menu: None,
+            tray_bridge: tray_bridge.clone(),
+            close_dialog: None,
+            close_dialog_bridge: super::close_dialog::SharedCloseDialogBridge::new(),
+            pending_close_dialog: false,
+            pending_minimize_to_tray: false,
+            wallpaper_control_bar: None,
+            wallpaper_control_bar_view: None,
+            wallpaper_bridge: super::wallpaper::SharedWallpaperBridge::new(),
+        };
+        let mut this = Self {settings_host:None,children,main_hwnd:None,wallpaper_mode:false,wallpaper_taskbar_listener:None,wallpaper_saved_win:None,wallpaper_target_phys:(0,0,1,1),wallpaper_attached_gen:u64::MAX,wallpaper_paused_since_ms:None,wallpaper_last_occlusion_ms:-1000.0,wallpaper_occluded:false,wallpaper_sleeping:false,pending_wallpaper_enter:false,pending_wallpaper_exit:false,pending_wallpaper_reattach:false,last_wallpaper_display:String::new(),last_local_scan_version:0,pending_import_rx:None,pending_folder_rx:None,native_background:None,doc_auto_picked:false,auto_pick_persisted:false,qa_frame_sample:None,smart_translation_worker:None,translation_signature:None,translated_rows:Vec::new(),search_config:None,priority_config:None,pressed_candidate:None,
             cfg,
             focus: cx.focus_handle(),
             scene: None,
@@ -412,7 +424,6 @@ impl PlayerView {
             prev_display: None,
             browse_state: None,
             thumb_elastic: Default::default(),
-            thumb_glass: None,
             tool: ToolBarState::new(Mode::Window),
             volume: VolumePanel::open("", None, VolumeSource::Internal),
             chrome: Chrome::default(),
@@ -439,24 +450,8 @@ impl PlayerView {
             translation_motion: Feedback { hover: 1.0, press: 0.0, ..Default::default() },
             smart_switch_springs: std::collections::HashMap::new(),
             mode_lens: chrome::SegmentedLens::default(),
-            more_glass: None,
-            volume_glass: None,
-            picker_glass: None,
-            settings_glass: None,
-            slider_lens_glass: None,
-            button_lens_glass: None,
-            segmented_lens_glass: None,
-            tab_lens_glass: None,
-            dropdown_glass: None,
-            island_glass: None,
-            dda_backdrop: oly_ui::dda::DdaBackdrop::new(),
-            dda_window_glass: None,
-            dda_exclude_applied: false,
-            dda_reset_pending: false,
-            dda_visible_frames: 0,
+            glass: GlassSlots::default(),
             sync_repeat: oly_ui::interaction::StepperRepeat::default(),
-            dda_pacer: oly_ui::dda::DdaIdlePacer::default(),
-            dda_poll_pending: false,
             play_morph: {
                 super::interaction::state_icon_spring(1.0)
             },
@@ -533,8 +528,8 @@ impl PlayerView {
                  The player still draws its background, chrome and panels."
             );
         }
-        if this.tray.is_some() {
-            let bridge = this.tray_bridge.clone();
+        if this.children.tray.is_some() {
+            let bridge = this.children.tray_bridge.clone();
             let scale_factor = window.scale_factor().max(0.5);
             cx.spawn(async move |weak, cx| {
                 loop {
@@ -599,7 +594,7 @@ impl PlayerView {
             match action.as_str() {
                 "minimize" => {
                     view.update(cx, |v, cx| {
-                        v.pending_minimize_to_tray = true;
+                        v.children.pending_minimize_to_tray = true;
                         cx.notify();
                     });
                     false
@@ -610,7 +605,7 @@ impl PlayerView {
                 }
                 _ => {
                     view.update(cx, |v, cx| {
-                        v.pending_close_dialog = true;
+                        v.children.pending_close_dialog = true;
                         cx.notify();
                     });
                     false
@@ -676,7 +671,7 @@ impl PlayerView {
                 words.iter().any(|w| w.start.is_some() && w.end.is_some())
             });
         }
-        self.desktop_rows_cache = Arc::new(self.rows.clone());
+        self.children.desktop_rows_cache = Arc::new(self.rows.clone());
         self.bottom_text = oly_contracts::credit_names(&doc);
         self.lyric_timeline = super::playback::LyricTimeline::new(&self.rows);
         self.follow = model::FollowMotion::default();
@@ -899,7 +894,7 @@ impl PlayerView {
         if reset {
             self.picker_refresh_active = false;
             self.picker_locked_rows = None;
-            self.doc = None; self.doc_provider.clear();self.doc_identity=None; self.doc_auto_picked=false; self.auto_pick_persisted=false; self.lines.clear(); self.rows.clear(); self.desktop_rows_cache = Arc::new(Vec::new());
+            self.doc = None; self.doc_provider.clear();self.doc_identity=None; self.doc_auto_picked=false; self.auto_pick_persisted=false; self.lines.clear(); self.rows.clear(); self.children.desktop_rows_cache = Arc::new(Vec::new());
             self.lyrics_auto_hidden = idle_reset;
             self.lyrics_user_force_shown = false;
             self.bottom_text.clear(); self.focus_controller.reset();
@@ -1199,7 +1194,7 @@ impl PlayerView {
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
             }
         }
-        let desktop_vol_active = self.desktop_child.is_some() || self.wallpaper_mode;
+        let desktop_vol_active = self.children.desktop_child.is_some() || self.wallpaper_mode;
         if self.tool.panels().volume_open || desktop_vol_active {
             if !self.volume.app().is_empty() && active_app != self.volume.app() {
                 if self.tool.panels().volume_open {
@@ -1573,7 +1568,7 @@ impl PlayerView {
             self.shaper.shaped_rows,
             self.shaper.hits,
             self.shaper.misses,
-            match self.more_glass.as_mut().and_then(|g| g.take_error()) {
+            match self.glass.more.as_mut().and_then(|g| g.take_error()) {
                 Some(e) => format!("{e:?}"),
                 None => "null".to_string(),
             }
@@ -1602,18 +1597,18 @@ impl PlayerView {
         // screen, so the run states it directly instead of leaving it to be
         // inferred from pixels: which panels were open, how many surfaces were
         // stacked, and which scripted steps actually fired.
-        let more_probe = self.more_glass.as_mut().map(|g| g.probe());
-        let volume_probe = self.volume_glass.as_mut().map(|g| g.probe());
-        let picker_probe = self.picker_glass.as_mut().map(|g| g.probe());
+        let more_probe = self.glass.more.as_mut().map(|g| g.probe());
+        let volume_probe = self.glass.volume.as_mut().map(|g| g.probe());
+        let picker_probe = self.glass.picker.as_mut().map(|g| g.probe());
         let panels = serde_json::json!({
             "panelsPainted": self.panels_painted,
             "moreOpen": self.tool.panels().more_open,
             "volumeOpen": self.tool.panels().volume_open,
             "pickerOpen": self.picker_open,
             "hotRects": self.hot.len(),
-            "moreGlass": self.more_glass.is_some(),
-            "volumeGlass": self.volume_glass.is_some(),
-            "pickerGlass": self.picker_glass.is_some(),
+            "moreGlass": self.glass.more.is_some(),
+            "volumeGlass": self.glass.volume.is_some(),
+            "pickerGlass": self.glass.picker.is_some(),
             "moreProbe": more_probe,
             "volumeProbe": volume_probe,
             "pickerProbe": picker_probe,
@@ -2360,7 +2355,7 @@ impl PlayerView {
                 }
                 Act::SettingsShot(app)=>{
                     assert_eq!(self.settings.kind,if app{settings::SettingsKind::Application}else{settings::SettingsKind::Lyrics});
-                    assert!(self.settings.open,"settings kind={:?} mode={:?} pending={:?} hot={:?}",self.settings.kind,self.tool.mode(),self.pending_settings_window,self.hot);
+                    assert!(self.settings.open,"settings kind={:?} mode={:?} pending={:?} hot={:?}",self.settings.kind,self.tool.mode(),self.children.pending_settings_window,self.hot);
                     #[cfg(feature="qa-capture")]
                     if let Some(dir)=&self.cfg.evidence_dir{let _=std::fs::create_dir_all(dir);window.render_to_image().unwrap().save(dir.join(if app{"application.png"}else{"lyrics.png"})).unwrap();}
                 }
@@ -2411,7 +2406,7 @@ impl PlayerView {
                 }
                 Act::DetailsShortcut=>{self.activate(Some(Hot::MoreRow(4)),0.,0.);self.on_key("s");assert!(!self.settings.open,"external lyrics settings replace the inset sheet");}
                 Act::DetailsProbe=>{
-                    let child=self.settings_child.expect("settings sidecar must be created");
+                    let child=self.children.settings_child.expect("settings sidecar must be created");
                     let host=window.bounds();let area=window.display(cx).unwrap().visible_bounds();
                     let b=|b:gpui_kit::Bounds<Pixels>|Box4::new(b.origin.x.into(),b.origin.y.into(),b.size.width.into(),b.size.height.into());
                     let (expected,side)=oly_ui::details::side_panel(b(host),b(area),380.);
@@ -2431,13 +2426,13 @@ impl PlayerView {
                     assert!((actual.x-expected.x).abs()<=1. && (actual.y-expected.y).abs()<=1. && (actual.w-expected.w).abs()<=1. && (actual.h-expected.h).abs()<=1.);
                     if let Some(dir)=&self.cfg.evidence_dir{let _=std::fs::create_dir_all(dir);let _=std::fs::write(dir.join("sidecar.txt"),format!("side={side:?} host={host:?} actual={actual:?} expected={expected:?}\n"));}
                 }
-                Act::DetailsColor=>{let _=self.settings_child_view.clone().unwrap().update(cx,|child,cx|{child.settings.set_kind(settings::SettingsKind::Application);child.settings.page=4;child.settings.scroll=0.;child.settings.open_choice=Some(4);cx.notify();});}
+                Act::DetailsColor=>{let _=self.children.settings_child_view.clone().unwrap().update(cx,|child,cx|{child.settings.set_kind(settings::SettingsKind::Application);child.settings.page=4;child.settings.scroll=0.;child.settings.open_choice=Some(4);cx.notify();});}
                 Act::DetailsColorProbe=>{
                     #[cfg(feature="qa-capture")]
                     {
-                        let d=self.settings_child_view.clone().unwrap().update(cx,|child,_|child.settings.dropdown_layout(Settings::panel_for(settings::SettingsKind::Application,380.,650.)).expect("accent list")).unwrap();
+                        let d=self.children.settings_child_view.clone().unwrap().update(cx,|child,_|child.settings.dropdown_layout(Settings::panel_for(settings::SettingsKind::Application,380.,650.)).expect("accent list")).unwrap();
                         assert!(d.is_color);
-                        self.settings_child.unwrap().update(cx,|_,w,_|{
+                        self.children.settings_child.unwrap().update(cx,|_,w,_|{
                             let image=w.render_to_image().expect("accent list capture");let scale=w.scale_factor();
                             let pixel=image.get_pixel(((d.rect.right()-12.)*scale) as u32,((d.rect.bottom()-12.)*scale) as u32).0;
                             assert!(pixel[3]>90 && pixel[3]<160,"accent list must not accumulate dark shadows: {pixel:?}");
@@ -2446,7 +2441,7 @@ impl PlayerView {
                     }
                 }
                 Act::DetailsDrag=>{
-                    let (key,before,after)=self.settings_child_view.clone().unwrap().update(cx,|child,cx|{
+                    let (key,before,after)=self.children.settings_child_view.clone().unwrap().update(cx,|child,cx|{
                         let panel=child.panel_bounds.last().copied().expect("settings panel");
                         if !child.settings.rows(panel).iter().any(|(_,item,_)|matches!(item.control,Control::Switch)) {
                             child.settings.set_scroll_immediate(child.settings.max_scroll(panel));
@@ -2467,9 +2462,9 @@ impl PlayerView {
                     }).expect("sidecar drag");
                     if let Some(dir)=&self.cfg.evidence_dir{let _=std::fs::write(dir.join("switch.txt"),format!("key={key} before={before} after={after} preview_did_not_commit=true\n"));}
                 }
-                Act::DetailsClose=>{assert_eq!(self.settings.value("showTranslation").as_bool(),Some(false),"sidecar drafts must reach player");let _=self.settings_child_view.clone().unwrap().update(cx,|child,cx|{child.activate(Some(Hot::SettingsClose),0.,0.);cx.notify();});}
+                Act::DetailsClose=>{assert_eq!(self.settings.value("showTranslation").as_bool(),Some(false),"sidecar drafts must reach player");let _=self.children.settings_child_view.clone().unwrap().update(cx,|child,cx|{child.activate(Some(Hot::SettingsClose),0.,0.);cx.notify();});}
                 Act::DetailsClosed=>{
-                    assert!(self.settings_child.unwrap().update(cx,|_,_,_|()).is_err(),"settings close must remove only the sidecar");
+                    assert!(self.children.settings_child.unwrap().update(cx,|_,_,_|()).is_err(),"settings close must remove only the sidecar");
                     assert_eq!(self.tool.mode(),Some(Mode::Lyrics));
                     if let Some(dir)=&self.cfg.evidence_dir{let _=std::fs::write(dir.join("close.txt"),"sidecar_closed=true player_still_running=true\n");}
                 }
@@ -2605,7 +2600,7 @@ impl PlayerView {
             .live
             .as_ref()
             .is_some_and(|l| l.custom_lyrics.has_any() || l.local_folder.has_any());
-        if let Some(child) = self.settings_child {
+        if let Some(child) = self.children.settings_child {
             if child
                 .update(cx, |_, w, _| {
                     w.set_window_title(win_title);
@@ -2619,7 +2614,7 @@ impl PlayerView {
                 })
                 .is_ok()
             {
-                if let Some(view) = &self.settings_child_view {
+                if let Some(view) = &self.children.settings_child_view {
                     let _ = view.update(cx, |v, cx| {
                         v.settings.profile = profile;
                         v.settings.active_player = active_player;
@@ -2636,7 +2631,7 @@ impl PlayerView {
                 }
                 return;
             }
-            self.settings_child = None;
+            self.children.settings_child = None;
         }
         let parent = cx.weak_entity();
         let config = self.settings.config.clone();
@@ -2693,7 +2688,7 @@ impl PlayerView {
             })
         }) {
             Ok((child, view)) => {
-                self.settings_child_view = Some(view.downgrade());
+                self.children.settings_child_view = Some(view.downgrade());
                 if let Some(root) = child.downcast::<gpui_kit::base::Root>() {
                     let always_on_top = self.always_on_top;
                     let _ = root.update(cx, |r, w, cx| {
@@ -2704,7 +2699,7 @@ impl PlayerView {
                         cx.notify();
                     });
                 }
-                self.settings_child = Some(child);
+                self.children.settings_child = Some(child);
                 log::info!("[settings-window] side={side:?} bounds={rect:?}");
             }
             Err(error) => {
@@ -2729,22 +2724,22 @@ impl PlayerView {
     }
 
     pub(super) fn persist_desktop_child_bounds(&mut self, child: AnyWindowHandle, cx: &mut App) {
-        let mut cfg = self.desktop_bridge.read_cfg();
+        let mut cfg = self.children.desktop_bridge.read_cfg();
         let _ = child.update(cx, |_, w, _| {
             let b = w.bounds();
             cfg.set_pos(f32::from(b.origin.x), f32::from(b.origin.y));
             cfg.set_size(f32::from(b.size.width), f32::from(b.size.height));
         });
-        self.desktop_bridge.set_cfg(cfg.clone());
+        self.children.desktop_bridge.set_cfg(cfg.clone());
         self.save_desktop_lyrics_cfg(&cfg);
     }
 
     pub(super) fn close_desktop_child(&mut self, cx: &mut App) -> bool {
-        let Some(child) = self.desktop_child.take() else {
-            self.desktop_child_view = None;
+        let Some(child) = self.children.desktop_child.take() else {
+            self.children.desktop_child_view = None;
             return false;
         };
-        if let Some(view) = self.desktop_child_view.take().and_then(|v| v.upgrade()) {
+        if let Some(view) = self.children.desktop_child_view.take().and_then(|v| v.upgrade()) {
             view.update(cx, |dl, cx| dl.close_popovers(cx));
         }
         self.persist_desktop_child_bounds(child, cx);
@@ -2759,29 +2754,29 @@ impl PlayerView {
         self.quitting = true;
         self.settings.finish_edit(self.now_ms(), true);
         self.exit_wallpaper_mode(cx, false);
-        if let Some(child) = self.settings_child.take() {
+        if let Some(child) = self.children.settings_child.take() {
             let _ = child.update(cx, |_, w, _| w.remove_window());
         }
         self.close_desktop_child(cx);
-        if let Some(child) = self.tray_menu.take() {
+        if let Some(child) = self.children.tray_menu.take() {
             let _ = child.update(cx, |_, w, _| w.remove_window());
         }
-        if let Some(child) = self.close_dialog.take() {
+        if let Some(child) = self.children.close_dialog.take() {
             let _ = child.update(cx, |_, w, _| w.remove_window());
         }
         // Close any stray popover windows (currently leased windows return Err and are skipped).
         for win in cx.windows() {
             let _ = win.update(cx, |_, w, _| w.remove_window());
         }
-        self.tray = None;
+        self.children.tray = None;
         cx.quit();
     }
 
     pub(super) fn minimize_to_tray(&mut self, cx: &mut App) {
-        if let Some(child) = self.settings_child.take() {
+        if let Some(child) = self.children.settings_child.take() {
             let _ = child.update(cx, |_, w, _| w.remove_window());
         }
-        if let Some(child) = self.close_dialog.take() {
+        if let Some(child) = self.children.close_dialog.take() {
             let _ = child.update(cx, |_, w, _| w.remove_window());
         }
         self.settings.open = false;
@@ -2814,10 +2809,10 @@ impl PlayerView {
     }
 
     pub(super) fn tick_wallpaper(&mut self, cx: &mut Context<Self>) {
-        if !self.wallpaper_mode && self.wallpaper_control_bar.is_none() {
+        if !self.wallpaper_mode && self.children.wallpaper_control_bar.is_none() {
             return;
         }
-        let cmds = self.wallpaper_bridge.drain_commands();
+        let cmds = self.children.wallpaper_bridge.drain_commands();
         for cmd in cmds {
             match cmd {
                 super::wallpaper::WallpaperCommand::OpenSettings => {
@@ -2825,7 +2820,7 @@ impl PlayerView {
                 }
                 super::wallpaper::WallpaperCommand::SwitchToDesktopLyrics => {
                     if !self.close_desktop_child(cx) {
-                        self.pending_desktop_lyrics = true;
+                        self.children.pending_desktop_lyrics = true;
                     }
                 }
                 super::wallpaper::WallpaperCommand::ToggleShowCover => {
@@ -2886,7 +2881,7 @@ impl PlayerView {
         };
         self.main_hwnd = Some(hwnd);
 
-        if let Some(child) = self.settings_child.take() {
+        if let Some(child) = self.children.settings_child.take() {
             let _ = child.update(cx, |_, w, _| w.remove_window());
         }
         self.settings.open = false;
@@ -2913,18 +2908,18 @@ impl PlayerView {
         self.wallpaper_mode = true;
         self.wallpaper_target_phys = phys_rect;
         self.wallpaper_attached_gen = self
-            .wallpaper_bridge
+            .children.wallpaper_bridge
             .taskbar_recreated_gen
             .load(std::sync::atomic::Ordering::SeqCst);
         self.wallpaper_paused_since_ms = None;
         self.wallpaper_last_occlusion_ms = -1000.0;
         self.wallpaper_occluded = false;
         self.wallpaper_sleeping = false;
-        self.wallpaper_bridge.register_hwnd(hwnd);
+        self.children.wallpaper_bridge.register_hwnd(hwnd);
 
         self.wallpaper_taskbar_listener = Some(
             super::wallpaper::win32_workerw::TaskbarCreatedListener::start(
-                self.wallpaper_bridge.clone(),
+                self.children.wallpaper_bridge.clone(),
             ),
         );
         self.sync_desktop_bridge();
@@ -2984,8 +2979,8 @@ impl PlayerView {
             display_id: bar_display_id,
             ..Default::default()
         };
-        let wp_bridge = self.wallpaper_bridge.clone();
-        let dl_bridge = self.desktop_bridge.clone();
+        let wp_bridge = self.children.wallpaper_bridge.clone();
+        let dl_bridge = self.children.desktop_bridge.clone();
         if let Ok((bar, bar_view)) = gpui_kit::open_window(options, cx, move |_, cx| {
             cx.new(|_| {
                 super::wallpaper::control_bar::WallpaperControlBar::new(wp_bridge, dl_bridge)
@@ -2997,23 +2992,23 @@ impl PlayerView {
                     cx.notify();
                 });
             }
-            self.wallpaper_control_bar = Some(bar);
-            self.wallpaper_control_bar_view = Some(bar_view.downgrade());
+            self.children.wallpaper_control_bar = Some(bar);
+            self.children.wallpaper_control_bar_view = Some(bar_view.downgrade());
         }
     }
 
     pub(super) fn exit_wallpaper_mode(&mut self, cx: &mut App, restore_main: bool) {
-        if !self.wallpaper_mode && self.wallpaper_control_bar.is_none() {
+        if !self.wallpaper_mode && self.children.wallpaper_control_bar.is_none() {
             return;
         }
         if let Some(view) = self
-            .wallpaper_control_bar_view
+            .children.wallpaper_control_bar_view
             .take()
             .and_then(|v| v.upgrade())
         {
             view.update(cx, |bar, cx| bar.close_popovers(cx));
         }
-        if let Some(bar) = self.wallpaper_control_bar.take() {
+        if let Some(bar) = self.children.wallpaper_control_bar.take() {
             let _ = bar.update(cx, |_, w, _| w.remove_window());
         }
         self.wallpaper_taskbar_listener = None;
@@ -3022,9 +3017,9 @@ impl PlayerView {
         self.wallpaper_occluded = false;
         self.wallpaper_paused_since_ms = None;
         let saved_win = self.wallpaper_saved_win.take();
-        let show = restore_main && self.desktop_child.is_none();
+        let show = restore_main && self.children.desktop_child.is_none();
         if let Some(h) = self.main_hwnd {
-            self.wallpaper_bridge.unregister_hwnd(h);
+            self.children.wallpaper_bridge.unregister_hwnd(h);
             if show {
                 self.prepare_main_window_dda_reset();
             }
@@ -3038,7 +3033,7 @@ impl PlayerView {
     }
 
     pub(super) fn open_close_confirm_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(old) = self.close_dialog.take() {
+        if let Some(old) = self.children.close_dialog.take() {
             let _ = old.update(cx, |_, w, _| w.remove_window());
         }
         let dda = self.display.desktop_refraction;
@@ -3063,7 +3058,7 @@ impl PlayerView {
             display_id: window.display(cx).map(|d| d.id()),
             ..Default::default()
         };
-        let bridge = self.close_dialog_bridge.clone();
+        let bridge = self.children.close_dialog_bridge.clone();
         let theme_mode = self.display.theme_mode;
         let accent_hex = self.display.accent_hex;
         let panel_glass_preset = self.display.panel_glass_preset;
@@ -3091,7 +3086,7 @@ impl PlayerView {
                     cx.notify();
                 });
             }
-            self.close_dialog = Some(child);
+            self.children.close_dialog = Some(child);
         }
     }
 
@@ -3099,17 +3094,17 @@ impl PlayerView {
     /// warmup across `SW_HIDE -> SW_SHOW` transitions so Win11 DirectComposition never blanks.
     fn prepare_main_window_dda_reset(&mut self) {
         self.native_background = None;
-        self.dda_exclude_applied = false;
-        self.dda_reset_pending = true;
-        self.dda_visible_frames = 0;
+        self.glass.dda_exclude_applied = false;
+        self.glass.dda_reset_pending = true;
+        self.glass.dda_visible_frames = 0;
         if let Some(h) = self.main_hwnd {
             oly_ui::win32_window::set_exclude_from_capture(h, false);
         }
     }
 
     pub fn restore_from_desktop_lyrics(&mut self) {
-        self.desktop_child = None;
-        self.desktop_child_view = None;
+        self.children.desktop_child = None;
+        self.children.desktop_child_view = None;
         if self.wallpaper_mode || self.quitting {
             return;
         }
@@ -3121,7 +3116,7 @@ impl PlayerView {
     }
 
     pub(super) fn handle_tray_pending(&mut self, scale_factor: f32, cx: &mut Context<Self>) {
-        for ev in self.tray_bridge.drain_events() {
+        for ev in self.children.tray_bridge.drain_events() {
             match ev {
                 super::tray::TrayEvent::ShowMain => {
                     if self.wallpaper_mode {
@@ -3137,7 +3132,7 @@ impl PlayerView {
                 }
             }
         }
-        for act in self.tray_bridge.drain_actions() {
+        for act in self.children.tray_bridge.drain_actions() {
             match act {
                 super::tray::TrayAction::ShowMain => {
                     if self.wallpaper_mode {
@@ -3153,7 +3148,7 @@ impl PlayerView {
                         self.restore_from_desktop_lyrics();
                         cx.notify();
                     } else {
-                        self.pending_desktop_lyrics = true;
+                        self.children.pending_desktop_lyrics = true;
                         if !self.wallpaper_mode {
                             if let Some(h) = self.main_hwnd {
                                 super::tray::focus_main_hwnd(h);
@@ -3162,9 +3157,9 @@ impl PlayerView {
                     }
                 }
                 super::tray::TrayAction::ToggleDesktopLock => {
-                    let mut cfg = self.desktop_bridge.read_cfg();
+                    let mut cfg = self.children.desktop_bridge.read_cfg();
                     cfg.locked = !cfg.locked;
-                    self.desktop_bridge.set_cfg(cfg.clone());
+                    self.children.desktop_bridge.set_cfg(cfg.clone());
                     let patch = cfg.to_patch();
                     if let Some(live) = self.live.as_ref() {
                         let _ = live.config.patch(patch.clone());
@@ -3174,13 +3169,13 @@ impl PlayerView {
                             obj.insert("desktopLyrics".into(), dl.clone());
                         }
                     }
-                    self.tray_bridge.update_snapshot(super::tray::TrayMenuSnapshot {
+                    self.children.tray_bridge.update_snapshot(super::tray::TrayMenuSnapshot {
                         theme_mode: self.display.theme_mode,
                         corner_radius: self.display.corner_radius,
                         accent_hex: self.display.accent_hex,
                         desktop_refraction: self.display.desktop_refraction,
                         panel_glass_preset: self.display.panel_glass_preset,
-                        desktop_open: self.desktop_child.is_some(),
+                        desktop_open: self.children.desktop_child.is_some(),
                         desktop_locked: cfg.locked,
                         wallpaper_open: self.wallpaper_mode,
                     });
@@ -3197,7 +3192,7 @@ impl PlayerView {
                 }
                 super::tray::TrayAction::OpenSettings => {
                     let main_visible = !self.wallpaper_mode
-                        && self.desktop_child.is_none()
+                        && self.children.desktop_child.is_none()
                         && self.main_hwnd.is_some_and(super::tray::is_hwnd_visible);
                     if !main_visible {
                         self.open_standalone_settings_window(cx);
@@ -3214,11 +3209,11 @@ impl PlayerView {
                             Some(Mode::Mini) => {
                                 self.settings.open = false;
                                 self.pending_mode = Some(1);
-                                self.pending_settings_after_mode = true;
+                                self.children.pending_settings_after_mode = true;
                             }
                             Some(Mode::Lyrics | Mode::Album) if self.settings_host.is_none() => {
                                 self.settings.open = false;
-                                self.pending_settings_window = Some(0);
+                                self.children.pending_settings_window = Some(0);
                             }
                             _ => {
                                 self.settings_sheet_offset = [0.0, 0.0];
@@ -3258,12 +3253,12 @@ impl PlayerView {
     }
 
     fn open_tray_menu(&mut self, screen_x: i32, screen_y: i32, scale_factor: f32, cx: &mut Context<Self>) {
-        if let Some(old) = self.tray_menu.take() {
+        if let Some(old) = self.children.tray_menu.take() {
             let _ = old.update(cx, |_, w, _| w.remove_window());
         }
-        let dcfg = self.desktop_bridge.read_cfg();
-        let desktop_open = self.desktop_child.is_some();
-        self.tray_bridge.update_snapshot(super::tray::TrayMenuSnapshot {
+        let dcfg = self.children.desktop_bridge.read_cfg();
+        let desktop_open = self.children.desktop_child.is_some();
+        self.children.tray_bridge.update_snapshot(super::tray::TrayMenuSnapshot {
             theme_mode: self.display.theme_mode,
             corner_radius: self.display.corner_radius,
             accent_hex: self.display.accent_hex,
@@ -3328,7 +3323,7 @@ impl PlayerView {
             display_id: chosen_display,
             ..Default::default()
         };
-        let bridge = self.tray_bridge.clone();
+        let bridge = self.children.tray_bridge.clone();
         if let Ok((child, _)) =
             gpui_kit::open_window(options, cx, move |_, cx| cx.new(|_| super::tray::TrayMenuPopover::new(bridge)))
         {
@@ -3341,7 +3336,7 @@ impl PlayerView {
                     cx.notify();
                 });
             }
-            self.tray_menu = Some(child);
+            self.children.tray_menu = Some(child);
         }
     }
 
@@ -3363,7 +3358,7 @@ impl PlayerView {
         let now_ms = self.now_ms();
 
         let mut candidates_dirty = false;
-        for cmd in self.desktop_bridge.drain_commands() {
+        for cmd in self.children.desktop_bridge.drain_commands() {
             match cmd {
                 super::desktop_lyrics::DesktopCommand::Prev => {
                     self.live_action(oly_platform_win::smtc::control::Action::Prev);
@@ -3523,17 +3518,17 @@ impl PlayerView {
             "—".into()
         };
         let volume_label = self.volume.status().label().to_string();
-        if candidates_dirty || now_ms >= self.desktop_candidates_next_ms {
+        if candidates_dirty || now_ms >= self.children.desktop_candidates_next_ms {
             let saved_kind = self.picker_kind;
             self.picker_kind = PickerKind::Lyrics;
-            self.desktop_candidates_cache = Arc::new(self.candidates());
+            self.children.desktop_candidates_cache = Arc::new(self.candidates());
             self.picker_kind = saved_kind;
-            self.desktop_candidates_next_ms = now_ms + 350.0;
+            self.children.desktop_candidates_next_ms = now_ms + 350.0;
         }
-        let candidates = Arc::clone(&self.desktop_candidates_cache);
+        let candidates = Arc::clone(&self.children.desktop_candidates_cache);
         let refresh_searching = self.picker_refresh_active
             || self.live.as_ref().is_some_and(|l| l.status == "正在搜索歌词…");
-        self.desktop_bridge
+        self.children.desktop_bridge
             .update_snapshot(super::desktop_lyrics::DesktopSnapshot {
                 playing: self.playing,
                 track_title,
@@ -3544,7 +3539,7 @@ impl PlayerView {
                 sampled_at: std::time::Instant::now(),
                 active_row,
                 active_row_index,
-                rows: Arc::clone(&self.desktop_rows_cache),
+                rows: Arc::clone(&self.children.desktop_rows_cache),
                 interlude_range,
                 sync_offset_ms: self.sync.offset_ms(),
                 volume_pct,
@@ -3677,7 +3672,7 @@ impl PlayerView {
     }
 
     fn open_desktop_lyrics_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.desktop_child.is_some() {
+        if self.children.desktop_child.is_some() {
             if !self.wallpaper_mode {
                 self.prepare_main_window_dda_reset();
                 if let Some(h) = self.main_hwnd {
@@ -3686,7 +3681,7 @@ impl PlayerView {
             }
             return;
         }
-        if let Some(child) = self.settings_child.take() {
+        if let Some(child) = self.children.settings_child.take() {
             let _ = child.update(cx, |_, w, _| w.remove_window());
         }
         let mut cfg = super::desktop_lyrics::DesktopLyricsConfig::from_config(&self.settings.config);
@@ -3718,7 +3713,7 @@ impl PlayerView {
             display_id,
             ..Default::default()
         };
-        let bridge = self.desktop_bridge.clone();
+        let bridge = self.children.desktop_bridge.clone();
         let parent = cx.entity().downgrade();
         self.tick_live_for_desktop();
         match gpui_kit::open_window(options, cx, move |w, cx| {
@@ -3734,8 +3729,8 @@ impl PlayerView {
                         cx.notify();
                     });
                 }
-                self.desktop_child = Some(child);
-                self.desktop_child_view = Some(view.downgrade());
+                self.children.desktop_child = Some(child);
+                self.children.desktop_child_view = Some(view.downgrade());
                 if !self.wallpaper_mode {
                     self.prepare_main_window_dda_reset();
                     if let Some(hwnd) = self.main_hwnd {
@@ -3755,19 +3750,7 @@ impl PlayerView {
     }
 
     fn ensure_glass(&mut self, window: &mut Window, kind: PanelKind, size: (f64, f64), scale: f32) -> bool {
-        let slot = match kind {
-            PanelKind::More => &mut self.more_glass,
-            PanelKind::Volume => &mut self.volume_glass,
-            PanelKind::Picker => &mut self.picker_glass,
-            PanelKind::Settings => &mut self.settings_glass,
-            PanelKind::Thumb => &mut self.thumb_glass,
-            PanelKind::SliderLens => &mut self.slider_lens_glass,
-            PanelKind::ButtonLens => &mut self.button_lens_glass,
-            PanelKind::SegmentedLens => &mut self.segmented_lens_glass,
-            PanelKind::TabLens => &mut self.tab_lens_glass,
-            PanelKind::Dropdown => &mut self.dropdown_glass,
-            PanelKind::Island => &mut self.island_glass,
-        };
+        let slot = self.glass.slot_mut(kind);
         let (w, h) = panel_pixels(size, scale);
         let reusable_lens = matches!(kind, PanelKind::SegmentedLens | PanelKind::TabLens);
         if slot.as_ref().is_some_and(|panel| {

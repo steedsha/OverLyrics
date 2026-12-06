@@ -38,7 +38,7 @@ impl PlayerView {
                 row.translation = replacement.translation;
             }
         }
-        self.desktop_rows_cache = std::sync::Arc::new(self.rows.clone());
+        self.children.desktop_rows_cache = std::sync::Arc::new(self.rows.clone());
         self.shaper.clear();
     }
 

@@ -28,8 +28,8 @@ impl Render for PlayerView {
         if crate::updater::global().take_restart_ready() {
             self.pending_quit = true;
         }
-        if let Some(res) = self.close_dialog_bridge.take_result() {
-            self.close_dialog = None;
+        if let Some(res) = self.children.close_dialog_bridge.take_result() {
+            self.children.close_dialog = None;
             if res.remember {
                 self.change_setting(
                     "window.closeAction",
@@ -45,8 +45,8 @@ impl Render for PlayerView {
                 }
             }
         }
-        if self.pending_minimize_to_tray {
-            self.pending_minimize_to_tray = false;
+        if self.children.pending_minimize_to_tray {
+            self.children.pending_minimize_to_tray = false;
             self.minimize_to_tray(cx);
         }
         if self.pending_quit {
@@ -71,8 +71,8 @@ impl Render for PlayerView {
                 });
             }
             self.tick_wallpaper(cx);
-            if self.pending_close_dialog {
-                self.pending_close_dialog = false;
+            if self.children.pending_close_dialog {
+                self.children.pending_close_dialog = false;
                 let this = cx.entity().downgrade();
                 window.defer(cx, move |w, cx| {
                     let _ = this.update(cx, |pv, cx| {
@@ -80,8 +80,8 @@ impl Render for PlayerView {
                     });
                 });
             }
-            if self.pending_desktop_lyrics {
-                self.pending_desktop_lyrics = false;
+            if self.children.pending_desktop_lyrics {
+                self.children.pending_desktop_lyrics = false;
                 let this = cx.entity().downgrade();
                 window.defer(cx, move |w, cx| {
                     let _ = this.update(cx, |pv, cx| {
@@ -90,15 +90,15 @@ impl Render for PlayerView {
                 });
             }
         }
-        if self.pending_settings_after_mode
+        if self.children.pending_settings_after_mode
             && self.pending_mode.is_none()
             && self.mode_transition.is_none()
             && self.tool.mode() == Some(Mode::Lyrics)
         {
-            self.pending_settings_after_mode = false;
-            self.pending_settings_window = Some(0);
+            self.children.pending_settings_after_mode = false;
+            self.children.pending_settings_window = Some(0);
         }
-        if let Some(page) = self.pending_settings_window.take() {
+        if let Some(page) = self.children.pending_settings_window.take() {
             let this = cx.entity().downgrade();
             window.defer(cx, move |w, cx| {
                 let _ = this.update(cx, |pv, cx| {
@@ -116,7 +116,7 @@ impl Render for PlayerView {
                 }
             }
             if let Some(mode) = self.pending_mode.take() {
-                if let Some(child) = self.settings_child.take() {
+                if let Some(child) = self.children.settings_child.take() {
                     let _ = child.update(cx, |_, w, _| w.remove_window());
                 }
                 let target_shape = crate::player::transition::WindowShape::from_u8(mode);
@@ -322,7 +322,7 @@ impl Render for PlayerView {
             self.last_wallpaper_display = cur_wp_disp;
             if self.wallpaper_mode {
                 let taskbar_gen = self
-                    .wallpaper_bridge
+                    .children.wallpaper_bridge
                     .taskbar_recreated_gen
                     .load(std::sync::atomic::Ordering::SeqCst);
                 if self.pending_wallpaper_reattach || taskbar_gen != self.wallpaper_attached_gen {
@@ -355,7 +355,7 @@ impl Render for PlayerView {
                 }
                 if now - self.wallpaper_last_occlusion_ms >= 260.0 {
                     self.wallpaper_last_occlusion_ms = now;
-                    let own = self.wallpaper_bridge.own_hwnds();
+                    let own = self.children.wallpaper_bridge.own_hwnds();
                     let pause_on_occlude = self
                         .settings
                         .value("window.wallpaperPauseOnOcclude")
@@ -398,9 +398,9 @@ impl Render for PlayerView {
         let live_now = if self.source == Source::Live { Self::live_now_ms() } else { now };
         self.advance(now, live_now);
         if self.settings_host.is_none() {
-            if let Some(child_view) = self.settings_child_view.clone() {
-                let push_config = self.sync_settings_child_config;
-                self.sync_settings_child_config = false;
+            if let Some(child_view) = self.children.settings_child_view.clone() {
+                let push_config = self.children.sync_settings_child_config;
+                self.children.sync_settings_child_config = false;
                 let config = self.settings.config.clone();
                 let active_player = self.settings.active_player.clone();
                 let profile = self.settings.profile;
@@ -436,7 +436,7 @@ impl Render for PlayerView {
                     });
                 }
             } else {
-                self.sync_settings_child_config = false;
+                self.children.sync_settings_child_config = false;
             }
         }
         self.update_sync();
@@ -915,7 +915,7 @@ impl Render for PlayerView {
                     pressure,
                     self.thumb_elastic.pull(),
                 );
-                if let Some(panel) = self.thumb_glass.as_mut() {
+                if let Some(panel) = self.glass.thumb.as_mut() {
                     panel.set_shape(
                         GlassRect {
                             left: shape.x as f64 * scale as f64,
@@ -1088,50 +1088,50 @@ impl Render for PlayerView {
 
         log::trace!(
             "panels more={more_open} volume={volume_open} picker={picker_open} glass={}/{}/{}",
-            self.more_glass.is_some(),
-            self.volume_glass.is_some(),
-            self.picker_glass.is_some()
+            self.glass.more.is_some(),
+            self.glass.volume.is_some(),
+            self.glass.picker.is_some()
         );
 
         // Experimental real-time desktop refraction (DXGI DDA): active only when
         // enabled in settings, after the first swapchain present (`self.frames >= 2`) and
         // after any `SW_HIDE -> SW_SHOW` restore completes a clean teardown + 2-frame warmup.
         if !window.is_visible() {
-            self.dda_visible_frames = 0;
+            self.glass.dda_visible_frames = 0;
         }
-        if self.dda_reset_pending {
-            self.dda_reset_pending = false;
-            self.dda_visible_frames = 0;
-            self.dda_backdrop.destroy(window);
-            if let Some(mut old) = self.dda_window_glass.take() {
+        if self.glass.dda_reset_pending {
+            self.glass.dda_reset_pending = false;
+            self.glass.dda_visible_frames = 0;
+            self.glass.dda_backdrop.destroy(window);
+            if let Some(mut old) = self.glass.dda_window.take() {
                 old.destroy(window);
             }
             if let Some(hwnd) = oly_ui::win32_window::hwnd_from_window(window) {
                 oly_ui::win32_window::set_exclude_from_capture(hwnd, false);
             }
-            self.dda_exclude_applied = false;
+            self.glass.dda_exclude_applied = false;
         } else if window.is_visible() {
-            self.dda_visible_frames = self.dda_visible_frames.saturating_add(1);
+            self.glass.dda_visible_frames = self.glass.dda_visible_frames.saturating_add(1);
         }
         let want_dda = self.display.desktop_refraction
             && self.frames >= 2
-            && self.dda_visible_frames >= 2
+            && self.glass.dda_visible_frames >= 2
             && window.is_visible()
             && (!immersion || self.settings_host.is_some());
-        if want_dda != self.dda_exclude_applied {
+        if want_dda != self.glass.dda_exclude_applied {
             if let Some(hwnd) = oly_ui::win32_window::hwnd_from_window(window) {
                 oly_ui::win32_window::set_exclude_from_capture(hwnd, want_dda);
-                self.dda_exclude_applied = want_dda;
+                self.glass.dda_exclude_applied = want_dda;
             }
         }
         let dda_frame = if want_dda {
             let dda_pw = (m.win_w * scale).round().max(1.0) as u32;
             let dda_ph = (m.win_h * scale).round().max(1.0) as u32;
             oly_ui::win32_window::hwnd_from_window(window)
-                .and_then(|hwnd| self.dda_backdrop.update(window, hwnd, dda_pw, dda_ph))
+                .and_then(|hwnd| self.glass.dda_backdrop.update(window, hwnd, dda_pw, dda_ph))
         } else {
-            self.dda_backdrop.destroy(window);
-            if let Some(mut old) = self.dda_window_glass.take() {
+            self.glass.dda_backdrop.destroy(window);
+            if let Some(mut old) = self.glass.dda_window.take() {
                 old.destroy(window);
             }
             None
@@ -1147,7 +1147,7 @@ impl Render for PlayerView {
                     8.0
                 };
                 crate::player::ui_v2::ensure_window_glass(
-                    &mut self.dda_window_glass,
+                    &mut self.glass.dda_window,
                     window,
                     m.win_w,
                     m.win_h,
@@ -1160,7 +1160,7 @@ impl Render for PlayerView {
                     1.0,
                 )
             } else {
-                if let Some(mut old) = self.dda_window_glass.take() {
+                if let Some(mut old) = self.glass.dda_window.take() {
                     old.destroy(window);
                 }
                 None
@@ -1256,7 +1256,7 @@ impl Render for PlayerView {
                 current_window_mode
             };
             if let Some(handle) = crate::player::ui_v2::ensure_overlay_glass(
-                &mut self.more_glass,
+                &mut self.glass.more,
                 window,
                 size.0 as f32,
                 size.1 as f32,
@@ -1315,7 +1315,7 @@ impl Render for PlayerView {
             let content_alpha = presentation.content_alpha();
             let surface_alpha = presentation.surface_alpha();
             if let Some(handle) = crate::player::ui_v2::ensure_overlay_glass(
-                &mut self.volume_glass,
+                &mut self.glass.volume,
                 window,
                 size.0 as f32,
                 size.1 as f32,
@@ -1373,7 +1373,7 @@ impl Render for PlayerView {
             let content_alpha = presentation.content_alpha();
             let surface_alpha = presentation.surface_alpha();
             if let Some(handle) = crate::player::ui_v2::ensure_overlay_glass(
-                &mut self.picker_glass,
+                &mut self.glass.picker,
                 window,
                 size.0 as f32,
                 size.1 as f32,
@@ -1502,7 +1502,7 @@ impl Render for PlayerView {
             };
             let settings_handle = if self.settings_host.is_some() && dda_backdrop_surface.is_some() {
                 crate::player::ui_v2::ensure_window_glass(
-                    &mut self.settings_glass,
+                    &mut self.glass.settings,
                     window,
                     r.w,
                     r.h,
@@ -1517,7 +1517,7 @@ impl Render for PlayerView {
                 .map(|(h, _, _)| h)
             } else {
                 crate::player::ui_v2::ensure_overlay_glass(
-                    &mut self.settings_glass,
+                    &mut self.glass.settings,
                     window,
                     r.w,
                     r.h,
@@ -1600,7 +1600,7 @@ impl Render for PlayerView {
                         sp.modal_offset = [0.0, 0.0];
                         let modal_box = Settings::modal_rects_with_offset(r, modal, [0.0, 0.0]).0;
                         if let Some(dh) = crate::player::ui_v2::ensure_overlay_glass(
-                            &mut self.dropdown_glass,
+                            &mut self.glass.dropdown,
                             window,
                             modal_box.w,
                             modal_box.h,
@@ -1632,7 +1632,7 @@ impl Render for PlayerView {
                             });
                         d.scrollbar_press = self.dropdown_scroll_press;
                         if let Some(dh) = crate::player::ui_v2::ensure_overlay_glass(
-                            &mut self.dropdown_glass,
+                            &mut self.glass.dropdown,
                             window,
                             d.rect.w,
                             d.rect.h,
@@ -1872,7 +1872,7 @@ impl Render for PlayerView {
                 let top = (cy_b - backing_dim * 0.5)
                     .round()
                     .clamp(0.0, (m.win_h - backing_dim).max(0.0));
-                if let Some(panel) = self.button_lens_glass.as_mut() {
+                if let Some(panel) = self.glass.button_lens.as_mut() {
                     let local_x = (lens_box.x - left).max(0.0) as f64 * scale as f64;
                     let local_y = (lens_box.y - top).max(0.0) as f64 * scale as f64;
                     let local_w = lw as f64 * scale as f64;
@@ -1954,7 +1954,7 @@ impl Render for PlayerView {
                 let (cx, cy) = kr.centre();
                 let left = (cx - 20.0).round();
                 let top = (cy - 20.0).round();
-                if let Some(panel) = self.slider_lens_glass.as_mut() {
+                if let Some(panel) = self.glass.slider_lens.as_mut() {
                     let local_x = (kr.x - left).max(0.0) as f64 * scale as f64;
                     let local_y = (kr.y - top).max(0.0) as f64 * scale as f64;
                     let local_w = kr.w as f64 * scale as f64;
@@ -2209,7 +2209,7 @@ impl Render for PlayerView {
         if let Some((ir, eased)) = island_plan {
             let size = (ir.w as f64, ir.h as f64);
             if self.ensure_glass(window, PanelKind::Island, size, scale) {
-                if let Some(panel) = self.island_glass.as_mut() {
+                if let Some(panel) = self.glass.island.as_mut() {
                     Self::style_popover_glass(panel, PanelKind::Island, immersion, self.display.theme_mode);
                     panel.set_radius(18.0 * scale as f64);
                     panel.set_liquid(scale, eased, (1.0 - eased).abs().min(1.0));
@@ -2232,32 +2232,32 @@ impl Render for PlayerView {
             }
         }
         if !self.panel_motion[0].visible() {
-            if let Some(mut old) = self.more_glass.take() { old.destroy(window); }
+            if let Some(mut old) = self.glass.more.take() { old.destroy(window); }
         }
         if !self.panel_motion[1].visible() {
-            if let Some(mut old) = self.volume_glass.take() { old.destroy(window); }
+            if let Some(mut old) = self.glass.volume.take() { old.destroy(window); }
         }
         if !self.panel_motion[2].visible() {
-            if let Some(mut old) = self.picker_glass.take() { old.destroy(window); }
+            if let Some(mut old) = self.glass.picker.take() { old.destroy(window); }
         }
         if !self.panel_motion[3].visible() {
-            if let Some(mut old) = self.settings_glass.take() { old.destroy(window); }
-            if let Some(mut old) = self.dropdown_glass.take() { old.destroy(window); }
+            if let Some(mut old) = self.glass.settings.take() { old.destroy(window); }
+            if let Some(mut old) = self.glass.dropdown.take() { old.destroy(window); }
         } else if self.settings.open_choice.is_none() && self.settings.modal.is_none() {
-            if let Some(mut old) = self.dropdown_glass.take() { old.destroy(window); }
+            if let Some(mut old) = self.glass.dropdown.take() { old.destroy(window); }
         }
         if island_glass_panel.is_none() {
-            if let Some(mut old) = self.island_glass.take() { old.destroy(window); }
+            if let Some(mut old) = self.glass.island.take() { old.destroy(window); }
         }
         if scroll_glass.is_none() {
-            if let Some(mut old) = self.thumb_glass.take() { old.destroy(window); }
+            if let Some(mut old) = self.glass.thumb.take() { old.destroy(window); }
         }
         if slider_lens.is_none() {
-            if let Some(mut old) = self.slider_lens_glass.take() { old.destroy(window); }
+            if let Some(mut old) = self.glass.slider_lens.take() { old.destroy(window); }
         }
         let close_lens_used = settings_paint.as_ref().is_some_and(|sp| sp.close_lens.is_some());
         if button_lens.is_none() && !close_lens_used {
-            if let Some(mut old) = self.button_lens_glass.take() { old.destroy(window); }
+            if let Some(mut old) = self.glass.button_lens.take() { old.destroy(window); }
         }
         let seg_lens_used = mode_lens_glass.is_some()
             || self.panel_motion[0].visible()
@@ -2266,12 +2266,12 @@ impl Render for PlayerView {
                 .as_ref()
                 .is_some_and(|sp| sp.segmented.values().any(|s| s.glass.is_some()));
         if !seg_lens_used {
-            if let Some(mut old) = self.segmented_lens_glass.take() { old.destroy(window); }
+            if let Some(mut old) = self.glass.segmented_lens.take() { old.destroy(window); }
         }
         let tab_lens_used = self.panel_motion[3].visible()
             || settings_paint.as_ref().is_some_and(|sp| sp.tab_lens_glass.is_some());
         if !tab_lens_used {
-            if let Some(mut old) = self.tab_lens_glass.take() { old.destroy(window); }
+            if let Some(mut old) = self.glass.tab_lens.take() { old.destroy(window); }
         }
         self.last_fullscreen = window.is_fullscreen();
         let plan = Plan {settings_only:self.settings_host.is_some(),
@@ -2387,10 +2387,10 @@ impl Render for PlayerView {
         // A paused player still needs frames while a scripted pass or a bounded
         // run is pending: the pass advances on wall time, so stopping the frame
         // loop would freeze the scenario (and the exit timer) mid-clip.
-        let dda_warming_up = self.dda_reset_pending
+        let dda_warming_up = self.glass.dda_reset_pending
             || (self.display.desktop_refraction
                 && window.is_visible()
-                && self.dda_visible_frames < 2
+                && self.glass.dda_visible_frames < 2
                 && (!immersion || self.settings_host.is_some()));
         let animating = self.settings.animating()
             || dda_warming_up
@@ -2416,7 +2416,7 @@ impl Render for PlayerView {
             || (!self.display.motion_cover && self.motion_fade > 0.001)
             || self.scene.as_ref().is_some_and(|s| s.has_motion() && !s.has_motion_frame())
             || smart_switch_pending
-            || self.pending_settings_window.is_some()
+            || self.children.pending_settings_window.is_some()
             || !self.play_morph.arrived()
             || feedback_pending
             || translation_pending
@@ -2447,12 +2447,12 @@ impl Render for PlayerView {
             || (cap_hovered && self.window_controls_alpha < 0.999)
             || (!cap_hovered && self.window_controls_alpha > 0.001);
         let sidecar_open = self
-            .settings_child_view
+            .children.settings_child_view
             .as_ref()
             .is_some_and(|w| w.upgrade().is_some());
-        if !sidecar_open && self.settings_child.is_some() {
-            self.settings_child = None;
-            self.settings_child_view = None;
+        if !sidecar_open && self.children.settings_child.is_some() {
+            self.children.settings_child = None;
+            self.children.settings_child_view = None;
         }
         let cursor_can_hide = self.settings_host.is_none()
             && !self.wallpaper_mode
@@ -2477,14 +2477,14 @@ impl Render for PlayerView {
             window.request_animation_frame();
         }
         let dda_cadence = if want_dda {
-            Some(self.dda_pacer.next(
+            Some(self.glass.dda_pacer.next(
                 animating,
                 dda_frame.is_none(),
                 dda_changed,
                 dda_origin_changed,
             ))
         } else {
-            self.dda_pacer.reset();
+            self.glass.dda_pacer.reset();
             None
         };
         let drive_immediate = match dda_cadence {
@@ -2496,12 +2496,12 @@ impl Render for PlayerView {
             window.request_animation_frame();
         } else {
             if let Some(oly_ui::dda::DdaCadence::PollAfter(delay)) = dda_cadence {
-                if window.is_visible() && !self.wallpaper_sleeping && !self.dda_poll_pending {
-                    self.dda_poll_pending = true;
+                if window.is_visible() && !self.wallpaper_sleeping && !self.glass.dda_poll_pending {
+                    self.glass.dda_poll_pending = true;
                     let timer = cx.background_executor().timer(delay);
                     cx.spawn(async move |view, cx| {
                         timer.await;
-                        let _ = view.update(cx, |view, cx| { view.dda_poll_pending = false; cx.notify(); });
+                        let _ = view.update(cx, |view, cx| { view.glass.dda_poll_pending = false; cx.notify(); });
                     }).detach();
                 }
             }

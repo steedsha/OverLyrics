@@ -549,3 +549,44 @@ pub(in crate::player) fn picker_offline_folder_btn_rect(rect: GlassRect) -> Box4
     let y = rect.top as f32 + VERSION_HEADER + 6.0 + (34.0 - h) * 0.5;
     Box4::new(x, y, w, h)
 }
+
+/// GPU liquid-glass panel slots and DDA desktop-refraction state owned by [`super::PlayerView`].
+#[derive(Default)]
+pub(super) struct GlassSlots {
+    pub(super) thumb: Option<GlassPanel>,
+    pub(super) more: Option<GlassPanel>,
+    pub(super) volume: Option<GlassPanel>,
+    pub(super) picker: Option<GlassPanel>,
+    pub(super) settings: Option<GlassPanel>,
+    pub(super) slider_lens: Option<GlassPanel>,
+    pub(super) button_lens: Option<GlassPanel>,
+    pub(super) segmented_lens: Option<GlassPanel>,
+    pub(super) tab_lens: Option<GlassPanel>,
+    pub(super) dropdown: Option<GlassPanel>,
+    pub(super) island: Option<GlassPanel>,
+    pub(super) dda_backdrop: oly_ui::dda::DdaBackdrop,
+    pub(super) dda_window: Option<GlassPanel>,
+    pub(super) dda_exclude_applied: bool,
+    pub(super) dda_reset_pending: bool,
+    pub(super) dda_visible_frames: u8,
+    pub(super) dda_pacer: oly_ui::dda::DdaIdlePacer,
+    pub(super) dda_poll_pending: bool,
+}
+
+impl GlassSlots {
+    pub(super) fn slot_mut(&mut self, kind: PanelKind) -> &mut Option<GlassPanel> {
+        match kind {
+            PanelKind::More => &mut self.more,
+            PanelKind::Volume => &mut self.volume,
+            PanelKind::Picker => &mut self.picker,
+            PanelKind::Settings => &mut self.settings,
+            PanelKind::Thumb => &mut self.thumb,
+            PanelKind::SliderLens => &mut self.slider_lens,
+            PanelKind::ButtonLens => &mut self.button_lens,
+            PanelKind::SegmentedLens => &mut self.segmented_lens,
+            PanelKind::TabLens => &mut self.tab_lens,
+            PanelKind::Dropdown => &mut self.dropdown,
+            PanelKind::Island => &mut self.island,
+        }
+    }
+}
