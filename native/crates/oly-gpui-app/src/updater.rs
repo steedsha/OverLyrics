@@ -53,6 +53,8 @@ pub enum UpdateState {
 pub struct UpdateManager {
     state: Mutex<UpdateState>,
     notice: Mutex<Option<String>>,
+    pending_tray_version: Mutex<Option<String>>,
+    tray_notified: AtomicBool,
     busy: AtomicBool,
     restart_ready: AtomicBool,
     silent_checked: AtomicBool,
@@ -63,6 +65,8 @@ impl UpdateManager {
         Self {
             state: Mutex::new(UpdateState::Idle),
             notice: Mutex::new(None),
+            pending_tray_version: Mutex::new(None),
+            tray_notified: AtomicBool::new(false),
             busy: AtomicBool::new(false),
             restart_ready: AtomicBool::new(false),
             silent_checked: AtomicBool::new(false),
@@ -75,6 +79,21 @@ impl UpdateManager {
 
     pub fn take_notice(&self) -> Option<String> {
         self.notice.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
+    /// Returns the newly discovered version once per process lifetime for a tray balloon notification.
+    pub fn take_tray_update_version(&self) -> Option<String> {
+        self.pending_tray_version
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+    }
+
+    fn queue_tray_update_once(&self, version: &str) {
+        if !self.tray_notified.swap(true, Ordering::SeqCst) {
+            *self.pending_tray_version.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some(normalize_version(version).to_string());
+        }
     }
 
     pub fn take_restart_ready(&self) -> bool {
@@ -136,6 +155,7 @@ impl UpdateManager {
                         let ver = normalize_version(&info.version).to_string();
                         *mgr.state.lock().unwrap_or_else(|e| e.into_inner()) =
                             UpdateState::Available(info);
+                        mgr.queue_tray_update_once(&ver);
                         if !silent {
                             *mgr.notice.lock().unwrap_or_else(|e| e.into_inner()) =
                                 Some(format!("发现新版本 v{ver}，点击按钮即可更新或前往官网下载"));
@@ -664,5 +684,15 @@ mod tests {
         assert_eq!(parse_sha256sums_for_asset(sums, "other.exe"), None);
         assert_eq!(escape_cmd_arg("--live"), "--live");
         assert_eq!(escape_cmd_arg("a&b%PATH%"), "\"a&b%%PATH%%\"");
+    }
+
+    #[test]
+    fn tray_update_notification_fires_once_per_manager() {
+        let mgr = UpdateManager::new();
+        assert_eq!(mgr.take_tray_update_version(), None);
+        mgr.queue_tray_update_once("v1.2.3");
+        mgr.queue_tray_update_once("v1.2.4");
+        assert_eq!(mgr.take_tray_update_version().as_deref(), Some("1.2.3"));
+        assert_eq!(mgr.take_tray_update_version(), None);
     }
 }

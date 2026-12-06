@@ -64,7 +64,7 @@ pub(super) struct ChildWindows {
     pub(super) settings_child: Option<AnyWindowHandle>,
     pub(super) settings_child_view: Option<WeakEntity<PlayerView>>,
     pub(super) pending_settings_window: Option<usize>,
-    pub(super) pending_settings_after_mode: bool,
+    pub(super) pending_settings_after_mode: Option<usize>,
     pub(super) sync_settings_child_config: bool,
     pub(super) desktop_child: Option<AnyWindowHandle>,
     pub(super) desktop_child_view: Option<WeakEntity<super::desktop_lyrics::DesktopLyricsView>>,
@@ -133,7 +133,8 @@ pub struct PlayerView {
     settings: Settings,
     sync:SyncState,
     pending_mode:Option<u8>,
-    switch_drag:Option<oly_ui::details::SwitchDrag>,
+    active_switch_rubber: Option<Hot>,
+    switch_rubbers: Vec<(Hot, oly_ui::rubber::RubberStretch)>,
     segmented_drag: Option<(usize, &'static str, Box4, usize)>,
     source_reorder_drag: Option<usize>,
     pre_fullscreen_mode: u8,
@@ -150,6 +151,13 @@ pub struct PlayerView {
     chrome_wake_ms:f64,
     cursor_idle_ms: f64,
     cursor_hide_pending: bool,
+    slider_last_click: Option<(u8, f64)>,
+    slider_fine_anchor: Option<(u8, f32, f64)>,
+    toast: Option<(String, f64)>,
+    toast_alpha: f32,
+    tooltip_hover: Option<(Hot, f64)>,
+    tooltip_alpha: f32,
+    tooltip_wake_pending: bool,
     browse_idle_ms: f64,
     lyrics_user_hidden: bool,
     lyrics_auto_hidden: bool,
@@ -171,7 +179,6 @@ pub struct PlayerView {
     motion_needs_clear:bool,
     motion_last_enabled:bool,
     motion_fade: f32,
-    inline_switch_drag: Option<InlineSwitchDrag>,
     bg_cover_hash: Option<(usize, u64)>,
     cover_fade: f32,
     cover_accent_hex: Option<u32>,
@@ -250,7 +257,7 @@ pub struct PlayerView {
     picker_refresh_active: bool,
     picker_locked_rows: Option<usize>,
     translation_motion: Feedback,
-    smart_switch_springs: std::collections::HashMap<String, oly_ui::spring::Spring>,
+    smart_switch_fracs: std::collections::HashMap<String, f32>,
     lyric_hover: super::interaction::LyricHover,
     mode_lens: chrome::SegmentedLens,
     glass: GlassSlots,
@@ -339,7 +346,7 @@ impl PlayerView {
             settings_child: None,
             settings_child_view: None,
             pending_settings_window: None,
-            pending_settings_after_mode: false,
+            pending_settings_after_mode: None,
             sync_settings_child_config: false,
             desktop_child: None,
             desktop_child_view: None,
@@ -374,10 +381,10 @@ impl PlayerView {
             shaper,
             display: Display::default(),
             settings:Settings::default(),
-            sync,pending_mode:None,switch_drag:None,segmented_drag:None,source_reorder_drag:None,pre_fullscreen_mode:2,last_fullscreen:false,always_on_top:false,applied_always_on_top:None,window_controls_alpha:0.0,pending_minimize:false,pending_quit:false,quitting:false,picker_scroll_spring:{let mut s=oly_core::scroll::Spring::new(0.0);s.update_params(oly_core::scroll::SpringParams::new(220.0,26.0));s},picker_capacity:4,picker_kind:PickerKind::Lyrics,chrome_wake_ms:0.,cursor_idle_ms:0.,cursor_hide_pending:false,browse_idle_ms:0.,lyrics_user_hidden:false,lyrics_auto_hidden:start_idle,lyrics_user_force_shown:false,lyrics_center:{let mut s=oly_core::scroll::Spring::new(if start_idle {1.0} else {0.0});s.update_params(oly_core::scroll::SpringParams::new(140.0,22.0));s},lyrics_reveal_alpha:if start_idle {0.0} else {1.0},staged_mode:None,wide_size:None,last_window_bounds:None,
+            sync,pending_mode:None,active_switch_rubber:None,switch_rubbers:Vec::new(),segmented_drag:None,source_reorder_drag:None,pre_fullscreen_mode:2,last_fullscreen:false,always_on_top:false,applied_always_on_top:None,window_controls_alpha:0.0,pending_minimize:false,pending_quit:false,quitting:false,picker_scroll_spring:{let mut s=oly_core::scroll::Spring::new(0.0);s.update_params(oly_core::scroll::SpringParams::new(220.0,26.0));s},picker_capacity:4,picker_kind:PickerKind::Lyrics,chrome_wake_ms:0.,cursor_idle_ms:0.,cursor_hide_pending:false,slider_last_click:None,slider_fine_anchor:None,toast:None,toast_alpha:0.0,tooltip_hover:None,tooltip_alpha:0.0,tooltip_wake_pending:false,browse_idle_ms:0.,lyrics_user_hidden:false,lyrics_auto_hidden:start_idle,lyrics_user_force_shown:false,lyrics_center:{let mut s=oly_core::scroll::Spring::new(if start_idle {1.0} else {0.0});s.update_params(oly_core::scroll::SpringParams::new(140.0,22.0));s},lyrics_reveal_alpha:if start_idle {0.0} else {1.0},staged_mode:None,wide_size:None,last_window_bounds:None,
             mode_transition:None,geometry_memory:Default::default(),
             volume_req_id:0,volume_read_id:None,volume_read_deadline_ms:None,volume_cached:None,
-            pending_motion_path:None,motion_debounce_deadline_ms:None,motion_dispatched:None,motion_needs_clear:false,motion_last_enabled:true,motion_fade:0.0,inline_switch_drag:None,bg_cover_hash:None,cover_fade:1.0,cover_accent_hex:None,island_wake_ms:-10_000.0,island_drop:0.0,cover_gone_at_ms:None,compact_chrome_alpha:1.0,album_meta_alpha:1.0,
+            pending_motion_path:None,motion_debounce_deadline_ms:None,motion_dispatched:None,motion_needs_clear:false,motion_last_enabled:true,motion_fade:0.0,bg_cover_hash:None,cover_fade:1.0,cover_accent_hex:None,island_wake_ms:-10_000.0,island_drop:0.0,cover_gone_at_ms:None,compact_chrome_alpha:1.0,album_meta_alpha:1.0,
             cover_scale_spring: {
                 let mut s = oly_core::scroll::Spring::new(1.0);
                 s.update_params(oly_core::scroll::SpringParams::new(260.0, 24.0));
@@ -448,7 +455,7 @@ impl PlayerView {
             picker_locked_rows: None,
             lyric_hover: Default::default(),
             translation_motion: Feedback { hover: 1.0, press: 0.0, ..Default::default() },
-            smart_switch_springs: std::collections::HashMap::new(),
+            smart_switch_fracs: std::collections::HashMap::new(),
             mode_lens: chrome::SegmentedLens::default(),
             glass: GlassSlots::default(),
             sync_repeat: oly_ui::interaction::StepperRepeat::default(),
@@ -543,6 +550,16 @@ impl PlayerView {
                             if crate::updater::global().take_restart_ready() {
                                 pv.quit_app(cx);
                                 return;
+                            }
+                            if pv.children.tray.as_ref().is_some_and(|t| t.is_ready()) {
+                                if let Some(ver) = crate::updater::global().take_tray_update_version() {
+                                    if let Some(tray) = pv.children.tray.as_ref() {
+                                        tray.show_balloon(
+                                            "发现 OverLyrics 新版本",
+                                            &format!("新版本 v{ver} 已发布，点击前往「设置 → 关于」更新"),
+                                        );
+                                    }
+                                }
                             }
                             if tray_pending {
                                 pv.handle_tray_pending(scale_factor, cx);
@@ -2452,12 +2469,16 @@ impl PlayerView {
                         }
                         let (index,item,row)=child.settings.rows(panel).into_iter().find(|(_,item,_)|matches!(item.control,Control::Switch)).expect("visible switch");
                         let before=child.settings.value(item.key).as_bool().unwrap();let track=oly_ui::details::switch_track(row);
-                        let from=oly_ui::details::switch_knob(track,if before{1.}else{0.},0.).centre();
-                        let to=oly_ui::details::switch_knob(track,if before{0.}else{1.},0.).centre();
-                        child.on_down(from.0,from.1,true);child.on_drag(to.0,to.1);
+                        let centre=track.centre();
+                        // Large rubber pull (>10px) stretches like a jelly band and cancels click without toggling.
+                        child.on_down(centre.0,centre.1,true);child.on_drag(centre.0+28.0,centre.1);
                         assert_eq!(child.settings.value(item.key).as_bool(),Some(before));
-                        assert!(child.settings.switch_preview.is_some());
-                        child.on_up(to.0,to.1);let after=child.settings.value(item.key).as_bool().unwrap();assert_ne!(before,after);assert!(child.switch_drag.is_none());
+                        child.on_up(centre.0+28.0,centre.1);
+                        assert_eq!(child.settings.value(item.key).as_bool(),Some(before));
+                        assert!(child.active_switch_rubber.is_none());
+                        // Normal click within 10px toggles the switch.
+                        child.on_down(centre.0,centre.1,true);child.on_up(centre.0,centre.1);
+                        let after=child.settings.value(item.key).as_bool().unwrap();assert_ne!(before,after);assert!(child.active_switch_rubber.is_none());
                         let _=index;cx.notify();(item.key,before,after)
                     }).expect("sidecar drag");
                     if let Some(dir)=&self.cfg.evidence_dir{let _=std::fs::write(dir.join("switch.txt"),format!("key={key} before={before} after={after} preview_did_not_commit=true\n"));}
@@ -2542,7 +2563,7 @@ impl PlayerView {
         }
     }
 
-    fn open_settings_window(&mut self, _page: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_settings_window(&mut self, page: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.cursor = None;
         let (sw, sh) = (632.0_f32, 496.0_f32);
         let host = window.bounds();
@@ -2577,7 +2598,7 @@ impl PlayerView {
                 |_, cx| cx.new(|_| CornerBackdrop),
             );
         }
-        self.open_settings_window_at(rect, Some(side), window.display(cx).map(|d| d.id()), true, cx);
+        self.open_settings_window_at(rect, Some(side), window.display(cx).map(|d| d.id()), page, true, cx);
     }
 
     /// Single unified entry point for all independent Settings windows (sidecar next
@@ -2587,13 +2608,14 @@ impl PlayerView {
         rect: Box4,
         side: Option<oly_ui::details::PanelSide>,
         display_id: Option<gpui_kit::DisplayId>,
+        page: usize,
         reposition_existing: bool,
         cx: &mut Context<Self>,
     ) {
         let kind = settings::SettingsKind::Application;
         let sheet_title = "设置";
         let win_title = "设置 · OverLyrics";
-        let page = 0;
+        let page = page.min(settings::APPLICATION_PAGES.len().saturating_sub(1));
         let profile = self.settings.active_profile();
         let active_player = self.settings.active_player.clone();
         let has_local_lyrics = self
@@ -2822,7 +2844,7 @@ impl PlayerView {
         for cmd in cmds {
             match cmd {
                 super::wallpaper::WallpaperCommand::OpenSettings => {
-                    self.open_standalone_settings_window(cx);
+                    self.open_standalone_settings_window(0, cx);
                 }
                 super::wallpaper::WallpaperCommand::SwitchToDesktopLyrics => {
                     if !self.close_desktop_child(cx) {
@@ -3071,13 +3093,14 @@ impl PlayerView {
         let accent_hex = self.display.accent_hex;
         let panel_glass_preset = self.display.panel_glass_preset;
         if let Ok((child, _)) = gpui_kit::open_window(options, cx, move |_, cx| {
-            cx.new(|_| {
+            cx.new(|cx| {
                 super::close_dialog::CloseConfirmDialog::new(
                     bridge,
                     theme_mode,
                     accent_hex,
                     dda,
                     panel_glass_preset,
+                    cx,
                 )
             })
         }) {
@@ -3137,6 +3160,9 @@ impl PlayerView {
                 }
                 super::tray::TrayEvent::ContextMenu(sx, sy) => {
                     self.open_tray_menu(sx, sy, scale_factor, cx);
+                }
+                super::tray::TrayEvent::BalloonClicked => {
+                    self.open_settings_at_page(6, cx);
                 }
             }
         }
@@ -3199,37 +3225,7 @@ impl PlayerView {
                     }
                 }
                 super::tray::TrayAction::OpenSettings => {
-                    let main_visible = !self.wallpaper_mode
-                        && self.children.desktop_child.is_none()
-                        && self.main_hwnd.is_some_and(super::tray::is_hwnd_visible);
-                    if !main_visible {
-                        self.open_standalone_settings_window(cx);
-                    } else {
-                        if let Some(h) = self.main_hwnd {
-                            super::tray::focus_main_hwnd(h);
-                        }
-                        self.settings.set_kind(settings::SettingsKind::Application);
-                        self.settings.set_scroll_immediate(0.0);
-                        self.settings.close_choice();
-                        self.tool.set_more_open(false);
-                        self.picker_open = false;
-                        match self.tool.mode() {
-                            Some(Mode::Mini) => {
-                                self.settings.open = false;
-                                self.pending_mode = Some(1);
-                                self.children.pending_settings_after_mode = true;
-                            }
-                            Some(Mode::Lyrics | Mode::Album) if self.settings_host.is_none() => {
-                                self.settings.open = false;
-                                self.children.pending_settings_window = Some(0);
-                            }
-                            _ => {
-                                self.settings_sheet_offset = [0.0, 0.0];
-                                self.settings_sheet_drag = None;
-                                self.settings.open = true;
-                            }
-                        }
-                    }
+                    self.open_settings_at_page(0, cx);
                 }
                 super::tray::TrayAction::Quit => {
                     self.quit_app(cx);
@@ -3239,7 +3235,42 @@ impl PlayerView {
         }
     }
 
-    fn open_standalone_settings_window(&mut self, cx: &mut Context<Self>) {
+    fn open_settings_at_page(&mut self, page: usize, cx: &mut Context<Self>) {
+        let main_visible = !self.wallpaper_mode
+            && self.children.desktop_child.is_none()
+            && self.main_hwnd.is_some_and(super::tray::is_hwnd_visible);
+        if !main_visible {
+            self.open_standalone_settings_window(page, cx);
+            return;
+        }
+        if let Some(h) = self.main_hwnd {
+            super::tray::focus_main_hwnd(h);
+        }
+        self.settings.set_kind(settings::SettingsKind::Application);
+        self.settings.set_page_immediate(page);
+        self.settings.set_scroll_immediate(0.0);
+        self.settings.close_choice();
+        self.tool.set_more_open(false);
+        self.picker_open = false;
+        match self.tool.mode() {
+            Some(Mode::Mini) => {
+                self.settings.open = false;
+                self.pending_mode = Some(1);
+                self.children.pending_settings_after_mode = Some(page);
+            }
+            Some(Mode::Lyrics | Mode::Album) if self.settings_host.is_none() => {
+                self.settings.open = false;
+                self.children.pending_settings_window = Some(page);
+            }
+            _ => {
+                self.settings_sheet_offset = [0.0, 0.0];
+                self.settings_sheet_drag = None;
+                self.settings.open = true;
+            }
+        }
+    }
+
+    fn open_standalone_settings_window(&mut self, page: usize, cx: &mut Context<Self>) {
         let (sw, sh) = (632.0_f32, 496.0_f32);
         let (dx, dy, dw, dh, display_id) = cx
             .displays()
@@ -3257,7 +3288,7 @@ impl PlayerView {
             })
             .unwrap_or((0.0, 0.0, 1920.0, 1040.0, None));
         let rect = Box4::new(dx + (dw - sw) * 0.5, dy + (dh - sh) * 0.5, sw, sh);
-        self.open_settings_window_at(rect, None, display_id, true, cx);
+        self.open_settings_window_at(rect, None, display_id, page, true, cx);
     }
 
     pub(super) fn trigger_picker_folder(&mut self) {
@@ -3271,6 +3302,11 @@ impl PlayerView {
                 })
                 .ok();
         }
+    }
+
+    pub(super) fn show_toast(&mut self, msg: impl Into<String>) {
+        let now = self.now_ms();
+        self.toast = Some((msg.into(), now + 1800.0));
     }
 
     fn open_tray_menu(&mut self, screen_x: i32, screen_y: i32, scale_factor: f32, cx: &mut Context<Self>) {
@@ -3346,7 +3382,7 @@ impl PlayerView {
         };
         let bridge = self.children.tray_bridge.clone();
         if let Ok((child, _)) =
-            gpui_kit::open_window(options, cx, move |_, cx| cx.new(|_| super::tray::TrayMenuPopover::new(bridge)))
+            gpui_kit::open_window(options, cx, move |_, cx| cx.new(|cx| super::tray::TrayMenuPopover::new(bridge, cx)))
         {
             if let Some(root) = child.downcast::<gpui_kit::base::Root>() {
                 let _ = root.update(cx, |r, w, cx| {
@@ -3447,6 +3483,11 @@ impl PlayerView {
                 super::desktop_lyrics::DesktopCommand::PickLyricsFolder => {
                     self.trigger_picker_folder();
                     candidates_dirty = true;
+                }
+                super::desktop_lyrics::DesktopCommand::DeleteCustomLyric(id) => {
+                    if self.delete_custom_lyric_by_id(&id) {
+                        candidates_dirty = true;
+                    }
                 }
                 super::desktop_lyrics::DesktopCommand::ReturnToMain
                 | super::desktop_lyrics::DesktopCommand::Close => {

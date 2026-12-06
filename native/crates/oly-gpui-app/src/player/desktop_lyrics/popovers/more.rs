@@ -28,6 +28,7 @@ pub(in crate::player::desktop_lyrics) enum PaletteDrag {
 /// Level 1 independent Liquid Glass menu for Desktop Lyrics.
 pub(in crate::player::desktop_lyrics) struct DesktopMorePopover {
     bridge: Arc<SharedDesktopBridge>,
+    focus: gpui_kit::FocusHandle,
     motion: PanelMotion,
     feedback: HashMap<MoreHit, Feedback>,
     elastics: HashMap<MoreHit, Elastic>,
@@ -51,12 +52,16 @@ pub(in crate::player::desktop_lyrics) struct DesktopMorePopover {
 }
 
 impl DesktopMorePopover {
-    pub(in crate::player::desktop_lyrics) fn new(bridge: Arc<SharedDesktopBridge>) -> Self {
+    pub(in crate::player::desktop_lyrics) fn new(
+        bridge: Arc<SharedDesktopBridge>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let snap = bridge.read_snapshot();
         let dda_window = snap.display.desktop_refraction;
         let clear_transparent = !dda_window && snap.display.theme_mode == ThemeMode::LiquidGlass;
         Self {
             bridge,
+            focus: cx.focus_handle(),
             motion: PanelMotion::default(),
             feedback: HashMap::new(),
             elastics: HashMap::new(),
@@ -87,6 +92,7 @@ impl Render for DesktopMorePopover {
         if let Some(hwnd) = win32_window::hwnd_from_window(window) {
             if !self.configured {
                 self.configured = true;
+                window.focus(&self.focus, cx);
                 let transparent = self.dda_window || self.clear_transparent;
                 window.defer(cx, move |_, _| {
                     if transparent {
@@ -302,7 +308,36 @@ impl Render for DesktopMorePopover {
 
         div()
             .size_full()
+            .track_focus(&self.focus)
             .bg(gpui_kit::transparent_black())
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if ev.keystroke.key.as_str() == "escape" {
+                    this.bridge.mark_more_closed();
+                    this.bridge.push_popover(PopoverAction::CloseOrientPopover);
+                    this.bridge.push_popover(PopoverAction::CloseDisplayPopover);
+                    this.bridge.push_popover(PopoverAction::CloseColorPopover);
+                    this.bridge.push_popover(PopoverAction::CloseLinesPopover);
+                    window.remove_window();
+                    cx.stop_propagation();
+                }
+            }))
+            .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
+                let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
+                if !sync_row.contains(x, y) {
+                    return;
+                }
+                let dy = match ev.delta {
+                    ScrollDelta::Lines(p) => p.y,
+                    ScrollDelta::Pixels(p) => f32::from(p.y) / 24.0,
+                };
+                if dy.abs() < 0.01 {
+                    return;
+                }
+                let mult = if win32_window::is_shift_down() { 10 } else { 1 };
+                let dir = if dy > 0.0 { 1 } else { -1 };
+                this.bridge.push(DesktopCommand::SyncNudge(dir * mult * 200));
+                cx.notify();
+            }))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
                 this.cursor = Some((x, y));
@@ -603,6 +638,7 @@ impl Render for DesktopMorePopover {
 /// Level 2 side Liquid Glass submenu: 字号大小 / 文字颜色 / 显示行数 / 长句滚动.
 pub(in crate::player::desktop_lyrics) struct DesktopDisplayPopover {
     bridge: Arc<SharedDesktopBridge>,
+    focus: gpui_kit::FocusHandle,
     motion: PanelMotion,
     auto_scroll_spring: oly_ui::spring::Spring,
     feedback: HashMap<DisplayHit, Feedback>,
@@ -627,13 +663,17 @@ pub(in crate::player::desktop_lyrics) struct DesktopDisplayPopover {
 }
 
 impl DesktopDisplayPopover {
-    pub(in crate::player::desktop_lyrics) fn new(bridge: Arc<SharedDesktopBridge>) -> Self {
+    pub(in crate::player::desktop_lyrics) fn new(
+        bridge: Arc<SharedDesktopBridge>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let cfg = bridge.read_cfg();
         let snap = bridge.read_snapshot();
         let dda_window = snap.display.desktop_refraction;
         let clear_transparent = !dda_window && snap.display.theme_mode == ThemeMode::LiquidGlass;
         Self {
             bridge,
+            focus: cx.focus_handle(),
             motion: PanelMotion::default(),
             auto_scroll_spring: state_icon_spring(if cfg.auto_scroll { 1.0 } else { 0.0 }),
             feedback: HashMap::new(),
@@ -669,6 +709,7 @@ impl Render for DesktopDisplayPopover {
         if let Some(hwnd) = win32_window::hwnd_from_window(window) {
             if !self.configured {
                 self.configured = true;
+                window.focus(&self.focus, cx);
                 let transparent = self.dda_window || self.clear_transparent;
                 window.defer(cx, move |_, _| {
                     if transparent {
@@ -884,7 +925,35 @@ impl Render for DesktopDisplayPopover {
 
         div()
             .size_full()
+            .track_focus(&self.focus)
             .bg(gpui_kit::transparent_black())
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if ev.keystroke.key.as_str() == "escape" {
+                    this.bridge.mark_display_closed();
+                    this.bridge.push_popover(PopoverAction::CloseColorPopover);
+                    this.bridge.push_popover(PopoverAction::CloseLinesPopover);
+                    this.bridge.push_popover(PopoverAction::CloseDisplayPopover);
+                    window.remove_window();
+                    cx.stop_propagation();
+                }
+            }))
+            .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
+                let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
+                if !font_row.contains(x, y) {
+                    return;
+                }
+                let dy = match ev.delta {
+                    ScrollDelta::Lines(p) => p.y,
+                    ScrollDelta::Pixels(p) => f32::from(p.y) / 24.0,
+                };
+                if dy.abs() < 0.01 {
+                    return;
+                }
+                let step = if win32_window::is_shift_down() { 6.0 } else { 2.0 };
+                let dir = if dy > 0.0 { 1.0 } else { -1.0 };
+                this.bridge.push_popover(PopoverAction::FontDelta(dir * step));
+                cx.notify();
+            }))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
                 this.cursor = Some((x, y));
@@ -1154,6 +1223,7 @@ impl Render for DesktopDisplayPopover {
 /// Level 2 side popover for selecting Desktop Lyrics orientation (横排 / 竖排).
 pub(in crate::player::desktop_lyrics) struct DesktopOrientPopover {
     bridge: Arc<SharedDesktopBridge>,
+    focus: gpui_kit::FocusHandle,
     motion: PanelMotion,
     feedback: [Feedback; 2],
     press_gesture: PressGesture,
@@ -1172,12 +1242,16 @@ pub(in crate::player::desktop_lyrics) struct DesktopOrientPopover {
 }
 
 impl DesktopOrientPopover {
-    pub(in crate::player::desktop_lyrics) fn new(bridge: Arc<SharedDesktopBridge>) -> Self {
+    pub(in crate::player::desktop_lyrics) fn new(
+        bridge: Arc<SharedDesktopBridge>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let snap = bridge.read_snapshot();
         let dda_window = snap.display.desktop_refraction;
         let clear_transparent = !dda_window && snap.display.theme_mode == ThemeMode::LiquidGlass;
         Self {
             bridge,
+            focus: cx.focus_handle(),
             motion: PanelMotion::default(),
             feedback: [Feedback::default(); 2],
             press_gesture: PressGesture::default(),
@@ -1206,6 +1280,7 @@ impl Render for DesktopOrientPopover {
         if let Some(hwnd) = win32_window::hwnd_from_window(window) {
             if !self.configured {
                 self.configured = true;
+                window.focus(&self.focus, cx);
                 let transparent = self.dda_window || self.clear_transparent;
                 window.defer(cx, move |_, _| {
                     if transparent {
@@ -1324,7 +1399,16 @@ impl Render for DesktopOrientPopover {
 
         div()
             .size_full()
+            .track_focus(&self.focus)
             .bg(gpui_kit::transparent_black())
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if ev.keystroke.key.as_str() == "escape" {
+                    this.bridge.mark_orient_closed();
+                    this.bridge.push_popover(PopoverAction::CloseOrientPopover);
+                    window.remove_window();
+                    cx.stop_propagation();
+                }
+            }))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
                 this.cursor = Some((x, y));
@@ -1426,6 +1510,7 @@ impl Render for DesktopOrientPopover {
 
 pub(in crate::player::desktop_lyrics) struct DesktopLinesPopover {
     bridge: Arc<SharedDesktopBridge>,
+    focus: gpui_kit::FocusHandle,
     motion: PanelMotion,
     feedback: [Feedback; 3],
     press_gesture: PressGesture,
@@ -1444,12 +1529,16 @@ pub(in crate::player::desktop_lyrics) struct DesktopLinesPopover {
 }
 
 impl DesktopLinesPopover {
-    pub(in crate::player::desktop_lyrics) fn new(bridge: Arc<SharedDesktopBridge>) -> Self {
+    pub(in crate::player::desktop_lyrics) fn new(
+        bridge: Arc<SharedDesktopBridge>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let snap = bridge.read_snapshot();
         let dda_window = snap.display.desktop_refraction;
         let clear_transparent = !dda_window && snap.display.theme_mode == ThemeMode::LiquidGlass;
         Self {
             bridge,
+            focus: cx.focus_handle(),
             motion: PanelMotion::default(),
             feedback: [Feedback::default(); 3],
             press_gesture: PressGesture::default(),
@@ -1475,6 +1564,7 @@ impl Render for DesktopLinesPopover {
         if let Some(hwnd) = win32_window::hwnd_from_window(window) {
             if !self.configured {
                 self.configured = true;
+                window.focus(&self.focus, cx);
                 let transparent = self.dda_window || self.clear_transparent;
                 window.defer(cx, move |_, _| {
                     if transparent {
@@ -1587,7 +1677,16 @@ impl Render for DesktopLinesPopover {
 
         div()
             .size_full()
+            .track_focus(&self.focus)
             .bg(gpui_kit::transparent_black())
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if ev.keystroke.key.as_str() == "escape" {
+                    this.bridge.mark_lines_closed();
+                    this.bridge.push_popover(PopoverAction::CloseLinesPopover);
+                    window.remove_window();
+                    cx.stop_propagation();
+                }
+            }))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
                 this.cursor = Some((x, y));

@@ -175,6 +175,8 @@ pub struct DesktopLyricsView {
     picker_popover: Option<AnyWindowHandle>,
     last_more_anchor: Box4,
     bar_rect: Box4,
+    tooltip_hover: Option<(Btn, f64)>,
+    tooltip_alpha: f32,
     idle_poll_pending: bool,
 }
 
@@ -278,6 +280,8 @@ impl DesktopLyricsView {
             picker_popover: None,
             last_more_anchor: Box4::default(),
             bar_rect: Box4::default(),
+            tooltip_hover: None,
+            tooltip_alpha: 0.0,
             idle_poll_pending: false,
         }
     }
@@ -595,7 +599,7 @@ impl DesktopLyricsView {
             clear,
             window,
             cx,
-            move |_, _| DesktopVolumePopover::new(bridge),
+            move |_, cx| DesktopVolumePopover::new(bridge, cx),
         );
     }
 
@@ -626,7 +630,7 @@ impl DesktopLyricsView {
             clear,
             window,
             cx,
-            move |_, _| DesktopMorePopover::new(bridge),
+            move |_, cx| DesktopMorePopover::new(bridge, cx),
         );
     }
 
@@ -760,7 +764,7 @@ impl DesktopLyricsView {
             clear,
             window,
             cx,
-            move |_, _| DesktopOrientPopover::new(bridge),
+            move |_, cx| DesktopOrientPopover::new(bridge, cx),
         );
     }
 
@@ -836,7 +840,7 @@ impl DesktopLyricsView {
             clear,
             window,
             cx,
-            move |_, _| DesktopDisplayPopover::new(bridge),
+            move |_, cx| DesktopDisplayPopover::new(bridge, cx),
         );
     }
 
@@ -905,7 +909,7 @@ impl DesktopLyricsView {
             clear,
             window,
             cx,
-            move |_, _| DesktopColorPopover::new(bridge),
+            move |_, cx| DesktopColorPopover::new(bridge, cx),
         );
     }
 
@@ -966,7 +970,7 @@ impl DesktopLyricsView {
             clear,
             window,
             cx,
-            move |_, _| DesktopLinesPopover::new(bridge),
+            move |_, cx| DesktopLinesPopover::new(bridge, cx),
         );
     }
 
@@ -994,7 +998,7 @@ impl DesktopLyricsView {
             clear,
             window,
             cx,
-            move |_, _| DesktopLyricsPickerPopover::new(bridge),
+            move |_, cx| DesktopLyricsPickerPopover::new(bridge, cx),
         );
     }
 
@@ -2987,6 +2991,57 @@ impl Render for DesktopLyricsView {
         if toast_info.is_none() {
             self.toast = None;
         }
+        let hovered_btn = if !self.cfg.locked
+            && self.hover_alpha > 0.35
+            && self.pressed_btn.is_none()
+            && self.drag.is_none()
+            && self.resize.is_none()
+            && self.volume_popover.is_none()
+            && self.more_popover.is_none()
+            && self.picker_popover.is_none()
+        {
+            self.cursor
+                .and_then(|(mx, my)| self.hit_button(mx, my))
+                .filter(|(b, _)| matches!(b, Btn::Lock | Btn::Translate))
+        } else {
+            None
+        };
+        let tip_ready = match hovered_btn {
+            Some((b, _)) => {
+                let since = match self.tooltip_hover {
+                    Some((prev, t)) if prev == b => t,
+                    _ => {
+                        self.tooltip_hover = Some((b, now));
+                        now
+                    }
+                };
+                now - since >= 450.0
+            }
+            None => {
+                self.tooltip_hover = None;
+                false
+            }
+        };
+        let tip_target = if tip_ready { 1.0 } else { 0.0 };
+        self.tooltip_alpha = crate::player::model::step_opacity(
+            self.tooltip_alpha,
+            tip_target,
+            dt,
+            if tip_target > 0.5 { 140.0 } else { 100.0 },
+            false,
+        );
+        let btn_tooltip: Option<(&'static str, Box4, f32)> = if self.tooltip_alpha > 0.01 {
+            hovered_btn.and_then(|(b, r)| {
+                let label = match b {
+                    Btn::Lock => "锁定桌面歌词 (Ctrl+L)",
+                    Btn::Translate => if self.cfg.show_translation { "隐藏翻译" } else { "显示翻译" },
+                    _ => return None,
+                };
+                Some((label, r, self.tooltip_alpha * self.hover_alpha))
+            })
+        } else {
+            None
+        };
         let hover_resize_edges = self
             .cursor
             .map(|(mx, my)| Self::hit_resize_edges(mx, my, win_w, win_h));
@@ -3694,29 +3749,28 @@ impl Render for DesktopLyricsView {
 
                         // 3. Brief lock/unlock toast
                         if let Some((msg, ta)) = toast_info.as_ref() {
-                            let (tw, _) = chrome::measure(window, msg, 12.0, 600.0);
-                            let pw = tw + 24.0;
-                            let ph = 26.0;
-                            let px0 = (win_w - pw) * 0.5;
-                            let py0 = 8.0;
-                            chrome::fill_round(
-                                window,
-                                px0,
-                                py0,
-                                pw,
-                                ph,
-                                13.0,
-                                Hsla::from(gpui_kit::rgb(0x101218)).opacity(0.78 * *ta),
-                            );
-                            chrome::paint_text_vcentred(
-                                window,
-                                msg,
-                                px0 + 12.0,
-                                py0 + ph * 0.5,
-                                12.0,
-                                600.0,
-                                Hsla::from(gpui_kit::rgb(0xFFFFFF)).opacity(0.95 * *ta),
-                            );
+                            chrome::with_theme_mode(snap.display.theme_mode.to_ui(), || {
+                                chrome::paint_toast_pill_at(
+                                    window,
+                                    win_w * 0.5,
+                                    8.0,
+                                    (win_w - 24.0).max(120.0),
+                                    msg,
+                                    snap.display.accent_hex,
+                                    *ta,
+                                );
+                            });
+                        }
+                        if let Some((tip, anchor, ta)) = btn_tooltip {
+                            chrome::with_theme_mode(snap.display.theme_mode.to_ui(), || {
+                                chrome::paint_tooltip_pill(
+                                    window,
+                                    anchor,
+                                    Box4::new(0.0, 0.0, win_w, win_h),
+                                    tip,
+                                    ta,
+                                );
+                            });
                         }
                     },
                 )

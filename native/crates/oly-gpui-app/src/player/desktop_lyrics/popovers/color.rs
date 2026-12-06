@@ -18,6 +18,7 @@ enum ColorHit {
 /// Independent right-side secondary popover for Desktop Lyrics text color presets + GPU HSV custom palette.
 pub(in crate::player::desktop_lyrics) struct DesktopColorPopover {
     bridge: Arc<SharedDesktopBridge>,
+    focus: gpui_kit::FocusHandle,
     motion: PanelMotion,
     view: ColorView,
     hsv: (f32, f32, f32),
@@ -42,13 +43,17 @@ pub(in crate::player::desktop_lyrics) struct DesktopColorPopover {
 }
 
 impl DesktopColorPopover {
-    pub(in crate::player::desktop_lyrics) fn new(bridge: Arc<SharedDesktopBridge>) -> Self {
+    pub(in crate::player::desktop_lyrics) fn new(
+        bridge: Arc<SharedDesktopBridge>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let cfg = bridge.read_cfg();
         let snap = bridge.read_snapshot();
         let dda_window = snap.display.desktop_refraction;
         let clear_transparent = !dda_window && snap.display.theme_mode == ThemeMode::LiquidGlass;
         Self {
             bridge,
+            focus: cx.focus_handle(),
             motion: PanelMotion::default(),
             view: ColorView::Presets,
             hsv: rgb_to_hsv(cfg.text_color),
@@ -97,6 +102,7 @@ impl Render for DesktopColorPopover {
         if let Some(hwnd) = win32_window::hwnd_from_window(window) {
             if !self.configured {
                 self.configured = true;
+                window.focus(&self.focus, cx);
                 let transparent = self.dda_window || self.clear_transparent;
                 window.defer(cx, move |_, _| {
                     if transparent {
@@ -270,7 +276,21 @@ impl Render for DesktopColorPopover {
 
         div()
             .size_full()
+            .track_focus(&self.focus)
             .bg(gpui_kit::transparent_black())
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if ev.keystroke.key.as_str() == "escape" {
+                    if this.view == ColorView::CustomPalette {
+                        this.view = ColorView::Presets;
+                        cx.notify();
+                    } else {
+                        this.bridge.mark_color_closed();
+                        this.bridge.push_popover(PopoverAction::CloseColorPopover);
+                        window.remove_window();
+                    }
+                    cx.stop_propagation();
+                }
+            }))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
                 this.cursor = Some((x, y));

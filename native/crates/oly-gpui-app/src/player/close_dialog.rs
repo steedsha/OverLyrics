@@ -176,6 +176,8 @@ fn paint_borderless_primary_button(
 
 pub struct CloseConfirmDialog {
     bridge: Arc<SharedCloseDialogBridge>,
+    focus: gpui_kit::FocusHandle,
+    focused_once: bool,
     theme_mode: ThemeMode,
     accent_hex: u32,
     dda_window: bool,
@@ -213,11 +215,14 @@ impl CloseConfirmDialog {
         accent_hex: u32,
         dda_window: bool,
         panel_glass_preset: oly_ui::glass::FigmaGlassPreset,
+        cx: &mut Context<Self>,
     ) -> Self {
         let mut remember_spring = Spring::new(0.0);
         remember_spring.update_params(SpringParams::new(260.0, 26.0));
         Self {
             bridge,
+            focus: cx.focus_handle(),
+            focused_once: false,
             theme_mode,
             accent_hex,
             dda_window,
@@ -266,6 +271,10 @@ impl CloseConfirmDialog {
 
 impl Render for CloseConfirmDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.focused_once {
+            self.focused_once = true;
+            window.focus(&self.focus, cx);
+        }
         if !win32_window::is_left_mouse_down() {
             if self.pressed.is_some() || self.switch_drag.is_some() {
                 self.pressed = None;
@@ -409,8 +418,26 @@ impl Render for CloseConfirmDialog {
 
         div()
             .size_full()
+            .track_focus(&self.focus)
             .bg(gpui_kit::transparent_black())
             .cursor_default()
+            .on_key_down(cx.listener(|this, ev: &gpui_kit::KeyDownEvent, window, cx| {
+                match ev.keystroke.key.as_str() {
+                    "escape" => {
+                        window.remove_window();
+                        cx.stop_propagation();
+                    }
+                    "enter" | "return" => {
+                        this.bridge.submit(CloseDialogResult {
+                            choice: CloseChoice::MinimizeToTray,
+                            remember: this.remember,
+                        });
+                        window.remove_window();
+                        cx.stop_propagation();
+                    }
+                    _ => {}
+                }
+            }))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
                 this.cursor = Some((x, y));

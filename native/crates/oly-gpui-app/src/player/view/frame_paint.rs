@@ -526,6 +526,17 @@ pub(super) fn paint_frame(
         compact_cg_alpha
     };
     chrome::progress_rail_interactive_alpha(window, progress, fraction, feedback(Hot::Progress), bar_alpha);
+    if let Some((ref label, anchor, ta)) = plan.seek_preview_tip {
+        chrome::with_theme_mode(plan.display.theme_mode.to_ui(), || {
+            chrome::paint_tooltip_pill(
+                window,
+                anchor,
+                Box4::new(0.0, 0.0, m.win_w, m.win_h),
+                label,
+                ta * bar_alpha,
+            );
+        });
+    }
     if plan.island.is_none() {
     // `.window-progress` is a 12px/4px/20px grid: the label row starts 16px
     // below the block, and a 13px line lands its ink 5px under that. The
@@ -970,18 +981,29 @@ pub(super) fn paint_frame(
                             text(if on { 0.94 } else { 0.78 + 0.14 * f.hover }),
                         );
                         let track = cover_switch_track_rect(r);
+                        let sw_w = (track.w * (1.0 + f.squeeze[0])).max(22.0);
+                        let sw_h = (track.h * (1.0 + f.squeeze[1])).max(14.0);
+                        let sw_box = Box4::new(
+                            track.x + (track.w - sw_w) * 0.5 + f.pull[0],
+                            track.y + (track.h - sw_h) * 0.5 + f.pull[1],
+                            sw_w,
+                            sw_h,
+                        );
+                        let sw_fb = Feedback { pull: [0.0, 0.0], squeeze: [0.0, 0.0], ..f };
+                        chrome::paint_pseudo3d_shadow(window, sw_box, sw_box.h * 0.5, f.pull, panel.content_alpha);
                         chrome::paint_switch_with_accent(
                             window,
-                            track.x,
-                            track.y,
-                            track.w,
-                            track.h,
+                            sw_box.x,
+                            sw_box.y,
+                            sw_box.w,
+                            sw_box.h,
                             on,
                             frac,
-                            f,
+                            sw_fb,
                             plan.display.accent_hex,
                             panel.content_alpha,
                         );
+                        chrome::paint_pseudo3d_tilt_sheen(window, sw_box, sw_box.h * 0.5, f.pull, panel.content_alpha);
                     }
                 } else {
                     paint_lyrics_picker_contents(
@@ -1031,6 +1053,30 @@ pub(super) fn paint_frame(
             1.0,
             chrome::text(0.14),
         );
+    }
+
+    if plan.tooltip.is_some() || plan.toast.is_some() {
+        chrome::with_theme_mode(panel_theme, || {
+            let win_bounds = Box4::new(0.0, 0.0, m.win_w, m.win_h);
+            if let Some((ref tip, anchor, ta)) = plan.tooltip {
+                chrome::paint_tooltip_pill(window, anchor, win_bounds, tip, ta);
+            }
+            if let Some((ref msg, ta)) = plan.toast {
+                let bottom_margin = if matches!(plan.mode, Mode::Mini | Mode::Lyrics) {
+                    14.0
+                } else {
+                    26.0
+                };
+                chrome::paint_toast_pill_in(
+                    window,
+                    win_bounds,
+                    bottom_margin,
+                    msg,
+                    plan.display.accent_hex,
+                    ta,
+                );
+            }
+        });
     }
 
     // 9. Cursor: the pointer is drawn by the OS; this only feeds hover.
@@ -1287,18 +1333,30 @@ pub(in crate::player) fn paint_lyrics_picker_contents(
                 .unwrap_or(if on { 1.0 } else { 0.0 });
             let label_alpha = if on { 0.88 } else { 0.56 + 0.20 * sf.hover };
             chrome::paint_text(window, "智能翻译", btn.x, btn.y + 3.5, 11.0, 500.0, text(label_alpha));
+            let track = Box4::new(btn.right() - 34.0, btn.y + 1.5, 34.0, 19.0);
+            let sw_w = (track.w * (1.0 + sf.squeeze[0])).max(22.0);
+            let sw_h = (track.h * (1.0 + sf.squeeze[1])).max(14.0);
+            let sw_box = Box4::new(
+                track.x + (track.w - sw_w) * 0.5 + sf.pull[0],
+                track.y + (track.h - sw_h) * 0.5 + sf.pull[1],
+                sw_w,
+                sw_h,
+            );
+            let sw_fb = Feedback { pull: [0.0, 0.0], squeeze: [0.0, 0.0], ..sf };
+            chrome::paint_pseudo3d_shadow(window, sw_box, sw_box.h * 0.5, sf.pull, content_alpha);
             chrome::paint_switch_with_accent(
                 window,
-                btn.right() - 34.0,
-                btn.y + 1.5,
-                34.0,
-                19.0,
+                sw_box.x,
+                sw_box.y,
+                sw_box.w,
+                sw_box.h,
                 on,
                 frac,
-                sf,
+                sw_fb,
                 accent_hex,
                 content_alpha,
             );
+            chrome::paint_pseudo3d_tilt_sheen(window, sw_box, sw_box.h * 0.5, sf.pull, content_alpha);
         }
     }
         },

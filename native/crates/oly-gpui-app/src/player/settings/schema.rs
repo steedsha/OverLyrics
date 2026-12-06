@@ -155,6 +155,11 @@ pub(super) fn application_items(page: usize) -> Vec<Item> {
         0 => vec![
             segmented("themeMode", "主题配色", &[("glass", "玻璃"), ("light", "浅色"), ("dark", "深色")]),
             segmented(
+                "uiAccentColor",
+                "强调色",
+                &[("auto", "封面"), ("#0a84ff", "蓝"), ("#ff9f0a", "橙")],
+            ),
+            segmented(
                 "glassPreset",
                 "主窗口材质",
                 &[
@@ -174,19 +179,14 @@ pub(super) fn application_items(page: usize) -> Vec<Item> {
                     ("prism_warp", "棱镜"),
                 ],
             ),
-            segmented(
-                "uiAccentColor",
-                "强调色",
-                &[("auto", "封面"), ("#0a84ff", "蓝"), ("#ff9f0a", "橙")],
-            ),
-            toggle("showCover", "显示封面"),
-            toggle("motionCover", "动态封面"),
-            slider("coverRadius", "封面圆角", 0., 48., 1.),
+            slider("cornerRadius", "窗口与面板圆角", 0., 36., 1.),
             segmented("windowBackground", "窗口背景", &[("immersion", "沉浸"), ("glass", "玻璃")]),
             toggle("immersionCompact", "迷你与歌词模式使用沉浸背景"),
             toggle("desktopRefraction", "实时桌面折射（实验性，截屏不可见）"),
             toggle("beatFollow", "沉浸背景跟随鼓点"),
-            slider("cornerRadius", "窗口与面板圆角", 0., 36., 1.),
+            toggle("showCover", "显示封面"),
+            toggle("motionCover", "动态封面"),
+            slider("coverRadius", "封面圆角", 0., 48., 1.),
         ],
         1 => vec![
             choice(

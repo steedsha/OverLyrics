@@ -166,10 +166,11 @@ mod separation_tests {
         settings.set_kind(SettingsKind::Application);
         assert_eq!(settings.title, "设置");
         assert_eq!(settings.items()[0].key, "themeMode");
-        assert_eq!(settings.items()[1].key, "glassPreset");
-        assert_eq!(settings.items()[2].key, "panelGlassPreset");
-        assert_eq!(settings.items()[3].key, "uiAccentColor");
-        assert_eq!(settings.items().last().map(|i| i.key), Some("cornerRadius"));
+        assert_eq!(settings.items()[1].key, "uiAccentColor");
+        assert_eq!(settings.items()[2].key, "glassPreset");
+        assert_eq!(settings.items()[3].key, "panelGlassPreset");
+        assert_eq!(settings.items()[4].key, "cornerRadius");
+        assert_eq!(settings.items().last().map(|i| i.key), Some("coverRadius"));
         settings.page = 3;
         assert_eq!(settings.items()[0].key, "lyrics.enabledSources.amlldb");
         assert!(settings.move_source_order(0, 2, 0.0));
@@ -368,6 +369,29 @@ mod separation_tests {
     }
 
     #[test]
+    fn reset_slider_to_default_restores_single_item_without_touching_siblings() {
+        let mut settings = Settings::default();
+        settings.set_kind(SettingsKind::Application);
+        settings.page = 1; // 排版
+        let items = settings.items();
+        let font_idx = items
+            .iter()
+            .position(|i| i.key == "fontSize")
+            .expect("fontSize slider on typography page");
+        let orig_font = settings.slider_value(font_idx).expect("fontSize numeric value");
+        settings.slide_value(font_idx, orig_font + 20.0, 1.0);
+        settings.set("align", json!("center"), 2.0, false);
+        assert!((settings.slider_value(font_idx).unwrap() - (orig_font + 20.0)).abs() < 1e-3);
+
+        let toast = settings
+            .reset_slider_to_default(font_idx, 3.0)
+            .expect("reset should return toast message");
+        assert!(toast.contains("已恢复默认"));
+        assert!((settings.slider_value(font_idx).unwrap() - orig_font).abs() < 1e-3);
+        assert_eq!(settings.value("align"), json!("center"));
+    }
+
+    #[test]
     fn about_page_exposes_author_version_repo_and_privacy_modal() {
         let mut settings = Settings::default();
         settings.set_kind(SettingsKind::Application);
@@ -399,12 +423,32 @@ mod separation_tests {
         settings.page = 0;
         let items = settings.items();
         let theme_idx = items.iter().position(|i| i.key == "themeMode").unwrap();
+        let accent_idx = items.iter().position(|i| i.key == "uiAccentColor").unwrap();
         let glass_idx = items.iter().position(|i| i.key == "glassPreset").unwrap();
         let panel_idx = items.iter().position(|i| i.key == "panelGlassPreset").unwrap();
-        assert_eq!(glass_idx, theme_idx + 1);
+        let radius_idx = items.iter().position(|i| i.key == "cornerRadius").unwrap();
+        let bg_idx = items.iter().position(|i| i.key == "windowBackground").unwrap();
+        let cover_idx = items.iter().position(|i| i.key == "showCover").unwrap();
+        assert_eq!(accent_idx, theme_idx + 1);
+        assert_eq!(glass_idx, accent_idx + 1);
         assert_eq!(panel_idx, glass_idx + 1);
+        assert_eq!(radius_idx, panel_idx + 1);
+        assert_eq!(bg_idx, radius_idx + 1);
+        assert!(cover_idx > bg_idx);
         assert_eq!(settings.value("glassPreset"), json!("frost_veil"));
         assert_eq!(settings.value("panelGlassPreset"), json!("frost_veil"));
+
+        // Multi-display wallpaper selector belongs under Global (page 5) right after closeAction.
+        settings.display_count = 2;
+        assert!(!settings.items().iter().any(|i| i.key == "window.wallpaperDisplay"));
+        settings.page = 5;
+        let global_keys: Vec<&str> = settings.items().iter().map(|i| i.key).collect();
+        let close_idx = global_keys.iter().position(|&k| k == "window.closeAction").unwrap();
+        let wp_disp_idx = global_keys.iter().position(|&k| k == "window.wallpaperDisplay").unwrap();
+        let wp_pause_idx = global_keys.iter().position(|&k| k == "window.wallpaperPauseOnOcclude").unwrap();
+        assert_eq!(wp_disp_idx, close_idx + 1);
+        assert_eq!(wp_pause_idx, wp_disp_idx + 1);
+        settings.page = 0;
 
         let Control::Segmented(opts) = items[glass_idx].control else {
             panic!("glassPreset should be a 4-option segmented control");

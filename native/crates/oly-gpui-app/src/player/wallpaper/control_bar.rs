@@ -17,10 +17,10 @@ use std::sync::{
 use std::time::Instant;
 
 use gpui_kit::{
-    AnyWindowHandle, App, BorderStyle, BoxShadow, Context, Corners, Edges, Hsla,
-    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Render, Styled, Window, bounds, canvas, div, linear_color_stop, linear_gradient,
-    point, px, quad, rgb, size,
+    AnyWindowHandle, App, BorderStyle, BoxShadow, Context, Corners, Edges, FocusHandle, Hsla,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Render, ScrollDelta, ScrollEvent, Styled, Window, bounds, canvas,
+    div, linear_color_stop, linear_gradient, point, px, quad, rgb, size,
 };
 use oly_core::scroll::{Spring, SpringParams};
 use oly_ui::chrome;
@@ -233,7 +233,7 @@ impl WallpaperControlBar {
             clear,
             window,
             cx,
-            move |_, _| DesktopVolumePopover::new(bridge),
+            move |_, cx| DesktopVolumePopover::new(bridge, cx),
         );
     }
 
@@ -265,7 +265,7 @@ impl WallpaperControlBar {
             clear,
             window,
             cx,
-            move |_, _| WallpaperMorePopover::new(wp, dl, open_picker, open_cover, closed_flag),
+            move |_, cx| WallpaperMorePopover::new(wp, dl, open_picker, open_cover, closed_flag, cx),
         );
     }
 
@@ -292,7 +292,7 @@ impl WallpaperControlBar {
             clear,
             window,
             cx,
-            move |_, _| WallpaperCoverPopover::new(wp, dl),
+            move |_, cx| WallpaperCoverPopover::new(wp, dl, cx),
         );
     }
 
@@ -321,7 +321,7 @@ impl WallpaperControlBar {
             clear,
             window,
             cx,
-            move |_, _| DesktopLyricsPickerPopover::new(bridge),
+            move |_, cx| DesktopLyricsPickerPopover::new(bridge, cx),
         );
     }
 }
@@ -516,6 +516,30 @@ impl Render for WallpaperControlBar {
         self.progress_fb
             .step(prog_hovered || self.seek_dragging, self.seek_dragging, dt);
         let progress_fb = self.progress_fb;
+        let seek_preview_tip: Option<(String, Box4, f32)> = if expand_t > 0.58
+            && snap.duration_ms > 0.0
+            && (prog_hovered || self.seek_dragging)
+        {
+            let cursor_x = self.cursor.map(|(mx, _)| mx).unwrap_or(progress_rect.x + progress_rect.w * progress_frac);
+            let frac = if self.seek_dragging {
+                self.seek_preview_frac.unwrap_or(progress_frac)
+            } else {
+                ((cursor_x - progress_rect.x) / progress_rect.w.max(1.0)).clamp(0.0, 1.0)
+            };
+            let px_anchor = (progress_rect.x + progress_rect.w * frac).clamp(progress_rect.x, progress_rect.right());
+            let tip_a = (progress_fb.hover.max(progress_fb.press)).clamp(0.0, 1.0);
+            if tip_a > 0.05 {
+                Some((
+                    chrome::format_time_mmss(frac as f64 * snap.duration_ms),
+                    Box4::new(px_anchor - 1.0, progress_rect.y + 4.0, 2.0, 12.0),
+                    tip_a,
+                ))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
 
         let hovered = if expand_t > 0.45 && !self.seek_dragging {
             self.cursor.and_then(|(mx, my)| self.hit_at(mx, my))
@@ -762,6 +786,15 @@ impl Render for WallpaperControlBar {
                                     progress_frac,
                                     progress_fb,
                                 );
+                                if let Some((ref label, anchor, ta)) = seek_preview_tip {
+                                    chrome::paint_tooltip_pill(
+                                        window,
+                                        anchor,
+                                        Box4::new(0.0, 0.0, win_w, win_h),
+                                        label,
+                                        ta * btn_alpha,
+                                    );
+                                }
                             }
                             for (btn, rect) in &hits {
                                 let fb = feedback.get(btn).copied().unwrap_or_default();
@@ -895,6 +928,7 @@ const MORE_WIN_H: f32 = MORE_CARD_H + MORE_PAD * 2.0;
 struct WallpaperMorePopover {
     wp_bridge: Arc<SharedWallpaperBridge>,
     dl_bridge: Arc<SharedDesktopBridge>,
+    focus: FocusHandle,
     open_picker_flag: Arc<AtomicBool>,
     open_cover_flag: Arc<AtomicBool>,
     closed_flag: Arc<AtomicBool>,
@@ -923,6 +957,7 @@ impl WallpaperMorePopover {
         open_picker_flag: Arc<AtomicBool>,
         open_cover_flag: Arc<AtomicBool>,
         closed_flag: Arc<AtomicBool>,
+        cx: &mut Context<Self>,
     ) -> Self {
         let snap = dl_bridge.read_snapshot();
         let dda_window = snap.display.desktop_refraction;
@@ -930,6 +965,7 @@ impl WallpaperMorePopover {
         Self {
             wp_bridge,
             dl_bridge,
+            focus: cx.focus_handle(),
             open_picker_flag,
             open_cover_flag,
             closed_flag,
@@ -976,6 +1012,7 @@ impl Render for WallpaperMorePopover {
         if let Some(hwnd) = win32_window::hwnd_from_window(window) {
             if !self.configured {
                 self.configured = true;
+                window.focus(&self.focus, cx);
                 let transparent = self.dda_window || self.clear_transparent;
                 window.defer(cx, move |_, _| {
                     if transparent {
@@ -1087,7 +1124,32 @@ impl Render for WallpaperMorePopover {
 
         div()
             .size_full()
+            .track_focus(&self.focus)
             .bg(gpui_kit::transparent_black())
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if ev.keystroke.key.as_str() == "escape" {
+                    this.closed_flag.store(true, Ordering::SeqCst);
+                    window.remove_window();
+                    cx.stop_propagation();
+                }
+            }))
+            .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
+                let (mx, my) = (f32::from(ev.position.x), f32::from(ev.position.y));
+                if !Self::row_rect(this.card_rect, 0).contains(mx, my) {
+                    return;
+                }
+                let dy = match ev.delta {
+                    ScrollDelta::Lines(p) => p.y,
+                    ScrollDelta::Pixels(p) => f32::from(p.y) / 24.0,
+                };
+                if dy.abs() < 0.01 {
+                    return;
+                }
+                let mult = if win32_window::is_shift_down() { 10 } else { 1 };
+                let dir = if dy > 0.0 { 1 } else { -1 };
+                this.dl_bridge.push(DesktopCommand::SyncNudge(dir * mult * 200));
+                cx.notify();
+            }))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
                 this.cursor = Some((x, y));
@@ -1255,10 +1317,12 @@ const COVER_PAD: f32 = 0.0;
 struct WallpaperCoverPopover {
     wp_bridge: Arc<SharedWallpaperBridge>,
     dl_bridge: Arc<SharedDesktopBridge>,
+    focus: FocusHandle,
     motion: PanelMotion,
     cursor: Option<(f32, f32)>,
     row_fb: [Feedback; 2],
-    sw_springs: [oly_ui::spring::Spring; 2],
+    sw_fracs: [f32; 2],
+    sw_rubbers: [oly_ui::rubber::RubberStretch; 2],
     pressed_row: Option<usize>,
     card_rect: Box4,
     dda_window: bool,
@@ -1271,20 +1335,26 @@ struct WallpaperCoverPopover {
 }
 
 impl WallpaperCoverPopover {
-    fn new(wp_bridge: Arc<SharedWallpaperBridge>, dl_bridge: Arc<SharedDesktopBridge>) -> Self {
+    fn new(
+        wp_bridge: Arc<SharedWallpaperBridge>,
+        dl_bridge: Arc<SharedDesktopBridge>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let snap = dl_bridge.read_snapshot();
         let dda_window = snap.display.desktop_refraction;
         let clear_transparent = !dda_window && snap.display.theme_mode == ThemeMode::LiquidGlass;
         Self {
             wp_bridge,
             dl_bridge,
+            focus: cx.focus_handle(),
             motion: PanelMotion::default(),
             cursor: None,
             row_fb: [Feedback::default(); 2],
-            sw_springs: [
-                state_icon_spring(if snap.display.show_cover { 1.0 } else { 0.0 }),
-                state_icon_spring(if snap.display.motion_cover { 1.0 } else { 0.0 }),
+            sw_fracs: [
+                if snap.display.show_cover { 1.0 } else { 0.0 },
+                if snap.display.motion_cover { 1.0 } else { 0.0 },
             ],
+            sw_rubbers: std::array::from_fn(|_| oly_ui::rubber::RubberStretch::default()),
             pressed_row: None,
             card_rect: Box4::new(COVER_PAD, COVER_PAD, COVER_CARD_W, COVER_CARD_H),
             dda_window,
@@ -1313,6 +1383,7 @@ impl Render for WallpaperCoverPopover {
         if let Some(hwnd) = win32_window::hwnd_from_window(window) {
             if !self.configured {
                 self.configured = true;
+                window.focus(&self.focus, cx);
                 let transparent = self.dda_window || self.clear_transparent;
                 window.defer(cx, move |_, _| {
                     if transparent {
@@ -1330,10 +1401,13 @@ impl Render for WallpaperCoverPopover {
             return div().into_any_element();
         }
         if !win32_window::is_left_mouse_down() {
-            self.pressed_row = None;
-        } else if self.pressed_row.is_some() {
+            if let Some(i) = self.pressed_row.take() {
+                self.sw_rubbers[i].cancel();
+            }
+        } else if let Some(i) = self.pressed_row {
             if let Some((lx, ly)) = win32_window::cursor_in_window_logical(window) {
                 self.cursor = Some((lx, ly));
+                self.sw_rubbers[i].update(lx, ly);
             }
         }
 
@@ -1354,13 +1428,25 @@ impl Render for WallpaperCoverPopover {
         let states = [snap.display.show_cover, snap.display.motion_cover];
         let mut fb_pending = false;
         let mut sw_pending = false;
+        let sw_rate = 1.0 - (-dt as f32 / 55.0).exp();
+        let safe_card = Box4::new(card.x + 4.0, card.y + 4.0, (card.w - 8.0).max(8.0), (card.h - 8.0).max(8.0));
+        let mut sw_boxes = [Box4::default(); 2];
+        let mut sw_pulls = [[0.0_f32; 2]; 2];
         for i in 0..2 {
             let r = Self::row_rect(card, i);
             let hot = self.cursor.is_some_and(|(mx, my)| r.contains(mx, my));
             fb_pending |= self.row_fb[i].step(hot, self.pressed_row == Some(i), dt);
-            self.sw_springs[i].set_target_position(if states[i] { 1.0 } else { 0.0 });
-            self.sw_springs[i].update(dt / 1000.0);
-            sw_pending |= !self.sw_springs[i].arrived();
+            sw_pending |= self.sw_rubbers[i].step(dt);
+            let target = if states[i] { 1.0_f32 } else { 0.0 };
+            self.sw_fracs[i] += (target - self.sw_fracs[i]) * sw_rate;
+            if (target - self.sw_fracs[i]).abs() < 0.002 {
+                self.sw_fracs[i] = target;
+            } else {
+                sw_pending = true;
+            }
+            let base_track = Box4::new(r.right() - 42.0, r.y + (r.h - 19.0) * 0.5, 34.0, 19.0);
+            sw_boxes[i] = self.sw_rubbers[i].deform_clamped(base_track, safe_card);
+            sw_pulls[i] = self.sw_rubbers[i].clamped_pull_squeeze(base_track, safe_card).0;
         }
 
         let surf_a = self.motion.surface_alpha();
@@ -1371,10 +1457,7 @@ impl Render for WallpaperCoverPopover {
         let clear_transparent = self.clear_transparent;
         let accent_hex = snap.display.accent_hex;
         let row_fb = self.row_fb;
-        let fracs = [
-            self.sw_springs[0].position().clamp(0.0, 1.0) as f32,
-            self.sw_springs[1].position().clamp(0.0, 1.0) as f32,
-        ];
+        let fracs = self.sw_fracs;
         let dda_enabled = self.dda_window && snap.display.desktop_refraction;
         let dda_frame = self.dda_glass.prepare_popover(
             window,
@@ -1403,10 +1486,20 @@ impl Render for WallpaperCoverPopover {
 
         div()
             .size_full()
+            .track_focus(&self.focus)
             .bg(gpui_kit::transparent_black())
+            .on_key_down(cx.listener(|_this, ev: &KeyDownEvent, window, cx| {
+                if ev.keystroke.key.as_str() == "escape" {
+                    window.remove_window();
+                    cx.stop_propagation();
+                }
+            }))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
                 this.cursor = Some((x, y));
+                if let Some(i) = this.pressed_row {
+                    this.sw_rubbers[i].update(x, y);
+                }
                 cx.notify();
             }))
             .on_mouse_down(
@@ -1418,6 +1511,7 @@ impl Render for WallpaperCoverPopover {
                     for i in 0..2 {
                         if Self::row_rect(c, i).contains(mx, my) {
                             this.pressed_row = Some(i);
+                            this.sw_rubbers[i].begin(mx, my);
                             cx.notify();
                             return;
                         }
@@ -1431,7 +1525,9 @@ impl Render for WallpaperCoverPopover {
                     let down = this.pressed_row.take();
                     let (mx, my) = (f32::from(ev.position.x), f32::from(ev.position.y));
                     if let Some(i) = down {
-                        if Self::row_rect(this.card_rect, i).contains(mx, my) {
+                        this.sw_rubbers[i].update(mx, my);
+                        let was_click = this.sw_rubbers[i].release();
+                        if was_click && Self::row_rect(this.card_rect, i).contains(mx, my) {
                             if i == 0 {
                                 this.wp_bridge.push(WallpaperCommand::ToggleShowCover);
                             } else if i == 1 {
@@ -1482,18 +1578,23 @@ impl Render for WallpaperCoverPopover {
                                         icons::paint(window, cx, *icon, icon_r, icon_col);
                                     },
                                 );
+                                let sw_box = sw_boxes[i];
+                                let sw_pull = sw_pulls[i];
+                                let sw_fb = Feedback { pull: [0.0, 0.0], squeeze: [0.0, 0.0], ..fb };
+                                chrome::paint_pseudo3d_shadow(window, sw_box, sw_box.h * 0.5, sw_pull, cont_a);
                                 chrome::paint_switch_with_accent(
                                     window,
-                                    r.right() - 42.0,
-                                    r.y + (r.h - 19.0) * 0.5,
-                                    34.0,
-                                    19.0,
+                                    sw_box.x,
+                                    sw_box.y,
+                                    sw_box.w,
+                                    sw_box.h,
                                     *on,
                                     *frac,
-                                    fb,
+                                    sw_fb,
                                     accent_hex,
                                     cont_a,
                                 );
+                                chrome::paint_pseudo3d_tilt_sheen(window, sw_box, sw_box.h * 0.5, sw_pull, cont_a);
                             }
                         });
                     },

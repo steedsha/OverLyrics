@@ -145,9 +145,9 @@ impl Settings {
                     0.0
                 };
                 let frac = self
-                    .switch_springs
+                    .switch_fracs
                     .get(item.key)
-                    .map(|s| s.position() as f32)
+                    .copied()
                     .unwrap_or(fallback);
                 let frac=self.switch_preview.filter(|(key,_)|*key==item.key).map(|(_,f)|f).unwrap_or(frac);
                 switch_fractions.insert(item.key, frac);
@@ -524,45 +524,7 @@ pub fn paint(
     }
     if !p.status.is_empty() && p.status_alpha > 0.005 {
         let ta = (p.status_alpha * opacity).clamp(0.0, 1.0);
-        let max_tw = (r.w - 48.0).max(120.0);
-        let tw = chrome::measure(window, p.status.as_str(), 12.0, 560.0).0;
-        let toast_w = (tw + 28.0).min(max_tw);
-        let toast_h = 30.0;
-        let toast_r = Box4::new(
-            r.x + (r.w - toast_w) * 0.5,
-            r.bottom() - toast_h - 12.0,
-            toast_w,
-            toast_h,
-        );
-        chrome::elevation(window, toast_r, 15.0, 0.26 * ta);
-        let (bg, border) = if chrome::is_light_theme() {
-            (
-                gpui_kit::Hsla::from(gpui_kit::rgb(0xFF_FF_FF)).opacity(0.90 * ta),
-                chrome::themed_border(0.14 * ta),
-            )
-        } else if chrome::is_clear_glass() {
-            (
-                gpui_kit::Hsla::from(gpui_kit::rgb(0x16_19_20)).opacity(0.56 * ta),
-                gpui_kit::Hsla::from(gpui_kit::rgb(0xFF_FF_FF)).opacity(0.26 * ta),
-            )
-        } else {
-            (
-                gpui_kit::Hsla::from(gpui_kit::rgb(0x12_14_19)).opacity(0.92 * ta),
-                chrome::themed_border(0.20 * ta),
-            )
-        };
-        chrome::fill_round(window, toast_r.x, toast_r.y, toast_r.w, toast_r.h, 15.0, bg);
-        chrome::stroke_round(window, toast_r.x, toast_r.y, toast_r.w, toast_r.h, 15.0, 0.85, border);
-        chrome::paint_text_fitted_vcentred(
-            window,
-            p.status.as_str(),
-            toast_r.x + 14.0,
-            toast_r.centre().1,
-            (toast_r.w - 28.0).max(40.0),
-            12.0,
-            560.0,
-            chrome::text(0.94 * ta),
-        );
+        chrome::paint_toast_pill_in(window, r, 12.0, p.status.as_str(), p.accent_hex, ta);
     }
     if let Some(d) = &p.dropdown {
         if let Some((_grect, surface, snapshot, hook)) = d.glass {
@@ -1446,18 +1408,33 @@ fn paint_page_rows(
                 .copied()
                 .unwrap_or(if on { 1.0 } else { 0.0 });
             let sf = choice_feedback(*i as u8);
+            let sw_w = (track.w * (1.0 + sf.squeeze[0])).max(24.0);
+            let sw_h = (track.h * (1.0 + sf.squeeze[1])).max(16.0);
+            let sw_box = Box4::new(
+                track.x + (track.w - sw_w) * 0.5 + sf.pull[0],
+                track.y + (track.h - sw_h) * 0.5 + sf.pull[1],
+                sw_w,
+                sw_h,
+            );
+            let sw_fb = crate::player::interaction::Feedback {
+                pull: [0.0, 0.0],
+                squeeze: [0.0, 0.0],
+                ..sf
+            };
+            chrome::paint_pseudo3d_shadow(window, sw_box, sw_box.h * 0.5, sf.pull, opacity);
             chrome::paint_switch_with_accent(
                 window,
-                track.x,
-                track.y,
-                track.w,
-                track.h,
+                sw_box.x,
+                sw_box.y,
+                sw_box.w,
+                sw_box.h,
                 on,
                 frac,
-                sf,
+                sw_fb,
                 p.accent_hex,
                 opacity,
             );
+            chrome::paint_pseudo3d_tilt_sheen(window, sw_box, sw_box.h * 0.5, sf.pull, opacity);
         }
     }
 }

@@ -32,7 +32,8 @@ pub struct Settings {
     store: Option<Arc<ConfigStore>>,
     pending: Value,
     deadline: f64,
-    switch_springs: std::collections::HashMap<&'static str, oly_core::scroll::Spring>,
+    switch_fracs: std::collections::HashMap<&'static str, f32>,
+    switches_moving: bool,
     pub segmented_lenses: std::collections::HashMap<&'static str, super::chrome::SegmentedLens>,
     pub segmented_drag: Option<(&'static str, usize)>,
     pub tab_lens: super::chrome::SegmentedLens,
@@ -86,7 +87,8 @@ impl Default for Settings {
             store: None,
             pending: json!({}),
             deadline: 0.,
-            switch_springs: std::collections::HashMap::new(),
+            switch_fracs: std::collections::HashMap::new(),
+            switches_moving: false,
             segmented_lenses: std::collections::HashMap::new(),
             segmented_drag: None,
             tab_lens: super::chrome::SegmentedLens::default(),
@@ -225,8 +227,8 @@ impl Settings {
                 }
             }
         }
-        if self.kind == SettingsKind::Application && page == 0 && self.display_count > 1 {
-            if let Some(pos) = rows.iter().position(|item| item.key == "beatFollow") {
+        if self.kind == SettingsKind::Application && page == 5 && self.display_count > 1 {
+            if let Some(pos) = rows.iter().position(|item| item.key == "window.closeAction") {
                 static DISPLAY_OPTS: &[(&str, &str)] = &[
                     ("primary", "主显示器"),
                     ("display:0", "显示器 1"),
@@ -578,7 +580,7 @@ impl Settings {
             || self.tab_lens.pending()
             || self.segmented_lenses.values().any(super::chrome::SegmentedLens::pending)
             || self.outgoing_page.is_some()
-            || self.switch_springs.values().any(|s| !s.arrived())
+            || self.switches_moving
             || !self.scroll_spring.arrived()
             || !self.choice_scroll_spring.arrived()
             || self.source_drag.is_some()
@@ -600,10 +602,10 @@ impl Settings {
         };
         if raw.is_null() {
             match resolved.as_ref() {
-                "beatFollow" => return json!(true),
-                "beatFlashThreshold" => return json!(1.04),
+                "beatFollow" => return json!(false),
+                "beatFlashThreshold" => return json!(1.08),
                 "beatFlashStrength" => return json!(1.20),
-                "beatWobbleThreshold" => return json!(1.10),
+                "beatWobbleThreshold" => return json!(1.20),
                 "beatWobbleStrength" => return json!(1.20),
                 "glassPreset" | "panelGlassPreset" => return json!("frost_veil"),
                 "desktopRefraction" => return json!(false),
@@ -1180,8 +1182,9 @@ impl Settings {
     pub fn shared_store(&self)->Option<Arc<ConfigStore>>{self.store.clone()}
     pub fn preview_switch(&mut self,index:usize,fraction:f32){
         if let Some(item)=self.items().get(index).filter(|i|matches!(i.control,Control::Switch)){
-            self.switch_preview=Some((item.key,fraction.clamp(0.,1.)));
-            if let Some(spring)=self.switch_springs.get_mut(item.key){spring.set_position(fraction as f64);}
+            let f = fraction.clamp(0.,1.);
+            self.switch_preview=Some((item.key,f));
+            self.switch_fracs.insert(item.key, f);
         }
     }
     pub fn finish_switch(&mut self,index:usize,fraction:f32,moved:bool,now:f64){
@@ -1191,10 +1194,19 @@ impl Settings {
             self.set(item.key,json!(on),now,false);
         }
     }
-    pub fn slide(&mut self, index: usize, fraction: f32, now: f64) {
+    pub fn slider_value(&self, index: usize) -> Option<f64> {
+        let item = self.items().get(index).copied()?;
+        let (min, _, _) = item.control.slider_bounds()?;
+        if let Control::PlayerOffset(idx) = item.control {
+            let bucket = self.saved_player_offsets().get(idx).cloned()?;
+            let key = format!("lyrics.playerSyncOffsets.{bucket}");
+            return Some(self.value(&key).as_f64().unwrap_or(0.0));
+        }
+        Some(self.value(item.key).as_f64().unwrap_or(min))
+    }
+    pub fn slide_value(&mut self, index: usize, raw: f64, now: f64) {
         if let Some(item) = self.items().get(index).copied() {
             if let Some((min, max, step)) = item.control.slider_bounds() {
-                let raw = min + (max - min) * fraction.clamp(0., 1.) as f64;
                 let rounded = ((raw / step).round() * step).clamp(min, max);
                 let v = if rounded.abs() < 1e-6 { 0.0 } else { (rounded * 1e6).round() / 1e6 };
                 if let Control::PlayerOffset(idx) = item.control {
@@ -1207,6 +1219,52 @@ impl Settings {
                 }
             }
         }
+    }
+    pub fn slide(&mut self, index: usize, fraction: f32, now: f64) {
+        if let Some(item) = self.items().get(index).copied() {
+            if let Some((min, max, _)) = item.control.slider_bounds() {
+                let raw = min + (max - min) * fraction.clamp(0., 1.) as f64;
+                self.slide_value(index, raw, now);
+            }
+        }
+    }
+    /// Restores a single slider setting back to its shipped default value (respecting active profile).
+    pub fn reset_slider_to_default(&mut self, index: usize, now: f64) -> Option<String> {
+        let item = self.items().get(index).copied()?;
+        let (min, max, step) = item.control.slider_bounds()?;
+        let defaults = oly_core::config::default_config();
+        let val = if let Control::PlayerOffset(idx) = item.control {
+            let bucket = self.saved_player_offsets().get(idx).cloned()?;
+            let key = format!("lyrics.playerSyncOffsets.{bucket}");
+            self.set(&key, json!(0.0), now, false);
+            0.0
+        } else {
+            let resolved = self.resolve_key(item.key);
+            let raw = match config_path(&resolved) {
+                ConfigPath::Document(path) => path
+                    .split('.')
+                    .try_fold(&defaults, |v, seg| v.get(seg))
+                    .and_then(Value::as_f64),
+                ConfigPath::Display(field) => defaults["display"].get(field).and_then(Value::as_f64),
+                ConfigPath::Profile(field) => {
+                    Display::effective_field_for(&defaults, Some(self.active_profile()), field).as_f64()
+                }
+            };
+            let target = raw
+                .map(|v| ((v / step).round() * step).clamp(min, max))
+                .unwrap_or_else(|| if resolved.starts_with("lyrics.playerSyncOffsets.") { 0.0 } else { min });
+            let v = if target.abs() < 1e-6 { 0.0 } else { (target * 1e6).round() / 1e6 };
+            self.set(item.key, json!(v), now, false);
+            v
+        };
+        let shown = if (val.fract()).abs() < 1e-4 {
+            format!("{}", val.round() as i64)
+        } else {
+            format!("{val:.2}")
+        };
+        let msg = format!("已恢复默认：{} ({shown})", item.label);
+        self.status = msg.clone();
+        Some(msg)
     }
     pub fn cycle(&mut self, index: usize, now: f64) {
         if let Some(item) = self.items().get(index) {
@@ -1266,18 +1324,24 @@ impl Settings {
             self.last_status.clear();
             self.status_at_ms = None;
         }
+        let sw_rate = 1.0 - (-dt_ms as f32 / 55.0).exp();
+        self.switches_moving = false;
         for page_idx in 0..self.pages().len() {
             for item in self.items_on(page_idx) {
                 if matches!(item.control, Control::Switch) {
                     let on = self.value(item.key).as_bool().unwrap_or(false);
-                    let target = self.switch_preview.filter(|(key,_)|*key==item.key).map(|(_,f)|f as f64).unwrap_or(if on { 1.0 } else { 0.0 });
-                    let spring = self.switch_springs.entry(item.key).or_insert_with(|| {
-                        let mut s = oly_core::scroll::Spring::new(target);
-                        s.update_params(oly_core::scroll::SpringParams::new(360.0, 28.0));
-                        s
-                    });
-                    spring.set_target_position(target);
-                    spring.update(dt_ms / 1000.0);
+                    let target = self
+                        .switch_preview
+                        .filter(|(key, _)| *key == item.key)
+                        .map(|(_, f)| f)
+                        .unwrap_or(if on { 1.0 } else { 0.0 });
+                    let frac = self.switch_fracs.entry(item.key).or_insert(target);
+                    *frac += (target - *frac) * sw_rate;
+                    if (target - *frac).abs() < 0.002 {
+                        *frac = target;
+                    } else {
+                        self.switches_moving = true;
+                    }
                 }
             }
         }
@@ -1524,9 +1588,9 @@ impl Settings {
     }
     fn section_label(key: &str) -> Option<&'static str> {
         match key {
-            "themeMode" => Some("主题"),
+            "themeMode" => Some("窗口与主题"),
+            "windowBackground" => Some("背景"),
             "showCover" => Some("封面"),
-            "windowBackground" => Some("窗口与背景"),
             "fontFamily" => Some("字体与字号"),
             "align" => Some("布局与间距"),
             "showTranslation" => Some("辅助显示"),
@@ -1586,7 +1650,7 @@ impl Settings {
             };
             if header.is_some() {
                 if i > 0 {
-                    y += 10.0;
+                    y += 16.0;
                 }
                 y += 24.0;
             }

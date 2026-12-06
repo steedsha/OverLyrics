@@ -513,19 +513,25 @@ impl PlayerView {
             return;
         };
         let list = self.candidates();
-        let Some(entry) = list.get(i).filter(|e| e.source == "custom") else {
+        let Some(entry) = list.get(i).filter(|e| e.source == "custom" && e.path.as_os_str().is_empty()) else {
             return;
         };
         let removed_id = entry.id.clone();
+        if self.delete_custom_lyric_by_id(&removed_id) {
+            self.show_toast("已删除本地导入歌词");
+        }
+    }
+
+    pub(super) fn delete_custom_lyric_by_id(&mut self, removed_id: &str) -> bool {
         let was_selected = self
             .doc_identity
             .as_ref()
-            .is_some_and(|(s, id)| s == "custom" && id == &removed_id);
+            .is_some_and(|(s, id)| s == "custom" && id == removed_id);
         let Some(live) = self.live.as_mut() else {
-            return;
+            return false;
         };
-        if !live.remove_custom_lyric(&removed_id) {
-            return;
+        if !live.remove_custom_lyric(removed_id) {
+            return false;
         }
         if was_selected {
             let updated = self.candidates();
@@ -539,7 +545,7 @@ impl PlayerView {
                     self.doc_provider = "custom".into();
                     self.lyrics_auto_hidden = doc.instrumental;
                     self.install_document(doc, false);
-                    return;
+                    return true;
                 }
             }
             if let Some(live) = self.live.as_mut() {
@@ -555,6 +561,7 @@ impl PlayerView {
                 }
             }
         }
+        true
     }
 
     pub(super) fn live_toggle(&mut self) {
@@ -587,11 +594,21 @@ impl PlayerView {
     pub(super) fn has_active_press(&self) -> bool {
         self.pressed.is_some()
             || self.drag_thumb.is_some()
-            || self.switch_drag.is_some()
+            || self.active_switch_rubber.is_some()
             || self.text_drag.is_some()
-            || self.inline_switch_drag.is_some()
             || self.source_reorder_drag.is_some()
             || self.segmented_drag.is_some()
+    }
+
+    fn begin_switch_rubber(&mut self, key: Hot, x: f32, y: f32) {
+        if let Some((_, r)) = self.switch_rubbers.iter_mut().find(|(h, _)| *h == key) {
+            r.begin(x, y);
+        } else {
+            let mut r = oly_ui::rubber::RubberStretch::default();
+            r.begin(x, y);
+            self.switch_rubbers.push((key, r));
+        }
+        self.active_switch_rubber = Some(key);
     }
 
     pub(super) fn build_segmented_lens_glass(
@@ -731,60 +748,27 @@ impl PlayerView {
             }
             self.settings.close_choice();
         }
-        if let Some(Hot::CoverSwitch(i)) = hit {
-            let spring_key = if i == 0 { "cover:showCover" } else { "cover:motionCover" };
-            let setting_key = if i == 0 { "showCover" } else { "motionCover" };
-            let current_on = self.settings.value(setting_key).as_bool().unwrap_or(true);
-            if let Some((_, row_r)) = self.hot.iter().find(|(h, _)| *h == Hot::CoverSwitch(i)) {
-                let track = cover_switch_track_rect(*row_r);
-                if track.contains(x, y) {
-                    self.inline_switch_drag = Some(InlineSwitchDrag {
-                        key: spring_key.into(),
-                        track,
-                        origin: x,
-                        fraction: if current_on { 1.0 } else { 0.0 },
-                        moved: false,
-                    });
-                    return;
-                }
-            }
+        if let Some(h @ (Hot::CoverSwitch(_) | Hot::SmartTranslation(_))) = hit {
+            self.begin_switch_rubber(h, x, y);
+            return;
         }
-        if let Some(Hot::SmartTranslation(i)) = hit {
-            if let Some(entry) = self.candidates().get(i) {
-                if !entry.has_translation && !entry.smart_translation_key.is_empty() {
-                    if let Some((_, row_r)) = self.hot.iter().find(|(h, _)| *h == Hot::Candidate(i)) {
-                        let track = picker_smart_switch_rect(*row_r);
-                        if track.contains(x, y) {
-                            self.inline_switch_drag = Some(InlineSwitchDrag {
-                                key: entry.smart_translation_key.clone(),
-                                track,
-                                origin: x,
-                                fraction: if entry.smart_translation { 1.0 } else { 0.0 },
-                                moved: false,
-                            });
-                            return;
-                        }
-                    }
-                }
-            }
-        }
-        if let Some(Hot::SettingChoice(index))=hit {
-            if let Some((_,item,row))=self.panel_bounds.last().and_then(|r|self.settings.rows(*r).into_iter().find(|(i,_,_)|*i==index as usize)) {
+        if let Some(Hot::SettingChoice(index)) = hit {
+            if let Some((_, item, row)) = self.panel_bounds.last().and_then(|r| self.settings.rows(*r).into_iter().find(|(i, _, _)| *i == index as usize)) {
                 let is_source_row = item.key.starts_with("lyrics.enabledSources.");
-                let track = if is_source_row {
-                    Settings::source_switch_track(row)
-                } else {
-                    oly_ui::details::switch_track(row)
-                };
-                if matches!(item.control,Control::Switch) && track.contains(x,y){
-                    let fraction=if self.settings.value(item.key).as_bool().unwrap_or(false){1.}else{0.};
-                    self.switch_drag=Some(oly_ui::details::SwitchDrag{index:index as usize,track,origin:x,fraction,moved:false});return;
-                }
-                if is_source_row && matches!(item.control, Control::Switch) {
-                    self.source_reorder_drag = Some(index as usize);
-                    self.settings.source_drag = Some(index as usize);
-                    self.settings.source_drag_grab_y = y - row.centre().1;
-                    self.settings.source_drag_y = 0.0;
+                if matches!(item.control, Control::Switch) {
+                    let track = if is_source_row {
+                        Settings::source_switch_track(row)
+                    } else {
+                        oly_ui::details::switch_track(row)
+                    };
+                    if is_source_row && !track.contains(x, y) {
+                        self.source_reorder_drag = Some(index as usize);
+                        self.settings.source_drag = Some(index as usize);
+                        self.settings.source_drag_grab_y = y - row.centre().1;
+                        self.settings.source_drag_y = 0.0;
+                        return;
+                    }
+                    self.begin_switch_rubber(Hot::SettingChoice(index), x, y);
                     return;
                 }
                 if let Control::Segmented(options) = item.control {
@@ -828,6 +812,23 @@ impl PlayerView {
             let dir = if hit == Some(Hot::SyncPlus) { 1 } else { -1 };
             self.sync_repeat.begin(dir, self.now_ms(), oly_ui::win32_window::is_shift_down());
         }
+        if let Some(Hot::SettingSlider(index)) = hit {
+            let now = self.now_ms();
+            let double_clicked = self
+                .slider_last_click
+                .is_some_and(|(prev_i, prev_t)| prev_i == index && now - prev_t <= 360.0);
+            if double_clicked {
+                self.slider_last_click = None;
+                self.slider_fine_anchor = None;
+                self.pressed = None;
+                if self.settings.reset_slider_to_default(index as usize, now).is_some() {
+                    self.sync_profile_display();
+                }
+                return;
+            }
+            self.slider_last_click = Some((index, now));
+            self.slider_fine_anchor = None;
+        }
         if hit.is_none() || matches!(hit,Some(Hot::Progress | Hot::VolumeTrack | Hot::Thumb | Hot::SettingSlider(_))) {self.activate(hit,x,y);}
     }
     pub(super) fn on_up(&mut self,x:f32,y:f32) {
@@ -835,75 +836,25 @@ impl PlayerView {
             self.cancel_press();
             return;
         }
-        if let Some(mut drag) = self.inline_switch_drag.take() {
-            drag.moved |= (x - drag.origin).abs() > 2.0;
-            if drag.moved {
-                drag.fraction = oly_ui::details::switch_fraction(drag.track, x);
-            }
-            if drag.key == "__motion__" {
-                let next = if drag.moved {
-                    drag.fraction >= 0.5
-                } else {
-                    !self.display.motion_cover
-                };
-                self.change_setting("display.motionCover", serde_json::json!(next));
-            } else if drag.key == "cover:showCover" || drag.key == "cover:motionCover" {
-                let setting_key = if drag.key == "cover:showCover" {
-                    "showCover"
-                } else {
-                    "motionCover"
-                };
-                let current_on = self.settings.value(setting_key).as_bool().unwrap_or(true);
-                let next = if drag.moved {
-                    drag.fraction >= 0.5
-                } else {
-                    !current_on
-                };
-                self.change_setting(setting_key, serde_json::json!(next));
-                if drag.key == "cover:showCover" && next != current_on {
-                    self.picker_open = false;
-                    self.tool.set_more_open(false);
-                    self.panel_motion[0] = PanelMotion::default();
-                    self.panel_motion[2] = PanelMotion::default();
-                    if !next {
-                        self.island_wake_ms = self.now_ms();
-                    }
-                }
-            } else {
-                let current_on = self
-                    .candidates()
-                    .into_iter()
-                    .find(|c| c.smart_translation_key == drag.key)
-                    .map(|c| c.smart_translation)
-                    .unwrap_or_else(|| {
-                        self.settings.config["lyrics"]["translationOverrides"]
-                            .get(&drag.key)
-                            .and_then(|v| v.as_bool())
-                            .unwrap_or(false)
-                    });
-                let next = if drag.moved {
-                    drag.fraction >= 0.5
-                } else {
-                    !current_on
-                };
-                let mut overrides = self.settings.config["lyrics"]["translationOverrides"]
-                    .as_object()
-                    .cloned()
-                    .unwrap_or_default();
-                overrides.insert(drag.key, serde_json::json!(next));
-                self.change_setting("lyrics.translationOverrides", serde_json::Value::Object(overrides));
-            }
+        if let Some(key) = self.active_switch_rubber.take() {
+            let was_click = self
+                .switch_rubbers
+                .iter_mut()
+                .find(|(h, _)| *h == key)
+                .is_none_or(|(_, r)| {
+                    r.update(x, y);
+                    r.release()
+                });
             self.cancel_press();
+            if was_click {
+                self.activate(Some(key), x, y);
+            }
             return;
         }
         if self.source_reorder_drag.take().is_some() {
             self.settings.finish_source_drag();
             self.cancel_press();
             return;
-        }
-        if let Some(mut drag)=self.switch_drag.take(){
-            drag.update(x);self.settings.finish_switch(drag.index,drag.fraction,drag.moved,self.now_ms());
-            self.sync_profile_display();self.cancel_press();return;
         }
         if let Some((index, _, track, count)) = self.segmented_drag.take() {
             if self.settings.finish_segmented_drag(index, x, track, count, self.now_ms()) {
@@ -973,11 +924,16 @@ impl PlayerView {
         self.pressed_candidate=None;
         self.settings_sheet_drag=None;
         self.text_drag=None;
-        self.inline_switch_drag=None;
-        self.switch_drag=None;self.settings.switch_preview=None;
+        if let Some(key) = self.active_switch_rubber.take() {
+            if let Some((_, r)) = self.switch_rubbers.iter_mut().find(|(h, _)| *h == key) {
+                r.cancel();
+            }
+        }
+        self.settings.switch_preview=None;
         self.source_reorder_drag=None;self.settings.source_drag=None;
         self.segmented_drag=None;self.settings.cancel_segmented_drag();
         self.pressed=None;
+        self.slider_fine_anchor = None;
         self.sync_repeat.cancel();
         self.press_gesture.cancel();
         self.drag_thumb=None;
@@ -1010,10 +966,8 @@ impl PlayerView {
                 self.pending_seek = true;
             }
             Some(Hot::More) => {
-                let open = self.tool.toggle_more();
-                if open {
-                    self.picker_open = false;
-                }
+                let _open = self.tool.toggle_more();
+                self.picker_open = false;
                 self.close_volume_panel();
                 self.settings.close_choice();
                 self.settings.open=false;
@@ -1292,6 +1246,7 @@ impl PlayerView {
                 // the legacy capture-phase listener.
                 if !self.panel_bounds.iter().any(|r|r.contains(x,y)) && !self.hot.iter().any(|(h, r)| r.contains(x, y) && !matches!(h, Hot::Progress)) {
                     self.tool.set_more_open(false);
+                    self.picker_open = false;
                     self.close_volume_panel();
                 }
             }
@@ -1304,19 +1259,57 @@ impl PlayerView {
         self.children.sync_settings_child_config = true;
     }
     pub(super) fn slide_setting(&mut self,index:u8,x:f32) {
-        if let Some((_,r))=self.hot.iter().find(|(h,_)|*h==Hot::SettingSlider(index)) {
-            self.settings.slide(index as usize,(x-r.x)/r.w.max(1.0),self.now_ms());
+        if let Some((_,r))=self.hot.iter().find(|(h,_)|*h==Hot::SettingSlider(index)).copied() {
+            let now = self.now_ms();
+            if oly_ui::win32_window::is_shift_down() {
+                if let Some((min, max, _)) = self
+                    .settings
+                    .items()
+                    .get(index as usize)
+                    .and_then(|item| item.control.slider_bounds())
+                {
+                    let (anchor_x, anchor_val) = match self.slider_fine_anchor {
+                        Some((i, ax, av)) if i == index => (ax, av),
+                        _ => {
+                            let cur = self.settings.slider_value(index as usize).unwrap_or(min);
+                            self.slider_fine_anchor = Some((index, x, cur));
+                            (x, cur)
+                        }
+                    };
+                    let delta_frac = ((x - anchor_x) / r.w.max(1.0)) as f64 * 0.20;
+                    self.settings.slide_value(index as usize, anchor_val + delta_frac * (max - min), now);
+                    self.sync_profile_display();
+                    return;
+                }
+            } else {
+                self.slider_fine_anchor = None;
+            }
+            self.settings.slide(index as usize,(x-r.x)/r.w.max(1.0),now);
             self.sync_profile_display();
         }
     }
+
+    pub(super) fn nudge_volume(&mut self, delta_pct: f64, show_feedback: bool) {
+        let now = self.now_ms();
+        if self.source == Source::Live && !self.volume.status().is_editable() {
+            // Ensure volume target is initialised for keyboard volume control outside the volume popup.
+            self.open_live_volume(now);
+            if !self.volume.status().is_editable() {
+                return;
+            }
+        }
+        let next = (self.volume.value() + delta_pct).clamp(SLIDER_MIN, SLIDER_MAX);
+        if let Some(write) = self.volume.on_slide(next, now) {
+            self.send_volume_write(write);
+        }
+        if show_feedback {
+            self.show_toast(format!("音量 {}%", next.round() as i32));
+        }
+    }
     pub(super) fn on_drag(&mut self, x: f32, y: f32) {
-        if let Some(drag) = self.inline_switch_drag.as_mut() {
-            drag.moved |= (x - drag.origin).abs() > 2.0;
-            if drag.moved {
-                drag.fraction = oly_ui::details::switch_fraction(drag.track, x);
-                if let Some(spring) = self.smart_switch_springs.get_mut(&drag.key) {
-                    spring.set_position(drag.fraction as f64);
-                }
+        if let Some(key) = self.active_switch_rubber {
+            if let Some((_, r)) = self.switch_rubbers.iter_mut().find(|(h, _)| *h == key) {
+                r.update(x, y);
             }
             return;
         }
@@ -1367,7 +1360,6 @@ impl PlayerView {
             }
             return;
         }
-        if let Some(drag)=self.switch_drag.as_mut(){drag.update(x);if drag.moved{self.settings.preview_switch(drag.index,drag.fraction);}return;}
         if let Some((_, key, track, count)) = self.segmented_drag {
             self.settings.update_segmented_drag(key, x, track, count);
             return;
@@ -1456,24 +1448,69 @@ impl PlayerView {
     }
 
     pub(super) fn on_key(&mut self, key: &str) {
+        self.on_key_with_mods(key, false, false);
+    }
+
+    pub(super) fn on_key_with_mods(&mut self, key: &str, ctrl: bool, shift: bool) {
         if self.settings.handle_modal_key(key, self.now_ms()) {
             return;
         }
         if self.settings.edit_key(key,self.now_ms()){return;}
-        if self.source == Source::Live && key == "space" { self.live_toggle(); return; }
-        if self.source == Source::Live && matches!(key, "left" | "right") {
+        // Never leak transport shortcuts while the Settings sheet or sidecar is open.
+        if self.settings.open || self.settings_host.is_some() {
+            if key == "escape" {
+                if self.settings.open_choice.is_some() {
+                    self.settings.close_choice();
+                } else {
+                    self.settings.open = false;
+                }
+            }
             return;
         }
-        match key {
-            "escape" => {
-                if self.settings.open {
-                    if self.settings.open_choice.is_some() {
-                        self.settings.close_choice();
-                    } else {
-                        self.settings.open = false;
+        if self.source == Source::Live {
+            use oly_platform_win::smtc::control::Action;
+            match key {
+                "space" => {
+                    self.live_toggle();
+                    return;
+                }
+                "left" if ctrl => {
+                    self.live_action(Action::Prev);
+                    self.show_toast("上一曲");
+                    return;
+                }
+                "right" if ctrl => {
+                    self.live_action(Action::Next);
+                    self.show_toast("下一曲");
+                    return;
+                }
+                "left" | "right" => {
+                    if self.can_seek_live() && self.duration_ms > 0.0 {
+                        let live_now = Self::live_now_ms();
+                        let cur = self
+                            .live
+                            .as_ref()
+                            .map(|l| l.model.media_position(live_now))
+                            .unwrap_or(self.position_ms);
+                        let delta = if key == "right" { 5000.0 } else { -5000.0 };
+                        let target = (cur + delta).clamp(0.0, self.duration_ms);
+                        self.live_seek(target);
+                        let dir = if key == "right" { "快进 5s" } else { "快退 5s" };
+                        self.show_toast(format!("{dir} · {}", chrome::format_time_mmss(target)));
                     }
                     return;
                 }
+                "up" | "down" => {
+                    let step = if shift { 1.0 } else { 5.0 };
+                    let delta = if key == "up" { step } else { -step };
+                    self.nudge_volume(delta, true);
+                    return;
+                }
+                _ => {}
+            }
+        }
+        match key {
+            "escape" => {
                 // Escape unwinds one level at a time: the version list is a
                 // child of the more panel, so it goes first and the panel stays
                 // up. A second Escape closes the panel itself.
@@ -1501,6 +1538,11 @@ impl PlayerView {
             "right" => {
                 self.position_ms = (self.position_ms + 5000.0).min(self.duration_ms.max(0.0));
                 self.pending_seek = true;
+            }
+            "up" | "down" => {
+                let step = if shift { 1.0 } else { 5.0 };
+                let delta = if key == "up" { step } else { -step };
+                self.nudge_volume(delta, true);
             }
             _ => {}
         }

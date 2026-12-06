@@ -490,19 +490,13 @@ pub(super) struct Plan {
     pub(super) island_glass_panel: Option<PlanPanel>,
     pub(super) display: Display,
     pub(super) settings_paint: Option<settings::Presentation>,
+    pub(super) seek_preview_tip: Option<(String, Box4, f32)>,
+    pub(super) tooltip: Option<(String, Box4, f32)>,
+    pub(super) toast: Option<(String, f32)>,
 }
 
 
 pub(super) struct SettingsHost {pub(super) parent:WeakEntity<PlayerView>,pub(super) side:Option<oly_ui::details::PanelSide>,pub(super) last_config:serde_json::Value}
-
-#[derive(Clone)]
-pub(super) struct InlineSwitchDrag {
-    pub(super) key: String,
-    pub(super) track: Box4,
-    pub(super) origin: f32,
-    pub(super) fraction: f32,
-    pub(super) moved: bool,
-}
 
 pub(super) const COVER_SWITCH_ROW: f32 = 44.0;
 
@@ -517,11 +511,6 @@ pub(super) fn cover_switch_row_rect(panel_left: f32, panel_top: f32, panel_w: f3
 
 pub(super) fn cover_switch_track_rect(row: Box4) -> Box4 {
     Box4::new(row.right() - 42.0, row.y + (row.h - 19.0) * 0.5, 34.0, 19.0)
-}
-
-pub(super) fn picker_smart_switch_rect(row: Box4) -> Box4 {
-    let btn = picker_smart_btn_rect(row);
-    Box4::new(btn.right() - 34.0, btn.y + 2.5, 34.0, 19.0)
 }
 
 pub(super) fn window_caption_rects(win_w: f32, compact: bool) -> (Box4, [Box4; 4]) {

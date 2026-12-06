@@ -31,6 +31,7 @@ pub const TRAY_MENU_CARD_W: f32 = 216.0;
 pub enum TrayEvent {
     ShowMain,
     ContextMenu(i32, i32),
+    BalloonClicked,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -183,6 +184,44 @@ unsafe fn unregister_tray_icon(hwnd: windows::Win32::Foundation::HWND) {
 }
 
 #[cfg(target_os = "windows")]
+fn write_utf16_fixed(dst: &mut [u16], text: &str) {
+    if dst.is_empty() {
+        return;
+    }
+    dst.fill(0);
+    let max_units = dst.len() - 1;
+    let mut written = 0;
+    for unit in text.encode_utf16() {
+        if written >= max_units {
+            break;
+        }
+        dst[written] = unit;
+        written += 1;
+    }
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn show_tray_balloon(hwnd: windows::Win32::Foundation::HWND, title: &str, body: &str) {
+    use windows::Win32::UI::Shell::{
+        NIF_INFO, NIIF_INFO, NIIF_RESPECT_QUIET_TIME, NIM_MODIFY, NOTIFYICONDATAW,
+        Shell_NotifyIconW,
+    };
+    let mut nid = NOTIFYICONDATAW {
+        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: TRAY_UID,
+        uFlags: NIF_INFO,
+        dwInfoFlags: NIIF_INFO | NIIF_RESPECT_QUIET_TIME,
+        ..Default::default()
+    };
+    write_utf16_fixed(&mut nid.szInfoTitle, title);
+    write_utf16_fixed(&mut nid.szInfo, body);
+    unsafe {
+        let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
+    }
+}
+
+#[cfg(target_os = "windows")]
 unsafe extern "system" fn tray_wnd_proc(
     hwnd: windows::Win32::Foundation::HWND,
     msg: u32,
@@ -190,6 +229,7 @@ unsafe extern "system" fn tray_wnd_proc(
     lparam: windows::Win32::Foundation::LPARAM,
 ) -> windows::Win32::Foundation::LRESULT {
     use windows::Win32::Foundation::{LRESULT, POINT};
+    use windows::Win32::UI::Shell::NIN_BALLOONUSERCLICK;
     use windows::Win32::UI::WindowsAndMessaging::{
         DefWindowProcW, DestroyWindow, GetCursorPos, PostQuitMessage, WM_CLOSE, WM_CONTEXTMENU,
         WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP,
@@ -216,6 +256,11 @@ unsafe extern "system" fn tray_wnd_proc(
                         let _ = GetCursorPos(&mut pt);
                         if let Some(b) = GLOBAL_TRAY_BRIDGE.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
                             b.push_event(TrayEvent::ContextMenu(pt.x, pt.y));
+                        }
+                    }
+                    NIN_BALLOONUSERCLICK => {
+                        if let Some(b) = GLOBAL_TRAY_BRIDGE.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                            b.push_event(TrayEvent::BalloonClicked);
                         }
                     }
                     _ => {}
@@ -309,6 +354,30 @@ impl TrayService {
             join,
         }
     }
+
+    pub fn is_ready(&self) -> bool {
+        self.hwnd.load(Ordering::SeqCst) != 0
+    }
+
+    pub fn show_balloon(&self, title: &str, body: &str) -> bool {
+        #[cfg(target_os = "windows")]
+        {
+            let raw = self.hwnd.load(Ordering::SeqCst);
+            if raw == 0 {
+                return false;
+            }
+            let hwnd = windows::Win32::Foundation::HWND(raw as *mut std::ffi::c_void);
+            unsafe {
+                show_tray_balloon(hwnd, title, body);
+            }
+            true
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = (title, body);
+            false
+        }
+    }
 }
 
 impl Drop for TrayService {
@@ -379,6 +448,7 @@ pub fn is_hwnd_visible(raw_hwnd: isize) -> bool {
 /// Compact Liquid Glass tray context menu aligned with `oly-ui` and experimental DDA glass.
 pub struct TrayMenuPopover {
     bridge: Arc<SharedTrayBridge>,
+    focus: gpui_kit::FocusHandle,
     motion: PanelMotion,
     feedback: HashMap<TrayAction, Feedback>,
     pressed: Option<TrayAction>,
@@ -393,9 +463,10 @@ pub struct TrayMenuPopover {
 }
 
 impl TrayMenuPopover {
-    pub fn new(bridge: Arc<SharedTrayBridge>) -> Self {
+    pub fn new(bridge: Arc<SharedTrayBridge>, cx: &mut Context<Self>) -> Self {
         Self {
             bridge,
+            focus: cx.focus_handle(),
             motion: PanelMotion::default(),
             feedback: HashMap::new(),
             pressed: None,
@@ -423,6 +494,7 @@ impl Render for TrayMenuPopover {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let just_configured = !self.configured;
         if !self.configured {
+            window.focus(&self.focus, cx);
             if let Some(hwnd) = win32_window::hwnd_from_window(window) {
                 self.configured = true;
                 window.defer(cx, move |_, _| {
@@ -526,7 +598,14 @@ impl Render for TrayMenuPopover {
 
         div()
             .size_full()
+            .track_focus(&self.focus)
             .bg(gpui_kit::transparent_black())
+            .on_key_down(cx.listener(|_this, ev: &KeyDownEvent, window, cx| {
+                if ev.keystroke.key.as_str() == "escape" {
+                    window.remove_window();
+                    cx.stop_propagation();
+                }
+            }))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
                 this.cursor = Some((x, y));

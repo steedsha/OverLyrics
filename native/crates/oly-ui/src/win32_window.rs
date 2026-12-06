@@ -488,7 +488,7 @@ impl LockHotkeyListener {
                     let mods: HOT_KEY_MODIFIERS = MOD_CONTROL | MOD_NOREPEAT;
                     let registered = RegisterHotKey(None, HOTKEY_ID, mods, VK_L).is_ok();
                     if !registered {
-                        log::warn!("[desktop-lyrics] RegisterHotKey Ctrl+Alt+L failed (may be in use)");
+                        log::warn!("[desktop-lyrics] RegisterHotKey Ctrl+L failed (may be in use)");
                         return;
                     }
                     let mut msg = MSG::default();

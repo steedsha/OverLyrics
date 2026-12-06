@@ -14,6 +14,7 @@ enum PickerDown {
 /// Independent Liquid Glass Lyrics Version Picker popover — reuses `paint_lyrics_picker_contents`!
 pub(crate) struct DesktopLyricsPickerPopover {
     bridge: Arc<SharedDesktopBridge>,
+    focus: gpui_kit::FocusHandle,
     motion: PanelMotion,
     cursor: Option<(f32, f32)>,
     scroll_spring: Spring,
@@ -38,7 +39,7 @@ pub(crate) struct DesktopLyricsPickerPopover {
 }
 
 impl DesktopLyricsPickerPopover {
-    pub(crate) fn new(bridge: Arc<SharedDesktopBridge>) -> Self {
+    pub(crate) fn new(bridge: Arc<SharedDesktopBridge>, cx: &mut Context<Self>) -> Self {
         let mut scroll_spring = Spring::new(0.0);
         scroll_spring.update_params(SpringParams::new(220.0, 26.0));
         let snap = bridge.read_snapshot();
@@ -46,6 +47,7 @@ impl DesktopLyricsPickerPopover {
         let clear_transparent = !dda_window && snap.display.theme_mode == ThemeMode::LiquidGlass;
         Self {
             bridge,
+            focus: cx.focus_handle(),
             motion: PanelMotion::default(),
             cursor: None,
             scroll_spring,
@@ -77,6 +79,7 @@ impl Render for DesktopLyricsPickerPopover {
         if let Some(hwnd) = win32_window::hwnd_from_window(window) {
             if !self.configured {
                 self.configured = true;
+                window.focus(&self.focus, cx);
                 let transparent = self.dda_window || self.clear_transparent;
                 window.defer(cx, move |_, _| {
                     if transparent {
@@ -249,13 +252,47 @@ impl Render for DesktopLyricsPickerPopover {
         let smart_fb = self.smart_fb.clone();
         let clear_transparent = self.clear_transparent;
         let candidates_for_click = snap.candidates.clone();
+        let candidates_for_rclick = snap.candidates.clone();
         let can_pick_folder = snap.candidates.is_empty()
             && !snap.track_title.trim().is_empty()
             && snap.track_title != "未在播放";
 
         div()
             .size_full()
+            .track_focus(&self.focus)
             .bg(gpui_kit::transparent_black())
+            .on_key_down(cx.listener(|_this, ev: &KeyDownEvent, window, cx| {
+                if ev.keystroke.key.as_str() == "escape" {
+                    window.remove_window();
+                    cx.stop_propagation();
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
+                    let c = this.card_rect;
+                    let cur_scroll = (this.scroll_spring.position() as f32).clamp(0.0, max_scroll_px);
+                    let lt = c.y + VERSION_HEADER;
+                    let lb = lt + capacity as f32 * VERSION_ROW;
+                    for (i, entry) in candidates_for_rclick.iter().enumerate() {
+                        let ry = lt + i as f32 * VERSION_ROW - cur_scroll;
+                        if ry + VERSION_ROW <= lt + 2.0 || ry >= lb - 2.0 {
+                            continue;
+                        }
+                        let r = Box4::new(c.x + 8.0, ry, c.w - 16.0, VERSION_ROW - 4.0);
+                        if r.contains(x, y)
+                            && entry.source == "custom"
+                            && entry.path.as_os_str().is_empty()
+                        {
+                            this.bridge
+                                .push(DesktopCommand::DeleteCustomLyric(entry.id.clone()));
+                            cx.notify();
+                            return;
+                        }
+                    }
+                }),
+            )
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
                 this.cursor = Some((x, y));

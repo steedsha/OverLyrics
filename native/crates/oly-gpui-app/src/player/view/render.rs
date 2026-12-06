@@ -90,13 +90,12 @@ impl Render for PlayerView {
                 });
             }
         }
-        if self.children.pending_settings_after_mode
+        if self.children.pending_settings_after_mode.is_some()
             && self.pending_mode.is_none()
             && self.mode_transition.is_none()
             && self.tool.mode() == Some(Mode::Lyrics)
         {
-            self.children.pending_settings_after_mode = false;
-            self.children.pending_settings_window = Some(0);
+            self.children.pending_settings_window = self.children.pending_settings_after_mode.take();
         }
         if let Some(page) = self.children.pending_settings_window.take() {
             let this = cx.entity().downgrade();
@@ -1028,6 +1027,9 @@ impl Render for PlayerView {
         }
         if !self.display.show_progress || !self.can_seek_live() {hot.retain(|(h,_)|*h!=Hot::Progress);}
         let (more_open, volume_open) = self.open_panels();
+        if !self.tool.panels().more_open {
+            self.picker_open = false;
+        }
         let picker_open = self.tool.panels().more_open && self.more_open_sub();
         // A child replaces its parent surface; sampling both compounds the tint.
         let more_open = more_open && !picker_open;
@@ -1716,6 +1718,30 @@ impl Render for PlayerView {
             }
             feedback_pending |= response.pending();
         }
+        self.switch_rubbers.retain(|(h, _)| hot.iter().any(|(k, _)| k == h));
+        for (key, rubber) in &mut self.switch_rubbers {
+            feedback_pending |= rubber.step(dt);
+            if let Some((_, row_r)) = hot.iter().find(|(h, _)| h == key) {
+                let base_track = match *key {
+                    Hot::CoverSwitch(_) => cover_switch_track_rect(*row_r),
+                    Hot::SmartTranslation(_) => Box4::new(row_r.right() - 34.0, row_r.y + 1.5, 34.0, 19.0),
+                    _ => oly_ui::details::switch_track(*row_r),
+                };
+                let container = self
+                    .panel_bounds
+                    .iter()
+                    .rev()
+                    .find(|b| b.contains(row_r.centre().0, row_r.centre().1))
+                    .copied()
+                    .map(|b| Box4::new(b.x + 4.0, b.y + 4.0, (b.w - 8.0).max(8.0), (b.h - 8.0).max(8.0)))
+                    .unwrap_or_else(|| Box4::new(4.0, 4.0, (m.win_w - 8.0).max(8.0), (m.win_h - 8.0).max(8.0)));
+                let (clamped_pull, clamped_sq) = rubber.clamped_pull_squeeze(base_track, container);
+                if let Some((_, fb)) = self.feedback.iter_mut().find(|(h, _)| h == key) {
+                    fb.pull = clamped_pull;
+                    fb.squeeze = clamped_sq;
+                }
+            }
+        }
         let chrome_visible = !self.wallpaper_mode
             && (!matches!(render_mode, Mode::Lyrics | Mode::Album)
                 || self.compact_chrome_alpha > 0.005);
@@ -2176,6 +2202,7 @@ impl Render for PlayerView {
             if self.settings.value("motionCover").as_bool().unwrap_or(true) { 1.0 } else { 0.0 },
         ];
         if self.panel_motion[2].visible() {
+            let sw_rate = 1.0 - (-dt as f32 / 55.0).exp();
             if self.picker_kind == PickerKind::Cover {
                 for (idx, (spring_key, setting_key)) in [
                     ("cover:showCover", "showCover"),
@@ -2185,56 +2212,36 @@ impl Render for PlayerView {
                 .enumerate()
                 {
                     let on = self.settings.value(setting_key).as_bool().unwrap_or(true);
-                    let target = if on { 1.0 } else { 0.0 };
-                    let spring = self
-                        .smart_switch_springs
-                        .entry(spring_key.to_string())
-                        .or_insert_with(|| crate::player::interaction::state_icon_spring(target));
-                    let frac = if let Some(drag) = self
-                        .inline_switch_drag
-                        .as_ref()
-                        .filter(|d| d.key == spring_key && d.moved)
-                    {
-                        let v = drag.fraction.clamp(0.0, 1.0);
-                        spring.set_position(v as f64);
-                        v
+                    let target = if on { 1.0_f32 } else { 0.0 };
+                    let frac = self.smart_switch_fracs.entry(spring_key.to_string()).or_insert(target);
+                    *frac += (target - *frac) * sw_rate;
+                    if (target - *frac).abs() < 0.002 {
+                        *frac = target;
                     } else {
-                        spring.set_target_position(target);
-                        spring.update(dt_s);
-                        smart_switch_pending |= !spring.arrived();
-                        spring.position().clamp(0.0, 1.0) as f32
-                    };
-                    cover_switch_fractions[idx] = frac;
+                        smart_switch_pending = true;
+                    }
+                    cover_switch_fractions[idx] = *frac;
                 }
             }
             for entry in &candidates {
                 if !entry.has_translation && !entry.smart_translation_key.is_empty() {
-                    let target = if entry.smart_translation { 1.0 } else { 0.0 };
-                    let spring = self
-                        .smart_switch_springs
+                    let target = if entry.smart_translation { 1.0_f32 } else { 0.0 };
+                    let frac = self
+                        .smart_switch_fracs
                         .entry(entry.smart_translation_key.clone())
-                        .or_insert_with(|| crate::player::interaction::state_icon_spring(target));
-                    let frac = if let Some(drag) = self
-                        .inline_switch_drag
-                        .as_ref()
-                        .filter(|d| d.key == entry.smart_translation_key && d.moved)
-                    {
-                        let v = drag.fraction.clamp(0.0, 1.0);
-                        spring.set_position(v as f64);
-                        v
+                        .or_insert(target);
+                    *frac += (target - *frac) * sw_rate;
+                    if (target - *frac).abs() < 0.002 {
+                        *frac = target;
                     } else {
-                        spring.set_target_position(target);
-                        spring.update(dt_s);
-                        smart_switch_pending |= !spring.arrived();
-                        spring.position().clamp(0.0, 1.0) as f32
-                    };
-                    smart_switch_fractions.push((entry.smart_translation_key.clone(), frac));
+                        smart_switch_pending = true;
+                    }
+                    smart_switch_fractions.push((entry.smart_translation_key.clone(), *frac));
                 }
             }
-            self.smart_switch_springs.retain(|k, _| {
+            self.smart_switch_fracs.retain(|k, _| {
                 k == "cover:showCover"
                     || k == "cover:motionCover"
-                    || k == "__motion__"
                     || candidates.iter().any(|c| c.smart_translation_key == *k)
             });
         }
@@ -2314,6 +2321,137 @@ impl Render for PlayerView {
             if let Some(mut old) = self.glass.tab_lens.take() { old.destroy(window); }
         }
         self.last_fullscreen = window.is_fullscreen();
+        // Progress bar hover/drag time preview bubble
+        let seek_preview_tip = if !self.wallpaper_mode
+            && self.settings_host.is_none()
+            && !self.settings.open
+            && !self.tool.panels().any_open()
+            && self.duration_ms > 0.0
+            && chrome.progress.w > 20.0
+        {
+            let prog_fb = self
+                .feedback
+                .iter()
+                .find(|(k, _)| *k == Hot::Progress)
+                .map(|(_, f)| *f)
+                .unwrap_or_default();
+            let dragging = self.pressed == Some(Hot::Progress);
+            let hovered = self
+                .cursor
+                .is_some_and(|(mx, my)| chrome.progress.contains(mx, my));
+            if dragging || hovered {
+                let frac = if dragging {
+                    (self.seek_preview_ms.unwrap_or(self.position_ms) / self.duration_ms).clamp(0.0, 1.0) as f32
+                } else {
+                    let mx = self.cursor.map(|(x, _)| x).unwrap_or(chrome.progress.x);
+                    ((mx - chrome.progress.x) / chrome.progress.w.max(1.0)).clamp(0.0, 1.0)
+                };
+                let tip_a = if dragging { 1.0 } else { prog_fb.hover.clamp(0.0, 1.0) };
+                if tip_a > 0.04 {
+                    let ax = chrome.progress.x + chrome.progress.w * frac;
+                    Some((
+                        chrome::format_time_mmss(frac as f64 * self.duration_ms),
+                        Box4::new(ax - 1.0, chrome.progress.y - 2.0, 2.0, chrome.progress.h),
+                        tip_a,
+                    ))
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        // Main-window icon-only button hover tooltip (450ms delay, smooth fade)
+        let tip_hit = if !self.wallpaper_mode
+            && self.settings_host.is_none()
+            && !self.settings.open
+            && !self.tool.panels().any_open()
+            && self.pressed.is_none()
+        {
+            self.cursor
+                .and_then(|(mx, my)| pointer_hit(&self.hot, &self.panel_bounds, mx, my))
+                .filter(|h| {
+                    matches!(
+                        h,
+                        Hot::WindowPin
+                            | Hot::AlbumReturn
+                            | Hot::LyricsToggle
+                            | Hot::Fold
+                    )
+                })
+        } else {
+            None
+        };
+        let mut tooltip_wait_ms: Option<u64> = None;
+        let tip_ready = match tip_hit {
+            Some(h) => {
+                let since = match self.tooltip_hover {
+                    Some((prev, t)) if prev == h => t,
+                    _ => {
+                        self.tooltip_hover = Some((h, now));
+                        now
+                    }
+                };
+                if now - since >= 450.0 {
+                    true
+                } else {
+                    tooltip_wait_ms = Some(((460.0 - (now - since)).clamp(30.0, 460.0)) as u64);
+                    false
+                }
+            }
+            None => {
+                self.tooltip_hover = None;
+                false
+            }
+        };
+        let tip_target = if tip_ready { 1.0 } else { 0.0 };
+        self.tooltip_alpha = model::step_opacity(
+            self.tooltip_alpha,
+            tip_target,
+            dt,
+            if tip_target > 0.5 { 140.0 } else { 100.0 },
+            false,
+        );
+        let tooltip_animating = (self.tooltip_alpha - tip_target).abs() > 0.005;
+        let tooltip = if self.tooltip_alpha > 0.01 {
+            tip_hit.and_then(|h| {
+                let rect = self.hot.iter().find(|(k, _)| *k == h).map(|(_, r)| *r)?;
+                let label = match h {
+                    Hot::WindowPin => if self.always_on_top { "取消置顶" } else { "窗口置顶" },
+                    Hot::AlbumReturn => "返回歌词",
+                    Hot::LyricsToggle => if self.lyrics_hidden() { "显示歌词" } else { "隐藏歌词" },
+                    Hot::Fold => if render_mode == Mode::Mini { "展开歌词" } else { "收起为迷你模式" },
+                    _ => return None,
+                };
+                Some((label.to_string(), rect, self.tooltip_alpha))
+            })
+        } else {
+            None
+        };
+
+        // Main-window refined toast lifecycle
+        let toast_active = self.toast.as_ref().is_some_and(|(_, until)| now < *until);
+        let toast_target = if toast_active { 1.0 } else { 0.0 };
+        self.toast_alpha = model::step_opacity(
+            self.toast_alpha,
+            toast_target,
+            dt,
+            if toast_target > 0.5 { 140.0 } else { 240.0 },
+            false,
+        );
+        if !toast_active && self.toast_alpha <= 0.004 {
+            self.toast = None;
+        }
+        let toast_animating = (self.toast_alpha - toast_target).abs() > 0.004 || toast_active;
+        let toast = self
+            .toast
+            .as_ref()
+            .filter(|_| self.toast_alpha > 0.008 && !self.wallpaper_mode && self.settings_host.is_none())
+            .map(|(msg, _)| (msg.clone(), self.toast_alpha));
+
         let plan = Plan {settings_only:self.settings_host.is_some(),
             immersion,
             metrics: m.clone(),
@@ -2394,6 +2532,9 @@ impl Render for PlayerView {
             island_glass_panel: if self.wallpaper_mode { None } else { island_glass_panel },
             display: display_for_plan,
             settings_paint,
+            seek_preview_tip,
+            tooltip,
+            toast,
             scroll_glass: if self.wallpaper_mode { None } else { scroll_glass },
             scroll_line: if self.wallpaper_mode { None } else { scroll_line },
             slider_lens: if self.wallpaper_mode { None } else { slider_lens },
@@ -2435,6 +2576,8 @@ impl Render for PlayerView {
                 && (!immersion || self.settings_host.is_some()));
         let animating = self.settings.animating()
             || dda_warming_up
+            || tooltip_animating
+            || toast_animating
             || self.sync_repeat.is_active()
             || !self.picker_scroll_spring.arrived()
             || self.settings.status_alpha > 0.001
@@ -2506,7 +2649,7 @@ impl Render for PlayerView {
             && !self.picker_open
             && self.pressed.is_none()
             && self.drag_thumb.is_none()
-            && self.switch_drag.is_none()
+            && self.active_switch_rubber.is_none()
             && self.settings.editing_key.is_none()
             && (self.cursor.is_some() || window.is_fullscreen());
         if cursor_can_hide && now - self.cursor_idle_ms >= 3000.0 && cx.is_cursor_visible() {
@@ -2564,6 +2707,16 @@ impl Render for PlayerView {
                     timer.await;
                     let _ = view.update(cx, |view, cx| { view.cursor_hide_pending = false; cx.notify(); });
                 }).detach();
+            }
+            if let Some(wait_ms) = tooltip_wait_ms {
+                if !self.tooltip_wake_pending {
+                    self.tooltip_wake_pending = true;
+                    let timer = cx.background_executor().timer(std::time::Duration::from_millis(wait_ms));
+                    cx.spawn(async move |view, cx| {
+                        timer.await;
+                        let _ = view.update(cx, |view, cx| { view.tooltip_wake_pending = false; cx.notify(); });
+                    }).detach();
+                }
             }
         }
 
@@ -2664,6 +2817,45 @@ impl Render for PlayerView {
                 let now = this.now_ms();
                 this.record_cursor_activity(now);
                 let p=ev.position;
+                let px_f: f32 = p.x.into();
+                let py_f: f32 = p.y.into();
+                if this.tool.panels().volume_open
+                    && this.panel_bounds.iter().any(|r| r.contains(px_f, py_f))
+                {
+                    let dy = match ev.delta {
+                        ScrollDelta::Lines(d) => d.y,
+                        ScrollDelta::Pixels(d) => f32::from(d.y) / 24.0,
+                    };
+                    if dy.abs() >= 0.01 && this.volume.status().is_editable() {
+                        let step = if oly_ui::win32_window::is_shift_down() { 1.0 } else { 5.0 };
+                        let dir = if dy > 0.0 { 1.0 } else { -1.0 };
+                        this.nudge_volume(dir * step, false);
+                        cx.notify();
+                    }
+                    return;
+                }
+                if this.tool.panels().more_open && !this.picker_open && this.sync.enabled() {
+                    if let Some(more_r) = this.panel_bounds.first().copied().filter(|r| r.contains(px_f, py_f)) {
+                        let sync_hit = this
+                            .hot
+                            .iter()
+                            .find(|(h, _)| *h == Hot::SyncMinus)
+                            .is_some_and(|(_, sr)| py_f >= sr.y - 6.0 && py_f <= sr.bottom() + 6.0 && px_f >= more_r.x && px_f <= more_r.right());
+                        if sync_hit {
+                            let dy = match ev.delta {
+                                ScrollDelta::Lines(d) => d.y,
+                                ScrollDelta::Pixels(d) => f32::from(d.y) / 24.0,
+                            };
+                            if dy.abs() >= 0.01 {
+                                let mult = if oly_ui::win32_window::is_shift_down() { 10 } else { 1 };
+                                let dir = if dy > 0.0 { 1 } else { -1 };
+                                this.nudge_sync(dir * mult * 200);
+                                cx.notify();
+                            }
+                            return;
+                        }
+                    }
+                }
                 if this.picker_open && this.panel_bounds.iter().any(|r|r.contains(p.x.into(),p.y.into())) {
                     let delta=match ev.delta{ScrollDelta::Pixels(d)=>f32::from(d.y),ScrollDelta::Lines(d)=>d.y*VERSION_ROW*0.85};
                     let max_px=this.candidates().len().saturating_sub(this.picker_capacity) as f32 * VERSION_ROW;
@@ -2880,7 +3072,7 @@ impl Render for PlayerView {
                     // so EntityInputHandler handles both direct typing and CJK composition cleanly.
                     return;
                 }
-                this.on_key(key);
+                this.on_key_with_mods(key, ctrl, shift);
                 cx.notify();
             }))
             .child(canvas)

@@ -2835,6 +2835,165 @@ pub fn paint_badge(
     paint_text_box_centred(window, label, r, 11.0, 580.0, fg);
 }
 
+/// Formats a playback duration/position in milliseconds into `mm:ss` (or `h:mm:ss`).
+pub fn format_time_mmss(ms: f64) -> String {
+    let total_secs = if ms.is_finite() && ms > 0.0 {
+        (ms / 1000.0).floor() as u64
+    } else {
+        0
+    };
+    let hours = total_secs / 3600;
+    let mins = (total_secs % 3600) / 60;
+    let secs = total_secs % 60;
+    if hours > 0 {
+        format!("{hours}:{mins:02}:{secs:02}")
+    } else {
+        format!("{mins:02}:{secs:02}")
+    }
+}
+
+/// Paints a refined Liquid Glass toast capsule centred at `center_x` with top at `top_y`.
+/// Features theme-adaptive gradient glass fill, soft elevation shadow, top specular sheen,
+/// luminous accent status dot with outer halo, and subtle entrance/exit rise easing.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_toast_pill_at(
+    window: &mut Window,
+    center_x: f32,
+    top_y: f32,
+    max_width: f32,
+    msg: &str,
+    accent_hex: u32,
+    opacity: f32,
+) {
+    let a = opacity.clamp(0.0, 1.0);
+    if a <= 0.008 || msg.is_empty() {
+        return;
+    }
+    let font_size = 12.0_f32;
+    let (tw, _) = measure(window, msg, font_size, 560.0);
+    let max_w = max_width.max(96.0);
+    let pill_w = (tw + 38.0).clamp(88.0, max_w);
+    let pill_h = 30.0_f32;
+    let radius = pill_h * 0.5;
+    let rise = (1.0 - a) * 7.0;
+    let pill_r = crate::geometry::Box4::new(
+        (center_x - pill_w * 0.5).round(),
+        (top_y + rise).round(),
+        pill_w.round(),
+        pill_h,
+    );
+
+    elevation(window, pill_r, radius, 0.30 * a);
+
+    let (top_bg, bot_bg, border, top_sheen, fg) = if is_light_theme() {
+        (
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.95 * a),
+            Hsla::from(rgb(0xF1_F5_FB)).opacity(0.91 * a),
+            Hsla::from(rgb(0x14_18_1F)).opacity(0.13 * a),
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.85 * a),
+            Hsla::from(rgb(0x14_18_1F)).opacity(0.92 * a),
+        )
+    } else if is_clear_glass() {
+        (
+            Hsla::from(rgb(0x18_1C_24)).opacity(0.74 * a),
+            Hsla::from(rgb(0x0E_11_17)).opacity(0.66 * a),
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.24 * a),
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.32 * a),
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.96 * a),
+        )
+    } else {
+        (
+            Hsla::from(rgb(0x20_23_2B)).opacity(0.94 * a),
+            Hsla::from(rgb(0x14_16_1C)).opacity(0.92 * a),
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.17 * a),
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.22 * a),
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.95 * a),
+        )
+    };
+
+    window.paint_quad(quad(
+        bounds(
+            point(px(pill_r.x), px(pill_r.y)),
+            size(px(pill_r.w), px(pill_r.h)),
+        ),
+        Corners::all(px(radius)),
+        linear_gradient(
+            180.0,
+            linear_color_stop(top_bg, 0.0),
+            linear_color_stop(bot_bg, 1.0),
+        ),
+        Edges::all(px(0.9)),
+        border,
+        BorderStyle::Solid,
+    ));
+
+    // Subtle top specular inner sheen hairline across the capsule crown.
+    let sheen_w = (pill_r.w - radius * 1.4).max(16.0);
+    fill_round(
+        window,
+        pill_r.x + (pill_r.w - sheen_w) * 0.5,
+        pill_r.y + 1.0,
+        sheen_w,
+        1.0,
+        0.5,
+        top_sheen,
+    );
+
+    // Luminous accent indicator dot (soft outer halo + crisp core).
+    let dot_cx = pill_r.x + 14.0;
+    let dot_cy = pill_r.centre().1;
+    fill_round(
+        window,
+        dot_cx - 6.0,
+        dot_cy - 6.0,
+        12.0,
+        12.0,
+        6.0,
+        accent_rgb(accent_hex, 0.24 * a),
+    );
+    fill_round(
+        window,
+        dot_cx - 3.25,
+        dot_cy - 3.25,
+        6.5,
+        6.5,
+        3.25,
+        accent_rgb(accent_hex, 0.96 * a),
+    );
+
+    paint_text_fitted_vcentred(
+        window,
+        msg,
+        pill_r.x + 25.0,
+        dot_cy,
+        (pill_r.w - 37.0).max(32.0),
+        font_size,
+        560.0,
+        fg,
+    );
+}
+
+/// Paints a bottom-centered refined Liquid Glass toast inside `container`.
+pub fn paint_toast_pill_in(
+    window: &mut Window,
+    container: crate::geometry::Box4,
+    bottom_margin: f32,
+    msg: &str,
+    accent_hex: u32,
+    opacity: f32,
+) {
+    let top_y = container.bottom() - 30.0 - bottom_margin;
+    paint_toast_pill_at(
+        window,
+        container.centre().0,
+        top_y,
+        (container.w - 32.0).max(96.0),
+        msg,
+        accent_hex,
+        opacity,
+    );
+}
+
 /// Paints a bottom-centered auto-fading toast pill with an accent status dot.
 pub fn paint_toast_pill(
     window: &mut Window,
@@ -2844,40 +3003,97 @@ pub fn paint_toast_pill(
     accent_hex: u32,
     opacity: f32,
 ) {
+    paint_toast_pill_at(
+        window,
+        win_w * 0.5,
+        y,
+        (win_w - 48.0).max(120.0),
+        msg,
+        accent_hex,
+        opacity,
+    );
+}
+
+/// Paints a compact Liquid Glass tooltip or time-preview capsule anchored above `anchor`
+/// (automatically flipping below if clipped by `bounds.y`, and clamped horizontally inside `bounds`).
+pub fn paint_tooltip_pill(
+    window: &mut Window,
+    anchor: crate::geometry::Box4,
+    container: crate::geometry::Box4,
+    label: &str,
+    opacity: f32,
+) {
     let a = opacity.clamp(0.0, 1.0);
-    if a <= 0.01 {
+    if a <= 0.01 || label.is_empty() {
         return;
     }
-    let (tw, _) = measure(window, msg, 12.5, 550.0);
-    let pill_w = (tw + 44.0).clamp(160.0, (win_w - 80.0).max(160.0));
-    let pill_h = 34.0_f32;
-    let pill_r = crate::geometry::Box4::new((win_w - pill_w) * 0.5, y, pill_w, pill_h);
-    fill_round(
+    let font_size = 11.0_f32;
+    let (tw, _) = measure(window, label, font_size, 560.0);
+    let pad_x = 9.0_f32;
+    let pill_w = (tw + pad_x * 2.0).min((container.w - 12.0).max(36.0));
+    let pill_h = 24.0_f32;
+    let radius = 8.0_f32;
+    let gap = 7.0_f32;
+    let prefer_above = anchor.y - gap - pill_h >= container.y + 4.0;
+    let base_y = if prefer_above {
+        anchor.y - gap - pill_h
+    } else {
+        (anchor.bottom() + gap).min(container.bottom() - pill_h - 4.0)
+    };
+    let drift = (1.0 - a) * if prefer_above { 4.0 } else { -4.0 };
+    let min_x = container.x + 6.0;
+    let max_x = (container.right() - pill_w - 6.0).max(min_x);
+    let x = (anchor.centre().0 - pill_w * 0.5).clamp(min_x, max_x);
+    let tip_r = crate::geometry::Box4::new(x.round(), (base_y + drift).round(), pill_w.round(), pill_h);
+
+    elevation(window, tip_r, radius, 0.24 * a);
+    let (top_bg, bot_bg, border, fg) = if is_light_theme() {
+        (
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.94 * a),
+            Hsla::from(rgb(0xF0_F4_FA)).opacity(0.90 * a),
+            Hsla::from(rgb(0x14_18_1F)).opacity(0.13 * a),
+            Hsla::from(rgb(0x14_18_1F)).opacity(0.90 * a),
+        )
+    } else if is_clear_glass() {
+        (
+            Hsla::from(rgb(0x16_1A_22)).opacity(0.78 * a),
+            Hsla::from(rgb(0x0D1016)).opacity(0.70 * a),
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.24 * a),
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.96 * a),
+        )
+    } else {
+        (
+            Hsla::from(rgb(0x20_23_2B)).opacity(0.94 * a),
+            Hsla::from(rgb(0x13_15_1B)).opacity(0.92 * a),
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.18 * a),
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.95 * a),
+        )
+    };
+
+    window.paint_quad(quad(
+        bounds(
+            point(px(tip_r.x), px(tip_r.y)),
+            size(px(tip_r.w), px(tip_r.h)),
+        ),
+        Corners::all(px(radius)),
+        linear_gradient(
+            180.0,
+            linear_color_stop(top_bg, 0.0),
+            linear_color_stop(bot_bg, 1.0),
+        ),
+        Edges::all(px(0.85)),
+        border,
+        BorderStyle::Solid,
+    ));
+    paint_text_fitted_vcentred(
         window,
-        pill_r.x,
-        pill_r.y,
-        pill_r.w,
-        pill_r.h,
-        17.0,
-        hsla(0.0, 0.0, 0.08, 0.88 * a),
-    );
-    fill_round(
-        window,
-        pill_r.x + 14.0,
-        pill_r.centre().1 - 4.0,
-        8.0,
-        8.0,
-        4.0,
-        accent_rgb(accent_hex, a),
-    );
-    paint_text_vcentred(
-        window,
-        msg,
-        pill_r.x + 30.0,
-        pill_r.centre().1,
-        12.5,
-        550.0,
-        hsla(0.0, 0.0, 1.0, 0.96 * a),
+        label,
+        tip_r.x + pad_x,
+        tip_r.centre().1,
+        (tip_r.w - pad_x * 2.0).max(16.0),
+        font_size,
+        560.0,
+        fg,
     );
 }
 
@@ -3044,4 +3260,17 @@ pub fn paint_hsv_palette(
     fill_round_subpixel(window, hx - 9.5, hy - 8.5, 19.0, 19.0, 9.5, Hsla::from(rgb(0x00_00_00)).opacity(0.28 * opacity));
     fill_round_subpixel(window, hx - 8.5, hy - 8.5, 17.0, 17.0, 8.5, Hsla::from(rgb(pure_hue)).opacity(opacity));
     stroke_round(window, hx - 8.5, hy - 8.5, 17.0, 17.0, 8.5, 2.2, Hsla::from(rgb(0xFF_FF_FF)).opacity(0.98 * opacity));
+}
+
+#[cfg(test)]
+mod time_format_tests {
+    use super::format_time_mmss;
+
+    #[test]
+    fn format_time_mmss_handles_zero_minutes_and_hours() {
+        assert_eq!(format_time_mmss(-100.0), "00:00");
+        assert_eq!(format_time_mmss(0.0), "00:00");
+        assert_eq!(format_time_mmss(102_500.0), "01:42");
+        assert_eq!(format_time_mmss(3_661_000.0), "1:01:01");
+    }
 }

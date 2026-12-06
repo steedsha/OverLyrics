@@ -61,6 +61,7 @@ pub enum DesktopCommand {
     RefreshLyrics,
     ImportLyrics,
     PickLyricsFolder,
+    DeleteCustomLyric(String),
     ReturnToMain,
     Close,
     SaveConfig(DesktopLyricsConfig),
