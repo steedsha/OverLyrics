@@ -594,7 +594,9 @@ impl Settings {
                 .cloned()
                 .unwrap_or(Value::Null),
             ConfigPath::Display(field) => self.config["display"].get(field).cloned().unwrap_or(Value::Null),
-            ConfigPath::Profile(field) => self.effective().get(field).cloned().unwrap_or(Value::Null),
+            ConfigPath::Profile(field) => {
+                Display::effective_field_for(&self.config, Some(self.active_profile()), field)
+            }
         };
         if raw.is_null() {
             match resolved.as_ref() {

@@ -2574,30 +2574,31 @@ impl Render for DesktopLyricsView {
                     total,
                 });
             }
-            let main_cache = self.vert_main_cache.as_ref().unwrap();
-            let main_total = main_cache.total;
-            if auto_scroll {
-                let main_wt = shaped_active.as_ref().is_some_and(|s| s.word_timed);
-                let main_target = compute_vertical_scroll_target(
-                    &main_cache.tokens,
-                    &main_cache.steps,
-                    main_total,
-                    vis_h,
-                    snap.position_ms,
-                    row.start_ms,
-                    row.duration_ms(),
-                    main_wt,
-                );
-                self.vert_main_scroll += (main_target - self.vert_main_scroll) * scroll_alpha;
-                if (self.vert_main_scroll - main_target).abs() < 0.2 {
-                    self.vert_main_scroll = main_target;
-                }
-                vert_main_scroll = self.vert_main_scroll;
-            } else {
-                self.vert_main_scroll = 0.0;
-                vert_main_scroll = 0.0;
-                if main_total > vis_h && main_total > 1.0 {
-                    vert_eff_main_fs = (font_size * (vis_h / main_total) * 0.96).clamp(12.0, font_size);
+            if let Some(main_cache) = self.vert_main_cache.as_ref() {
+                let main_total = main_cache.total;
+                if auto_scroll {
+                    let main_wt = shaped_active.as_ref().is_some_and(|s| s.word_timed);
+                    let main_target = compute_vertical_scroll_target(
+                        &main_cache.tokens,
+                        &main_cache.steps,
+                        main_total,
+                        vis_h,
+                        snap.position_ms,
+                        row.start_ms,
+                        row.duration_ms(),
+                        main_wt,
+                    );
+                    self.vert_main_scroll += (main_target - self.vert_main_scroll) * scroll_alpha;
+                    if (self.vert_main_scroll - main_target).abs() < 0.2 {
+                        self.vert_main_scroll = main_target;
+                    }
+                    vert_main_scroll = self.vert_main_scroll;
+                } else {
+                    self.vert_main_scroll = 0.0;
+                    vert_main_scroll = 0.0;
+                    if main_total > vis_h && main_total > 1.0 {
+                        vert_eff_main_fs = (font_size * (vis_h / main_total) * 0.96).clamp(12.0, font_size);
+                    }
                 }
             }
 
@@ -2632,33 +2633,34 @@ impl Render for DesktopLyricsView {
                         total,
                     });
                 }
-                let trans_cache = self.vert_trans_cache.as_ref().unwrap();
-                let trans_total = trans_cache.total;
-                if auto_scroll {
-                    vert_eff_trans_fs = max_trans_fs;
-                    let trans_target = compute_vertical_scroll_target(
-                        &trans_cache.tokens,
-                        &trans_cache.steps,
-                        trans_total,
-                        vis_h,
-                        snap.position_ms,
-                        row.start_ms,
-                        row.duration_ms(),
-                        false,
-                    );
-                    self.vert_trans_scroll += (trans_target - self.vert_trans_scroll) * scroll_alpha;
-                    if (self.vert_trans_scroll - trans_target).abs() < 0.2 {
-                        self.vert_trans_scroll = trans_target;
-                    }
-                    vert_trans_scroll = self.vert_trans_scroll;
-                } else {
-                    self.vert_trans_scroll = 0.0;
-                    vert_trans_scroll = 0.0;
-                    vert_eff_trans_fs = if trans_total > vis_h && trans_total > 1.0 {
-                        (max_trans_fs * (vis_h / trans_total) * 0.96).clamp(10.0, max_trans_fs)
+                if let Some(trans_cache) = self.vert_trans_cache.as_ref() {
+                    let trans_total = trans_cache.total;
+                    if auto_scroll {
+                        vert_eff_trans_fs = max_trans_fs;
+                        let trans_target = compute_vertical_scroll_target(
+                            &trans_cache.tokens,
+                            &trans_cache.steps,
+                            trans_total,
+                            vis_h,
+                            snap.position_ms,
+                            row.start_ms,
+                            row.duration_ms(),
+                            false,
+                        );
+                        self.vert_trans_scroll += (trans_target - self.vert_trans_scroll) * scroll_alpha;
+                        if (self.vert_trans_scroll - trans_target).abs() < 0.2 {
+                            self.vert_trans_scroll = trans_target;
+                        }
+                        vert_trans_scroll = self.vert_trans_scroll;
                     } else {
-                        max_trans_fs
-                    };
+                        self.vert_trans_scroll = 0.0;
+                        vert_trans_scroll = 0.0;
+                        vert_eff_trans_fs = if trans_total > vis_h && trans_total > 1.0 {
+                            (max_trans_fs * (vis_h / trans_total) * 0.96).clamp(10.0, max_trans_fs)
+                        } else {
+                            max_trans_fs
+                        };
+                    }
                 }
             } else {
                 self.vert_trans_scroll = 0.0;
@@ -3824,7 +3826,9 @@ pub(super) fn select_amll_multi_indices(
         return selected[start..].to_vec();
     }
 
-    let last_sel = *selected.last().unwrap();
+    let Some(&last_sel) = selected.last() else {
+        return selected;
+    };
 
     // Fill remaining slots strictly forward with upcoming rows (main rows + imminent harmony).
     // If an upcoming harmony row isn't imminent yet (>1.5s away), STOP instead of jumping over

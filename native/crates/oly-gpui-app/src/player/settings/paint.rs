@@ -759,9 +759,10 @@ fn wrap_modal_lines(window: &mut gpui_kit::Window, text: &str, max_w: f32, size:
     for ch in text.chars() {
         cur.push(ch);
         if crate::player::chrome::measure(window, &cur, size, weight).0 > max_w && cur.chars().count() > 1 {
-            let last = cur.pop().unwrap();
-            lines.push(cur);
-            cur = String::from(last);
+            if let Some(last) = cur.pop() {
+                lines.push(cur);
+                cur = String::from(last);
+            }
         }
     }
     if !cur.is_empty() {

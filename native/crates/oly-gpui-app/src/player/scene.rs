@@ -172,6 +172,12 @@ impl PlayerScene {
         }
     }
 
+    /// Stops background WASAPI loopback capture immediately when the main window is hidden.
+    pub fn pause_audio(&mut self) {
+        self.beat.active = false;
+        self.audio = None;
+    }
+
     pub fn clear_cover(&mut self) {
         if let Some(background) = self.background.as_mut() { background.clear(); }
         self.cover_size = (0, 0);

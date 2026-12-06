@@ -201,6 +201,8 @@ impl Render for DesktopLyricsPickerPopover {
                 ));
             }
         }
+        self.smart_springs
+            .retain(|k, _| snap.candidates.iter().any(|c| c.smart_translation_key == *k));
 
         let surf_a = self.motion.surface_alpha();
         let cont_a = self.motion.content_alpha();

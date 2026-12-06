@@ -136,6 +136,40 @@ impl Display {
         serde_json::Value::Object(result)
     }
 
+    /// O(1) single-field equivalent of [`Self::effective_json_for`] to avoid cloning the
+    /// entire config tree per row when painting or ticking Settings.
+    pub fn effective_field_for(
+        config: &serde_json::Value,
+        profile_override: Option<&str>,
+        field: &str,
+    ) -> serde_json::Value {
+        let base = config.get("display").unwrap_or(config);
+        let cover = base
+            .get("showCover")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(true);
+        if field == "showCover" {
+            return serde_json::json!(cover);
+        }
+        let profile = profile_override.unwrap_or(if cover { "cover" } else { "nocover" });
+        let store = base.get("typeProfiles").and_then(|p| p.get(profile));
+        if field == "playingLineTopOffset" {
+            let top = store
+                .and_then(|s| s.get("playingLineTopOffset"))
+                .and_then(serde_json::Value::as_f64)
+                .filter(|n| n.is_finite())
+                .unwrap_or(match profile {
+                    "cover" => 42.0,
+                    _ => 50.0,
+                });
+            return serde_json::json!(top);
+        }
+        if let Some(val) = store.and_then(|s| s.get(field)) {
+            return val.clone();
+        }
+        base.get(field).cloned().unwrap_or(serde_json::Value::Null)
+    }
+
     /// Parse `Display` for an explicit profile key (`cover` / `nocover` / `mini`), keeping
     /// that profile's `typeProfiles[profile]` values separate from other modes.
     pub fn from_config_for(config: &serde_json::Value, profile: &str) -> Self {
@@ -1567,5 +1601,27 @@ pub fn compact_metrics(w:f32,h:f32,lyrics:bool,d:&Display)->Metrics {
  assert_eq!(mini.toolbar.y,86.);assert_eq!(mini.progress.y,137.);
  assert_eq!(lyrics.lyric_viewport,Box4::new(12.,104.,356.,518.));
  assert_eq!(lyrics.toolbar.bottom(),596.);assert_eq!(lyrics.progress.y,490.);
+ }
+
+ #[test] fn effective_field_matches_effective_json_for_all_profiles() {
+  let cfg = serde_json::json!({
+   "display": {
+    "showCover": false,
+    "fontSize": 100,
+    "playingLineTopOffset": 12.0,
+    "typeProfiles": {
+     "cover": { "fontSize": 125, "playingLineTopOffset": 44.0 },
+     "nocover": { "fontSize": 88 },
+     "mini": { "fontSize": 72, "lineGap": 1.4 }
+    }
+   }
+  });
+  for profile in [None, Some("cover"), Some("nocover"), Some("mini")] {
+   let full = Display::effective_json_for(&cfg, profile);
+   for field in ["showCover", "fontSize", "playingLineTopOffset", "lineGap", "missingField"] {
+    let expected = full.get(field).cloned().unwrap_or(serde_json::Value::Null);
+    assert_eq!(Display::effective_field_for(&cfg, profile, field), expected, "profile={profile:?} field={field}");
+   }
+  }
  }
 }

@@ -239,9 +239,12 @@ fn run(shared: Shared) {
         let job = {
             let (lock, wake) = &*shared;
             let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
-            while !state.stopped && state.pending.is_none() { state = wake.wait(state).unwrap(); }
+            while !state.stopped && state.pending.is_none() {
+                state = wake.wait(state).unwrap_or_else(|e| e.into_inner());
+            }
             if state.stopped { return; }
-            state.pending.take().unwrap()
+            let Some(job) = state.pending.take() else { continue; };
+            job
         };
         if !shared.0.lock().unwrap_or_else(|e| e.into_inner()).accepts(job.epoch) { continue; }
         let translated = if let Some(cached) = cache.get(&job.cache_key) {

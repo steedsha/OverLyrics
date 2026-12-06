@@ -2699,17 +2699,19 @@ pub fn paint_glass_input_selectable(
     let mask = ContentMask {
         bounds: bounds(point(px(text_x), px(r.y + 1.0)), size(px(text_max_w), px((r.h - 2.0).max(1.0)))),
     };
-    let has_sel = active && selection.is_some_and(|(a, b)| a != b) && !raw.is_empty();
-    let sel_px = if has_sel {
-        let (a, b) = selection.unwrap();
-        let (lo, hi) = (a.min(b), a.max(b));
-        let x0 = draw_x + prefix_w(window, lo);
-        let x1 = draw_x + prefix_w(window, hi);
-        Some((x0, (x1 - x0).max(2.0)))
+    let sel_px = if active && !raw.is_empty() {
+        selection.and_then(|(a, b)| {
+            (a != b).then(|| {
+                let (lo, hi) = (a.min(b), a.max(b));
+                let x0 = draw_x + prefix_w(window, lo);
+                let x1 = draw_x + prefix_w(window, hi);
+                (x0, (x1 - x0).max(2.0))
+            })
+        })
     } else {
         None
     };
-    let caret_px = if active && caret_visible && !has_sel {
+    let caret_px = if active && caret_visible && sel_px.is_none() {
         let clamped = caret_char.min(raw.chars().count());
         Some((draw_x + prefix_w(window, clamped) + 0.5).clamp(text_x, text_x + text_max_w))
     } else {

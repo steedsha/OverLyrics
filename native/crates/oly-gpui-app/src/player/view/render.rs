@@ -673,7 +673,7 @@ impl Render for PlayerView {
                 }
             }
             scene.set_beat(crate::player::scene::BeatConfig {
-                active: render_bg && !self.wallpaper_sleeping,
+                active: render_bg && window.is_visible() && !self.wallpaper_sleeping,
                 enabled: self.display.beat_follow,
                 flash_threshold: self.display.beat_flash_threshold,
                 flash_strength: self.display.beat_flash_strength,
@@ -1666,19 +1666,31 @@ impl Render for PlayerView {
         self.feedback.retain(|(h,_)| hot.iter().any(|(key,_)| key == h));
         self.elastic.retain(|(h,_)|hot.iter().any(|(key,_)|key==h));
         let mut feedback_pending = false;
-        for (key, _) in &hot {
-            if !self.feedback.iter().any(|(h,_)| h == key) { self.feedback.push((*key, Feedback::default())); }
-            let value = &mut self.feedback.iter_mut().find(|(h,_)| h == key).unwrap().1;
-            let held=self.pressed==Some(*key);
-            feedback_pending |= value.step(hovered == Some(*key), held, dt);
-            if !self.elastic.iter().any(|(h,_)|h==key) {self.elastic.push((*key,Elastic::default()));}
-            let response=&mut self.elastic.iter_mut().find(|(h,_)|h==key).unwrap().1;
-            let raw_delta = self.press_gesture.delta();
+        let raw_delta = self.press_gesture.delta();
+        for &(key, r) in &hot {
+            let value = if let Some(idx) = self.feedback.iter().position(|(h, _)| *h == key) {
+                &mut self.feedback[idx].1
+            } else {
+                self.feedback.push((key, Feedback::default()));
+                &mut self.feedback.last_mut().expect("pushed feedback").1
+            };
+            let held = self.pressed == Some(key);
+            feedback_pending |= value.step(hovered == Some(key), held, dt);
+            let response = if let Some(idx) = self.elastic.iter().position(|(h, _)| *h == key) {
+                &mut self.elastic[idx].1
+            } else {
+                self.elastic.push((key, Elastic::default()));
+                &mut self.elastic.last_mut().expect("pushed elastic").1
+            };
             response.step(raw_delta, held, dt);
-            value.pull=response.pull();value.squeeze=response.squeeze();value.press=response.pressure();
-            if let Some((x,y))=self.cursor {
-                let r=hot.iter().find(|(h,_)|h==key).unwrap().1;
-                value.focus=[((x-r.x)/r.w.max(1.0)*2.0-1.0).clamp(-1.5,1.5),((y-r.y)/r.h.max(1.0)*2.0-1.0).clamp(-1.5,1.5)];
+            value.pull = response.pull();
+            value.squeeze = response.squeeze();
+            value.press = response.pressure();
+            if let Some((x, y)) = self.cursor {
+                value.focus = [
+                    ((x - r.x) / r.w.max(1.0) * 2.0 - 1.0).clamp(-1.5, 1.5),
+                    ((y - r.y) / r.h.max(1.0) * 2.0 - 1.0).clamp(-1.5, 1.5),
+                ];
             }
             feedback_pending |= response.pending();
         }
@@ -2197,6 +2209,12 @@ impl Render for PlayerView {
                     smart_switch_fractions.push((entry.smart_translation_key.clone(), frac));
                 }
             }
+            self.smart_switch_springs.retain(|k, _| {
+                k == "cover:showCover"
+                    || k == "cover:motionCover"
+                    || k == "__motion__"
+                    || candidates.iter().any(|c| c.smart_translation_key == *k)
+            });
         }
         let mut display_for_plan = self.display;
         if display_for_plan.accent_auto {

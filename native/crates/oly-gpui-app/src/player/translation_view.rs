@@ -120,13 +120,17 @@ impl PlayerView {
             // Only text that this view actually generated may be removed. A new
             // target/engine must see the original missing rows when requesting.
             let patches = std::mem::take(&mut self.translated_rows);
-            if remove_generated(self.doc.as_mut().unwrap(), &patches) {
-                self.refresh_translated_rows();
+            if let Some(doc) = self.doc.as_mut() {
+                if remove_generated(doc, &patches) {
+                    self.refresh_translated_rows();
+                }
             }
             if enabled || self.smart_translation_worker.is_some() {
-                let config = self.settings.config.clone();
-                let worker = self.smart_translation_worker.get_or_insert_with(TranslationWorker::new);
-                worker.request(generation, identity.clone(), preference_key, self.doc.as_ref().unwrap().clone(), config);
+                if let Some(doc) = self.doc.as_ref() {
+                    let config = self.settings.config.clone();
+                    let worker = self.smart_translation_worker.get_or_insert_with(TranslationWorker::new);
+                    worker.request(generation, identity.clone(), preference_key, doc.clone(), config);
+                }
             }
             self.translation_signature = Some(signature);
         }
@@ -134,7 +138,7 @@ impl PlayerView {
         // take can return it, including disable/re-enable and version changes.
         let result = self.smart_translation_worker.as_ref().and_then(TranslationWorker::take);
         let Some(result) = result.filter(|result| enabled && result.generation == generation && result.identity == identity) else { return; };
-        let doc = self.doc.as_mut().unwrap();
+        let Some(doc) = self.doc.as_mut() else { return; };
         let applied: Vec<_> = result.patches.into_iter().filter(|patch| {
             doc.lines.get(patch.line_index).is_some_and(|line| line.text == patch.original_text
                 && line.trans.trim().is_empty() && !patch.translation.trim().is_empty())

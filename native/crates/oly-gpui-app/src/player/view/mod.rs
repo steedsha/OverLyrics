@@ -2782,6 +2782,9 @@ impl PlayerView {
         self.settings.open = false;
         self.picker_open = false;
         self.tool.set_more_open(false);
+        if let Some(scene) = self.scene.as_mut() {
+            scene.pause_audio();
+        }
         self.prepare_main_window_dda_reset();
         if let Some(h) = self.main_hwnd {
             oly_ui::win32_window::set_window_visible(h, false);
@@ -3674,6 +3677,9 @@ impl PlayerView {
     fn open_desktop_lyrics_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.children.desktop_child.is_some() {
             if !self.wallpaper_mode {
+                if let Some(scene) = self.scene.as_mut() {
+                    scene.pause_audio();
+                }
                 self.prepare_main_window_dda_reset();
                 if let Some(h) = self.main_hwnd {
                     oly_ui::win32_window::set_window_visible(h, false);
@@ -3732,6 +3738,9 @@ impl PlayerView {
                 self.children.desktop_child = Some(child);
                 self.children.desktop_child_view = Some(view.downgrade());
                 if !self.wallpaper_mode {
+                    if let Some(scene) = self.scene.as_mut() {
+                        scene.pause_audio();
+                    }
                     self.prepare_main_window_dda_reset();
                     if let Some(hwnd) = self.main_hwnd {
                         cx.defer(move |_| {

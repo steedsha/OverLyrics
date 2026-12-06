@@ -50,22 +50,26 @@ fn percent_of(level: &str) -> f64 {
     }
 }
 
+#[inline]
+fn simplify_char(c: char) -> char {
+    if c.is_ascii() {
+        return c;
+    }
+    T2S_PAIRS
+        .binary_search_by_key(&c, |(t, _)| *t)
+        .map(|i| T2S_PAIRS[i].1)
+        .unwrap_or(c)
+}
+
 /// Traditional -> simplified, per character, matching layer only.
 pub fn to_simplified(input: &str) -> String {
-    input
-        .chars()
-        .map(|c| {
-            T2S_PAIRS
-                .binary_search_by_key(&c, |(t, _)| *t)
-                .map(|i| T2S_PAIRS[i].1)
-                .unwrap_or(c)
-        })
-        .collect()
+    input.chars().map(simplify_char).collect()
 }
 
 /// Full-width -> half-width, ideographic space, lowercase, t2s, collapse.
 pub fn normalize(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
+    let mut pending_space = false;
     for c in s.chars() {
         let c = match c {
             '\u{FF01}'..='\u{FF5E}' => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c),
@@ -73,11 +77,20 @@ pub fn normalize(s: &str) -> String {
             _ => c,
         };
         for lc in c.to_lowercase() {
-            out.push(lc);
+            if lc.is_whitespace() {
+                if !out.is_empty() {
+                    pending_space = true;
+                }
+            } else {
+                if pending_space {
+                    out.push(' ');
+                    pending_space = false;
+                }
+                out.push(simplify_char(lc));
+            }
         }
     }
-    let simplified = to_simplified(&out);
-    simplified.split_whitespace().collect::<Vec<_>>().join(" ")
+    out
 }
 
 fn strip_feat(s: &str) -> String {
@@ -123,17 +136,44 @@ fn dice(a: &str, b: &str) -> f64 {
 }
 
 fn clean(s: &str) -> String {
-    let mut t = s
-        .replace('\u{2019}', "'")
-        .replace('\u{FF0C}', ",")
-        .replace('\u{FF08}', " (")
-        .replace('\u{FF09}', " )")
-        .replace('[', "(")
-        .replace(']', ")");
-    while t.contains("  ") {
-        t = t.replace("  ", " ");
+    let mut out = String::with_capacity(s.len());
+    let mut last_space = false;
+    let push_char = |out: &mut String, last_space: &mut bool, ch: char| {
+        if ch == ' ' {
+            if !*last_space {
+                out.push(' ');
+                *last_space = true;
+            }
+        } else {
+            out.push(ch);
+            *last_space = false;
+        }
+    };
+    for c in s.chars() {
+        match c {
+            '\u{2019}' => push_char(&mut out, &mut last_space, '\''),
+            '\u{FF0C}' => push_char(&mut out, &mut last_space, ','),
+            '\u{FF08}' => {
+                push_char(&mut out, &mut last_space, ' ');
+                push_char(&mut out, &mut last_space, '(');
+            }
+            '\u{FF09}' => {
+                push_char(&mut out, &mut last_space, ' ');
+                push_char(&mut out, &mut last_space, ')');
+            }
+            '[' => push_char(&mut out, &mut last_space, '('),
+            ']' => push_char(&mut out, &mut last_space, ')'),
+            other => push_char(&mut out, &mut last_space, other),
+        }
     }
-    t.trim().replace("acoustic version", "acoustic")
+    let trimmed = out.trim();
+    if trimmed.contains("acoustic version") {
+        trimmed.replace("acoustic version", "acoustic")
+    } else if trimmed.len() == out.len() {
+        out
+    } else {
+        trimmed.to_owned()
+    }
 }
 
 fn dash_form(s: &str) -> String {
