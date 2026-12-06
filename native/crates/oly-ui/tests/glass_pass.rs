@@ -8,8 +8,8 @@
 //! three D3D11 draws; this test proves the GPU bytes match the reference
 //! bytes, so any future drift in either is caught against the frozen math.
 
-use oly_render::glass::gpu::{GlassRenderer, GlassRequest};
-use oly_render::glass::{Material, Rect, composite_glass, rounded_rect_sdf};
+use oly_ui::glass_pass::gpu::{GlassRenderer, GlassRequest};
+use oly_ui::glass_pass::{Material, Rect, composite_glass, rounded_rect_sdf};
 
 /// Maximum per-channel delta tolerated on pixels fully inside the panel and
 /// away from the rim band and the rounded corners.
@@ -372,12 +372,6 @@ fn liquid_refraction_changes_edges_but_keeps_the_frosted_center() {
     renderer.render(&request).unwrap();let faded=renderer.read_output(sc.region).unwrap();
     let center=(((MARGIN+PANEL_H/2)*sc.region.0+MARGIN+PANEL_W/2)*4) as usize;
     assert!((faded[center+3] as i32-128).abs()<=1,"exit opacity must reach the actual GPU output");
-    if let Some(dir)=std::env::var_os("OLY_LIQUID_EVIDENCE") {
-        let dir=std::path::PathBuf::from(dir);std::fs::create_dir_all(&dir).unwrap();
-        image::save_buffer(dir.join("legacy-optics.png"),&base,sc.region.0,sc.region.1,image::ColorType::Rgba8).unwrap();
-        image::save_buffer(dir.join("liquid-optics.png"),&liquid,sc.region.0,sc.region.1,image::ColorType::Rgba8).unwrap();
-    }
-
 }
 
 #[test]
@@ -414,5 +408,4 @@ fn moving_pointer_light_changes_the_rim_without_washing_out_the_center() {
         if sdf > -10.0 && sdf < -0.5 && left[i..i+3]!=right[i..i+3] {changed+=1;}
     }}
     assert!(changed>40,"the highlight must follow the pointer");
-    if let Some(dir)=std::env::var_os("OLY_LIQUID_EVIDENCE") {let dir=std::path::PathBuf::from(dir);std::fs::create_dir_all(&dir).unwrap();image::save_buffer(dir.join("light-left.png"),&left,sc.region.0,sc.region.1,image::ColorType::Rgba8).unwrap();image::save_buffer(dir.join("light-right.png"),&right,sc.region.0,sc.region.1,image::ColorType::Rgba8).unwrap();}
 }

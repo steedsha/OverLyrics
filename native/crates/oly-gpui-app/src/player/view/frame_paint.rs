@@ -12,7 +12,6 @@ pub(super) fn paint_frame(
     window: &mut Window,
     cx: &mut App,
     plan: &Plan,
-    more_items: &[&str],
     candidates: &[PickerEntry],
     _picked: usize,
     volume_value: f64,
@@ -40,6 +39,18 @@ pub(super) fn paint_frame(
             px(win_radius),
             bg,
         );
+    } else if let Some(dda) = plan.dda_backdrop {
+        window.paint_custom_surface_rounded(
+            gpui_kit::Bounds {
+                origin: point(px(0.0), px(0.0)),
+                size: gpui_kit::size(px(m.win_w), px(m.win_h)),
+            },
+            px(win_radius),
+            dda,
+        );
+        if let Some((wg, bw, bh)) = plan.dda_window_glass {
+            crate::player::ui_v2::paint_window_glass(window, bw, bh, wg);
+        }
     } else {
         let bg_color = match plan.display.theme_mode {
             model::ThemeMode::Light if !plan.immersion && plan.mode == Mode::Window => {
@@ -82,7 +93,7 @@ pub(super) fn paint_frame(
         let radius = if plan.mode == Mode::Album {
             win_radius
         } else if matches!(plan.mode, Mode::Mini | Mode::Lyrics) {
-            crate::player::details::compact_cover_radius(plan.display.cover_radius)
+            oly_ui::details::compact_cover_radius(plan.display.cover_radius)
         } else {
             (plan.display.cover_radius * scale_r * m.ui_scale).min(cover.w * 0.5)
         };
@@ -708,7 +719,7 @@ pub(super) fn paint_frame(
     let fold_shown = !plan.settings_only
         && cg_alpha > 0.005
         && matches!(plan.mode, Mode::Mini | Mode::Lyrics)
-        && (crate::player::details::fold_visible(plan.cursor, m.win_w, m.win_h)
+        && (oly_ui::details::fold_visible(plan.cursor, m.win_w, m.win_h)
             || fold_fb.hover > 0.01
             || fold_fb.press > 0.01);
     if fold_shown {
@@ -803,31 +814,54 @@ pub(super) fn paint_frame(
     } // end fg_alpha > 0.005
     }
     // 8. Panels last: each one samples the frame behind it in the same pass.
-    chrome::set_light_theme(light_panel);
+    let panel_theme = plan.display.theme_mode.to_ui();
+    chrome::with_theme_mode(panel_theme, || {
     for panel in &plan.panels {
+        let panel_box = Box4::new(
+            panel.rect.left as f32,
+            panel.rect.top as f32,
+            panel.rect.width as f32,
+            panel.rect.height as f32,
+        );
         let bounds = gpui_kit::Bounds {
-            origin: point(px(panel.rect.left as f32), px(panel.rect.top as f32)),
-            size: gpui_kit::size(px(panel.rect.width as f32), px(panel.rect.height as f32)),
+            origin: point(px(panel_box.x), px(panel_box.y)),
+            size: gpui_kit::size(px(panel_box.w), px(panel_box.h)),
         };
-        if !plan.settings_only && plan.immersion {chrome::elevation(window, Box4::new(panel.rect.left as f32, panel.rect.top as f32, panel.rect.width as f32, panel.rect.height as f32), panel_radius, panel.surface_alpha);}
-        // Sidecar windows rely on DWM directly; main-window popovers run the
-        // alpha-preserving glass shader so desktop areas stay translucent while
-        // underlying cover/lyrics still receive frosted Gaussian blur.
-        if plan.settings_only && matches!(panel.kind, PanelKind::Settings | PanelKind::Dropdown) {
-            let r = Box4::new(
-                panel.rect.left as f32,
-                panel.rect.top as f32,
-                panel.rect.width as f32,
-                panel.rect.height as f32,
-            );
-            paint_sidecar_glass_frame(
+        if plan.settings_only && panel.kind == PanelKind::Settings {
+            if let Some(dda) = plan.dda_backdrop {
+                window.paint_custom_surface_rounded(
+                    gpui_kit::Bounds {
+                        origin: point(px(0.0), px(0.0)),
+                        size: gpui_kit::size(px(m.win_w), px(m.win_h)),
+                    },
+                    px(8.0),
+                    dda,
+                );
+            }
+        }
+        if matches!(panel.kind, PanelKind::More | PanelKind::Volume | PanelKind::Picker)
+            || (panel.kind == PanelKind::Settings && (!plan.settings_only || plan.dda_backdrop.is_some()))
+        {
+            crate::player::ui_v2::paint_overlay_glass(
                 window,
-                r,
-                panel_radius,
-                plan.display.theme_mode,
-                panel.surface_alpha,
+                panel_box,
+                crate::player::ui_v2::OverlayGlassHandle {
+                    surface: panel.surface,
+                    snapshot: panel.snapshot,
+                    hook: panel.hook,
+                },
+            );
+        } else if plan.settings_only && matches!(panel.kind, PanelKind::Settings | PanelKind::Dropdown) {
+            crate::player::ui_v2::paint_dwm_popover_rim(
+                window,
+                panel_box,
+                8.0,
+                panel_theme,
             );
         } else {
+            if !plan.settings_only && plan.immersion {
+                chrome::elevation(window, panel_box, panel_radius, panel.surface_alpha);
+            }
             window.paint_custom_surface_with_scene(bounds, panel.surface, panel.snapshot, panel.hook);
         }
         let text = |alpha: f32| chrome::text(alpha*panel.content_alpha);
@@ -850,138 +884,34 @@ pub(super) fn paint_frame(
                 }
             }
             PanelKind::More => {
-                let x = panel.rect.left as f32;
-                let top = panel.rect.top as f32;
-                let r=Box4::new(x,top,panel.rect.width as f32,panel.rect.height as f32);
-                let swell = plan.mode_swell.max(0.0);
-                chrome::paint_segmented_well(
-                    window,
-                    plan.mode_well_rect,
-                    plan.mode_well_rect.h * 0.5,
-                    panel.content_alpha,
-                );
-                let active_mode = plan.active_mode;
-                let active_fb = feedback(Hot::MenuMode(active_mode));
-                let lens_box = Box4::new(
-                    plan.mode_lens_rect.x + active_fb.pull[0] * 0.35,
-                    plan.mode_lens_rect.y + active_fb.pull[1] * 0.25,
-                    plan.mode_lens_rect.w,
-                    plan.mode_lens_rect.h,
-                );
-                let lens_radius = lens_box.h * 0.5;
-                let (rest_alpha, _) = chrome::segmented_crossfade(swell);
-                chrome::paint_segmented_rest_pill(
-                    window,
-                    lens_box,
-                    lens_radius,
-                    plan.display.accent_hex,
-                    rest_alpha,
-                    panel.content_alpha,
-                );
-                let mode_font_sz = 12.0 * (1.0 + 0.10 * swell);
-                let base_track_cx = r.x + r.w * 0.5;
-                let spread = if r.w > 20.0 {
-                    plan.mode_well_rect.w / (r.w - 16.0)
-                } else {
-                    1.0
+                use crate::player::ui_v2::more_menu::{
+                    paint_more_menu, ModeLensGlass, MoreMenuProps, MoreMenuTarget,
                 };
-                let scaled_mode_slot = |i: u8| {
-                    let b_base = input::mode_rect(r, i);
-                    let cx = base_track_cx + (b_base.centre().0 - base_track_cx) * spread;
-                    Box4::new(cx - b_base.w * 0.5, b_base.y, b_base.w, b_base.h)
+                let props = MoreMenuProps {
+                    rect: panel_box,
+                    content_alpha: panel.content_alpha,
+                    accent_hex: plan.display.accent_hex,
+                    mode_well_rect: plan.mode_well_rect,
+                    mode_lens_rect: plan.mode_lens_rect,
+                    mode_swell: plan.mode_swell,
+                    active_mode: plan.active_mode,
+                    mode_lens_glass: plan.mode_lens_glass.as_ref().map(|g| ModeLensGlass {
+                        rect: g.rect,
+                        surface: g.surface,
+                        snapshot: g.snapshot,
+                        hook: g.hook,
+                    }),
+                    show_wallpaper_row: plan.show_wallpaper_row,
+                    show_media_row: plan.show_media_row,
+                    sync_label: &plan.sync_label,
+                    sync_enabled: plan.sync_enabled,
                 };
-                // 1. Paint labels over the soft rest pill; the selected label carries the active accent.
-                for i in 0..4u8 {
-                    let b = scaled_mode_slot(i);
-                    let selected = i == active_mode;
-                    let mf = feedback(Hot::MenuMode(i));
-                    if !selected && (mf.hover > 0.01 || mf.press > 0.01) && swell < 0.1 {
-                        chrome::control_surface_alpha(window, b, mf, false, panel.content_alpha * 0.45);
-                    }
-                    chrome::paint_text_box_centred(
-                        window,
-                        input::MODE_LABELS[i as usize],
-                        b,
-                        mode_font_sz,
-                        if selected { 650.0 } else { 550.0 },
-                        if selected {
-                            chrome::segmented_active_text_blended(plan.display.accent_hex, rest_alpha, 0.96 * panel.content_alpha)
-                        } else {
-                            text(0.62 + 0.22 * mf.hover)
-                        },
-                    );
-                }
-                // 2. While dragging/sliding, composite the transparent liquid droplet with edge blur & refraction.
-                if swell > 0.005 {
-                    if let Some(lens_glass) = &plan.mode_lens_glass {
-                        window.paint_custom_surface_with_scene(
-                            gpui_kit::Bounds {
-                                origin: point(px(lens_glass.rect.left as f32), px(lens_glass.rect.top as f32)),
-                                size: gpui_kit::size(px(lens_glass.rect.width as f32), px(lens_glass.rect.height as f32)),
-                            },
-                            lens_glass.surface,
-                            lens_glass.snapshot,
-                            lens_glass.hook,
-                        );
-                    }
-                    chrome::paint_segmented_lens(
-                        window,
-                        lens_box,
-                        lens_radius,
-                        plan.mode_swell,
-                        active_fb,
-                        panel.content_alpha,
-                    );
-                }
-                let mut rows_spec: Vec<(&str, Icon)> = vec![
-                    (more_items[0], Icon::Sync),
-                    (more_items[1], Icon::List),
-                    (more_items[2], Icon::MotionCover),
-                    (input::MORE_DESKTOP_LABEL, Icon::DesktopLyrics),
-                ];
-                if plan.show_wallpaper_row {
-                    rows_spec.push((input::MORE_WALLPAPER_LABEL, Icon::Wallpaper));
-                }
-                if plan.show_media_row {
-                    rows_spec.push((input::MORE_MEDIA_LABEL, Icon::Play));
-                }
-                rows_spec.push((more_items[3], Icon::Settings));
-                let row_count = rows_spec.len();
-                for (i, (item, icon)) in rows_spec.into_iter().enumerate() {
-                    let b = input::row_rect_count(r, i as u8, row_count);
-                    let f = feedback(Hot::MoreRow(i as u8));
-                    if i == 0 || i == row_count - 1 {
-                        chrome::fill_round(
-                            window,
-                            r.x + 12.0,
-                            b.y - 3.0,
-                            (r.w - 24.0).max(20.0),
-                            0.75,
-                            0.35,
-                            text(0.08),
-                        );
-                    }
-                    if i > 0 {
-                        chrome::control_surface_alpha_radius(window, b, f, false, panel.content_alpha, 13.5);
-                        chrome::chevron(window, b.right() - 16.0, b.y + (b.h - 8.0) * 0.5, text(0.36 + 0.30 * f.hover));
-                    }
-                    icons::paint(window,cx,icon,Box4::new(x+14.0,b.y+(b.h-16.0)*0.5,16.0,16.0),text(0.55 + 0.25 * f.hover));
-                    chrome::paint_text_vcentred(window,item,x+38.0,b.centre().1,12.0,500.0,text(0.88 + 0.08 * f.hover));
-                    if i == 0 {
-                        let minus_b = input::sync_rect_count(r, false, row_count);
-                        let plus_b = input::sync_rect_count(r, true, row_count);
-                        chrome::paint_stepper(
-                            window,
-                            minus_b,
-                            plus_b,
-                            feedback(Hot::SyncMinus),
-                            feedback(Hot::SyncPlus),
-                            &plan.sync_label,
-                            plan.sync_enabled,
-                            panel.content_alpha,
-                        );
-                    }
-                }
+                paint_more_menu(window, cx, &props, |target| match target {
+                    MoreMenuTarget::Mode(i) => feedback(Hot::MenuMode(i)),
+                    MoreMenuTarget::Row(i) => feedback(Hot::MoreRow(i)),
+                    MoreMenuTarget::SyncMinus => feedback(Hot::SyncMinus),
+                    MoreMenuTarget::SyncPlus => feedback(Hot::SyncPlus),
+                });
             }
             PanelKind::Volume => {
                 paint_volume_panel_contents(
@@ -1075,6 +1005,7 @@ pub(super) fn paint_frame(
             PanelKind::Island => {}
         }
     }
+    });
     if let Some(lens) = &plan.slider_lens {
         window.paint_custom_surface_with_scene(
             gpui_kit::Bounds {
@@ -1108,39 +1039,6 @@ pub(super) fn paint_frame(
 
 fn panel_anchor_hint(r: Box4) -> f32 {
     r.y
-}
-
-pub(in crate::player) fn paint_sidecar_glass_frame(
-    window: &mut Window,
-    r: Box4,
-    radius: f32,
-    theme_mode: model::ThemeMode,
-    surface_alpha: f32,
-) {
-    let sidecar_alpha = match theme_mode {
-        model::ThemeMode::Light => 0.88,
-        model::ThemeMode::Dark => 0.84,
-        model::ThemeMode::LiquidGlass => 0.29,
-    };
-    chrome::fill_round(
-        window,
-        r.x,
-        r.y,
-        r.w,
-        r.h,
-        radius,
-        chrome::themed_surface(sidecar_alpha * surface_alpha),
-    );
-    chrome::stroke_round(
-        window,
-        r.x,
-        r.y,
-        r.w,
-        r.h,
-        radius,
-        1.0,
-        chrome::themed_border(0.18 * surface_alpha),
-    );
 }
 
 #[allow(clippy::too_many_arguments)]

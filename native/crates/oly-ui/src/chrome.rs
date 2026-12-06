@@ -10,13 +10,14 @@ use gpui_kit::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The body text colour (`--text` in the shipped stylesheet).
-pub const TEXT_HEX: u32 = 0xF4F6_F8;
+pub const TEXT_HEX: u32 = 0xF4_F6_F8;
 /// Light theme body text colour (soft charcoal slate for comfortable contrast on bright glass).
-pub const LIGHT_TEXT_HEX: u32 = 0x1F24_2D;
+pub const LIGHT_TEXT_HEX: u32 = 0x1F_24_2D;
 /// The default UI accent colour (Liquid Blue).
-pub const ACCENT_HEX: u32 = 0x0A84_FF;
+pub const ACCENT_HEX: u32 = 0x0A_84_FF;
 
 static LIGHT_THEME: AtomicBool = AtomicBool::new(false);
+static CLEAR_GLASS: AtomicBool = AtomicBool::new(false);
 
 /// Set active UI theme for the current paint pass.
 pub fn set_light_theme(light: bool) {
@@ -26,20 +27,64 @@ pub fn set_light_theme(light: bool) {
 /// Runs `f` with the global light-theme flag set to `light`, restoring the
 /// previous value automatically via RAII even on early return or panic.
 pub fn with_light_theme<R>(light: bool, f: impl FnOnce() -> R) -> R {
-    struct Guard(bool);
+    with_theme(light, false, f)
+}
+
+/// Runs `f` with both `light` and `clear_glass` theme flags set, restoring both
+/// automatically via RAII even on early return or panic.
+pub fn with_theme<R>(light: bool, clear_glass: bool, f: impl FnOnce() -> R) -> R {
+    struct Guard(bool, bool);
     impl Drop for Guard {
         fn drop(&mut self) {
             LIGHT_THEME.store(self.0, Ordering::Relaxed);
+            CLEAR_GLASS.store(self.1, Ordering::Relaxed);
         }
     }
-    let prev = LIGHT_THEME.swap(light, Ordering::Relaxed);
-    let _guard = Guard(prev);
+    let prev_light = LIGHT_THEME.swap(light, Ordering::Relaxed);
+    let prev_clear = CLEAR_GLASS.swap(clear_glass, Ordering::Relaxed);
+    let _guard = Guard(prev_light, prev_clear);
     f()
+}
+
+/// Runs `f` with the explicit three-state [`crate::theme::ThemeMode`] active, restoring
+/// previous flags automatically via RAII even on early return or panic.
+pub fn with_theme_mode<R>(mode: crate::theme::ThemeMode, f: impl FnOnce() -> R) -> R {
+    with_theme(mode.uses_dark_ink(), mode.is_clear_glass(), f)
+}
+
+/// Active three-state [`crate::theme::ThemeMode`] for the current paint pass.
+pub fn theme_mode() -> crate::theme::ThemeMode {
+    if is_clear_glass() {
+        crate::theme::ThemeMode::Clear
+    } else if is_light_theme() {
+        crate::theme::ThemeMode::Light
+    } else {
+        crate::theme::ThemeMode::Dark
+    }
 }
 
 /// Whether the active paint pass is using the light theme.
 pub fn is_light_theme() -> bool {
     LIGHT_THEME.load(Ordering::Relaxed)
+}
+
+/// Whether the active paint pass is using the pure transparent Liquid Glass theme.
+pub fn is_clear_glass() -> bool {
+    CLEAR_GLASS.load(Ordering::Relaxed)
+}
+
+/// Computes `(scale_factor, illumination)` for a segmented slot overlapped by a dragging glass lens
+/// (works for both horizontal and vertical [`SegmentedLens`] tracks).
+pub fn lens_slot_magnification(
+    slot_r: crate::geometry::Box4,
+    lens_r: crate::geometry::Box4,
+    swell: f32,
+) -> (f32, f32) {
+    let ox = (lens_r.right().min(slot_r.right()) - lens_r.x.max(slot_r.x)).max(0.0) / slot_r.w.max(1.0);
+    let oy = (lens_r.bottom().min(slot_r.bottom()) - lens_r.y.max(slot_r.y)).max(0.0) / slot_r.h.max(1.0);
+    let overlap = (ox * oy).clamp(0.0, 1.0);
+    let illum = (overlap * swell.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+    (1.0 + 0.18 * illum, illum)
 }
 
 /// Active lyric glyph RGB (`0xRRGGBB`) for the current theme.
@@ -49,13 +94,13 @@ pub fn lyric_text_rgb() -> u32 {
 
 /// Frosted panel surface colour (shallow dark in dark mode, bright snow-white in light mode).
 pub fn themed_surface(alpha: f32) -> Hsla {
-    let hex = if is_light_theme() { 0xFAFC_FF } else { 0x1618_1D };
+    let hex = if is_light_theme() { 0xFA_FC_FF } else { 0x16_18_1D };
     Hsla::from(rgb(hex)).opacity(alpha)
 }
 
 /// Subtle hairline border colour for panels and cards.
 pub fn themed_border(alpha: f32) -> Hsla {
-    let hex = if is_light_theme() { 0x0000_00 } else { TEXT_HEX };
+    let hex = if is_light_theme() { 0x00_00_00 } else { TEXT_HEX };
     Hsla::from(rgb(hex)).opacity(alpha)
 }
 
@@ -85,9 +130,20 @@ pub fn accent_contrast_text(_accent_hex: u32, alpha: f32) -> Hsla {
     }
 }
 
-/// High-contrast label for crisp active segments on dark/tinted glass.
+/// Brightens the default Liquid Blue accent on Dark and Clear glass so active segment labels
+/// stay luminous and effortless to read while preserving any custom user accent colour.
+#[inline]
+fn segmented_accent_hex(accent_hex: u32) -> u32 {
+    if !is_light_theme() && accent_hex == ACCENT_HEX {
+        0x40_9C_FF
+    } else {
+        accent_hex
+    }
+}
+
+/// High-contrast accent label for active segments, matching `oly-ui-lab` across Light, Dark, and Clear.
 pub fn segmented_active_text(accent_hex: u32, alpha: f32) -> Hsla {
-    accent_contrast_text(accent_hex, alpha)
+    accent_rgb(segmented_accent_hex(accent_hex), alpha.clamp(0.0, 1.0))
 }
 
 /// Smooth overlapping crossfade factors `(rest_alpha, glass_alpha)` for segmented selectors.
@@ -102,9 +158,9 @@ pub fn segmented_crossfade(swell: f32) -> (f32, f32) {
     (rest_alpha, glass_alpha)
 }
 
-/// Smoothly keeps active segment labels crisp across rest and glass states.
+/// Smoothly keeps active segment labels crisp in the active accent colour across rest and glass states.
 pub fn segmented_active_text_blended(accent_hex: u32, _rest_alpha: f32, alpha: f32) -> Hsla {
-    accent_contrast_text(accent_hex, alpha)
+    accent_rgb(segmented_accent_hex(accent_hex), alpha.clamp(0.0, 1.0))
 }
 
 /// The interface font.
@@ -114,20 +170,12 @@ pub fn segmented_active_text_blended(accent_hex: u32, _rest_alpha: f32, alpha: f
 /// not packaged with the experiment.
 pub fn ui_font(weight: f32) -> Font {
     let mut font = gpui_kit::font("Pretendard");
-    // Dark-on-light text suffers from DirectWrite faux-bold thickening on
-    // single-weight CJK faces (e.g. 檎风黑体 CHS) when weight >= 550.
-    let effective_weight = if is_light_theme() && weight > 500.0 {
-        500.0
-    } else {
-        weight
-    };
-    font.weight = FontWeight(effective_weight);
+    font.weight = FontWeight(weight);
     font.fallbacks = Some(FontFallbacks::from_fonts(vec![
-        "檎风黑体 CHS".to_string(),
         "Microsoft YaHei".to_string(),
+        "Segoe UI".to_string(),
         "SimHei".to_string(),
         "Deng".to_string(),
-        "Segoe UI".to_string(),
     ]));
     font
 }
@@ -223,6 +271,7 @@ pub fn paint_text_tracked(
 }
 
 /// One line of text, horizontally centred in `[x, x + width)`.
+#[allow(clippy::too_many_arguments)]
 pub fn paint_text_centred(
     window: &mut Window,
     s: &str,
@@ -269,6 +318,7 @@ pub fn paint_text_vcentred(
 }
 
 /// Fitted text, left-aligned at `x` and optically centred vertically around `cy`.
+#[allow(clippy::too_many_arguments)]
 pub fn paint_text_fitted_vcentred(
     window: &mut Window,
     text: &str,
@@ -315,6 +365,7 @@ pub fn fill_round_subpixel(window: &mut Window, x: f32, y: f32, w: f32, h: f32, 
 }
 
 /// A rounded rectangle outline.
+#[allow(clippy::too_many_arguments)]
 pub fn stroke_round(
     window: &mut Window,
     x: f32,
@@ -331,7 +382,7 @@ pub fn stroke_round(
     window.paint_quad(quad(
         bounds(point(px(x), px(y)), size(px(w), px(h))),
         Corners::all(px(r)),
-        Hsla::default(),
+        color.opacity(0.0),
         Edges::all(px(width)),
         color,
         BorderStyle::Solid,
@@ -347,6 +398,141 @@ fn paint_polygon(window: &mut Window, points: Vec<Point<Pixels>>, color: Hsla) {
     if let Ok(path) = builder.build() {
         window.paint_path(path, color);
     }
+}
+
+/// A crisp geometric `×` close icon centred exactly on `(cx, cy)`.
+pub fn icon_close(window: &mut Window, cx: f32, cy: f32, size: f32, color: Hsla) {
+    let half = size * 0.5;
+    let stroke = (size * 0.13).clamp(1.2, 2.0);
+    for (dx, dy) in [(half, half), (half, -half)] {
+        let mut p = PathBuilder::stroke(px(stroke));
+        p.move_to(point(px(cx - dx), px(cy - dy)));
+        p.line_to(point(px(cx + dx), px(cy + dy)));
+        if let Ok(path) = p.build() {
+            window.paint_path(path, color);
+        }
+    }
+}
+
+/// Optically centred magnifying-glass search icon.
+pub fn icon_search(window: &mut Window, cx: f32, cy: f32, size: f32, color: Hsla) {
+    let r = size * 0.34;
+    let stroke = (size * 0.115).clamp(1.35, 2.0);
+    let ocx = cx - size * 0.08;
+    let ocy = cy - size * 0.08;
+    stroke_round(window, ocx - r, ocy - r, r * 2.0, r * 2.0, r, stroke, color);
+    let diag = r * 0.72;
+    let hx0 = ocx + diag;
+    let hy0 = ocy + diag;
+    let hx1 = ocx + r + size * 0.20;
+    let hy1 = ocy + r + size * 0.20;
+    let mut b = PathBuilder::stroke(px(stroke * 1.05));
+    b.move_to(point(px(hx0), px(hy0)));
+    b.line_to(point(px(hx1), px(hy1)));
+    if let Ok(path) = b.build() {
+        window.paint_path(path, color);
+    }
+}
+
+/// Three centred horizontal filter/sort bars (longest at top, shortest at bottom),
+/// matching the circular Liquid Glass action button in the iOS reference.
+pub fn icon_filter_lines(window: &mut Window, cx: f32, cy: f32, size: f32, color: Hsla) {
+    let h = (size * 0.115).clamp(1.5, 2.2);
+    let gap = size * 0.27;
+    let widths = [size * 0.88, size * 0.58, size * 0.28];
+    for (i, w) in widths.iter().enumerate() {
+        let y = cy + (i as f32 - 1.0) * gap - h * 0.5;
+        fill_round(window, cx - w * 0.5, y, *w, h, h * 0.5, color);
+    }
+}
+
+/// 2×2 rounded-square dashboard icon (`仪表盘`).
+pub fn icon_tab_dashboard(window: &mut Window, cx: f32, cy: f32, size: f32, color: Hsla) {
+    let gap = size * 0.11;
+    let cell = (size - gap) * 0.5;
+    let rad = cell * 0.34;
+    let x0 = cx - size * 0.5;
+    let y0 = cy - size * 0.5;
+    for r in 0..2 {
+        for c in 0..2 {
+            fill_round(
+                window,
+                x0 + c as f32 * (cell + gap),
+                y0 + r as f32 * (cell + gap),
+                cell,
+                cell,
+                rad,
+                color,
+            );
+        }
+    }
+}
+
+/// Filled globe icon with crisp white meridian & equator cutouts (`代理`).
+pub fn icon_tab_proxy(window: &mut Window, cx: f32, cy: f32, size: f32, color: Hsla, cutout: Hsla) {
+    let r = size * 0.48;
+    fill_round(window, cx - r, cy - r, r * 2.0, r * 2.0, r, color);
+    let sw = (size * 0.085).clamp(1.3, 2.2);
+    // Horizontal equator bar
+    fill_round(window, cx - r * 0.92, cy - sw * 0.5, r * 1.84, sw, sw * 0.5, cutout);
+    // Vertical meridian ellipse outline (approximated by a smooth oval stroke)
+    let ew = r * 0.94;
+    let eh = r * 1.92;
+    stroke_round(window, cx - ew * 0.5, cy - eh * 0.5, ew, eh, ew * 0.48, sw, cutout);
+}
+
+/// Document with folded corner & two lines (`配置`).
+pub fn icon_tab_config(window: &mut Window, cx: f32, cy: f32, size: f32, color: Hsla, cutout: Hsla) {
+    let w = size * 0.76;
+    let h = size * 0.94;
+    let x = cx - w * 0.5;
+    let y = cy - h * 0.5;
+    fill_round(window, x, y, w, h, size * 0.16, color);
+    // Folded top-right triangle cutout
+    let fold = w * 0.34;
+    paint_polygon(
+        window,
+        vec![
+            point(px(x + w - fold), px(y - 0.5)),
+            point(px(x + w + 0.5), px(y - 0.5)),
+            point(px(x + w + 0.5), px(y + fold)),
+        ],
+        cutout,
+    );
+    // Two interior lines
+    let lh = (size * 0.09).clamp(1.4, 2.2);
+    fill_round(window, x + w * 0.22, cy - lh * 0.4, w * 0.52, lh, lh * 0.5, cutout);
+    fill_round(window, x + w * 0.22, cy + size * 0.16, w * 0.34, lh, lh * 0.5, cutout);
+}
+
+/// Briefcase / toolbox icon (`工具`).
+pub fn icon_tab_tools(window: &mut Window, cx: f32, cy: f32, size: f32, color: Hsla, cutout: Hsla) {
+    let w = size * 0.96;
+    let h = size * 0.68;
+    let x = cx - w * 0.5;
+    let y = cy - h * 0.36;
+    // Top handle arch
+    let hw = w * 0.42;
+    let hh = size * 0.26;
+    stroke_round(
+        window,
+        cx - hw * 0.5,
+        y - hh * 0.62,
+        hw,
+        hh,
+        hh * 0.4,
+        (size * 0.10).clamp(1.6, 2.4),
+        color,
+    );
+    // Main briefcase body
+    fill_round(window, x, y, w, h, size * 0.16, color);
+    // Horizontal clasp line + center buckle ring
+    let lh = (size * 0.075).clamp(1.2, 2.0);
+    fill_round(window, x, y + h * 0.44 - lh * 0.5, w, lh, 0.0, cutout);
+    let bd = size * 0.24;
+    fill_round(window, cx - bd * 0.5, y + h * 0.44 - bd * 0.5, bd, bd, bd * 0.5, cutout);
+    let bi = bd * 0.46;
+    fill_round(window, cx - bi * 0.5, y + h * 0.44 - bi * 0.5, bi, bi, bi * 0.5, color);
 }
 
 /// A play triangle.
@@ -471,6 +657,7 @@ pub fn slider_knob_rect(
 }
 
 /// A slider: track, filled portion, knob. Returns the knob centre x.
+#[allow(clippy::too_many_arguments)]
 pub fn paint_slider(
     window: &mut Window,
     x: f32,
@@ -507,6 +694,7 @@ pub fn paint_slider(
             accent_color,
         );
         let glow_w = 12.0_f32.min(filled);
+        let white = Hsla::from(rgb(0xFF_FF_FF));
         window.paint_quad(quad(
             bounds(
                 point(px(x + filled - glow_w), px(cy - track_h * 0.5)),
@@ -515,8 +703,8 @@ pub fn paint_slider(
             Corners::all(px(track_h * 0.5)),
             linear_gradient(
                 90.0,
-                linear_color_stop(text(0.0), 0.0),
-                linear_color_stop(text((0.35 + 0.25 * press) * opacity), 1.0),
+                linear_color_stop(white.opacity(0.0), 0.0),
+                linear_color_stop(white.opacity((0.35 + 0.25 * press) * opacity), 1.0),
             ),
             Edges::default(),
             Hsla::default(),
@@ -525,28 +713,45 @@ pub fn paint_slider(
     }
     let kr = slider_knob_rect(x, y, width, fraction, response);
     let radius = kr.w.min(kr.h) * 0.5;
-    elevation(window, kr, radius, (0.65 + 0.28 * press + 0.08 * response.hover) * opacity);
-    // Quiet at rest, transient glass lens when held: as `press` rises, the opaque
-    // white body yields to a translucent specular shell so the D3D11 lens pass
-    // (or the track beneath) refracts through the knob.
-    let body_alpha = (0.88 * (1.0 - press.clamp(0.0, 1.0) * 0.72) + 0.06 * response.flash) * opacity;
-    let rim_alpha = (0.78 + 0.18 * press + 0.10 * response.hover) * opacity;
-    window.paint_quad(quad(
-        bounds(point(px(kr.x), px(kr.y)), size(px(kr.w), px(kr.h))),
-        Corners::all(px(radius)),
-        linear_gradient(
-            145.0 + response.focus[0] * 35.0,
-            linear_color_stop(text((body_alpha + 0.10).min(1.0)), 0.0),
-            linear_color_stop(text(body_alpha * 0.86), 1.0),
-        ),
-        Edges::all(px(0.85 + 0.25 * press)),
-        text(rim_alpha.min(1.0)),
-        BorderStyle::Solid,
-    ));
+    elevation(window, kr, radius, (0.55 + 0.22 * press + 0.08 * response.hover) * opacity);
+    if is_light_theme() {
+        let body_a = (0.97 - press.clamp(0.0, 1.0) * 0.14) * opacity;
+        let top = Hsla::from(rgb(0xFF_FF_FF)).opacity(body_a);
+        let bot = Hsla::from(rgb(0xF1_F4_F9)).opacity(body_a);
+        let rim = Hsla::from(rgb(0x14_18_1F)).opacity((0.12 + 0.08 * response.hover + 0.08 * press) * opacity);
+        window.paint_quad(quad(
+            bounds(point(px(kr.x), px(kr.y)), size(px(kr.w), px(kr.h))),
+            Corners::all(px(radius)),
+            linear_gradient(
+                180.0,
+                linear_color_stop(top, 0.0),
+                linear_color_stop(bot, 1.0),
+            ),
+            Edges::all(px(0.85)),
+            rim,
+            BorderStyle::Solid,
+        ));
+    } else {
+        let body_alpha = (0.88 * (1.0 - press.clamp(0.0, 1.0) * 0.72) + 0.06 * response.flash) * opacity;
+        let rim_alpha = (0.78 + 0.18 * press + 0.10 * response.hover) * opacity;
+        window.paint_quad(quad(
+            bounds(point(px(kr.x), px(kr.y)), size(px(kr.w), px(kr.h))),
+            Corners::all(px(radius)),
+            linear_gradient(
+                180.0,
+                linear_color_stop(text((body_alpha + 0.10).min(1.0)), 0.0),
+                linear_color_stop(text(body_alpha * 0.86), 1.0),
+            ),
+            Edges::all(px(0.85 + 0.25 * press)),
+            text(rim_alpha.min(1.0)),
+            BorderStyle::Solid,
+        ));
+    }
     x + filled
 }
 
 /// A two-state switch pill. `fraction` animates the knob between the ends.
+#[allow(clippy::too_many_arguments)]
 pub fn paint_switch(
     window: &mut Window,
     x: f32,
@@ -608,66 +813,98 @@ pub fn paint_switch_with_accent(
     let tx = x + (w - tw) * 0.5 + f.pull[0] * 0.12;
     let ty = y + (h - th) * 0.5 + f.pull[1] * 0.08;
     // Recessed neutral liquid-transparent glass well.
-    let well_color = if is_light_theme() {
-        Hsla::from(rgb(0x14_18_1F)).opacity((0.12 - 0.03 * fraction) * opacity)
-    } else {
-        Hsla::from(rgb(0x0809_0C)).opacity((0.24 - 0.04 * fraction) * opacity)
-    };
-    fill_round(
-        window,
-        tx,
-        ty,
-        tw,
-        th,
-        th * 0.5,
-        well_color,
-    );
-    window.paint_quad(quad(
-        bounds(point(px(tx), px(ty)), size(px(tw), px(th))),
-        Corners::all(px(th * 0.5)),
-        linear_gradient(
-            145.0,
-            linear_color_stop(text((0.10 + 0.05 * f.hover) * opacity), 0.0),
-            linear_color_stop(text((0.04 + 0.03 * f.hover) * opacity), 1.0),
-        ),
-        Edges::all(px(0.8)),
-        text((0.16 + 0.14 * f.hover + 0.08 * press) * opacity),
-        BorderStyle::Solid,
-    ));
-    let kr=crate::details::switch_knob(crate::geometry::Box4::new(tx,ty,tw,th),fraction,press);
-    let kh=kr.h;
-    elevation(window, kr, kh * 0.5, (0.48 + 0.24 * press) * opacity);
-    let knob_alpha =
-        (0.78 + 0.16 * fraction - 0.12 * press.clamp(0.0, 1.0) + 0.08 * f.flash).clamp(0.45, 0.98)
-            * opacity;
-    let rim_alpha = (0.48 + 0.36 * fraction + 0.15 * press).clamp(0.0, 0.96) * opacity;
+    if is_light_theme() {
+        let r_on = ((accent_hex >> 16) & 0xff) as f32 / 255.0;
+        let g_on = ((accent_hex >> 8) & 0xff) as f32 / 255.0;
+        let b_on = (accent_hex & 0xff) as f32 / 255.0;
+        // Blend cleanly from recessed translucent silver-grey (OFF) into luminous accent (ON).
+        let off_r = 0.08;
+        let off_g = 0.095;
+        let off_b = 0.12;
+        let off_a = (0.14 - 0.02 * f.hover).clamp(0.08, 0.20);
+        let on_a = (0.86 + 0.08 * f.hover).clamp(0.0, 1.0);
+        let track_col = Hsla::from(Rgba {
+            r: off_r + (r_on - off_r) * fraction,
+            g: off_g + (g_on - off_g) * fraction,
+            b: off_b + (b_on - off_b) * fraction,
+            a: (off_a + (on_a - off_a) * fraction) * opacity,
+        });
+        let rim_col = if fraction > 0.5 {
+            Hsla::from(rgb(0xFF_FF_FF)).opacity((0.28 + 0.14 * f.hover) * opacity)
+        } else {
+            Hsla::from(rgb(0x14_18_1F)).opacity((0.11 + 0.05 * f.hover + 0.04 * press) * opacity)
+        };
+        window.paint_quad(quad(
+            bounds(point(px(tx), px(ty)), size(px(tw), px(th))),
+            Corners::all(px(th * 0.5)),
+            track_col,
+            Edges::all(px(0.85)),
+            rim_col,
+            BorderStyle::Solid,
+        ));
+        let kr = crate::details::switch_knob(crate::geometry::Box4::new(tx, ty, tw, th), fraction, press);
+        let kh = kr.h;
+        elevation(window, kr, kh * 0.5, (0.45 + 0.20 * press + 0.08 * f.hover) * opacity);
+        let body_a = (0.98 - press.clamp(0.0, 1.0) * 0.10) * opacity;
+        let top = Hsla::from(rgb(0xFF_FF_FF)).opacity(body_a);
+        let bot = Hsla::from(rgb(0xF1_F4_F9)).opacity(body_a);
+        let knob_rim = Hsla::from(rgb(0x14_18_1F))
+            .opacity((0.10 + 0.06 * f.hover + 0.06 * press) * (1.0 - 0.35 * fraction) * opacity);
+        window.paint_quad(quad(
+            bounds(point(px(kr.x), px(kr.y)), size(px(kr.w), px(kr.h))),
+            Corners::all(px(kh * 0.5)),
+            linear_gradient(
+                180.0,
+                linear_color_stop(top, 0.0),
+                linear_color_stop(bot, 1.0),
+            ),
+            Edges::all(px(0.8)),
+            knob_rim,
+            BorderStyle::Solid,
+        ));
+        return;
+    }
     let r_on = ((accent_hex >> 16) & 0xff) as f32 / 255.0;
     let g_on = ((accent_hex >> 8) & 0xff) as f32 / 255.0;
     let b_on = (accent_hex & 0xff) as f32 / 255.0;
-    let off_base = if is_light_theme() { 0.98 } else { 0.66 };
-    let mix = |off: f32, on: f32| off + (on - off) * fraction;
-    let top_stop = Hsla::from(Rgba {
-        r: mix(off_base - 0.02, r_on),
-        g: mix(off_base, g_on),
-        b: mix((off_base + 0.02).min(1.0), b_on),
-        a: (knob_alpha + 0.08 * opacity).min(1.0),
+    let off_r = 0.16;
+    let off_g = 0.18;
+    let off_b = 0.22;
+    let off_a = (0.68 + 0.10 * f.hover).clamp(0.0, 0.90);
+    let on_a = (0.86 + 0.08 * f.hover).clamp(0.0, 1.0);
+    let track_col = Hsla::from(Rgba {
+        r: off_r + (r_on - off_r) * fraction,
+        g: off_g + (g_on - off_g) * fraction,
+        b: off_b + (b_on - off_b) * fraction,
+        a: (off_a + (on_a - off_a) * fraction) * opacity,
     });
-    let bot_stop = Hsla::from(Rgba {
-        r: mix(0.46, r_on),
-        g: mix(0.48, g_on),
-        b: mix(0.52, b_on),
-        a: (knob_alpha * mix(0.92, 0.78)).min(1.0),
-    });
+    let rim_col = Hsla::from(rgb(0xFF_FF_FF))
+        .opacity((0.16 + 0.14 * fraction + 0.10 * f.hover + 0.06 * press) * opacity);
+    window.paint_quad(quad(
+        bounds(point(px(tx), px(ty)), size(px(tw), px(th))),
+        Corners::all(px(th * 0.5)),
+        track_col,
+        Edges::all(px(0.85)),
+        rim_col,
+        BorderStyle::Solid,
+    ));
+    let kr = crate::details::switch_knob(crate::geometry::Box4::new(tx, ty, tw, th), fraction, press);
+    let kh = kr.h;
+    elevation(window, kr, kh * 0.5, (0.55 + 0.22 * press) * opacity);
+    let body_a = (0.96 - press.clamp(0.0, 1.0) * 0.10) * opacity;
+    let top = Hsla::from(rgb(0xFF_FF_FF)).opacity(body_a);
+    let bot = Hsla::from(rgb(0xE8_EE_F6)).opacity(body_a);
+    let knob_rim = Hsla::from(rgb(0xFF_FF_FF)).opacity((0.62 + 0.20 * f.hover) * opacity);
     window.paint_quad(quad(
         bounds(point(px(kr.x), px(kr.y)), size(px(kr.w), px(kr.h))),
         Corners::all(px(kh * 0.5)),
         linear_gradient(
-            145.0 + f.focus[0] * 30.0,
-            linear_color_stop(top_stop, 0.0),
-            linear_color_stop(bot_stop, 1.0),
+            180.0,
+            linear_color_stop(top, 0.0),
+            linear_color_stop(bot, 1.0),
         ),
-        Edges::all(px(0.85)),
-        text(rim_alpha),
+        Edges::all(px(0.8)),
+        knob_rim,
         BorderStyle::Solid,
     ));
 }
@@ -690,6 +927,160 @@ pub fn elevation(window: &mut Window, r: crate::geometry::Box4, radius: f32, str
     );
 }
 
+/// Directional floating drop shadow for pseudo-3D rubber pull: offsets opposite the pull
+/// vector and softens as the control lifts off the surface.
+pub fn paint_pseudo3d_shadow(
+    window: &mut Window,
+    r: crate::geometry::Box4,
+    radius: f32,
+    pull: [f32; 2],
+    opacity: f32,
+) {
+    let mag = (pull[0].hypot(pull[1]) / 11.0).clamp(0.0, 1.2);
+    if mag <= 0.015 || opacity <= 0.01 {
+        return;
+    }
+    let ox = -pull[0] * 0.55;
+    let oy = 3.0 + 7.5 * mag - pull[1] * 0.42;
+    let alpha = mag.min(1.0) * opacity;
+    window.paint_drop_shadows(
+        bounds(point(px(r.x), px(r.y)), size(px(r.w), px(r.h))),
+        Corners::all(px(radius)),
+        &[
+            BoxShadow::new(px(ox), px(oy), Hsla::from(rgb(0)).opacity(0.20 * alpha))
+                .blur_radius(px(14.0 + 14.0 * mag)),
+            BoxShadow::new(px(ox * 0.38), px(oy * 0.35), Hsla::from(rgb(0)).opacity(0.14 * alpha))
+                .blur_radius(px(4.5 + 3.5 * mag)),
+        ],
+    );
+}
+
+/// Builds a subtle 3D perspective-projected rounded-rectangle path (trapezoid tilt toward `pull`).
+/// Uses smooth polyline corner arcs so both fill and stroke are 100% spike-free.
+fn build_perspective_round_path(
+    r: crate::geometry::Box4,
+    radius: f32,
+    pull: [f32; 2],
+    stroke_width: Option<f32>,
+) -> Option<gpui_kit::Path<gpui_kit::Pixels>> {
+    let hw = (r.w * 0.5).max(1.0);
+    let hh = (r.h * 0.5).max(1.0);
+    let cr = radius.clamp(0.0, hw.min(hh));
+    let cx = r.x + hw;
+    let cy = r.y + hh;
+    let tx = (pull[0] / 11.0).clamp(-1.1, 1.1);
+    let ty = (pull[1] / 11.0).clamp(-1.1, 1.1);
+    // Gentle, natural 3D tilt (~3.5–4% perspective taper at full pull).
+    let cam = 4.4_f32;
+    let proj = |u: f32, v: f32| {
+        let nu = u / hw;
+        let nv = v / hh;
+        let z = (nu * tx + nv * ty) * 0.16;
+        let p = cam / (cam - z);
+        point(px(cx + u * p), px(cy + v * p))
+    };
+
+    let mut b = match stroke_width {
+        Some(sw) => PathBuilder::stroke(px(sw)),
+        None => PathBuilder::fill(),
+    };
+    const ARC_STEPS: usize = 8;
+    let corners: [(f32, f32, f32, f32); 4] = [
+        (hw - cr, -hh + cr, -std::f32::consts::FRAC_PI_2, 0.0),                        // top-right
+        (hw - cr, hh - cr, 0.0, std::f32::consts::FRAC_PI_2),                           // bottom-right
+        (-hw + cr, hh - cr, std::f32::consts::FRAC_PI_2, std::f32::consts::PI),         // bottom-left
+        (-hw + cr, -hh + cr, std::f32::consts::PI, std::f32::consts::PI * 1.5),         // top-left
+    ];
+    let mut started = false;
+    for &(ccx, ccy, a0, a1) in &corners {
+        let steps = if cr > 0.5 { ARC_STEPS } else { 0 };
+        for s in 0..=steps {
+            let t = if steps == 0 { 0.0 } else { s as f32 / steps as f32 };
+            let a = a0 + (a1 - a0) * t;
+            let pt = proj(ccx + cr * a.cos(), ccy + cr * a.sin());
+            if !started {
+                b.move_to(pt);
+                started = true;
+            } else {
+                b.line_to(pt);
+            }
+        }
+    }
+    b.close();
+    b.build().ok()
+}
+
+/// Paints a rounded box with true 3D perspective trapezoid projection whenever `pull` is active,
+/// falling back to the fast quad path at rest.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_perspective_round_box(
+    window: &mut Window,
+    r: crate::geometry::Box4,
+    radius: f32,
+    pull: [f32; 2],
+    fill: impl Into<gpui_kit::Background>,
+    border_width: f32,
+    border_col: Hsla,
+) {
+    if pull[0].hypot(pull[1]) > 0.35 {
+        if let Some(path) = build_perspective_round_path(r, radius, pull, None) {
+            window.paint_path(path, fill);
+        }
+        if border_width > 0.05
+            && border_col.a > 0.005
+            && let Some(path) = build_perspective_round_path(r, radius, pull, Some(border_width))
+        {
+            window.paint_path(path, border_col);
+        }
+        return;
+    }
+    window.paint_quad(quad(
+        bounds(point(px(r.x), px(r.y)), size(px(r.w), px(r.h))),
+        Corners::all(px(radius)),
+        fill,
+        Edges::all(px(border_width)),
+        border_col,
+        BorderStyle::Solid,
+    ));
+}
+
+/// Subtle directional tilt sheen overlay for pseudo-3D rubber pull: brightens the lifted
+/// side facing the pointer and softly shades the opposite edge, clipped to the 3D trapezoid.
+pub fn paint_pseudo3d_tilt_sheen(
+    window: &mut Window,
+    r: crate::geometry::Box4,
+    radius: f32,
+    pull: [f32; 2],
+    opacity: f32,
+) {
+    let dist = pull[0].hypot(pull[1]);
+    let mag = (dist / 11.0).clamp(0.0, 1.0);
+    if mag <= 0.015 || opacity <= 0.01 {
+        return;
+    }
+    // CSS gradient angle: direction from stop 0.0 (pulled/lifted side) -> stop 1.0 (opposite shaded side).
+    let dx = -pull[0];
+    let dy = -pull[1];
+    let angle = dx.atan2(-dy).to_degrees();
+    let light = is_light_theme();
+    let lift_col = Hsla::from(rgb(0xFF_FF_FF)).opacity((if light { 0.28 } else { 0.18 }) * mag * opacity);
+    let shade_col = Hsla::from(rgb(0x14_18_1F)).opacity((if light { 0.10 } else { 0.22 }) * mag * opacity);
+    let rim_col = Hsla::from(rgb(0xFF_FF_FF)).opacity((if light { 0.45 } else { 0.28 }) * mag * opacity);
+    paint_perspective_round_box(
+        window,
+        r,
+        radius,
+        pull,
+        linear_gradient(
+            angle,
+            linear_color_stop(lift_col, 0.0),
+            linear_color_stop(shade_col, 1.0),
+        ),
+        0.95,
+        rim_col,
+    );
+}
+
 /// A plain glass icon button: quiet at rest and hover (only the icon bounces
 /// gently on hover); a liquid glass circle with a specular rim blooms around
 /// the button only while it is held or dragged.
@@ -709,29 +1100,56 @@ pub fn button_surface_alpha(
         return;
     }
     let press = f.press.clamp(0.0, 1.0);
-    if press <= 0.015 {
+    let hover = f.hover.clamp(0.0, 1.0);
+    if is_light_theme() {
+        if hover <= 0.01 && press <= 0.01 {
+            return;
+        }
+        let scale = (0.94 + 0.06 * hover + 0.04 * press).clamp(0.90, 1.06);
+        let w = r.w * scale * (1.0 + f.squeeze[0] * 0.72);
+        let h = r.h * scale * (1.0 + f.squeeze[1] * 0.72);
+        let x = r.x + (r.w - w) * 0.5 + f.pull[0] * 0.55;
+        let y = r.y + (r.h - h) * 0.5 + f.pull[1] * 0.55;
+        let radius = w.min(h) * 0.5;
+        let vis = (hover * 0.88 + press * 0.12).clamp(0.0, 1.0) * alpha;
+        let box_r = crate::geometry::Box4::new(x, y, w, h);
+        elevation(window, box_r, radius, 0.24 * vis);
+        let top = Hsla::from(rgb(0xFF_FF_FF)).opacity((0.88 - 0.06 * press) * vis);
+        let bot = Hsla::from(rgb(0xF1_F5_FA)).opacity((0.80 - 0.06 * press) * vis);
+        let rim = Hsla::from(rgb(0x14_18_1F)).opacity((0.10 + 0.05 * press) * vis);
+        window.paint_quad(quad(
+            bounds(point(px(x), px(y)), size(px(w), px(h))),
+            Corners::all(px(radius)),
+            linear_gradient(180.0, linear_color_stop(top, 0.0), linear_color_stop(bot, 1.0)),
+            Edges::all(px(0.8)),
+            rim,
+            BorderStyle::Solid,
+        ));
         return;
     }
-    let scale = (0.90 + 0.14 * press).max(0.85);
+    if hover <= 0.01 && press <= 0.01 {
+        return;
+    }
+    let scale = (0.94 + 0.06 * hover + 0.04 * press).clamp(0.90, 1.06);
     let w = r.w * scale * (1.0 + f.squeeze[0] * 0.72);
     let h = r.h * scale * (1.0 + f.squeeze[1] * 0.72);
     let x = r.x + (r.w - w) * 0.5 + f.pull[0] * 0.55;
     let y = r.y + (r.h - h) * 0.5 + f.pull[1] * 0.55;
     let radius = w.min(h) * 0.5;
-    let angle = 140.0 + f.focus[0] * 42.0 - f.focus[1] * 24.0;
-    let top_stop = text(((0.18 * press + 0.10 * f.flash * press) * alpha).clamp(0.0, 0.52));
-    let bot_stop = Hsla::from(rgb(0x7676_80)).opacity((0.12 * press * alpha).clamp(0.0, 0.36));
-    let rim_alpha = ((0.42 * press + 0.18 * f.flash * press) * alpha).clamp(0.0, 0.78);
+    let vis = (hover * 0.85 + press * 0.15).clamp(0.0, 1.0) * alpha;
+    let top_stop = Hsla::from(rgb(0xFF_FF_FF)).opacity((0.14 + 0.08 * press) * vis);
+    let bot_stop = Hsla::from(rgb(0xB8_C2_D8)).opacity((0.07 + 0.05 * press) * vis);
+    let rim_alpha = ((0.20 + 0.16 * press) * vis).clamp(0.0, 0.55);
     window.paint_quad(quad(
         bounds(point(px(x), px(y)), size(px(w), px(h))),
         Corners::all(px(radius)),
         linear_gradient(
-            angle,
+            180.0,
             linear_color_stop(top_stop, 0.0),
             linear_color_stop(bot_stop, 1.0),
         ),
-        Edges::all(px(0.95)),
-        text(rim_alpha),
+        Edges::all(px(0.85)),
+        Hsla::from(rgb(0xFF_FF_FF)).opacity(rim_alpha),
         BorderStyle::Solid,
     ));
 }
@@ -757,6 +1175,23 @@ pub fn paint_close_button_surface(
     let cx = r.x + r.w * 0.5 + f.pull[0] * 0.55;
     let cy = r.y + r.h * 0.5 + f.pull[1] * 0.55;
     let lens_box = crate::geometry::Box4::new(cx - lw * 0.5, cy - lh * 0.5, lw, lh);
+    if is_light_theme() {
+        let r_pill = lw.min(lh) * 0.5;
+        let vis = (hover * 0.90 + press * 0.10).clamp(0.0, 1.0) * alpha;
+        elevation(window, lens_box, r_pill, 0.22 * vis);
+        let top = Hsla::from(rgb(0xFF_FF_FF)).opacity((0.88 - 0.08 * press) * vis);
+        let bot = Hsla::from(rgb(0xF2_F5_FA)).opacity((0.80 - 0.06 * press) * vis);
+        let rim = Hsla::from(rgb(0x14_18_1F)).opacity((0.10 + 0.04 * press) * vis);
+        window.paint_quad(quad(
+            bounds(point(px(lens_box.x), px(lens_box.y)), size(px(lens_box.w), px(lens_box.h))),
+            Corners::all(px(r_pill)),
+            linear_gradient(180.0, linear_color_stop(top, 0.0), linear_color_stop(bot, 1.0)),
+            Edges::all(px(0.8)),
+            rim,
+            BorderStyle::Solid,
+        ));
+        return;
+    }
     let swell = (hover * 0.45 + press * 0.48).clamp(0.0, 1.0);
     paint_segmented_lens(window, lens_box, lw.min(lh) * 0.5, swell, f, alpha);
 }
@@ -803,7 +1238,7 @@ pub fn progress_rail_interactive_alpha(
     let rail_bg = if is_light_theme() {
         Hsla::from(rgb(0x14_18_1F)).opacity((0.12 + 0.05 * f.hover) * alpha)
     } else {
-        Hsla::from(rgb(0xCDD3_EB)).opacity((0.22 + 0.06 * f.hover) * alpha)
+        Hsla::from(rgb(0xCD_D3_EB)).opacity((0.22 + 0.06 * f.hover) * alpha)
     };
     fill_round(
         window,
@@ -835,29 +1270,48 @@ pub fn progress_rail_interactive_alpha(
             BorderStyle::Solid,
         ));
         let glow_w = 24.0_f32.min(filled);
-        window.paint_quad(quad(
-            bounds(
-                point(px(progress.x + filled - glow_w), px(y)),
-                size(px(glow_w), px(h)),
-            ),
-            Corners::all(px(h * 0.5)),
-            linear_gradient(
-                90.0,
-                linear_color_stop(text(0.0), 0.0),
-                linear_color_stop(text(0.7 * alpha), 1.0),
-            ),
-            Edges::default(),
-            Hsla::default(),
-            BorderStyle::Solid,
-        ));
-        window.paint_drop_shadows(
-            bounds(
-                point(px(progress.x + filled - glow_w), px(y)),
-                size(px(glow_w), px(h)),
-            ),
-            Corners::all(px(h * 0.5)),
-            &[BoxShadow::new(px(0.0), px(0.0), text(0.30 * alpha)).blur_radius(px(5.0))],
-        );
+        if is_light_theme() {
+            let white = Hsla::from(rgb(0xFF_FF_FF));
+            window.paint_quad(quad(
+                bounds(
+                    point(px(progress.x + filled - glow_w), px(y)),
+                    size(px(glow_w), px(h)),
+                ),
+                Corners::all(px(h * 0.5)),
+                linear_gradient(
+                    90.0,
+                    linear_color_stop(white.opacity(0.0), 0.0),
+                    linear_color_stop(white.opacity((0.35 + 0.25 * press) * alpha), 1.0),
+                ),
+                Edges::default(),
+                Hsla::default(),
+                BorderStyle::Solid,
+            ));
+        } else {
+            window.paint_quad(quad(
+                bounds(
+                    point(px(progress.x + filled - glow_w), px(y)),
+                    size(px(glow_w), px(h)),
+                ),
+                Corners::all(px(h * 0.5)),
+                linear_gradient(
+                    90.0,
+                    linear_color_stop(text(0.0), 0.0),
+                    linear_color_stop(text(0.7 * alpha), 1.0),
+                ),
+                Edges::default(),
+                Hsla::default(),
+                BorderStyle::Solid,
+            ));
+            window.paint_drop_shadows(
+                bounds(
+                    point(px(progress.x + filled - glow_w), px(y)),
+                    size(px(glow_w), px(h)),
+                ),
+                Corners::all(px(h * 0.5)),
+                &[BoxShadow::new(px(0.0), px(0.0), text(0.30 * alpha)).blur_radius(px(5.0))],
+            );
+        }
     }
     let reveal = (f.hover + press).clamp(0.0, 1.0) * alpha;
     if reveal > 0.01 {
@@ -868,19 +1322,38 @@ pub fn progress_rail_interactive_alpha(
         let ky = y + h * 0.5;
         let kr = crate::geometry::Box4::new(kx - kw * 0.5, ky - kh * 0.5, kw, kh);
         elevation(window, kr, kh * 0.5, 0.55 * reveal);
-        let body_alpha = (0.92 * (1.0 - press * 0.65)) * reveal;
-        window.paint_quad(quad(
-            bounds(point(px(kr.x), px(kr.y)), size(px(kr.w), px(kr.h))),
-            Corners::all(px(kh * 0.5)),
-            linear_gradient(
-                145.0,
-                linear_color_stop(text((body_alpha + 0.08 * alpha).min(1.0)), 0.0),
-                linear_color_stop(text(body_alpha * 0.85), 1.0),
-            ),
-            Edges::all(px(0.85)),
-            text((0.85 * reveal).min(1.0)),
-            BorderStyle::Solid,
-        ));
+        if is_light_theme() {
+            let body_a = (0.97 - press.clamp(0.0, 1.0) * 0.12) * reveal;
+            let top = Hsla::from(rgb(0xFF_FF_FF)).opacity(body_a);
+            let bot = Hsla::from(rgb(0xF1_F4_F9)).opacity(body_a);
+            let rim = Hsla::from(rgb(0x14_18_1F)).opacity((0.14 + 0.08 * press) * reveal);
+            window.paint_quad(quad(
+                bounds(point(px(kr.x), px(kr.y)), size(px(kr.w), px(kr.h))),
+                Corners::all(px(kh * 0.5)),
+                linear_gradient(
+                    180.0,
+                    linear_color_stop(top, 0.0),
+                    linear_color_stop(bot, 1.0),
+                ),
+                Edges::all(px(0.85)),
+                rim,
+                BorderStyle::Solid,
+            ));
+        } else {
+            let body_alpha = (0.92 * (1.0 - press * 0.65)) * reveal;
+            window.paint_quad(quad(
+                bounds(point(px(kr.x), px(kr.y)), size(px(kr.w), px(kr.h))),
+                Corners::all(px(kh * 0.5)),
+                linear_gradient(
+                    145.0,
+                    linear_color_stop(text((body_alpha + 0.08 * alpha).min(1.0)), 0.0),
+                    linear_color_stop(text(body_alpha * 0.85), 1.0),
+                ),
+                Edges::all(px(0.85)),
+                text((0.85 * reveal).min(1.0)),
+                BorderStyle::Solid,
+            ));
+        }
     }
 }
 
@@ -897,12 +1370,11 @@ pub fn artist_label(artist: &str, album: &str) -> String {
         let lower_album = album.to_lowercase();
         if lower_label.ends_with(&lower_album) {
             let cut = label.len().saturating_sub(album.len());
-            if label.is_char_boundary(cut) {
-                if let Some(name) = strip_trailing_separator(&label[..cut]) {
-                    if !name.is_empty() {
-                        return name;
-                    }
-                }
+            if label.is_char_boundary(cut)
+                && let Some(name) = strip_trailing_separator(&label[..cut])
+                && !name.is_empty()
+            {
+                return name;
             }
         }
     }
@@ -927,10 +1399,10 @@ pub fn artist_label(artist: &str, album: &str) -> String {
 fn strip_trailing_separator(prefix: &str) -> Option<String> {
     let trimmed = prefix.trim_end();
     for separator in ["—", "–", "-"] {
-        if let Some(head) = trimmed.strip_suffix(separator) {
-            if head.ends_with(char::is_whitespace) {
-                return Some(head.trim().to_string());
-            }
+        if let Some(head) = trimmed.strip_suffix(separator)
+            && head.ends_with(char::is_whitespace)
+        {
+            return Some(head.trim().to_string());
         }
     }
     for separator in ["·", "•", "|"] {
@@ -1048,6 +1520,39 @@ mod track_label_tests {
         assert_eq!(lens.slot_at(10.0, 232.0, 4, 112.0), 1);
         assert_eq!(lens.slot_at_release(10.0, 232.0, 4, 112.0), 2);
     }
+
+    #[test]
+    fn with_theme_mode_and_lens_magnification_work_on_both_axes() {
+        use super::{is_clear_glass, is_light_theme, lens_slot_magnification, theme_mode, with_theme_mode};
+        use crate::geometry::Box4;
+        use crate::theme::ThemeMode;
+
+        with_theme_mode(ThemeMode::Clear, || {
+            assert_eq!(theme_mode(), ThemeMode::Clear);
+            assert!(!is_light_theme());
+            assert!(is_clear_glass());
+            with_theme_mode(ThemeMode::Dark, || {
+                assert_eq!(theme_mode(), ThemeMode::Dark);
+                assert!(!is_light_theme());
+                assert!(!is_clear_glass());
+            });
+            assert_eq!(theme_mode(), ThemeMode::Clear);
+        });
+
+        let slot = Box4::new(20.0, 10.0, 60.0, 32.0);
+        let (scale_idle, illum_idle) = lens_slot_magnification(slot, slot, 0.0);
+        assert_eq!(scale_idle, 1.0);
+        assert_eq!(illum_idle, 0.0);
+
+        let (scale_full, illum_full) = lens_slot_magnification(slot, slot, 1.0);
+        assert!((scale_full - 1.18).abs() < 0.001);
+        assert!((illum_full - 1.0).abs() < 0.001);
+
+        let far = Box4::new(200.0, 10.0, 60.0, 32.0);
+        let (scale_far, illum_far) = lens_slot_magnification(slot, far, 1.0);
+        assert_eq!(scale_far, 1.0);
+        assert_eq!(illum_far, 0.0);
+    }
 }
 
 /// A tactile, quiet surface: hover lifts the rim, press compresses the fill.
@@ -1079,6 +1584,18 @@ fn control_surface_shape(
     let press=f.press.max(0.0);
     let w=r.w*(1.0+f.squeeze[0]*factor);let h=r.h*(1.0+f.squeeze[1]*factor);
     let x=r.x+(r.w-w)*0.5+f.pull[0]*factor;let y=r.y+(r.h-h)*0.5+f.pull[1]*factor;
+    let radius = fixed_radius.map(|r| r.min(w.min(h) * 0.5)).unwrap_or_else(|| w.min(h) * 0.5);
+    if is_light_theme() {
+        // Airy, borderless light neutral-grey highlight for macOS-style light menus & controls.
+        let base = if selected { 0.042 } else { 0.0 };
+        let fill_a = (base + f.hover * 0.048 + press * 0.032) * opacity;
+        if fill_a <= 0.001 {
+            return;
+        }
+        let neutral = Hsla::from(rgb(0x14_18_1F));
+        fill_round(window, x, y, w, h, radius, neutral.opacity(fill_a.min(0.14)));
+        return;
+    }
     let base=if selected {0.13} else {0.0};
     let alpha=(base+f.hover*0.09+press*0.045+f.flash*0.08)*opacity;
     let gleam=(f.hover*0.11+press*0.05+f.flash*0.10)*opacity;
@@ -1086,12 +1603,11 @@ fn control_surface_shape(
     if alpha <= 0.001 && rim <= 0.001 {
         return;
     }
-    let radius = fixed_radius.map(|r| r.min(w.min(h) * 0.5)).unwrap_or_else(|| w.min(h) * 0.5);
     window.paint_quad(quad(
         bounds(point(px(x), px(y)), size(px(w), px(h))),
         Corners::all(px(radius)),
         linear_gradient(
-            150.0 + f.focus[0] * 38.0,
+            180.0,
             linear_color_stop(text((alpha + gleam).min(1.0)), 0.0),
             linear_color_stop(text((alpha * 0.62).min(1.0)), 1.0),
         ),
@@ -1103,11 +1619,11 @@ fn control_surface_shape(
 
 /// Shared sliding, free-dragging, and jelly-deforming selection capsule for `.lg-segmented` controls.
 pub struct SegmentedLens {
-    x: oly_core::scroll::Spring,
-    tail_x: oly_core::scroll::Spring,
-    width: oly_core::scroll::Spring,
-    swell: oly_core::scroll::Spring,
-    jelly: oly_core::scroll::Spring,
+    x: crate::spring::Spring,
+    tail_x: crate::spring::Spring,
+    width: crate::spring::Spring,
+    swell: crate::spring::Spring,
+    jelly: crate::spring::Spring,
     drag_x: Option<f32>,
     prev_drag_target: Option<f32>,
     last_vx: f32,
@@ -1117,16 +1633,16 @@ pub struct SegmentedLens {
 
 impl Default for SegmentedLens {
     fn default() -> Self {
-        let mut x = oly_core::scroll::Spring::new(0.0);
-        let mut tail_x = oly_core::scroll::Spring::new(0.0);
-        let mut width = oly_core::scroll::Spring::new(56.0);
-        let mut swell = oly_core::scroll::Spring::new(0.0);
-        let mut jelly = oly_core::scroll::Spring::new(0.0);
-        x.update_params(oly_core::scroll::SpringParams::new(88.0, 16.5));
-        tail_x.update_params(oly_core::scroll::SpringParams::new(54.0, 13.8));
-        width.update_params(oly_core::scroll::SpringParams::new(105.0, 17.5));
-        swell.update_params(oly_core::scroll::SpringParams::new(34.0, 11.8));
-        jelly.update_params(oly_core::scroll::SpringParams::new(120.0, 17.2));
+        let mut x = crate::spring::Spring::new(0.0);
+        let mut tail_x = crate::spring::Spring::new(0.0);
+        let mut width = crate::spring::Spring::new(56.0);
+        let mut swell = crate::spring::Spring::new(0.0);
+        let mut jelly = crate::spring::Spring::new(0.0);
+        x.update_params(crate::spring::SpringParams::new(88.0, 16.5));
+        tail_x.update_params(crate::spring::SpringParams::new(54.0, 13.8));
+        width.update_params(crate::spring::SpringParams::new(105.0, 17.5));
+        swell.update_params(crate::spring::SpringParams::new(34.0, 11.8));
+        jelly.update_params(crate::spring::SpringParams::new(120.0, 17.2));
         Self {
             x,
             tail_x,
@@ -1196,19 +1712,19 @@ impl SegmentedLens {
     pub fn step(&mut self, slot_x: f32, slot_w: f32, held: bool, dt_ms: f64) {
         let target_x = self.drag_x.unwrap_or(slot_x);
         let desired_x_params = if self.drag_x.is_some() {
-            oly_core::scroll::SpringParams::new(2200.0, 82.0)
+            crate::spring::SpringParams::new(2200.0, 82.0)
         } else {
-            oly_core::scroll::SpringParams::new(88.0, 16.5)
+            crate::spring::SpringParams::new(88.0, 16.5)
         };
         let desired_tail_params = if self.drag_x.is_some() {
-            oly_core::scroll::SpringParams::new(150.0, 18.0)
+            crate::spring::SpringParams::new(150.0, 18.0)
         } else {
-            oly_core::scroll::SpringParams::new(54.0, 13.8)
+            crate::spring::SpringParams::new(54.0, 13.8)
         };
         let desired_swell_params = if held || self.drag_x.is_some() {
-            oly_core::scroll::SpringParams::new(190.0, 21.0)
+            crate::spring::SpringParams::new(190.0, 21.0)
         } else {
-            oly_core::scroll::SpringParams::new(34.0, 11.8)
+            crate::spring::SpringParams::new(34.0, 11.8)
         };
         if !self.initialized {
             self.x.update_params(desired_x_params);
@@ -1256,11 +1772,11 @@ impl SegmentedLens {
         };
         self.last_vx = vx;
         if let Some(dx) = self.drag_x {
-            if let Some(prev) = self.prev_drag_target {
-                if dt_s > 0.0001 {
-                    let pointer_vx = (dx - prev) / dt_s as f32;
-                    self.drag_vx = self.drag_vx * 0.42 + pointer_vx * 0.58;
-                }
+            if let Some(prev) = self.prev_drag_target
+                && dt_s > 0.0001
+            {
+                let pointer_vx = (dx - prev) / dt_s as f32;
+                self.drag_vx = self.drag_vx * 0.42 + pointer_vx * 0.58;
             }
             self.prev_drag_target = Some(dx);
         } else {
@@ -1272,10 +1788,14 @@ impl SegmentedLens {
         self.jelly.update(dt_s);
     }
 
-    /// Expands the groove well slightly along the active axis while dragging the liquid slider.
+    /// Expands the groove well noticeably along both axes while dragging the liquid slider.
     pub fn well_rect_axis(&self, base: crate::geometry::Box4, vertical: bool) -> crate::geometry::Box4 {
         let s = (self.swell.position() as f32).clamp(-0.08, 1.25);
-        let (dw, dh) = if vertical { (2.0 * s, 4.0 * s) } else { (4.0 * s, 2.5 * s) };
+        let (dw, dh) = if vertical {
+            ((6.0 * s).max(base.w * 0.11 * s), (10.0 * s).max(base.h * 0.028 * s))
+        } else {
+            ((10.0 * s).max(base.w * 0.028 * s), (6.0 * s).max(base.h * 0.11 * s))
+        };
         crate::geometry::Box4::new(
             base.x - dw * 0.5,
             base.y - dh * 0.5,
@@ -1306,9 +1826,9 @@ impl SegmentedLens {
         let base_x = track_x + head + tail_left;
         let tailed_w = base_w + (tail_right - tail_left);
         let tail_thin = ((tail_delta.abs() / base_w.max(1.0)) * 0.14).min(0.12);
-        let sx = (1.0 + 0.30 * swell) * (1.0 + jelly * 0.65) * (1.0 + f.squeeze[0] * 0.35);
+        let sx = (1.0 + 0.36 * swell) * (1.0 + jelly * 0.65) * (1.0 + f.squeeze[0] * 0.35);
         let squash = (0.18 * jelly + 0.28 * tail_thin).min(0.30 * swell.max(0.0));
-        let sy = (1.0 + 0.62 * swell) * (1.0 - squash) * (1.0 + f.squeeze[1] * 0.35);
+        let sy = (1.0 + 0.66 * swell) * (1.0 - squash) * (1.0 + f.squeeze[1] * 0.35);
         let w = tailed_w * sx;
         let h = track_h * sy;
         let x = base_x + (tailed_w - w) * 0.5 + f.pull[0] * 0.35;
@@ -1378,40 +1898,69 @@ impl SegmentedLens {
 /// Paints the translucent rounded glass bed behind a segmented selector.
 pub fn paint_segmented_well(window: &mut Window, r: crate::geometry::Box4, radius: f32, opacity: f32) {
     let radius = radius.min(r.w.min(r.h) * 0.5);
-    let well_bg = if is_light_theme() {
-        Hsla::from(rgb(0x14_18_1F)).opacity(0.07 * opacity)
-    } else {
-        Hsla::from(rgb(0x0A0C_10)).opacity(0.14 * opacity)
-    };
-    fill_round(
-        window,
-        r.x,
-        r.y,
-        r.w,
-        r.h,
-        radius,
-        well_bg,
-    );
+    if is_clear_glass() {
+        elevation(window, r, radius, 0.10 * opacity);
+        let top = Hsla::from(rgb(0xFF_FF_FF)).opacity(0.09 * opacity);
+        let bot = Hsla::from(rgb(0xFF_FF_FF)).opacity(0.04 * opacity);
+        let rim = Hsla::from(rgb(0xFF_FF_FF)).opacity(0.18 * opacity);
+        window.paint_quad(quad(
+            bounds(point(px(r.x), px(r.y)), size(px(r.w), px(r.h))),
+            Corners::all(px(radius)),
+            linear_gradient(
+                180.0,
+                linear_color_stop(top, 0.0),
+                linear_color_stop(bot, 1.0),
+            ),
+            Edges::all(px(0.95)),
+            rim,
+            BorderStyle::Solid,
+        ));
+        return;
+    }
+    if is_light_theme() {
+        elevation(window, r, radius, 0.16 * opacity);
+        let top = Hsla::from(rgb(0xFF_FF_FF)).opacity(0.92 * opacity);
+        let bot = Hsla::from(rgb(0xF6_F8_FC)).opacity(0.88 * opacity);
+        let rim = Hsla::from(rgb(0x14_18_1F)).opacity(0.08 * opacity);
+        window.paint_quad(quad(
+            bounds(point(px(r.x), px(r.y)), size(px(r.w), px(r.h))),
+            Corners::all(px(radius)),
+            linear_gradient(
+                180.0,
+                linear_color_stop(top, 0.0),
+                linear_color_stop(bot, 1.0),
+            ),
+            Edges::all(px(0.85)),
+            rim,
+            BorderStyle::Solid,
+        ));
+        return;
+    }
+    elevation(window, r, radius, 0.34 * opacity);
+    let top = Hsla::from(rgb(0x1E_22_2B)).opacity(0.84 * opacity);
+    let bot = Hsla::from(rgb(0x16_19_20)).opacity(0.80 * opacity);
+    let rim = Hsla::from(rgb(0xFF_FF_FF)).opacity(0.11 * opacity);
     window.paint_quad(quad(
         bounds(point(px(r.x), px(r.y)), size(px(r.w), px(r.h))),
         Corners::all(px(radius)),
         linear_gradient(
             180.0,
-            linear_color_stop(text((0.085 * opacity).min(1.0)), 0.0),
-            linear_color_stop(text((0.035 * opacity).min(1.0)), 1.0),
+            linear_color_stop(top, 0.0),
+            linear_color_stop(bot, 1.0),
         ),
         Edges::all(px(0.85)),
-        text((0.15 * opacity).min(1.0)),
+        rim,
         BorderStyle::Solid,
     ));
 }
 
-/// Paints the quiet, soft accent-tinted selection pill shown when a segmented selector is at rest.
+/// Paints the quiet, borderless neutral selection pill shown when a segmented selector is at rest
+/// (matches the clean iOS 26 tab bar aesthetic in both light and dark modes).
 pub fn paint_segmented_rest_pill(
     window: &mut Window,
     r: crate::geometry::Box4,
     radius: f32,
-    accent_hex: u32,
+    _accent_hex: u32,
     rest_alpha: f32,
     opacity: f32,
 ) {
@@ -1420,28 +1969,23 @@ pub fn paint_segmented_rest_pill(
         return;
     }
     let r_pill = radius.min(r.w.min(r.h) * 0.5);
-    let fill_alpha = if is_light_theme() { 0.48 } else { 0.34 };
-    fill_round_subpixel(
-        window,
-        r.x,
-        r.y,
-        r.w,
-        r.h,
-        r_pill,
-        accent_rgb(accent_hex, fill_alpha * a),
-    );
-    if is_light_theme() {
-        stroke_round(
-            window,
-            r.x,
-            r.y,
-            r.w,
-            r.h,
-            r_pill,
-            0.9,
-            accent_rgb(accent_hex, 0.78 * a),
-        );
+    if is_clear_glass() {
+        window.paint_subpixel_quad(quad(
+            bounds(point(px(r.x), px(r.y)), size(px(r.w), px(r.h))),
+            Corners::all(px(r_pill)),
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.14 * a),
+            Edges::all(px(0.8)),
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.24 * a),
+            BorderStyle::Solid,
+        ));
+        return;
     }
+    let col = if is_light_theme() {
+        Hsla::from(rgb(0x14_18_1F)).opacity(0.065 * a)
+    } else {
+        Hsla::from(rgb(0xFF_FF_FF)).opacity(0.11 * a)
+    };
+    fill_round_subpixel(window, r.x, r.y, r.w, r.h, r_pill, col);
 }
 
 /// Paints the subtle specular shell of the `.lg-selection-lens` droplet only while sliding/dragging.
@@ -1496,42 +2040,74 @@ pub fn paint_stepper(
         minus_rect.h + 2.0,
     );
     let r = well.h * 0.5;
-    let step_bg = if is_light_theme() {
-        Hsla::from(rgb(0x14_18_1F)).opacity(0.08 * opacity)
+    let light = is_light_theme();
+    let clear = is_clear_glass();
+    let step_bg = if clear {
+        Hsla::from(rgb(0xFF_FF_FF)).opacity(0.08 * opacity)
+    } else if light {
+        Hsla::from(rgb(0x14_18_1F)).opacity(0.058 * opacity)
     } else {
-        Hsla::from(rgb(0x090A_0D)).opacity(0.28 * opacity)
+        Hsla::from(rgb(0x09_0A_0D)).opacity(0.28 * opacity)
     };
-    fill_round(
+    fill_round(window, well.x, well.y, well.w, well.h, r, step_bg);
+    if !light {
+        fill_round(window, well.x, well.y, well.w, well.h, r, text(0.07 * opacity));
+    }
+    stroke_round(
         window,
         well.x,
         well.y,
         well.w,
         well.h,
         r,
-        step_bg,
+        0.85,
+        if clear {
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.28 * opacity)
+        } else {
+            text((if light { 0.09 } else { 0.14 }) * opacity)
+        },
     );
-    fill_round(window, well.x, well.y, well.w, well.h, r, text(0.07 * opacity));
-    stroke_round(window, well.x, well.y, well.w, well.h, r, 0.75, text(0.14 * opacity));
     for (b, f, sym) in [(minus_rect, minus_feedback, "−"), (plus_rect, plus_feedback, "+")] {
         let press = f.press.max(0.0);
-        let scale = 1.0 - 0.08 * press + 0.03 * f.hover;
+        let scale = 1.0 - 0.06 * press + 0.02 * f.hover;
         let bw = b.w * scale;
         let bh = b.h * scale;
         let bx = b.x + (b.w - bw) * 0.5 + f.pull[0] * 0.25;
         let by = b.y + (b.h - bh) * 0.5 + f.pull[1] * 0.25;
-        let fill_a = (0.06 + 0.12 * f.hover + 0.08 * press + 0.14 * f.flash) * opacity;
-        fill_round(window, bx, by, bw, bh, bh * 0.5, text(fill_a));
-        if f.hover > 0.01 || press > 0.01 {
-            stroke_round(
-                window,
-                bx,
-                by,
-                bw,
-                bh,
-                bh * 0.5,
-                0.75,
-                text((0.22 * f.hover + 0.28 * press) * opacity),
-            );
+        if clear {
+            let top = Hsla::from(rgb(0xFF_FF_FF)).opacity((0.10 + 0.10 * f.hover - 0.03 * press).clamp(0.0, 1.0) * opacity);
+            let bot = Hsla::from(rgb(0xFF_FF_FF)).opacity((0.04 + 0.06 * f.hover - 0.02 * press).clamp(0.0, 1.0) * opacity);
+            let rim = Hsla::from(rgb(0xFF_FF_FF)).opacity((0.18 + 0.16 * f.hover) * opacity);
+            window.paint_quad(quad(
+                bounds(point(px(bx), px(by)), size(px(bw), px(bh))),
+                Corners::all(px(bh * 0.5)),
+                linear_gradient(180.0, linear_color_stop(top, 0.0), linear_color_stop(bot, 1.0)),
+                Edges::all(px(0.85)),
+                rim,
+                BorderStyle::Solid,
+            ));
+        } else if light {
+            let btn_box = crate::geometry::Box4::new(bx, by, bw, bh);
+            if f.hover > 0.02 {
+                elevation(window, btn_box, bh * 0.5, 0.18 * f.hover * opacity);
+            }
+            let top = Hsla::from(rgb(0xFF_FF_FF)).opacity((0.76 + 0.18 * f.hover - 0.08 * press).clamp(0.0, 1.0) * opacity);
+            let bot = Hsla::from(rgb(0xF1_F4_F9)).opacity((0.68 + 0.16 * f.hover - 0.06 * press).clamp(0.0, 1.0) * opacity);
+            let rim = Hsla::from(rgb(0x14_18_1F)).opacity((0.09 + 0.04 * f.hover + 0.04 * press) * opacity);
+            window.paint_quad(quad(
+                bounds(point(px(bx), px(by)), size(px(bw), px(bh))),
+                Corners::all(px(bh * 0.5)),
+                linear_gradient(180.0, linear_color_stop(top, 0.0), linear_color_stop(bot, 1.0)),
+                Edges::all(px(0.75)),
+                rim,
+                BorderStyle::Solid,
+            ));
+        } else {
+            let fill_a = (0.06 + 0.12 * f.hover + 0.08 * press + 0.14 * f.flash) * opacity;
+            fill_round(window, bx, by, bw, bh, bh * 0.5, text(fill_a));
+            if f.hover > 0.01 || press > 0.01 {
+                stroke_round(window, bx, by, bw, bh, bh * 0.5, 0.75, text((0.22 * f.hover + 0.28 * press) * opacity));
+            }
         }
         paint_text_box_centred(
             window,
@@ -1550,7 +2126,7 @@ pub fn paint_stepper(
         crate::geometry::Box4::new(mid_x, minus_rect.y, mid_w, minus_rect.h),
         10.5,
         550.0,
-        text(if enabled { 0.90 } else { 0.32 } * opacity),
+        text(if enabled { 0.90 } else { 0.48 } * opacity),
     );
 }
 
@@ -1601,36 +2177,67 @@ pub fn paint_choice_pill_with_arrow(
     opacity: f32,
 ) {
     let press = f.press.max(0.0);
-    let factor = (64.0 / r.w.max(64.0)).min(1.0);
-    let w = r.w * (1.0 + f.squeeze[0] * factor - 0.015 * press);
-    let h = r.h * (1.0 + f.squeeze[1] * factor - 0.02 * press);
-    let x = r.x + (r.w - w) * 0.5 + f.pull[0] * factor;
-    let y = r.y + (r.h - h) * 0.5 + f.pull[1] * factor;
-    let top_a = (0.09 + 0.08 * f.hover + 0.05 * press + 0.09 * f.flash + if open { 0.05 } else { 0.0 }) * opacity;
-    let bot_a = (0.05 + 0.04 * f.hover + 0.03 * press) * opacity;
-    let border_col = if open {
-        accent_rgb(accent_hex, 0.55 * opacity)
+    let w = (r.w * (1.0 + f.squeeze[0] - 0.015 * press)).max(12.0);
+    let h = (r.h * (1.0 + f.squeeze[1] - 0.02 * press)).max(12.0);
+    let x = r.x + (r.w - w) * 0.5 + f.pull[0];
+    let y = r.y + (r.h - h) * 0.5 + f.pull[1];
+    let pill_box = crate::geometry::Box4::new(x, y, w, h);
+    paint_pseudo3d_shadow(window, pill_box, 9.5, f.pull, opacity);
+    let (top_col, bot_col, border_col) = if is_clear_glass() {
+        let lift = (f.hover * 0.08 + if open { 0.08 } else { 0.0 } - press * 0.03).clamp(-0.04, 0.14);
+        let top = Hsla::from(rgb(0xFF_FF_FF)).opacity((0.11 + lift).clamp(0.0, 0.30) * opacity);
+        let bot = Hsla::from(rgb(0xFF_FF_FF)).opacity((0.05 + lift * 0.6).clamp(0.0, 0.22) * opacity);
+        let rim = if open {
+            accent_rgb(segmented_accent_hex(accent_hex), 0.72 * opacity)
+        } else {
+            Hsla::from(rgb(0xFF_FF_FF)).opacity((0.22 + 0.14 * f.hover) * opacity)
+        };
+        (top, bot, rim)
+    } else if is_light_theme() {
+        // Light glass pill: lift & brighten cleanly on hover (never darken into mud).
+        if f.hover > 0.02 || open {
+            elevation(window, pill_box, 9.5, (0.16 * f.hover + if open { 0.14 } else { 0.0 }) * opacity);
+        }
+        let lift = (f.hover * 0.18 + if open { 0.16 } else { 0.0 } - press * 0.08).clamp(-0.1, 0.24);
+        let top = Hsla::from(rgb(0xFF_FF_FF)).opacity((0.76 + lift).clamp(0.0, 0.96) * opacity);
+        let bot = Hsla::from(rgb(0xF0_F4_FA)).opacity((0.66 + lift * 0.85).clamp(0.0, 0.92) * opacity);
+        let rim = if open {
+            accent_rgb(accent_hex, 0.62 * opacity)
+        } else {
+            Hsla::from(rgb(0x14_18_1F)).opacity((0.11 + 0.03 * f.hover + 0.05 * press) * opacity)
+        };
+        (top, bot, rim)
     } else {
-        let rim_a = (0.14 + 0.22 * f.hover + 0.16 * press + 0.14 * f.flash) * opacity;
-        text(rim_a.min(1.0))
+        let top_a = (0.09 + 0.08 * f.hover + 0.05 * press + 0.09 * f.flash + if open { 0.05 } else { 0.0 }) * opacity;
+        let bot_a = (0.05 + 0.04 * f.hover + 0.03 * press) * opacity;
+        let rim = if open {
+            accent_rgb(accent_hex, 0.55 * opacity)
+        } else {
+            let rim_a = (0.14 + 0.22 * f.hover + 0.16 * press + 0.14 * f.flash) * opacity;
+            text(rim_a.min(1.0))
+        };
+        (text(top_a.min(1.0)), text(bot_a.min(1.0)), rim)
     };
-    window.paint_quad(quad(
-        bounds(point(px(x), px(y)), size(px(w), px(h))),
-        Corners::all(px(9.5)),
+    paint_perspective_round_box(
+        window,
+        pill_box,
+        9.5,
+        f.pull,
         linear_gradient(
-            150.0 + f.focus[0] * 35.0,
-            linear_color_stop(text(top_a.min(1.0)), 0.0),
-            linear_color_stop(text(bot_a.min(1.0)), 1.0),
+            180.0,
+            linear_color_stop(top_col, 0.0),
+            linear_color_stop(bot_col, 1.0),
         ),
-        Edges::all(px(0.85)),
+        0.85,
         border_col,
-        BorderStyle::Solid,
-    ));
-    paint_text_fitted(
+    );
+    paint_pseudo3d_tilt_sheen(window, pill_box, 9.5, f.pull, opacity);
+    let cy = y + h * 0.5;
+    paint_text_fitted_vcentred(
         window,
         label,
         x + 11.0,
-        y + 6.0,
+        cy,
         (w - 34.0).max(20.0),
         13.0,
         550.0,
@@ -1638,10 +2245,10 @@ pub fn paint_choice_pill_with_arrow(
     );
     let arrow_col = text((0.56 + 0.32 * f.hover) * opacity);
     match arrow {
-        ChoiceArrow::Down => chevron_vertical(window, x + w - 18.0, y + 11.5 + 1.2 * press, false, arrow_col),
-        ChoiceArrow::Up => chevron_vertical(window, x + w - 18.0, y + 11.5 + 1.2 * press, true, arrow_col),
-        ChoiceArrow::Right => chevron_horizontal(window, x + w - 16.0, y + 10.0 + 1.2 * press, true, arrow_col),
-        ChoiceArrow::Left => chevron_horizontal(window, x + w - 16.0, y + 10.0 + 1.2 * press, false, arrow_col),
+        ChoiceArrow::Down => chevron_vertical(window, x + w - 18.0, cy - 2.5 + 0.8 * press, false, arrow_col),
+        ChoiceArrow::Up => chevron_vertical(window, x + w - 18.0, cy - 2.5 + 0.8 * press, true, arrow_col),
+        ChoiceArrow::Right => chevron_horizontal(window, x + w - 16.0, cy - 4.0 + 0.6 * press, true, arrow_col),
+        ChoiceArrow::Left => chevron_horizontal(window, x + w - 16.0, cy - 4.0 + 0.6 * press, false, arrow_col),
     }
 }
 
@@ -1728,12 +2335,27 @@ pub fn paint_menu_row(
     style: MenuRowStyle,
     paint_icon: impl FnOnce(&mut Window, crate::geometry::Box4, Hsla),
 ) {
+    let clear = is_clear_glass();
     let red_hover = style.danger && f.hover > 0.05;
     if style.interactive {
         if style.danger && (f.hover > 0.01 || f.press > 0.01) {
             let hover_bg = Hsla::from(rgb(0xFF3B30))
                 .opacity((0.12 * f.hover + 0.06 * f.press) * opacity);
             fill_round(window, r.x, r.y, r.w, r.h, style.radius, hover_bg);
+        } else if clear {
+            let active_a = (if style.selected { 1.0_f32 } else { 0.0_f32 }).max(f.hover).max(f.press);
+            if active_a > 0.01 {
+                let fill_a = (if style.selected { 0.20 } else { 0.15 * f.hover + 0.08 * f.press }) * opacity;
+                let rim_a = (if style.selected { 0.38 } else { 0.30 * f.hover + 0.12 * f.press }) * opacity;
+                window.paint_quad(quad(
+                    bounds(point(px(r.x), px(r.y)), size(px(r.w), px(r.h))),
+                    Corners::all(px(style.radius)),
+                    Hsla::from(rgb(0xFF_FF_FF)).opacity(fill_a.min(0.32)),
+                    Edges::all(px(0.8)),
+                    Hsla::from(rgb(0xFF_FF_FF)).opacity(rim_a.min(0.48)),
+                    BorderStyle::Solid,
+                ));
+            }
         } else {
             control_surface_alpha_radius(window, r, f, style.selected, opacity, style.radius);
         }
@@ -1756,6 +2378,8 @@ pub fn paint_menu_row(
     }
     let label_col = if red_hover {
         Hsla::from(rgb(0xFF3B30)).opacity((0.92 + 0.06 * f.hover) * opacity)
+    } else if clear && style.selected {
+        accent_rgb(accent_hex, 0.96 * opacity)
     } else if style.selected {
         text(0.96 * opacity)
     } else {
@@ -1782,17 +2406,15 @@ pub fn paint_menu_row(
             );
         }
         MenuRowTrailing::Checkmark => {
-            if style.selected {
-                paint_text_vcentred(
-                    window,
-                    "✓",
-                    r.right() - 20.0,
-                    r.centre().1,
-                    12.5,
-                    650.0,
-                    accent_rgb(accent_hex, 0.95 * opacity),
-                );
-            }
+            paint_text_vcentred(
+                window,
+                "✓",
+                r.right() - 20.0,
+                r.centre().1,
+                12.5,
+                650.0,
+                accent_rgb(accent_hex, 0.95 * opacity),
+            );
         }
     }
 }
@@ -1839,14 +2461,7 @@ pub fn checkmark(window: &mut Window, x: f32, y: f32, color: Hsla) {
     }
 }
 
-/// The reference's `.cover-blank`: a soft diagonal highlight over a light
-/// wash, shown while a track exists but the provider sent no artwork.
-///
-/// `radial-gradient(120% 120% at 20% 15%, rgb(255 255 255 / .14), transparent 60%),
-/// rgb(255 255 255 / .06)` on a 16px rounded box. gpui only has two-stop linear
-/// gradients, so the radial falloff is approximated by a centre-weighted
-/// horizontal band that fades out at both edges.
-
+// (Cover placeholder moved to host apps; chevron and text fitting primitives follow.)
 pub fn chevron(window: &mut Window, x: f32, y: f32, color: Hsla) {
     let mut p = PathBuilder::stroke(px(1.5));
     p.move_to(point(px(x), px(y)));
@@ -1856,6 +2471,7 @@ pub fn chevron(window: &mut Window, x: f32, y: f32, color: Hsla) {
 }
 
 /// Keep provider titles inside their row, including mixed CJK/Latin labels.
+#[allow(clippy::too_many_arguments)]
 pub fn paint_text_fitted(window: &mut Window, text: &str, x: f32, y: f32, width: f32, size: f32, weight: f32, color: Hsla) {
     if measure(window, text, size, weight).0 <= width {
         paint_text(window, text, x, y, size, weight, color);
@@ -1900,27 +2516,37 @@ pub fn paint_glass_button(
     opacity: f32,
 ) {
     let press = f.press.max(0.0);
-    let factor = (56.0 / r.w.max(56.0)).min(1.0);
-    let w = r.w * (1.0 + f.squeeze[0] * factor - 0.018 * press);
-    let h = r.h * (1.0 + f.squeeze[1] * factor - 0.024 * press);
-    let x = r.x + (r.w - w) * 0.5 + f.pull[0] * factor;
-    let y = r.y + (r.h - h) * 0.5 + f.pull[1] * factor;
+    let w = (r.w * (1.0 + f.squeeze[0] - 0.018 * press)).max(12.0);
+    let h = (r.h * (1.0 + f.squeeze[1] - 0.024 * press)).max(12.0);
+    let x = r.x + (r.w - w) * 0.5 + f.pull[0];
+    let y = r.y + (r.h - h) * 0.5 + f.pull[1];
     let radius = (h * 0.34).clamp(7.0, 10.0);
     let light = is_light_theme();
+    let clear = is_clear_glass();
 
     let (top_col, bot_col, border_col, label_col) = if danger {
         let red = Hsla::from(rgb(0xFF_45_3A));
-        let top_a = (if light { 0.14 } else { 0.22 } + 0.08 * f.hover + 0.06 * press) * opacity;
-        let bot_a = (if light { 0.08 } else { 0.12 } + 0.04 * f.hover) * opacity;
-        let rim = red.opacity((0.36 + 0.24 * f.hover + 0.14 * f.flash) * opacity);
+        let top_a = (if clear { 0.16 } else if light { 0.14 } else { 0.22 } + 0.08 * f.hover + 0.06 * press) * opacity;
+        let bot_a = (if clear { 0.06 } else if light { 0.08 } else { 0.12 } + 0.04 * f.hover) * opacity;
+        let rim = red.opacity((if clear { 0.48 } else { 0.36 } + 0.24 * f.hover + 0.14 * f.flash) * opacity);
         let fg = Hsla::from(rgb(if light { 0xC9_2A_22 } else { 0xFF_69_61 })).opacity(0.96 * opacity);
         (red.opacity(top_a), red.opacity(bot_a), rim, fg)
     } else if primary {
-        let base_a = if light { 0.90 } else { 0.72 };
+        let base_a = if clear { 0.68 } else if light { 0.90 } else { 0.72 };
         let top = accent_rgb(accent_hex, (base_a + 0.08 * f.hover + 0.06 * f.flash).clamp(0.0, 1.0) * opacity);
-        let bot = accent_rgb(accent_hex, (base_a - 0.12 + 0.06 * f.hover).clamp(0.0, 1.0) * opacity);
-        let rim = Hsla::from(rgb(0xFF_FF_FF)).opacity((if light { 0.32 } else { 0.26 } + 0.16 * f.hover) * opacity);
-        let fg = accent_contrast_text(accent_hex, 0.98 * opacity);
+        let bot = accent_rgb(accent_hex, (base_a - 0.14 + 0.06 * f.hover).clamp(0.0, 1.0) * opacity);
+        let rim = Hsla::from(rgb(0xFF_FF_FF)).opacity((if clear { 0.62 } else if light { 0.32 } else { 0.26 } + 0.16 * f.hover) * opacity);
+        let fg = if clear {
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.98 * opacity)
+        } else {
+            accent_contrast_text(accent_hex, 0.98 * opacity)
+        };
+        (top, bot, rim, fg)
+    } else if clear {
+        let top = Hsla::from(rgb(0xFF_FF_FF)).opacity((0.15 + 0.10 * f.hover + 0.06 * press) * opacity);
+        let bot = Hsla::from(rgb(0xFF_FF_FF)).opacity((0.06 + 0.06 * f.hover) * opacity);
+        let rim = Hsla::from(rgb(0xFF_FF_FF)).opacity((0.32 + 0.16 * f.hover + 0.08 * press) * opacity);
+        let fg = text((0.92 + 0.08 * f.hover).min(1.0) * opacity);
         (top, bot, rim, fg)
     } else if light {
         let top = Hsla::from(rgb(0xFF_FF_FF)).opacity((0.82 + 0.12 * f.hover + 0.06 * press) * opacity);
@@ -1936,19 +2562,23 @@ pub fn paint_glass_button(
         (top, bot, rim, fg)
     };
 
-    window.paint_quad(quad(
-        bounds(point(px(x), px(y)), size(px(w), px(h))),
-        Corners::all(px(radius)),
+    let btn_box = crate::geometry::Box4::new(x, y, w, h);
+    paint_pseudo3d_shadow(window, btn_box, radius, f.pull, opacity);
+    paint_perspective_round_box(
+        window,
+        btn_box,
+        radius,
+        f.pull,
         linear_gradient(
-            150.0 + f.focus[0] * 35.0,
+            180.0,
             linear_color_stop(top_col, 0.0),
             linear_color_stop(bot_col, 1.0),
         ),
-        Edges::all(px(0.85)),
+        0.85,
         border_col,
-        BorderStyle::Solid,
-    ));
-    paint_text_box_centred(window, label, crate::geometry::Box4::new(x, y, w, h), 12.0, 580.0, label_col);
+    );
+    paint_pseudo3d_tilt_sheen(window, btn_box, radius, f.pull, opacity);
+    paint_text_box_centred(window, label, btn_box, 12.0, 580.0, label_col);
 }
 
 /// Paints a recessed liquid-glass text input field with centred text, scrolling overflow, and caret.
@@ -1964,13 +2594,53 @@ pub fn paint_glass_input(
     accent_hex: u32,
     opacity: f32,
 ) {
+    let end = raw.chars().count();
+    paint_glass_input_selectable(
+        window,
+        r,
+        placeholder,
+        raw,
+        secret,
+        active,
+        caret_visible,
+        end,
+        None,
+        accent_hex,
+        opacity,
+    );
+}
+
+/// Paints a recessed liquid-glass text input field with drag-selection highlight and positioned caret.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_glass_input_selectable(
+    window: &mut Window,
+    r: crate::geometry::Box4,
+    placeholder: &str,
+    raw: &str,
+    secret: bool,
+    active: bool,
+    caret_visible: bool,
+    caret_char: usize,
+    selection: Option<(usize, usize)>,
+    accent_hex: u32,
+    opacity: f32,
+) {
     let light = is_light_theme();
+    let clear = is_clear_glass();
     let radius = (r.h * 0.28).clamp(7.0, 9.5);
-    let (top_col, bot_col) = if light {
-        let base = if active { 0.88 } else { 0.68 };
+    let (top_col, bot_col) = if clear {
+        let top_a = if active { 0.18 } else { 0.11 };
+        let bot_a = if active { 0.10 } else { 0.06 };
         (
-            Hsla::from(rgb(0xFF_FF_FF)).opacity(base * opacity),
-            Hsla::from(rgb(0xF0_F4_FA)).opacity(base * opacity),
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(top_a * opacity),
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(bot_a * opacity),
+        )
+    } else if light {
+        let top_a = if active { 0.94 } else { 0.78 };
+        let bot_a = if active { 0.90 } else { 0.72 };
+        (
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(top_a * opacity),
+            Hsla::from(rgb(0xF3_F6_FB)).opacity(bot_a * opacity),
         )
     } else {
         let a_top = if active { 0.16 } else { 0.09 };
@@ -1981,9 +2651,11 @@ pub fn paint_glass_input(
         )
     };
     let border_col = if active {
-        accent_rgb(accent_hex, 0.92 * opacity)
+        accent_rgb(accent_hex, 0.96 * opacity)
+    } else if clear {
+        Hsla::from(rgb(0xFF_FF_FF)).opacity(0.32 * opacity)
     } else {
-        themed_border((if light { 0.14 } else { 0.18 }) * opacity)
+        themed_border((if light { 0.13 } else { 0.18 }) * opacity)
     };
     window.paint_quad(quad(
         bounds(point(px(r.x), px(r.y)), size(px(r.w), px(r.h))),
@@ -1993,13 +2665,13 @@ pub fn paint_glass_input(
             linear_color_stop(top_col, 0.0),
             linear_color_stop(bot_col, 1.0),
         ),
-        Edges::all(px(if active { 1.25 } else { 0.85 })),
+        Edges::all(px(if active { 2.0 } else { 0.85 })),
         border_col,
         BorderStyle::Solid,
     ));
 
     let shown = if secret && !raw.is_empty() {
-        "•".repeat(raw.chars().count().min(32))
+        "•".repeat(raw.chars().count().min(48))
     } else if raw.is_empty() {
         placeholder.to_owned()
     } else {
@@ -2013,27 +2685,56 @@ pub fn paint_glass_input(
     } else {
         text_x
     };
-    let text_top = r.y + (r.h - 15.0) * 0.5;
+    let prefix_w = |window: &mut Window, char_idx: usize| -> f32 {
+        if raw.is_empty() || char_idx == 0 {
+            return 0.0;
+        }
+        let sub: String = shown.chars().take(char_idx).collect();
+        measure(window, &sub, 12.0, 500.0).0
+    };
     let mask = ContentMask {
         bounds: bounds(point(px(text_x), px(r.y + 1.0)), size(px(text_max_w), px((r.h - 2.0).max(1.0)))),
     };
+    let has_sel = active && selection.is_some_and(|(a, b)| a != b) && !raw.is_empty();
+    let sel_px = if has_sel {
+        let (a, b) = selection.unwrap();
+        let (lo, hi) = (a.min(b), a.max(b));
+        let x0 = draw_x + prefix_w(window, lo);
+        let x1 = draw_x + prefix_w(window, hi);
+        Some((x0, (x1 - x0).max(2.0)))
+    } else {
+        None
+    };
+    let caret_px = if active && caret_visible && !has_sel {
+        let clamped = caret_char.min(raw.chars().count());
+        Some((draw_x + prefix_w(window, clamped) + 0.5).clamp(text_x, text_x + text_max_w))
+    } else {
+        None
+    };
     window.with_content_mask(Some(mask), |window| {
-        paint_text(
+        if let Some((sx, sw)) = sel_px {
+            let sh = 17.0_f32.min((r.h - 8.0).max(10.0));
+            fill_round(
+                window,
+                sx,
+                r.y + (r.h - sh) * 0.5,
+                sw,
+                sh,
+                3.5,
+                accent_rgb(accent_hex, 0.24 * opacity),
+            );
+        }
+        paint_text_vcentred(
             window,
             &shown,
             draw_x,
-            text_top,
+            r.centre().1,
             12.0,
             500.0,
             text((if raw.is_empty() { 0.42 } else { 0.94 }) * opacity),
         );
     });
-    if active && caret_visible {
-        let caret_x = if raw.is_empty() {
-            text_x + 1.5
-        } else {
-            text_x + text_w.min(text_max_w) + 1.5
-        };
+    if let Some(caret_x) = caret_px {
         let caret_h = 15.0_f32.min((r.h - 10.0).max(10.0));
         fill_round(
             window,
@@ -2045,4 +2746,296 @@ pub fn paint_glass_input(
             accent_rgb(accent_hex, 0.95 * opacity),
         );
     }
+}
+
+/// Paints a translucent sidecar / popover window frame matching [`crate::theme::ThemeMode`],
+/// suitable for independent Win32 overlay popovers (color picker, volume, lyrics picker, close dialog).
+pub fn paint_sidecar_glass_frame(
+    window: &mut Window,
+    r: crate::geometry::Box4,
+    radius: f32,
+    mode: crate::theme::ThemeMode,
+    surface_alpha: f32,
+) {
+    let a = surface_alpha.clamp(0.0, 1.0);
+    if a <= 0.005 {
+        return;
+    }
+    let (bg, rim) = match mode {
+        crate::theme::ThemeMode::Light => (
+            Hsla::from(rgb(0xFA_FC_FF)).opacity(0.88 * a),
+            Hsla::from(rgb(0x00_00_00)).opacity(0.12 * a),
+        ),
+        crate::theme::ThemeMode::Dark => (
+            Hsla::from(rgb(0x16_18_1D)).opacity(0.84 * a),
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.16 * a),
+        ),
+        crate::theme::ThemeMode::Clear => (
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.24 * a),
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.74 * a),
+        ),
+    };
+    window.paint_quad(quad(
+        bounds(point(px(r.x), px(r.y)), size(px(r.w), px(r.h))),
+        Corners::all(px(radius)),
+        bg,
+        Edges::all(px(1.0)),
+        rim,
+        BorderStyle::Solid,
+    ));
+}
+
+/// Paints a compact status/tag pill (e.g. `逐字`, `逐行`, `歌词模式`, `实时生效`).
+pub fn paint_badge(
+    window: &mut Window,
+    r: crate::geometry::Box4,
+    label: &str,
+    accent_hex: Option<u32>,
+    opacity: f32,
+) {
+    let a = opacity.clamp(0.0, 1.0);
+    if a <= 0.01 {
+        return;
+    }
+    let radius = (r.h * 0.34).clamp(5.0, r.h * 0.5);
+    let clear = is_clear_glass();
+    let (bg, border, fg) = if let Some(hex) = accent_hex {
+        (
+            accent_rgb(hex, (if clear { 0.16 } else { 0.13 }) * a),
+            accent_rgb(hex, (if clear { 0.45 } else { 0.28 }) * a),
+            accent_rgb(hex, 0.96 * a),
+        )
+    } else if clear {
+        (
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.28 * a),
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.68 * a),
+            text(0.82 * a),
+        )
+    } else {
+        (
+            text(0.075 * a),
+            themed_border(0.10 * a),
+            text(0.68 * a),
+        )
+    };
+    window.paint_quad(quad(
+        bounds(point(px(r.x), px(r.y)), size(px(r.w), px(r.h))),
+        Corners::all(px(radius)),
+        bg,
+        Edges::all(px(0.75)),
+        border,
+        BorderStyle::Solid,
+    ));
+    paint_text_box_centred(window, label, r, 11.0, 580.0, fg);
+}
+
+/// Paints a bottom-centered auto-fading toast pill with an accent status dot.
+pub fn paint_toast_pill(
+    window: &mut Window,
+    win_w: f32,
+    y: f32,
+    msg: &str,
+    accent_hex: u32,
+    opacity: f32,
+) {
+    let a = opacity.clamp(0.0, 1.0);
+    if a <= 0.01 {
+        return;
+    }
+    let (tw, _) = measure(window, msg, 12.5, 550.0);
+    let pill_w = (tw + 44.0).clamp(160.0, (win_w - 80.0).max(160.0));
+    let pill_h = 34.0_f32;
+    let pill_r = crate::geometry::Box4::new((win_w - pill_w) * 0.5, y, pill_w, pill_h);
+    fill_round(
+        window,
+        pill_r.x,
+        pill_r.y,
+        pill_r.w,
+        pill_r.h,
+        17.0,
+        hsla(0.0, 0.0, 0.08, 0.88 * a),
+    );
+    fill_round(
+        window,
+        pill_r.x + 14.0,
+        pill_r.centre().1 - 4.0,
+        8.0,
+        8.0,
+        4.0,
+        accent_rgb(accent_hex, a),
+    );
+    paint_text_vcentred(
+        window,
+        msg,
+        pill_r.x + 30.0,
+        pill_r.centre().1,
+        12.5,
+        550.0,
+        hsla(0.0, 0.0, 1.0, 0.96 * a),
+    );
+}
+
+/// Paints the clean 2-size scrollbar capsule (`2.2px` rest line -> `4.8px` hover/drag glass pill,
+/// no oversized press expansion) adapting automatically to Light / Dark / Clear themes.
+pub fn paint_scrollbar_capsule(
+    window: &mut Window,
+    thumb: crate::geometry::Box4,
+    active: f32,
+    press: f32,
+    opacity: f32,
+) {
+    let a = opacity.clamp(0.0, 1.0);
+    if a <= 0.01 {
+        return;
+    }
+    let sb_r = thumb.w * 0.5;
+    let light = is_light_theme();
+    let clear = is_clear_glass();
+    if active > 0.05 {
+        if light && !clear {
+            elevation(window, thumb, sb_r, 0.24 * active * a);
+        }
+        let top = Hsla::from(rgb(0xFF_FF_FF)).opacity(
+            if !light {
+                (0.48 + 0.14 * active) * a
+            } else if clear {
+                (0.56 + 0.20 * active) * a
+            } else {
+                (0.88 + 0.08 * active) * a
+            },
+        );
+        let bot = Hsla::from(rgb(if !light { 0xD8_E0_F0 } else { 0xEC_F0_F7 })).opacity(
+            if !light {
+                (0.36 + 0.14 * active) * a
+            } else if clear {
+                (0.34 + 0.16 * active) * a
+            } else {
+                (0.80 + 0.08 * active) * a
+            },
+        );
+        let rim = if !light || clear {
+            Hsla::from(rgb(0xFF_FF_FF)).opacity((if clear { 0.72 } else { 0.28 } + 0.12 * press) * a)
+        } else {
+            Hsla::from(rgb(0x14_18_1F)).opacity((0.16 + 0.06 * press) * a)
+        };
+        window.paint_quad(quad(
+            bounds(point(px(thumb.x), px(thumb.y)), size(px(thumb.w), px(thumb.h))),
+            Corners::all(px(sb_r)),
+            linear_gradient(180.0, linear_color_stop(top, 0.0), linear_color_stop(bot, 1.0)),
+            Edges::all(px(0.8)),
+            rim,
+            BorderStyle::Solid,
+        ));
+    } else {
+        let rest_col = if !light {
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.26 * a)
+        } else {
+            Hsla::from(rgb(0x14_18_1F)).opacity(0.24 * a)
+        };
+        fill_round(window, thumb.x, thumb.y, thumb.w, thumb.h, sb_r, rest_col);
+    }
+}
+
+/// Paints a GPU-accelerated 2D HSV Saturation-Value plane + 6-stop Rainbow Hue bar with glass loupes.
+pub fn paint_hsv_palette(
+    window: &mut Window,
+    sv_rect: crate::geometry::Box4,
+    hue_rect: crate::geometry::Box4,
+    hsv: (f32, f32, f32),
+    opacity: f32,
+) {
+    let pure_hue = crate::color::hsv_to_rgb(hsv.0, 1.0, 1.0);
+    // 1. Mathematically exact SV square in 2 GPU linear-gradient quads:
+    //    Pass A: Horizontal White -> PureHue(H)
+    window.paint_quad(quad(
+        bounds(point(px(sv_rect.x), px(sv_rect.y)), size(px(sv_rect.w), px(sv_rect.h))),
+        Corners::all(px(12.0)),
+        linear_gradient(
+            90.0,
+            linear_color_stop(Hsla::from(rgb(0xFF_FF_FF)).opacity(opacity), 0.0),
+            linear_color_stop(Hsla::from(rgb(pure_hue)).opacity(opacity), 1.0),
+        ),
+        Edges::default(),
+        transparent_black(),
+        BorderStyle::Solid,
+    ));
+    //    Pass B: Vertical Transparent -> Black (multiplies color by V = 1 - y)
+    window.paint_quad(quad(
+        bounds(point(px(sv_rect.x), px(sv_rect.y)), size(px(sv_rect.w), px(sv_rect.h))),
+        Corners::all(px(12.0)),
+        linear_gradient(
+            180.0,
+            linear_color_stop(Hsla::from(rgb(0x00_00_00)).opacity(0.0), 0.0),
+            linear_color_stop(Hsla::from(rgb(0x00_00_00)).opacity(opacity), 1.0),
+        ),
+        Edges::all(px(1.0)),
+        if is_clear_glass() {
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.68 * opacity)
+        } else {
+            themed_border(0.24 * opacity)
+        },
+        BorderStyle::Solid,
+    ));
+
+    // SV Loupe cursor
+    let lx = sv_rect.x + sv_rect.w * hsv.1.clamp(0.0, 1.0);
+    let ly = sv_rect.y + sv_rect.h * (1.0 - hsv.2.clamp(0.0, 1.0));
+    let cur_rgb = crate::color::hsv_to_rgb(hsv.0, hsv.1, hsv.2);
+    fill_round_subpixel(window, lx - 9.0, ly - 8.0, 18.0, 18.0, 9.0, Hsla::from(rgb(0x00_00_00)).opacity(0.32 * opacity));
+    fill_round_subpixel(window, lx - 7.5, ly - 7.5, 15.0, 15.0, 7.5, Hsla::from(rgb(cur_rgb)).opacity(opacity));
+    stroke_round(window, lx - 8.0, ly - 8.0, 16.0, 16.0, 8.0, 2.2, Hsla::from(rgb(0xFF_FF_FF)).opacity(0.98 * opacity));
+
+    // 2. Mathematically exact 6-segment Rainbow Hue bar (0..360 deg)
+    const HUE_STOPS: [u32; 7] = [
+        0xFF_00_00, 0xFF_FF_00, 0x00_FF_00, 0x00_FF_FF, 0x00_00_FF, 0xFF_00_FF, 0xFF_00_00,
+    ];
+    let seg_w = hue_rect.w / 6.0;
+    let r_hue = hue_rect.h * 0.5;
+    for i in 0..6 {
+        let sx = hue_rect.x + i as f32 * seg_w;
+        let sw = if i == 5 {
+            (hue_rect.right() - sx).max(1.0)
+        } else {
+            seg_w + 0.6
+        };
+        let corners = Corners {
+            top_left: px(if i == 0 { r_hue } else { 0.0 }),
+            bottom_left: px(if i == 0 { r_hue } else { 0.0 }),
+            top_right: px(if i == 5 { r_hue } else { 0.0 }),
+            bottom_right: px(if i == 5 { r_hue } else { 0.0 }),
+        };
+        window.paint_quad(quad(
+            bounds(point(px(sx), px(hue_rect.y)), size(px(sw), px(hue_rect.h))),
+            corners,
+            linear_gradient(
+                90.0,
+                linear_color_stop(Hsla::from(rgb(HUE_STOPS[i])).opacity(opacity), 0.0),
+                linear_color_stop(Hsla::from(rgb(HUE_STOPS[i + 1])).opacity(opacity), 1.0),
+            ),
+            Edges::default(),
+            transparent_black(),
+            BorderStyle::Solid,
+        ));
+    }
+    stroke_round(
+        window,
+        hue_rect.x,
+        hue_rect.y,
+        hue_rect.w,
+        hue_rect.h,
+        r_hue,
+        0.9,
+        if is_clear_glass() {
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.68 * opacity)
+        } else {
+            themed_border(0.24 * opacity)
+        },
+    );
+
+    // Hue thumb
+    let hx = hue_rect.x + hue_rect.w * (hsv.0 / 360.0).clamp(0.0, 1.0);
+    let hy = hue_rect.centre().1;
+    fill_round_subpixel(window, hx - 9.5, hy - 8.5, 19.0, 19.0, 9.5, Hsla::from(rgb(0x00_00_00)).opacity(0.28 * opacity));
+    fill_round_subpixel(window, hx - 8.5, hy - 8.5, 17.0, 17.0, 8.5, Hsla::from(rgb(pure_hue)).opacity(opacity));
+    stroke_round(window, hx - 8.5, hy - 8.5, 17.0, 17.0, 8.5, 2.2, Hsla::from(rgb(0xFF_FF_FF)).opacity(0.98 * opacity));
 }

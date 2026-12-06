@@ -24,8 +24,9 @@ use std::ffi::c_void;
 
 use anyhow::{Context as _, Result};
 use gpui_kit::{CustomSurfaceHandle, HookContext, PaintHook, Window};
-use oly_render::glass::gpu::{GlassRenderer, GlassRequest};
-use oly_render::glass::{Material, Rect as GlassRect};
+pub use crate::glass_pass::gpu::{FigmaGlassPreset, FigmaGlassSpec};
+use crate::glass_pass::gpu::{GlassRenderer, GlassRequest};
+use crate::glass_pass::{Material, Rect as GlassRect};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_BOX, D3D11_CPU_ACCESS_READ,
     D3D11_MAP_READ, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
@@ -45,6 +46,7 @@ struct HookState {
     liquid: [f32;4],
     light:[f32;3],
     lens_mode: f32,
+    figma_glass: Option<(FigmaGlassSpec, f32)>,
     material: Material,
     shape: Option<GlassRect>,
     region: (u32, u32),
@@ -121,6 +123,7 @@ impl GlassPanel {
             liquid: [2.6,12.0,0.14,1.0],
             light:[0.25,0.05,0.35],
             lens_mode: 0.0,
+            figma_glass: None,
             material,
             shape: None,
             region: (width, height),
@@ -194,10 +197,46 @@ impl GlassPanel {
         }
     }
 
+    pub fn set_blur(&mut self, blur_px: f64) {
+        self.assert_owner_thread();
+        if self.state.is_null() {
+            return;
+        }
+        unsafe {
+            (*self.state).material.blur_px = blur_px.max(0.0);
+        }
+    }
+
+    pub fn clear_shape(&mut self) {
+        self.assert_owner_thread();
+        if self.state.is_null() {
+            return;
+        }
+        unsafe {
+            (*self.state).shape = None;
+        }
+    }
+
     pub fn set_light(&mut self,light:[f32;3]) {
         self.assert_owner_thread();
         if self.state.is_null() { return; }
         unsafe {(*self.state).light=light;}
+    }
+
+    /// Configures this panel to use the Figma Liquid Glass optical shader model.
+    pub fn set_figma_glass(&mut self, spec: Option<FigmaGlassSpec>, scale: f32) {
+        self.assert_owner_thread();
+        if self.state.is_null() {
+            return;
+        }
+        unsafe {
+            let st = &mut *self.state;
+            st.figma_glass = spec.map(|s| (s, scale));
+            if let Some(s) = spec {
+                st.material.blur_px = (s.frost_radius * scale) as f64;
+                st.material.radius = (s.corner_radius * scale) as f64;
+            }
+        }
     }
     pub fn set_tint(&mut self, tint: [f64; 3], opacity: f64, rim_hi: [f64; 4], rim_lo: [f64; 4]) {
         self.assert_owner_thread();
@@ -252,7 +291,8 @@ impl GlassPanel {
         };
         let mut opaque = 0u32;
         let mut sum = [0u64; 4];
-        for px in pixels.chunks_exact(4) {
+        let (chunks, _) = pixels.as_chunks::<4>();
+        for px in chunks {
             if px[3] > 8 {
                 opaque += 1;
             }
@@ -401,14 +441,20 @@ unsafe fn run_hook(user_data: *mut c_void, ctx: *mut HookContext) {
     let mut target_desc = D3D11_TEXTURE2D_DESC::default();
     unsafe { render_target.GetDesc(&mut target_desc) };
 
-    let left = ctx.x.max(0) as u32;
-    let top = ctx.y.max(0) as u32;
-    let right = (left + region.0).min(target_desc.Width);
-    let bottom = (top + region.1).min(target_desc.Height);
-    if right <= left || bottom <= top {
+    let src_left = ctx.x.max(0);
+    let src_top = ctx.y.max(0);
+    let src_right = (ctx.x + region.0 as i32).min(target_desc.Width as i32);
+    let src_bottom = (ctx.y + region.1 as i32).min(target_desc.Height as i32);
+    if src_right <= src_left || src_bottom <= src_top {
         // Entirely clipped: the panel is off-window and nothing can be sampled.
         return;
     }
+    let left = src_left as u32;
+    let top = src_top as u32;
+    let right = src_right as u32;
+    let bottom = src_bottom as u32;
+    let dst_x = (-ctx.x).max(0) as u32;
+    let dst_y = (-ctx.y).max(0) as u32;
 
     state.calls += 1;
     state.last_box = [left, top, right, bottom];
@@ -421,11 +467,11 @@ unsafe fn run_hook(user_data: *mut c_void, ctx: *mut HookContext) {
         bottom,
         back: 1,
     };
-    // Safety: both textures are on this device, `copy` is inside the source and
-    // no pass is in flight while the hook runs.
+    // Safety: both textures are on this device, `copy` is inside the source,
+    // `(dst_x, dst_y) + (right - left, bottom - top) <= region`, and no pass is in flight.
     unsafe {
         let context = state.context.clone();
-        context.CopySubresourceRegion(snapshot, 0, 0, 0, 0, render_target, 0, Some(&copy));
+        context.CopySubresourceRegion(snapshot, 0, dst_x, dst_y, 0, render_target, 0, Some(&copy));
     }
 
     if state.scene_srv.is_none() {
@@ -448,6 +494,10 @@ unsafe fn run_hook(user_data: *mut c_void, ctx: *mut HookContext) {
     state.renderer.set_liquid(state.liquid[0],state.liquid[1],state.liquid[2],state.liquid[3]);
     state.renderer.set_light(state.light[0],state.light[1],state.light[2]);
     state.renderer.set_lens_mode(state.lens_mode);
+    match state.figma_glass {
+        Some((spec, scale)) => state.renderer.set_figma_glass(Some(spec), scale),
+        None => state.renderer.set_figma_glass(None, 1.0),
+    }
     let request = GlassRequest {
         material: &state.material,
         panel: state.shape.unwrap_or(GlassRect {

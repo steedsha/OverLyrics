@@ -6,6 +6,7 @@
 //! `scale * translate_y` — matching how the reference composed
 //! `matrix(s, 0, 0, s, 0, s * y)` from `scale(s)` and `translateY(y)`.
 //! Regenerate rather than hand-edit.
+#![allow(clippy::excessive_precision)]
 
 pub const ENTRANCE_MORE: [(f32, f32, f32); 107] = [
     (9.0000, 0.860000, -6.000000),

@@ -1,6 +1,6 @@
 use super::*;
 
-pub(crate) const PICKER_PAD: f32 = 14.0;
+pub(crate) const PICKER_PAD: f32 = 0.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PickerDown {
@@ -21,9 +21,8 @@ pub(crate) struct DesktopLyricsPickerPopover {
     refresh_fb: Feedback,
     cand_fb: HashMap<usize, Feedback>,
     smart_fb: HashMap<usize, Feedback>,
-    smart_springs: HashMap<String, Spring>,
+    smart_springs: HashMap<String, oly_ui::spring::Spring>,
     press_gesture: PressGesture,
-    panel_elastic: Elastic,
     panel_dragging: bool,
     pressed_down: Option<PickerDown>,
     card_rect: Box4,
@@ -50,7 +49,6 @@ impl DesktopLyricsPickerPopover {
             smart_fb: HashMap::new(),
             smart_springs: HashMap::new(),
             press_gesture: PressGesture::default(),
-            panel_elastic: Elastic::default(),
             panel_dragging: false,
             pressed_down: None,
             card_rect: Box4::new(PICKER_PAD, PICKER_PAD, 420.0, 240.0),
@@ -70,7 +68,7 @@ impl Render for DesktopLyricsPickerPopover {
             if !self.configured {
                 self.configured = true;
                 window.defer(cx, move |_, _| {
-                    win32_window::configure_desktop_overlay(hwnd);
+                    win32_window::configure_blurred_popover(hwnd);
                 });
             }
         }
@@ -105,11 +103,7 @@ impl Render for DesktopLyricsPickerPopover {
         let h = f32::from(vp.height).max(1.0);
         let card_w = (w - PICKER_PAD * 2.0).max(120.0);
         let card_h = (h - PICKER_PAD * 2.0).max(80.0);
-        let raw_delta = self.press_gesture.delta();
-        let held = self.panel_dragging || (self.pressed_down.is_some() && self.press_gesture.dragged());
-        self.panel_elastic.step(raw_delta, held, dt);
-        let pp = self.panel_elastic.pull();
-        let card = Box4::new(PICKER_PAD + pp[0], PICKER_PAD + pp[1], card_w, card_h);
+        let card = Box4::new(PICKER_PAD, PICKER_PAD, card_w, card_h);
         self.card_rect = card;
         let panel_rect = GlassRect {
             left: card.x as f64,
@@ -300,13 +294,13 @@ impl Render for DesktopLyricsPickerPopover {
                 canvas(
                     |_, _, _| (),
                     move |_, _, window, cx| {
-                        chrome::with_light_theme(light_panel, || {
-                            paint_sidecar_glass_frame(
+                        let _ = (surf_a, panel_radius);
+                        chrome::with_theme_mode(theme_mode.to_ui(), || {
+                            crate::player::ui_v2::paint_dwm_popover_rim(
                                 window,
                                 card,
-                                panel_radius,
-                                theme_mode,
-                                surf_a,
+                                8.0,
+                                theme_mode.to_ui(),
                             );
                             paint_lyrics_picker_contents(
                                 window,

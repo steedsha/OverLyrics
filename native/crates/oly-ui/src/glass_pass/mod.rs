@@ -705,16 +705,16 @@ mod tests {
         };
         let scene = |value: u8| -> Vec<u8> {
             let mut pixels = vec![value; (region.0 * region.1 * 4) as usize];
-            for pixel in pixels.chunks_exact_mut(4) {
+            for pixel in pixels.as_chunks_mut::<4>().0 {
                 pixel[3] = 255;
             }
             pixels
         };
         let dark = composite_glass(&scene(30), region, panel, &material);
         let bright = composite_glass(&scene(200), region, panel, &material);
-        let dark_mean: f64 = dark.chunks_exact(4).map(|p| p[0] as f64).sum::<f64>()
+        let dark_mean: f64 = dark.as_chunks::<4>().0.iter().map(|p| p[0] as f64).sum::<f64>()
             / (pw * ph) as f64;
-        let bright_mean: f64 = bright.chunks_exact(4).map(|p| p[0] as f64).sum::<f64>()
+        let bright_mean: f64 = bright.as_chunks::<4>().0.iter().map(|p| p[0] as f64).sum::<f64>()
             / (pw * ph) as f64;
         assert!(
             bright_mean - dark_mean > 80.0,
@@ -731,7 +731,7 @@ mod tests {
         let (pw, ph) = (50u32, 36u32);
         let region = (pw + margin * 2, ph + margin * 2);
         let mut backdrop = vec![0u8; (region.0 * region.1 * 4) as usize];
-        for pixel in backdrop.chunks_exact_mut(4) {
+        for pixel in backdrop.as_chunks_mut::<4>().0 {
             pixel.copy_from_slice(&[128, 128, 128, 255]);
         }
         let panel = Rect {

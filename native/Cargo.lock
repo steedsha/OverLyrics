@@ -5161,8 +5161,6 @@ dependencies = [
  "anyhow",
  "gpui-kit",
  "log",
- "oly-core",
- "oly-render",
  "raw-window-handle",
  "windows 0.62.2",
 ]

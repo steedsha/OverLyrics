@@ -71,7 +71,324 @@ impl<'a> GlassRequest<'a> {
     }
 }
 
-/// GPU constants, `#[repr(C)]`, 144 bytes (9 × float4).
+/// Physical Liquid Glass parameters matching Figma's native `GLASS` effect
+/// plus layered stroke, inner shadows, and drop shadows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FigmaGlassSpec {
+    pub corner_radius: f32,
+    pub corner_smoothing: f32,
+    pub frost_radius: f32,
+    pub refraction: f32,
+    pub depth: f32,
+    pub dispersion: f32,
+    pub splay: f32,
+    pub light_angle_deg: f32,
+    pub light_intensity: f32,
+    pub fill_alpha: f32,
+    pub stroke_weight: f32,
+    pub stroke_top_alpha: f32,
+    pub stroke_mid_alpha: f32,
+    pub stroke_bot_alpha: f32,
+    pub inner_top_y: f32,
+    pub inner_top_blur: f32,
+    pub inner_top_alpha: f32,
+    pub inner_bot_y: f32,
+    pub inner_bot_blur: f32,
+    pub inner_bot_alpha: f32,
+    pub drop1_y: f32,
+    pub drop1_blur: f32,
+    pub drop1_alpha: f32,
+    pub drop2_y: f32,
+    pub drop2_blur: f32,
+    pub drop2_alpha: f32,
+    pub opacity: f32,
+}
+
+impl FigmaGlassSpec {
+    /// Figma Community-X `frost veil` (`1:53`): zero refraction, 31px frost, 100px bevel, dual inner/drop shadows.
+    pub const fn frost_veil() -> Self {
+        Self {
+            corner_radius: 74.0,
+            corner_smoothing: 0.6,
+            frost_radius: 31.0,
+            refraction: 0.0,
+            depth: 100.0,
+            dispersion: 1.0,
+            splay: 0.0,
+            light_angle_deg: -60.0,
+            light_intensity: 1.0,
+            fill_alpha: 0.06,
+            stroke_weight: 2.5,
+            stroke_top_alpha: 1.0,
+            stroke_mid_alpha: 0.5,
+            stroke_bot_alpha: 1.0,
+            inner_top_y: 3.0,
+            inner_top_blur: 5.0,
+            inner_top_alpha: 1.0,
+            inner_bot_y: -6.0,
+            inner_bot_blur: 10.0,
+            inner_bot_alpha: 0.6,
+            drop1_y: 40.0,
+            drop1_blur: 70.0,
+            drop1_alpha: 0.18,
+            drop2_y: 8.0,
+            drop2_blur: 14.0,
+            drop2_alpha: 0.12,
+            opacity: 1.0,
+        }
+    }
+
+    /// Figma Community-X `clear crystal` (`1:39`): zero blur, full refraction, 60px bevel, subtle dispersion.
+    pub const fn clear_crystal() -> Self {
+        Self {
+            frost_radius: 0.0,
+            refraction: 1.0,
+            depth: 60.0,
+            dispersion: 0.08,
+            ..Self::frost_veil()
+        }
+    }
+
+    /// Figma Community-X `lens bulge` (`1:25`): 74px frost + full refraction, 60px bevel.
+    pub const fn lens_bulge() -> Self {
+        Self {
+            frost_radius: 74.0,
+            refraction: 1.0,
+            depth: 60.0,
+            dispersion: 0.08,
+            drop1_alpha: 0.16,
+            drop2_alpha: 0.0,
+            ..Self::frost_veil()
+        }
+    }
+
+    /// Figma Community-X `prism warp` (`1:11`): 6px frost, full refraction + full dispersion + splay, 100px bevel.
+    pub const fn prism_warp() -> Self {
+        Self {
+            corner_radius: 74.0,
+            corner_smoothing: 0.0,
+            frost_radius: 6.0,
+            refraction: 1.0,
+            depth: 100.0,
+            dispersion: 1.0,
+            splay: 1.0,
+            light_angle_deg: 213.0,
+            light_intensity: 0.35,
+            fill_alpha: 0.0,
+            stroke_weight: 1.0,
+            stroke_top_alpha: 0.65,
+            stroke_mid_alpha: 0.65,
+            stroke_bot_alpha: 0.65,
+            inner_top_y: 1.8,
+            inner_top_blur: 1.8,
+            inner_top_alpha: 1.0,
+            inner_bot_y: 0.0,
+            inner_bot_blur: 0.0,
+            inner_bot_alpha: 0.0,
+            drop1_y: 40.0,
+            drop1_blur: 170.0,
+            drop1_alpha: 0.17,
+            drop2_y: 0.0,
+            drop2_blur: 0.0,
+            drop2_alpha: 0.0,
+            opacity: 1.0,
+        }
+    }
+
+    /// Adapts any of the 4 Figma Liquid Glass presets for dark-style smoked glass controls & panels:
+    /// clean obsidian tint that preserves optical refraction, tight hairline rim (no wide white inner fog),
+    /// and grounded drop shadow over either light or neutral canvases.
+    pub fn for_dark(mut self) -> Self {
+        let dark_fill = if self.fill_alpha <= 0.01 {
+            0.40 // prism_warp: clearer smoked crystal
+        } else if self.frost_radius <= 1.0 {
+            0.48 // clear_crystal: transparent smoked glass
+        } else {
+            0.56 // frost_veil / lens_bulge: luminous smoked glass matching oly-ui-lab
+        };
+        self.fill_alpha = -dark_fill;
+        self.stroke_weight = self.stroke_weight.min(1.25);
+        self.stroke_top_alpha *= 0.34;
+        self.stroke_mid_alpha *= 0.10;
+        self.stroke_bot_alpha *= 0.18;
+        // Replace the wide 35-42px light-mode white inner fog with a tight 3-4px glass edge lip.
+        self.inner_top_y = self.inner_top_y.min(2.0);
+        self.inner_top_blur = self.inner_top_blur.min(4.0);
+        self.inner_top_alpha *= 0.18;
+        self.inner_bot_y = self.inner_bot_y.clamp(-2.0, 2.0);
+        self.inner_bot_blur = self.inner_bot_blur.min(4.0);
+        self.inner_bot_alpha *= 0.08;
+        self.light_intensity *= 0.78;
+        self.drop1_alpha = (self.drop1_alpha * 1.35).clamp(0.18, 0.32);
+        self.drop2_alpha = (self.drop2_alpha * 1.45).clamp(0.0, 0.22);
+        self
+    }
+
+    /// Adapts any of the 4 Figma Liquid Glass presets for the Pure Liquid Glass (`Clear`) theme:
+    /// delicate hairline specular rim (never a thick white plastic shell), preserved preset optical
+    /// character, and subtle smoked veil for crisp white ink over dark immersive backdrops.
+    pub fn for_clear(mut self) -> Self {
+        self.fill_alpha = -0.16;
+        self.frost_radius = (self.frost_radius * 0.35).clamp(0.0, 18.0);
+        self.refraction = self.refraction.max(0.85);
+        self.dispersion = self.dispersion.max(0.14);
+        self.stroke_weight = self.stroke_weight.min(1.0);
+        self.stroke_top_alpha = 0.36;
+        self.stroke_mid_alpha = 0.10;
+        self.stroke_bot_alpha = 0.20;
+        self.inner_top_y = self.inner_top_y.min(1.8);
+        self.inner_top_blur = self.inner_top_blur.min(3.5);
+        self.inner_top_alpha *= 0.16;
+        self.inner_bot_y = self.inner_bot_y.clamp(-1.8, 1.8);
+        self.inner_bot_blur = self.inner_bot_blur.min(3.5);
+        self.inner_bot_alpha *= 0.08;
+        self.light_intensity = (self.light_intensity * 0.72).min(0.45);
+        self.drop1_alpha = (self.drop1_alpha * 1.10).clamp(0.14, 0.24);
+        self.drop2_alpha = (self.drop2_alpha * 1.05).clamp(0.0, 0.14);
+        self
+    }
+
+    /// Adapts this preset to any [`crate::theme::ThemeMode`].
+    pub fn for_theme(self, mode: crate::theme::ThemeMode) -> Self {
+        match mode {
+            crate::theme::ThemeMode::Light => self,
+            crate::theme::ThemeMode::Dark => self.for_dark(),
+            crate::theme::ThemeMode::Clear => self.for_clear(),
+        }
+    }
+
+    /// Adapts an already-themed spec for secondary overlays (menus/dropdowns vs modal dialogs),
+    /// preserving the active preset's optical character (`frost_radius`, `refraction`, `dispersion`,
+    /// `splay`, `corner_smoothing`) while scaling bevel depth & drop shadow for smaller overlays.
+    pub fn for_overlay(mut self, mode: crate::theme::ThemeMode, is_modal: bool) -> Self {
+        self.depth = if is_modal {
+            (self.depth * 0.72).clamp(22.0, 56.0)
+        } else {
+            (self.depth * 0.48).clamp(16.0, 40.0)
+        };
+        match mode {
+            crate::theme::ThemeMode::Light => {
+                // Airy luminous Light crystal glass matching oly-ui-lab: glossy specular rim
+                // and crisp translucency without turning into a heavy opaque sheet.
+                let min_fill = if is_modal { 0.42 } else { 0.48 };
+                self.fill_alpha = (self.fill_alpha + if is_modal { 0.16 } else { 0.12 })
+                    .max(min_fill)
+                    .min(0.60);
+                self.stroke_weight = self.stroke_weight.min(1.5);
+                self.stroke_top_alpha *= 0.82;
+                self.stroke_mid_alpha *= 0.50;
+                self.stroke_bot_alpha *= 0.72;
+                self.inner_top_y = self.inner_top_y.min(2.2);
+                self.inner_top_blur = self.inner_top_blur.min(4.5);
+                self.inner_top_alpha *= 0.42;
+                self.inner_bot_y = self.inner_bot_y.clamp(-2.5, 2.5);
+                self.inner_bot_blur = self.inner_bot_blur.min(5.5);
+                self.inner_bot_alpha *= 0.28;
+            }
+            crate::theme::ThemeMode::Dark => {
+                let mag = self.fill_alpha.abs() + if is_modal { 0.08 } else { 0.04 };
+                self.fill_alpha = -mag.min(0.64);
+            }
+            crate::theme::ThemeMode::Clear => {
+                self.fill_alpha = if is_modal { -0.14 } else { -0.10 };
+            }
+        }
+        self.drop1_y = if is_modal { 18.0 } else { 14.0 };
+        self.drop1_blur = if is_modal { 32.0 } else { 24.0 };
+        self.drop2_y = 4.0;
+        self.drop2_blur = 10.0;
+        self
+    }
+
+    /// Adapts an already-themed spec for compact pill/circle glass surfaces (floating search bars,
+    /// circular action buttons, or dragging segmented lenses). Uses true Euclidean circle/pill SDF
+    /// (`corner_smoothing = 0.0`) so circles never look like rounded squares.
+    pub fn for_pill(mut self, min_dim: f32, is_lens: bool, opacity: f32) -> Self {
+        self.corner_radius = (min_dim * 0.5).max(3.0);
+        self.corner_smoothing = 0.0;
+        self.frost_radius = (self.frost_radius * 0.08).clamp(0.0, 2.2);
+        self.refraction = self.refraction.max(0.32);
+        self.depth = (self.depth * 0.35).clamp(3.0, (min_dim * 0.42).max(3.0));
+        self.fill_alpha = if self.fill_alpha < 0.0 {
+            let cap = if is_lens { 0.18 } else { 0.56 };
+            -self.fill_alpha.abs().min(cap)
+        } else {
+            self.fill_alpha.min(0.10)
+        };
+        self.stroke_weight = if min_dim < 14.0 { 1.0 } else { 1.4 };
+        self.inner_top_alpha *= 0.38;
+        self.inner_bot_alpha *= 0.25;
+        self.drop1_y = if min_dim < 14.0 { 3.0 } else { 6.0 };
+        self.drop1_blur = if min_dim < 14.0 { 8.0 } else { 14.0 };
+        self.drop1_alpha *= 0.58;
+        self.drop2_y = if min_dim < 14.0 { 1.0 } else { 2.0 };
+        self.drop2_blur = if min_dim < 14.0 { 3.0 } else { 4.0 };
+        self.drop2_alpha *= 0.58;
+        self.opacity = opacity.clamp(0.0, 1.0);
+        self
+    }
+}
+
+/// Named Figma Community-X Liquid Glass material presets.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum FigmaGlassPreset {
+    #[default]
+    FrostVeil,
+    ClearCrystal,
+    LensBulge,
+    PrismWarp,
+}
+
+impl FigmaGlassPreset {
+    pub const ALL: [Self; 4] = [
+        Self::FrostVeil,
+        Self::ClearCrystal,
+        Self::LensBulge,
+        Self::PrismWarp,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::FrostVeil => "Frost Veil",
+            Self::ClearCrystal => "Clear Crystal",
+            Self::LensBulge => "Lens Bulge",
+            Self::PrismWarp => "Prism Warp",
+        }
+    }
+
+    pub const fn spec(self) -> FigmaGlassSpec {
+        match self {
+            Self::FrostVeil => FigmaGlassSpec::frost_veil(),
+            Self::ClearCrystal => FigmaGlassSpec::clear_crystal(),
+            Self::LensBulge => FigmaGlassSpec::lens_bulge(),
+            Self::PrismWarp => FigmaGlassSpec::prism_warp(),
+        }
+    }
+
+    pub fn spec_for(self, mode: crate::theme::ThemeMode) -> FigmaGlassSpec {
+        self.spec().for_theme(mode)
+    }
+
+    pub fn from_config_str(s: &str) -> Self {
+        match s {
+            "clear_crystal" | "clear" => Self::ClearCrystal,
+            "lens_bulge" | "lens" => Self::LensBulge,
+            "prism_warp" | "prism" => Self::PrismWarp,
+            _ => Self::FrostVeil,
+        }
+    }
+
+    pub const fn as_config_str(self) -> &'static str {
+        match self {
+            Self::ClearCrystal => "clear_crystal",
+            Self::FrostVeil => "frost_veil",
+            Self::LensBulge => "lens_bulge",
+            Self::PrismWarp => "prism_warp",
+        }
+    }
+}
+
+/// GPU constants, `#[repr(C)]`, 256 bytes (16 × float4).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 struct Params {
@@ -84,12 +401,19 @@ struct Params {
     pass: [f32; 4],
     liquid: [f32; 4],
     light: [f32; 4],
+    figma0: [f32; 4],
+    figma1: [f32; 4],
+    figma2: [f32; 4],
+    figma3: [f32; 4],
+    figma4: [f32; 4],
+    figma5: [f32; 4],
+    figma6: [f32; 4],
 }
 
 const PARAMS_BYTES: usize = std::mem::size_of::<Params>();
 
 impl Params {
-    fn to_bytes(&self) -> [u8; PARAMS_BYTES] {
+    fn to_bytes(self) -> [u8; PARAMS_BYTES] {
         let mut out = [0u8; PARAMS_BYTES];
         for (group, slot) in [
             self.region,
@@ -101,6 +425,13 @@ impl Params {
             self.pass,
             self.liquid,
             self.light,
+            self.figma0,
+            self.figma1,
+            self.figma2,
+            self.figma3,
+            self.figma4,
+            self.figma5,
+            self.figma6,
         ]
         .iter()
         .enumerate()
@@ -138,6 +469,7 @@ pub struct GlassRenderer {
     sampler: ID3D11SamplerState,
     liquid: [f32; 4],
     light: [f32; 4],
+    figma: [[f32; 4]; 7],
     blend_opaque: ID3D11BlendState,
     raster: ID3D11RasterizerState,
     /// Region-sized intermediates, recreated when the region size changes.
@@ -157,20 +489,35 @@ impl Drop for GlassRenderer {
     }
 }
 
-/// Compiles the two entry points and creates the shader objects.
+/// Cached DXBC bytecode for the glass vertex and pixel shaders so `D3DCompile`
+/// runs at most once per process instead of stalling the UI thread on every `GlassPanel::create`.
+fn cached_shader_bytecode() -> Result<&'static (Vec<u8>, Vec<u8>)> {
+    static BYTECODE: std::sync::OnceLock<std::result::Result<(Vec<u8>, Vec<u8>), String>> =
+        std::sync::OnceLock::new();
+    let res = BYTECODE.get_or_init(|| {
+        let vs = compile("quad_vertex", "vs_4_1").map_err(|e| format!("{e:#}"))?;
+        let ps = compile("glass_fragment", "ps_4_1").map_err(|e| format!("{e:#}"))?;
+        Ok((blob_bytes(&vs).to_vec(), blob_bytes(&ps).to_vec()))
+    });
+    match res {
+        Ok(pair) => Ok(pair),
+        Err(msg) => Err(anyhow!("{msg}")),
+    }
+}
+
+/// Creates the D3D11 shader objects from the cached DXBC bytecode.
 fn make_pipelines(device: &ID3D11Device) -> Result<Pipelines> {
-    let quad_vs_blob = compile("quad_vertex", "vs_4_1")?;
-    let glass_ps_blob = compile("glass_fragment", "ps_4_1")?;
+    let (quad_vs_bytes, glass_ps_bytes) = cached_shader_bytecode()?;
     let mut quad_vs = None;
     unsafe {
         device
-            .CreateVertexShader(blob_bytes(&quad_vs_blob), None, Some(&mut quad_vs))
+            .CreateVertexShader(quad_vs_bytes, None, Some(&mut quad_vs))
             .context("creating the glass vertex shader")?;
     }
     let mut glass_ps = None;
     unsafe {
         device
-            .CreatePixelShader(blob_bytes(&glass_ps_blob), None, Some(&mut glass_ps))
+            .CreatePixelShader(glass_ps_bytes, None, Some(&mut glass_ps))
             .context("creating the glass pixel shader")?;
     }
     Ok(Pipelines {
@@ -233,6 +580,7 @@ impl GlassRenderer {
             sampler,
             liquid: [0.0, 12.0, 0.0, 1.0],
             light: [0.25, 0.05, 0.0, 0.0],
+            figma: [[0.0; 4]; 7],
             blend_opaque,
             raster,
             scratch: [None, None],
@@ -254,6 +602,49 @@ impl GlassRenderer {
     /// Selects liquid optical mode (`0` = panel glass, `1` = horizontal selector droplet, `2` = vertical selector droplet).
     pub fn set_lens_mode(&mut self, mode: f32) {
         self.light[3] = mode;
+    }
+
+    /// Enables or clears the Figma Liquid Glass physical optical model (scaled by `scale` for DPI).
+    pub fn set_figma_glass(&mut self, spec: Option<FigmaGlassSpec>, scale: f32) {
+        let Some(s) = spec else {
+            self.figma = [[0.0; 4]; 7];
+            return;
+        };
+        let sc = scale.max(0.25);
+        self.figma = [
+            [1.0, s.corner_smoothing.clamp(0.0, 1.0), s.depth * sc, s.refraction.clamp(0.0, 1.0)],
+            [
+                s.dispersion.clamp(0.0, 1.0),
+                s.splay.clamp(0.0, 1.0),
+                s.light_angle_deg.to_radians(),
+                s.light_intensity.clamp(0.0, 2.0),
+            ],
+            [
+                s.stroke_weight * sc,
+                s.stroke_top_alpha,
+                s.stroke_mid_alpha,
+                s.stroke_bot_alpha,
+            ],
+            [
+                s.inner_top_y * sc,
+                s.inner_top_blur * sc,
+                s.inner_top_alpha,
+                s.inner_bot_alpha,
+            ],
+            [
+                s.inner_bot_y * sc,
+                s.inner_bot_blur * sc,
+                s.fill_alpha,
+                s.opacity.clamp(0.0, 1.0),
+            ],
+            [
+                s.drop1_y * sc,
+                s.drop1_blur * sc,
+                s.drop1_alpha,
+                s.drop2_alpha,
+            ],
+            [s.drop2_y * sc, s.drop2_blur * sc, 0.0, 0.0],
+        ];
     }
 
     /// Configure scene refraction in physical pixels. Zero depth keeps the legacy pass.
@@ -492,6 +883,13 @@ impl GlassRenderer {
             pass: [1.0, 0.0, 0.0, 0.0],
             liquid: self.liquid,
             light: self.light,
+            figma0: self.figma[0],
+            figma1: self.figma[1],
+            figma2: self.figma[2],
+            figma3: self.figma[3],
+            figma4: self.figma[4],
+            figma5: self.figma[5],
+            figma6: self.figma[6],
         }
     }
 
@@ -729,7 +1127,7 @@ fn create_staging(device: &ID3D11Device, width: u32, height: u32) -> Result<ID3D
 
 fn create_params(device: &ID3D11Device) -> Result<ID3D11Buffer> {
     let desc = D3D11_BUFFER_DESC {
-        ByteWidth: ((PARAMS_BYTES + 15) / 16 * 16) as u32,
+        ByteWidth: (PARAMS_BYTES.div_ceil(16) * 16) as u32,
         Usage: D3D11_USAGE_DEFAULT,
         BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
         CPUAccessFlags: 0,
@@ -856,9 +1254,74 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_params_block_is_nine_floating_point_vec4s() {
-        assert_eq!(PARAMS_BYTES, 144);
+    fn the_params_block_is_sixteen_floating_point_vec4s() {
+        assert_eq!(PARAMS_BYTES, 256);
         assert_eq!(PARAMS_BYTES % 16, 0);
+    }
+
+    #[test]
+    fn figma_all_four_presets_compile_and_render_distinctly() {
+        let mut renderer = GlassRenderer::new_own().expect("D3D11 device + glass.hlsl compile");
+        let region = (200u32, 200u32);
+        // Synthetic high-contrast vertical black bar over #E8E8E9 near the left bevel.
+        let mut scene = vec![0xE8u8; (region.0 * region.1 * 4) as usize];
+        for y in 0..region.1 {
+            for x in 0..region.0 {
+                let idx = ((y * region.0 + x) * 4) as usize;
+                let dark = (68..92).contains(&x) && (60..140).contains(&y);
+                let v = if dark { 0u8 } else { 0xE8u8 };
+                scene[idx] = v;
+                scene[idx + 1] = v;
+                scene[idx + 2] = v;
+                scene[idx + 3] = 255;
+            }
+        }
+        let panel = Rect {
+            left: 40.0,
+            top: 40.0,
+            width: 120.0,
+            height: 120.0,
+        };
+        let presets = [
+            FigmaGlassSpec::frost_veil(),
+            FigmaGlassSpec::clear_crystal(),
+            FigmaGlassSpec::lens_bulge(),
+            FigmaGlassSpec::prism_warp(),
+        ];
+        let mut outputs = Vec::new();
+        for spec in presets {
+            renderer.set_figma_glass(Some(spec), 1.0);
+            let mut mat = Material::popover_clear();
+            mat.blur_px = spec.frost_radius as f64;
+            mat.radius = 28.0;
+            let req = GlassRequest {
+                material: &mat,
+                panel,
+                region,
+                scene: &scene,
+            };
+            renderer.render(&req).expect("render figma preset");
+            let out = renderer.read_output(region).expect("read output");
+            // Panel center should be opaque and outer drop shadow should be visible.
+            let center_idx = ((100 * region.0 + 100) * 4) as usize;
+            assert!(out[center_idx + 3] > 240);
+            let shadow_idx = ((172 * region.0 + 100) * 4) as usize;
+            assert!(out[shadow_idx + 3] > 3);
+            outputs.push(out);
+        }
+        // Prism Warp (index 3) should exhibit real chromatic dispersion (R != B) along the refracted edge.
+        let prism = &outputs[3];
+        let max_rb_diff = (44..84)
+            .map(|x| {
+                let idx = ((100 * region.0 + x) * 4) as usize;
+                prism[idx].abs_diff(prism[idx + 2])
+            })
+            .max()
+            .unwrap_or(0);
+        assert!(
+            max_rb_diff >= 8,
+            "expected visible prism chromatic dispersion (R vs B diff), got {max_rb_diff}"
+        );
     }
 
     #[test]
@@ -873,6 +1336,7 @@ mod tests {
             pass: [25.0, 0.0, 1.0, 2.0],
             liquid: [3.0, 12.0, 0.16, 1.0],
             light: [0.25, 0.05, 0.8, 0.0],
+            ..Params::default()
         };
         let bytes = params.to_bytes();
         for (index, value) in [
@@ -886,5 +1350,76 @@ mod tests {
             let stored = f32::from_le_bytes(bytes[index * 4..index * 4 + 4].try_into().unwrap());
             assert_eq!(stored, *value, "slot {index}");
         }
+    }
+
+    #[test]
+    fn figma_presets_preserve_optical_identity_across_themes_overlays_and_pills() {
+        use crate::theme::ThemeMode;
+
+        // Clear Crystal stays 0px frost in Light, Dark, Clear, and Overlays.
+        for mode in [ThemeMode::Light, ThemeMode::Dark, ThemeMode::Clear] {
+            let base = FigmaGlassPreset::ClearCrystal.spec_for(mode);
+            assert_eq!(base.frost_radius, 0.0);
+            let menu = base.for_overlay(mode, false);
+            assert_eq!(menu.frost_radius, 0.0);
+            assert!(menu.depth < base.depth);
+            let modal = base.for_overlay(mode, true);
+            assert_eq!(modal.frost_radius, 0.0);
+            assert!(modal.depth > menu.depth);
+        }
+
+        // Dark uses negative smoked fill_alpha; Clear uses near-zero fill_alpha.
+        assert!(FigmaGlassPreset::FrostVeil.spec_for(ThemeMode::Dark).fill_alpha < -0.5);
+        assert!(FigmaGlassPreset::FrostVeil.spec_for(ThemeMode::Clear).fill_alpha <= 0.03);
+
+        // Pills force true Euclidean circle/pill SDF (corner_smoothing == 0.0) and cap dark lens opacity.
+        let dark_lens = FigmaGlassPreset::PrismWarp
+            .spec_for(ThemeMode::Dark)
+            .for_pill(36.0, true, 0.75);
+        assert_eq!(dark_lens.corner_smoothing, 0.0);
+        assert!((dark_lens.corner_radius - 18.0).abs() < 0.01);
+        assert!(dark_lens.fill_alpha.abs() <= 0.18 + 0.001);
+        assert!((dark_lens.opacity - 0.75).abs() < 0.001);
+    }
+
+    #[test]
+    fn figma_glass_preserves_translucency_over_semi_transparent_dwm_backdrop() {
+        let mut renderer = GlassRenderer::new_own().expect("d3d11 device");
+        let region = (128u32, 128u32);
+        // Simulated Lyrics-mode DWM tint: premultiplied dark grey at alpha = 0.29 (~74/255).
+        let mut scene = vec![0u8; (region.0 * region.1 * 4) as usize];
+        for px in scene.chunks_exact_mut(4) {
+            px[0] = 7;
+            px[1] = 7;
+            px[2] = 8;
+            px[3] = 74;
+        }
+        let mut spec = FigmaGlassPreset::FrostVeil
+            .spec_for(crate::theme::ThemeMode::Clear)
+            .for_overlay(crate::theme::ThemeMode::Clear, false);
+        spec.fill_alpha = -0.18;
+        renderer.set_figma_glass(Some(spec), 1.0);
+        let request = GlassRequest {
+            material: &Material::popover_clear(),
+            panel: Rect {
+                left: 20.0,
+                top: 20.0,
+                width: 88.0,
+                height: 88.0,
+            },
+            region,
+            scene: &scene,
+        };
+        renderer
+            .render(&request)
+            .expect("semi-transparent glass render");
+        let out = renderer.read_output(region).expect("read output");
+        let center_idx = ((64 * region.0 + 64) * 4) as usize;
+        let center_a = out[center_idx + 3];
+        // Must remain genuinely translucent (not an opaque black brick at alpha ~255).
+        assert!(
+            (80..=160).contains(&center_a),
+            "expected translucent alpha over DWM backdrop, got {center_a}"
+        );
     }
 }

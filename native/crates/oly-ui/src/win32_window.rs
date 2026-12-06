@@ -11,9 +11,12 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 #[cfg(target_os = "windows")]
 use windows::Win32::{
     Foundation::{HWND, POINT, RECT},
-    Graphics::Dwm::{
-        DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
-        DwmSetWindowAttribute,
+    Graphics::{
+        Dwm::{
+            DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE,
+            DWMWCP_DONOTROUND, DWMWCP_ROUND, DwmSetWindowAttribute,
+        },
+        Gdi::ScreenToClient,
     },
     System::Threading::GetCurrentThreadId,
     UI::{
@@ -193,6 +196,44 @@ pub fn disable_background_power_throttling() {
 
 /// Configures a GPUI transparent window as a borderless, taskbar-hidden overlay with configurable Z-order.
 pub fn configure_desktop_overlay_zorder(hwnd: isize, topmost: bool) {
+    configure_overlay_impl(hwnd, topmost, false);
+}
+
+/// Configures a GPUI `WindowBackgroundAppearance::Blurred` floating popover or sidecar window:
+/// hides it from the taskbar (`WS_EX_TOOLWINDOW`), suppresses the default DWM border stroke,
+/// and preserves `DWMWCP_ROUND` so Windows 11 native `HostBackdropBrush` rounded blur stays active.
+pub fn configure_blurred_popover(hwnd: isize) {
+    configure_overlay_impl(hwnd, true, true);
+}
+
+/// Like [`configure_blurred_popover`] with configurable Z-order (e.g. Settings sidecar).
+pub fn configure_blurred_popover_zorder(hwnd: isize, topmost: bool) {
+    configure_overlay_impl(hwnd, topmost, true);
+}
+
+/// Excludes or re-includes a top-level window from desktop capture (DDA / WGC / screenshots).
+/// Used when experimental DDA desktop refraction is active so the window does not refract itself.
+pub fn set_exclude_from_capture(hwnd: isize, exclude: bool) {
+    #[cfg(target_os = "windows")]
+    unsafe {
+        if hwnd == 0 {
+            return;
+        }
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+        };
+        let affinity = if exclude {
+            WDA_EXCLUDEFROMCAPTURE
+        } else {
+            WDA_NONE
+        };
+        let _ = SetWindowDisplayAffinity(HWND(hwnd as *mut core::ffi::c_void), affinity);
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = (hwnd, exclude);
+}
+
+fn configure_overlay_impl(hwnd: isize, topmost: bool, round_corners: bool) {
     disable_background_power_throttling();
     #[cfg(target_os = "windows")]
     unsafe {
@@ -204,8 +245,11 @@ pub fn configure_desktop_overlay_zorder(hwnd: isize, topmost: bool) {
         let next = (ex | WS_EX_TOOLWINDOW.0 as i32) & !(WS_EX_APPWINDOW.0 as i32);
         let _ = SetWindowLongW(h, GWL_EXSTYLE, next);
 
-        // Disable Windows 11 DWM rounded corner outline / border shadow on the invisible overlay rect.
-        let corner = DWMWCP_DONOTROUND;
+        let corner = if round_corners {
+            DWMWCP_ROUND
+        } else {
+            DWMWCP_DONOTROUND
+        };
         let _ = DwmSetWindowAttribute(
             h,
             DWMWA_WINDOW_CORNER_PREFERENCE,
@@ -232,7 +276,7 @@ pub fn configure_desktop_overlay_zorder(hwnd: isize, topmost: bool) {
         );
     }
     #[cfg(not(target_os = "windows"))]
-    let _ = (hwnd, topmost);
+    let _ = (hwnd, topmost, round_corners);
 }
 
 /// Enables or disables Win32 cross-process mouse click-through (`WS_EX_LAYERED | WS_EX_TRANSPARENT`).
@@ -295,14 +339,29 @@ pub fn is_left_mouse_down() -> bool {
     }
 }
 
-/// Returns the current OS cursor position in `window`-local logical pixels,
+/// Returns the current OS cursor position in `window`-local client logical pixels,
 /// continuing to track smoothly even after the cursor leaves `window`'s bounds.
 pub fn cursor_in_window_logical(window: &gpui_kit::Window) -> Option<(f32, f32)> {
-    let hwnd = hwnd_from_window(window)?;
-    let (cx, cy) = cursor_screen_pos()?;
-    let (wx, wy, _, _) = window_rect_physical(hwnd)?;
-    let sf = window.scale_factor().max(0.5);
-    Some(((cx - wx) as f32 / sf, (cy - wy) as f32 / sf))
+    #[cfg(target_os = "windows")]
+    unsafe {
+        let hwnd = hwnd_from_window(window)?;
+        if hwnd == 0 {
+            return None;
+        }
+        let mut pt = POINT::default();
+        GetCursorPos(&mut pt).ok()?;
+        let h = HWND(hwnd as *mut core::ffi::c_void);
+        if !ScreenToClient(h, &mut pt).as_bool() {
+            return None;
+        }
+        let sf = window.scale_factor().max(0.5);
+        Some((pt.x as f32 / sf, pt.y as f32 / sf))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = window;
+        None
+    }
 }
 
 /// Moves `hwnd` to physical screen coordinates `(x, y)` without changing size or Z-order.

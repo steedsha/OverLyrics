@@ -161,7 +161,7 @@ impl TranslationWorker {
         let desired = hasher.finish();
         let enabled = translation_enabled(&config, &preference_key);
         let (lock, wake) = &*self.shared;
-        let mut state = lock.lock().unwrap();
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
         if state.desired == Some(desired) { return; }
         state.invalidate();
         state.desired = Some(desired);
@@ -176,14 +176,14 @@ impl TranslationWorker {
     /// NativeHttp; the transport fences every subsequent request and result.
     pub fn cancel(&self) {
         let (lock, wake) = &*self.shared;
-        let mut state = lock.lock().unwrap();
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
         state.invalidate();
         state.desired = None;
         wake.notify_one();
     }
 
     pub fn take(&self) -> Option<TranslationResult> {
-        let mut state = self.shared.0.lock().unwrap();
+        let mut state = self.shared.0.lock().unwrap_or_else(|e| e.into_inner());
         let result = state.result.take()?;
         state.accepts(result.epoch).then_some(result)
     }
@@ -192,7 +192,7 @@ impl TranslationWorker {
 impl Drop for TranslationWorker {
     fn drop(&mut self) {
         let (lock, wake) = &*self.shared;
-        let mut state = lock.lock().unwrap();
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
         state.invalidate();
         state.stopped = true;
         wake.notify_one();
@@ -222,11 +222,11 @@ fn translation_cache_key(rows: &[(usize, String)], options: &TranslateOptions) -
 struct FencedTransport { shared: Shared, epoch: u64 }
 impl Transport for FencedTransport {
     fn send(&self, request: &HttpRequest) -> Result<HttpResponse, HttpError> {
-        if !self.shared.0.lock().unwrap().accepts(self.epoch) {
+        if !self.shared.0.lock().unwrap_or_else(|e| e.into_inner()).accepts(self.epoch) {
             return Err(HttpError::Transport("translation cancelled".into()));
         }
         let response = NativeHttp.send(request);
-        if !self.shared.0.lock().unwrap().accepts(self.epoch) {
+        if !self.shared.0.lock().unwrap_or_else(|e| e.into_inner()).accepts(self.epoch) {
             return Err(HttpError::Transport("translation cancelled".into()));
         }
         response
@@ -238,19 +238,19 @@ fn run(shared: Shared) {
     loop {
         let job = {
             let (lock, wake) = &*shared;
-            let mut state = lock.lock().unwrap();
+            let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
             while !state.stopped && state.pending.is_none() { state = wake.wait(state).unwrap(); }
             if state.stopped { return; }
             state.pending.take().unwrap()
         };
-        if !shared.0.lock().unwrap().accepts(job.epoch) { continue; }
+        if !shared.0.lock().unwrap_or_else(|e| e.into_inner()).accepts(job.epoch) { continue; }
         let translated = if let Some(cached) = cache.get(&job.cache_key) {
             cached.clone()
         } else {
             let texts = job.rows.iter().map(|(_, text)| text.clone()).collect::<Vec<_>>();
             let transport = FencedTransport { shared: Arc::clone(&shared), epoch: job.epoch };
             let outcome = translate_net::translate_lines(&transport, &texts, &job.options);
-            if !shared.0.lock().unwrap().accepts(job.epoch) { continue; }
+            if !shared.0.lock().unwrap_or_else(|e| e.into_inner()).accepts(job.epoch) { continue; }
             // Cache only useful responses. Failed jobs remain deduplicated until
             // inputs change or cancel() explicitly requests a retry.
             if outcome.lines.iter().any(|line| !line.trim().is_empty()) {
@@ -262,7 +262,7 @@ fn run(shared: Shared) {
         let patches = job.rows.into_iter().zip(translated).filter_map(|((line_index, original_text), translation)| {
             (!translation.trim().is_empty()).then_some(TranslationPatch { line_index, original_text, translation })
         }).collect();
-        shared.0.lock().unwrap().publish(TranslationResult {
+        shared.0.lock().unwrap_or_else(|e| e.into_inner()).publish(TranslationResult {
             generation: job.generation, identity: job.identity, epoch: job.epoch, patches,
         });
     }

@@ -15,8 +15,8 @@
 //!   frame). [`Entrance`] owns both curves; the matrix test pins the
 //!   coupling (`ty = S·Y`) and the pose family against the frozen tracks.
 
-use oly_render::glass::gpu::{GlassRenderer, GlassRequest};
-use oly_render::glass::{Entrance, Material, Rect, composite_glass, rounded_rect_sdf};
+use oly_ui::glass_pass::gpu::{GlassRenderer, GlassRequest};
+use oly_ui::glass_pass::{Entrance, Material, Rect, composite_glass, rounded_rect_sdf};
 
 const REGION: (u32, u32) = (320, 240);
 const PANEL: Rect = Rect {

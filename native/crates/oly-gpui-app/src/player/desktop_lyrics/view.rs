@@ -108,7 +108,7 @@ pub struct DesktopLyricsView {
     btn_feedback: [Feedback; Btn::COUNT],
     btn_elastic: [Elastic; Btn::COUNT],
     press_gesture: PressGesture,
-    play_morph: Spring,
+    play_morph: oly_ui::spring::Spring,
     drag: Option<DragState>,
     resize: Option<ResizeState>,
     hover_alpha: f32,
@@ -507,7 +507,7 @@ impl DesktopLyricsView {
                 appears_transparent: true,
                 traffic_light_position: None,
             }),
-            window_background: WindowBackgroundAppearance::Transparent,
+            window_background: WindowBackgroundAppearance::Blurred,
             is_resizable: false,
             is_minimizable: false,
             focus: true,
@@ -521,7 +521,7 @@ impl DesktopLyricsView {
                 let _ = root.update(cx, |r, w, cx| {
                     r.style().background = Some(gpui_kit::transparent_black().into());
                     if let Some(h) = win32_window::hwnd_from_window(w) {
-                        win32_window::configure_desktop_overlay(h);
+                        win32_window::configure_blurred_popover(h);
                     }
                     cx.notify();
                 });

@@ -615,56 +615,32 @@ impl PlayerView {
             lens_rect.w,
             lens_rect.h,
         );
-        let pad = 44.0_f32;
-        let req_w = (((lens_box.w + pad * 2.0) / 64.0).ceil().max(2.0)) as f64 * 64.0;
-        let req_h = (((lens_box.h + pad * 2.0) / 64.0).ceil().max(2.0)) as f64 * 64.0;
-        if !self.ensure_glass(window, kind, (req_w, req_h), scale) {
-            return None;
-        }
-        let panel = match kind {
-            PanelKind::TabLens => self.tab_lens_glass.as_mut()?,
-            _ => self.segmented_lens_glass.as_mut()?,
-        };
-        let (pw, ph) = panel.pixels();
-        let bw = pw as f64 / scale.max(0.5) as f64;
-        let bh = ph as f64 / scale.max(0.5) as f64;
-        let (cx, cy) = lens_box.centre();
-        let left = (cx - bw as f32 * 0.5).round().max(0.0);
-        let top = (cy - bh as f32 * 0.5).round().max(0.0);
-        let backing = (bw, bh);
-        let local_x = (lens_box.x - left).max(0.0) as f64 * scale as f64;
-        let local_y = (lens_box.y - top).max(0.0) as f64 * scale as f64;
-        let local_w = lens_box.w as f64 * scale as f64;
-        let local_h = lens_box.h as f64 * scale as f64;
-        let radius = (lens_box.h * 0.5) as f64 * scale as f64;
-        panel.set_shape(
-            GlassRect {
-                left: local_x,
-                top: local_y,
-                width: local_w,
-                height: local_h,
-            },
-            radius,
-        );
         let (_, glass_alpha) = crate::player::chrome::segmented_crossfade(swell);
         let lens_alpha = (content_alpha * glass_alpha * 0.96).clamp(0.0, 0.96);
-        if self.display.theme_mode == model::ThemeMode::Light {
-            panel.set_tint(
-                [0.96, 0.975, 1.0],
-                0.10,
-                [1.0, 1.0, 1.0, 0.95],
-                [0.12, 0.16, 0.24, 0.58],
-            );
-        } else {
-            panel.set_tint(
-                [0.97, 0.985, 1.0],
-                0.03,
-                [1.0, 1.0, 1.0, 0.34],
-                [0.60, 0.68, 0.82, 0.14],
-            );
-        }
-        panel.set_lens_liquid(scale, lens_alpha, swell, vertical);
-        panel.set_light([(0.38 + fb.focus[0] * 0.25).clamp(0.0, 1.0), 0.16, 0.92]);
+        let bw = crate::player::ui_v2::PILL_BACKING_W;
+        let bh = crate::player::ui_v2::PILL_BACKING_H;
+        let (cx, cy) = lens_box.centre();
+        let left = (cx - bw * 0.5).round().max(0.0);
+        let top = (cy - bh * 0.5).round().max(0.0);
+        let local_x = (lens_box.x - left).max(2.0);
+        let local_y = (lens_box.y - top).max(2.0);
+        let slot = match kind {
+            PanelKind::TabLens => &mut self.tab_lens_glass,
+            _ => &mut self.segmented_lens_glass,
+        };
+        let handle = crate::player::ui_v2::ensure_pill_glass(
+            slot,
+            window,
+            local_x,
+            local_y,
+            lens_box.w,
+            lens_box.h,
+            scale,
+            self.display.glass_preset,
+            self.display.theme_mode.to_ui(),
+            lens_alpha,
+        )?;
+        let _ = vertical;
         Some(PlanPanel {
             content_alpha,
             surface_alpha: lens_alpha,
@@ -672,12 +648,12 @@ impl PlayerView {
             rect: GlassRect {
                 left: left as f64,
                 top: top as f64,
-                width: backing.0,
-                height: backing.1,
+                width: bw as f64,
+                height: bh as f64,
             },
-            surface: panel.surface(),
-            snapshot: panel.snapshot(),
-            hook: panel.hook(),
+            surface: handle.surface,
+            snapshot: handle.snapshot,
+            hook: handle.hook,
         })
     }
 
@@ -799,11 +775,11 @@ impl PlayerView {
                 let track = if is_source_row {
                     Settings::source_switch_track(row)
                 } else {
-                    crate::player::details::switch_track(row)
+                    oly_ui::details::switch_track(row)
                 };
                 if matches!(item.control,Control::Switch) && track.contains(x,y){
                     let fraction=if self.settings.value(item.key).as_bool().unwrap_or(false){1.}else{0.};
-                    self.switch_drag=Some(crate::player::details::SwitchDrag{index:index as usize,track,origin:x,fraction,moved:false});return;
+                    self.switch_drag=Some(oly_ui::details::SwitchDrag{index:index as usize,track,origin:x,fraction,moved:false});return;
                 }
                 if is_source_row && matches!(item.control, Control::Switch) {
                     self.source_reorder_drag = Some(index as usize);
@@ -858,7 +834,7 @@ impl PlayerView {
         if let Some(mut drag) = self.inline_switch_drag.take() {
             drag.moved |= (x - drag.origin).abs() > 2.0;
             if drag.moved {
-                drag.fraction = crate::player::details::switch_fraction(drag.track, x);
+                drag.fraction = oly_ui::details::switch_fraction(drag.track, x);
             }
             if drag.key == "__motion__" {
                 let next = if drag.moved {
@@ -1326,7 +1302,7 @@ impl PlayerView {
         if let Some(drag) = self.inline_switch_drag.as_mut() {
             drag.moved |= (x - drag.origin).abs() > 2.0;
             if drag.moved {
-                drag.fraction = crate::player::details::switch_fraction(drag.track, x);
+                drag.fraction = oly_ui::details::switch_fraction(drag.track, x);
                 if let Some(spring) = self.smart_switch_springs.get_mut(&drag.key) {
                     spring.set_position(drag.fraction as f64);
                 }
@@ -1401,7 +1377,7 @@ impl PlayerView {
                 self.settings.tab_lens.update_drag(pos, origin, span, count, 2.0);
                 let slot = self.settings.tab_lens.slot_at(origin, span, count, pos);
                 if self.settings.page != slot {
-                    self.settings.set_page(slot);
+                    self.settings.set_page_drag(slot);
                 }
                 self.pressed = Some(Hot::SettingsPage(slot as u8));
             }

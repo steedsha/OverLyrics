@@ -26,7 +26,6 @@ pub(in crate::player::desktop_lyrics) struct DesktopColorPopover {
     hue_rect: Box4,
     feedback: HashMap<ColorHit, Feedback>,
     elastics: HashMap<ColorHit, Elastic>,
-    panel_elastic: Elastic,
     press_gesture: PressGesture,
     pressed_hit: Option<ColorHit>,
     panel_dragging: bool,
@@ -52,7 +51,6 @@ impl DesktopColorPopover {
             hue_rect: Box4::default(),
             feedback: HashMap::new(),
             elastics: HashMap::new(),
-            panel_elastic: Elastic::default(),
             press_gesture: PressGesture::default(),
             pressed_hit: None,
             panel_dragging: false,
@@ -91,7 +89,7 @@ impl Render for DesktopColorPopover {
             if !self.configured {
                 self.configured = true;
                 window.defer(cx, move |_, _| {
-                    win32_window::configure_desktop_overlay(hwnd);
+                    win32_window::configure_blurred_popover(hwnd);
                 });
             }
         }
@@ -139,15 +137,10 @@ impl Render for DesktopColorPopover {
         let win_h = f32::from(vp.height).max(1.0);
 
         let raw_delta = self.press_gesture.delta();
-        let panel_held = self.panel_dragging
-            || (self.pressed_hit.is_some() && self.press_gesture.dragged());
-        self.panel_elastic.step(raw_delta, panel_held, dt);
-        let pp = self.panel_elastic.pull();
-
         let card_w = (win_w - POPOVER_ELASTIC_PAD * 2.0).max(120.0);
         let card_h = (win_h - POPOVER_ELASTIC_PAD * 2.0).max(120.0);
-        let cx0 = POPOVER_ELASTIC_PAD + pp[0];
-        let cy0 = POPOVER_ELASTIC_PAD + pp[1];
+        let cx0 = POPOVER_ELASTIC_PAD;
+        let cy0 = POPOVER_ELASTIC_PAD;
         let card_rect = Box4::new(cx0, cy0, card_w, card_h);
         self.card_rect = card_rect;
 
@@ -309,16 +302,16 @@ impl Render for DesktopColorPopover {
                 canvas(
                     |_, _, _| (),
                     move |_, _, window, _| {
-                        chrome::with_light_theme(light_panel, || {
+                        let _ = (light_panel, surf_a, panel_radius);
+                        chrome::with_theme_mode(theme_mode.to_ui(), || {
                         let fb = |h: ColorHit| fb_map.get(&h).copied().unwrap_or_default();
                         let text = |a: f32| chrome::text(a * cont_a);
 
-                        paint_sidecar_glass_frame(
+                        crate::player::ui_v2::paint_dwm_popover_rim(
                             window,
                             card_rect,
-                            panel_radius,
-                            theme_mode,
-                            surf_a,
+                            8.0,
+                            theme_mode.to_ui(),
                         );
 
                         if view_mode == ColorView::CustomPalette {
@@ -343,7 +336,7 @@ impl Render for DesktopColorPopover {
                                 text(0.95),
                             );
 
-                            paint_hsv_palette(window, sv_rect, hue_rect, hsv, cont_a);
+                            chrome::paint_hsv_palette(window, sv_rect, hue_rect, hsv, cont_a);
 
                             let cur_rgb = hsv_to_rgb(hsv.0, hsv.1, hsv.2);
                             chrome::fill_round(

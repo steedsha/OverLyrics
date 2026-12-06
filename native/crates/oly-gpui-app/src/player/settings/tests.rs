@@ -166,7 +166,8 @@ mod separation_tests {
         settings.set_kind(SettingsKind::Application);
         assert_eq!(settings.title, "设置");
         assert_eq!(settings.items()[0].key, "themeMode");
-        assert_eq!(settings.items()[1].key, "uiAccentColor");
+        assert_eq!(settings.items()[1].key, "glassPreset");
+        assert_eq!(settings.items()[2].key, "uiAccentColor");
         assert_eq!(settings.items().last().map(|i| i.key), Some("cornerRadius"));
         settings.page = 3;
         assert_eq!(settings.items()[0].key, "lyrics.enabledSources.amlldb");
@@ -366,5 +367,36 @@ mod separation_tests {
         assert_eq!(settings.modal, Some(SettingsModal::PrivacyPolicy));
         assert!(settings.handle_modal_key("escape", 2.0));
         assert!(settings.modal.is_none());
+    }
+
+    #[test]
+    fn glass_preset_setting_sits_below_theme_mode_with_wide_4_slot_track() {
+        let mut settings = Settings::default();
+        settings.set_kind(SettingsKind::Application);
+        settings.page = 0;
+        let items = settings.items();
+        let theme_idx = items.iter().position(|i| i.key == "themeMode").unwrap();
+        let glass_idx = items.iter().position(|i| i.key == "glassPreset").unwrap();
+        assert_eq!(glass_idx, theme_idx + 1);
+        assert_eq!(settings.value("glassPreset"), json!("frost_veil"));
+
+        let Control::Segmented(opts) = items[glass_idx].control else {
+            panic!("glassPreset should be a 4-option segmented control");
+        };
+        assert_eq!(opts.len(), 4);
+        assert_eq!(
+            opts.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
+            vec!["clear_crystal", "frost_veil", "lens_bulge", "prism_warp"]
+        );
+
+        let row = Box4::new(100.0, 40.0, 380.0, 40.0);
+        let track = Settings::segmented_track_rect(row, 4);
+        assert!(track.w >= 248.0, "4-option segmented track should be wide enough: {}", track.w);
+
+        settings.set("glassPreset", json!("prism_warp"), 1.0, true);
+        assert_eq!(
+            Display::from_config(&settings.config).glass_preset,
+            oly_ui::glass::FigmaGlassPreset::PrismWarp
+        );
     }
 }

@@ -14,7 +14,6 @@ pub(crate) struct DesktopVolumePopover {
     drag_pct: Option<f64>,
     panel_dragging: bool,
     press_gesture: PressGesture,
-    panel_elastic: Elastic,
     was_active: bool,
     configured: bool,
     started: Instant,
@@ -34,7 +33,6 @@ impl DesktopVolumePopover {
             drag_pct: None,
             panel_dragging: false,
             press_gesture: PressGesture::default(),
-            panel_elastic: Elastic::default(),
             was_active: false,
             configured: false,
             started: Instant::now(),
@@ -59,7 +57,7 @@ impl Render for DesktopVolumePopover {
             if !self.configured {
                 self.configured = true;
                 window.defer(cx, move |_, _| {
-                    win32_window::configure_desktop_overlay(hwnd);
+                    win32_window::configure_blurred_popover(hwnd);
                 });
             }
         }
@@ -96,10 +94,6 @@ impl Render for DesktopVolumePopover {
         let dt = (now - self.last_ms).clamp(1.0, 80.0);
         self.last_ms = now;
         self.motion.step(true, dt);
-        self.panel_elastic
-            .step(self.press_gesture.delta(), self.panel_dragging, dt);
-        let pp = self.panel_elastic.pull();
-
         let snap = self.bridge.read_snapshot();
         let vp = window.viewport_size();
         let w = f32::from(vp.width).max(1.0);
@@ -107,7 +101,7 @@ impl Render for DesktopVolumePopover {
         let pad = POPOVER_ELASTIC_PAD;
         let card_w = (w - pad * 2.0).max(120.0);
         let card_h = (h - pad * 2.0).max(60.0);
-        let card = Box4::new(pad + pp[0], pad + pp[1], card_w, card_h);
+        let card = Box4::new(pad, pad, card_w, card_h);
         let track = Box4::new(card.x + 14.0, card.y + 50.0, (card.w - 28.0).max(60.0), 24.0);
         self.card = card;
         self.track = track;
@@ -170,13 +164,13 @@ impl Render for DesktopVolumePopover {
                 canvas(
                     |_, _, _| (),
                     move |_, _, window, _| {
-                        chrome::with_light_theme(light_panel, || {
-                            paint_sidecar_glass_frame(
+                        let _ = (light_panel, surf_a, panel_radius);
+                        chrome::with_theme_mode(theme_mode.to_ui(), || {
+                            crate::player::ui_v2::paint_dwm_popover_rim(
                                 window,
                                 card,
-                                panel_radius,
-                                theme_mode,
-                                surf_a,
+                                8.0,
+                                theme_mode.to_ui(),
                             );
                             paint_volume_panel_contents(
                                 window,

@@ -668,7 +668,7 @@ impl<S: MotionStore> MotionCoverResolver<S> {
     }
 
     pub fn prune(&self, max_cache_mb: u64) {
-        let cap = max_cache_mb.max(100) * 1024 * 1024;
+        let cap = max_cache_mb.max(50) * 1024 * 1024;
         let mut files = self.store.list_mp4(&self.dir);
         let mut total: u64 = files.iter().map(|f| f.size).sum();
         if total <= cap {

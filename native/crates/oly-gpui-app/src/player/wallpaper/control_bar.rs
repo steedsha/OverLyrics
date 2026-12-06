@@ -36,8 +36,8 @@ use crate::player::desktop_lyrics::{
 };
 use crate::player::icons::{self, Icon};
 use crate::player::model::{Box4, ThemeMode};
-use crate::player::panel_motion::PanelMotion;
-use crate::player::view::{VERSION_HEADER, VERSION_ROW, offset_label, paint_sidecar_glass_frame};
+use oly_ui::panel_motion::PanelMotion;
+use crate::player::view::{VERSION_HEADER, VERSION_ROW, offset_label};
 
 pub const CONTROL_BAR_W: f32 = 316.0;
 pub const CONTROL_BAR_H: f32 = 72.0;
@@ -74,7 +74,7 @@ pub struct WallpaperControlBar {
     pinned: bool,
     expand_spring: Spring,
     hover_leave_ms: Option<f64>,
-    play_morph: Spring,
+    play_morph: oly_ui::spring::Spring,
     cursor: Option<(f32, f32)>,
     pressed: Option<BarBtn>,
     drag: Option<DragState>,
@@ -650,7 +650,7 @@ impl Render for WallpaperControlBar {
                     |_, _, _| (),
                     move |_, _, window, cx| {
                         chrome::set_light_theme(light_panel);
-                        paint_sidecar_glass_frame(window, pill, pill.h * 0.5, theme_mode, 1.0);
+                        chrome::paint_sidecar_glass_frame(window, pill, pill.h * 0.5, theme_mode.to_ui(), 1.0);
 
                         // Collapsed rest state: main-window-style gradient progress bar with luminous endpoint.
                         let prog_alpha = 1.0 - smoothstep01((expand_t * 1.45).clamp(0.0, 1.0));
@@ -991,7 +991,6 @@ impl Render for WallpaperMorePopover {
         let surf_a = self.motion.surface_alpha();
         let cont_a = self.motion.content_alpha();
         let theme_mode = snap.display.theme_mode;
-        let light_panel = theme_mode == ThemeMode::Light;
         let panel_radius = snap.display.corner_radius.clamp(12.0, 22.0);
         let sync_text = offset_label(snap.sync_offset_ms);
         let row_fb = self.row_fb;
@@ -1074,8 +1073,8 @@ impl Render for WallpaperMorePopover {
                 canvas(
                     |_, _, _| (),
                     move |_, _, window, cx| {
-                        chrome::with_light_theme(light_panel, || {
-                            paint_sidecar_glass_frame(window, card, panel_radius, theme_mode, surf_a);
+                        chrome::with_theme_mode(theme_mode.to_ui(), || {
+                            chrome::paint_sidecar_glass_frame(window, card, panel_radius, theme_mode.to_ui(), surf_a);
                             let rows: [(&str, Icon, bool); 5] = [
                                 ("歌词同步", Icon::Sync, false),
                                 ("歌词版本", Icon::List, true),
@@ -1148,7 +1147,7 @@ struct WallpaperCoverPopover {
     motion: PanelMotion,
     cursor: Option<(f32, f32)>,
     row_fb: [Feedback; 2],
-    sw_springs: [Spring; 2],
+    sw_springs: [oly_ui::spring::Spring; 2],
     press_gesture: PressGesture,
     panel_elastic: Elastic,
     panel_dragging: bool,
@@ -1250,7 +1249,6 @@ impl Render for WallpaperCoverPopover {
         let surf_a = self.motion.surface_alpha();
         let cont_a = self.motion.content_alpha();
         let theme_mode = snap.display.theme_mode;
-        let light_panel = theme_mode == ThemeMode::Light;
         let panel_radius = snap.display.corner_radius.clamp(12.0, 22.0);
         let accent_hex = snap.display.accent_hex;
         let row_fb = self.row_fb;
@@ -1314,12 +1312,12 @@ impl Render for WallpaperCoverPopover {
                 canvas(
                     |_, _, _| (),
                     move |_, _, window, cx| {
-                        chrome::with_light_theme(light_panel, || {
-                            paint_sidecar_glass_frame(
+                        chrome::with_theme_mode(theme_mode.to_ui(), || {
+                            chrome::paint_sidecar_glass_frame(
                                 window,
                                 card,
                                 panel_radius,
-                                theme_mode,
+                                theme_mode.to_ui(),
                                 surf_a,
                             );
                             let items = [

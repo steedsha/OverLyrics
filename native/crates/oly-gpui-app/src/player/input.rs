@@ -12,24 +12,24 @@ pub fn more_size_with_media(view_height: f32, show_media: bool) -> (f64, f64) {
     more_size_for_rows(view_height, if show_media { 6 } else { 5 })
 }
 pub fn more_size_for_rows(view_height: f32, row_count: usize) -> (f64, f64) {
-    let base = 44.0_f32 + (row_count.max(1) as f32) * 36.0;
-    (252., base.min((view_height - 16.).max(112.)) as f64)
+    let base = 48.0_f32 + (row_count.max(1) as f32) * 36.0;
+    (256., base.min((view_height - 16.).max(112.)) as f64)
 }
 pub fn mode_rect(r: Box4, i: u8) -> Box4 {
-    let cell_w = (r.w - 20.) / 4.;
+    let cell_w = (r.w - 16.) / 4.;
     Box4::new(
-        r.x + 10. + i as f32 * cell_w + 1.,
-        r.y + 8.,
+        r.x + 8. + i as f32 * cell_w + 1.,
+        r.y + 7.,
         (cell_w - 2.).max(16.),
-        28.,
+        30.,
     )
 }
 pub fn row_rect(r: Box4, i: u8) -> Box4 {
     row_rect_count(r, i, MORE_LABELS.len())
 }
 pub fn row_rect_count(r: Box4, i: u8, count: usize) -> Box4 {
-    let h = (r.h - 44.) / count.max(1) as f32;
-    Box4::new(r.x + 6., r.y + 40. + i as f32 * h, r.w - 12., h - 1.)
+    let h = (r.h - 48.) / count.max(1) as f32;
+    Box4::new(r.x + 6., r.y + 44. + i as f32 * h, r.w - 12., h - 1.)
 }
 pub fn sync_rect(r: Box4, plus: bool) -> Box4 {
     sync_rect_count(r, plus, MORE_LABELS.len())

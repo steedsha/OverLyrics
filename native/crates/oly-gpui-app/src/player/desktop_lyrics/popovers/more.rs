@@ -36,7 +36,6 @@ pub(in crate::player::desktop_lyrics) struct DesktopMorePopover {
     orient_well: Box4,
     feedback: HashMap<MoreHit, Feedback>,
     elastics: HashMap<MoreHit, Elastic>,
-    panel_elastic: Elastic,
     press_gesture: PressGesture,
     pressed_hit: Option<MoreHit>,
     panel_dragging: bool,
@@ -61,7 +60,6 @@ impl DesktopMorePopover {
             orient_well: Box4::default(),
             feedback: HashMap::new(),
             elastics: HashMap::new(),
-            panel_elastic: Elastic::default(),
             press_gesture: PressGesture::default(),
             pressed_hit: None,
             panel_dragging: false,
@@ -77,159 +75,6 @@ impl DesktopMorePopover {
     }
 }
 
-/// Paints the GPU-accelerated 2D HSV Saturation-Value plane + 6-stop Rainbow Hue bar.
-#[allow(clippy::too_many_arguments)]
-pub(in crate::player::desktop_lyrics) fn paint_hsv_palette(
-    window: &mut Window,
-    sv_rect: Box4,
-    hue_rect: Box4,
-    hsv: (f32, f32, f32),
-    opacity: f32,
-) {
-    let pure_hue = hsv_to_rgb(hsv.0, 1.0, 1.0);
-    // 1. Mathematically exact SV square in 2 GPU linear-gradient quads:
-    //    Pass A: Horizontal White -> PureHue(H)
-    window.paint_quad(quad(
-        bounds(
-            point(px(sv_rect.x), px(sv_rect.y)),
-            size(px(sv_rect.w), px(sv_rect.h)),
-        ),
-        Corners::all(px(12.0)),
-        linear_gradient(
-            90.0,
-            linear_color_stop(Hsla::from(rgb(0xFFFFFF)).opacity(opacity), 0.0),
-            linear_color_stop(Hsla::from(rgb(pure_hue)).opacity(opacity), 1.0),
-        ),
-        Edges::default(),
-        transparent_black(),
-        BorderStyle::Solid,
-    ));
-    //    Pass B: Vertical Transparent -> Black (multiplies color by V = 1 - y)
-    window.paint_quad(quad(
-        bounds(
-            point(px(sv_rect.x), px(sv_rect.y)),
-            size(px(sv_rect.w), px(sv_rect.h)),
-        ),
-        Corners::all(px(12.0)),
-        linear_gradient(
-            180.0,
-            linear_color_stop(Hsla::from(rgb(0x000000)).opacity(0.0), 0.0),
-            linear_color_stop(Hsla::from(rgb(0x000000)).opacity(opacity), 1.0),
-        ),
-        Edges::all(px(1.0)),
-        chrome::themed_border(0.24 * opacity),
-        BorderStyle::Solid,
-    ));
-
-    // SV Loupe cursor
-    let lx = sv_rect.x + sv_rect.w * hsv.1.clamp(0.0, 1.0);
-    let ly = sv_rect.y + sv_rect.h * (1.0 - hsv.2.clamp(0.0, 1.0));
-    let cur_rgb = hsv_to_rgb(hsv.0, hsv.1, hsv.2);
-    chrome::fill_round_subpixel(
-        window,
-        lx - 9.0,
-        ly - 8.0,
-        18.0,
-        18.0,
-        9.0,
-        Hsla::from(rgb(0x000000)).opacity(0.32 * opacity),
-    );
-    chrome::fill_round_subpixel(
-        window,
-        lx - 7.5,
-        ly - 7.5,
-        15.0,
-        15.0,
-        7.5,
-        Hsla::from(rgb(cur_rgb)).opacity(opacity),
-    );
-    chrome::stroke_round(
-        window,
-        lx - 8.0,
-        ly - 8.0,
-        16.0,
-        16.0,
-        8.0,
-        2.2,
-        Hsla::from(rgb(0xFFFFFF)).opacity(0.98 * opacity),
-    );
-
-    // 2. Mathematically exact 6-segment Rainbow Hue bar (0..360 deg)
-    const HUE_STOPS: [u32; 7] = [
-        0xFF0000, 0xFFFF00, 0x00FF00, 0x00FFFF, 0x0000FF, 0xFF00FF, 0xFF0000,
-    ];
-    let seg_w = hue_rect.w / 6.0;
-    let r_hue = hue_rect.h * 0.5;
-    for i in 0..6 {
-        let sx = hue_rect.x + i as f32 * seg_w;
-        let sw = if i == 5 {
-            (hue_rect.right() - sx).max(1.0)
-        } else {
-            seg_w + 0.6
-        };
-        let corners = Corners {
-            top_left: px(if i == 0 { r_hue } else { 0.0 }),
-            bottom_left: px(if i == 0 { r_hue } else { 0.0 }),
-            top_right: px(if i == 5 { r_hue } else { 0.0 }),
-            bottom_right: px(if i == 5 { r_hue } else { 0.0 }),
-        };
-        window.paint_quad(quad(
-            bounds(point(px(sx), px(hue_rect.y)), size(px(sw), px(hue_rect.h))),
-            corners,
-            linear_gradient(
-                90.0,
-                linear_color_stop(Hsla::from(rgb(HUE_STOPS[i])).opacity(opacity), 0.0),
-                linear_color_stop(Hsla::from(rgb(HUE_STOPS[i + 1])).opacity(opacity), 1.0),
-            ),
-            Edges::default(),
-            transparent_black(),
-            BorderStyle::Solid,
-        ));
-    }
-    chrome::stroke_round(
-        window,
-        hue_rect.x,
-        hue_rect.y,
-        hue_rect.w,
-        hue_rect.h,
-        r_hue,
-        0.9,
-        chrome::themed_border(0.24 * opacity),
-    );
-
-    // Hue thumb
-    let hx = hue_rect.x + hue_rect.w * (hsv.0 / 360.0).clamp(0.0, 1.0);
-    let hy = hue_rect.centre().1;
-    chrome::fill_round_subpixel(
-        window,
-        hx - 9.5,
-        hy - 8.5,
-        19.0,
-        19.0,
-        9.5,
-        Hsla::from(rgb(0x000000)).opacity(0.28 * opacity),
-    );
-    chrome::fill_round_subpixel(
-        window,
-        hx - 8.5,
-        hy - 8.5,
-        17.0,
-        17.0,
-        8.5,
-        Hsla::from(rgb(pure_hue)).opacity(opacity),
-    );
-    chrome::stroke_round(
-        window,
-        hx - 8.5,
-        hy - 8.5,
-        17.0,
-        17.0,
-        8.5,
-        2.2,
-        Hsla::from(rgb(0xFFFFFF)).opacity(0.98 * opacity),
-    );
-}
-
 impl Render for DesktopMorePopover {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         window.request_animation_frame();
@@ -237,7 +82,7 @@ impl Render for DesktopMorePopover {
             if !self.configured {
                 self.configured = true;
                 window.defer(cx, move |_, _| {
-                    win32_window::configure_desktop_overlay(hwnd);
+                    win32_window::configure_blurred_popover(hwnd);
                 });
             }
         }
@@ -290,14 +135,10 @@ impl Render for DesktopMorePopover {
         let win_h = f32::from(vp.height).max(1.0);
 
         let raw_delta = self.press_gesture.delta();
-        let panel_held = self.panel_dragging || (self.pressed_hit.is_some() && self.press_gesture.dragged());
-        self.panel_elastic.step(raw_delta, panel_held, dt);
-        let pp = self.panel_elastic.pull();
-
         let card_w = (win_w - POPOVER_ELASTIC_PAD * 2.0).max(120.0);
         let card_h = (win_h - POPOVER_ELASTIC_PAD * 2.0).max(120.0);
-        let cx0 = POPOVER_ELASTIC_PAD + pp[0];
-        let cy0 = POPOVER_ELASTIC_PAD + pp[1];
+        let cx0 = POPOVER_ELASTIC_PAD;
+        let cy0 = POPOVER_ELASTIC_PAD;
         let card_rect = Box4::new(cx0, cy0, card_w, card_h);
         self.card_rect = card_rect;
 
@@ -380,7 +221,6 @@ impl Render for DesktopMorePopover {
         let cont_a = self.motion.content_alpha();
         let theme_mode = snap.display.theme_mode;
         let light_panel = theme_mode == ThemeMode::Light;
-        let panel_radius = snap.display.corner_radius.clamp(12.0, 22.0);
         let accent_hex = snap.display.accent_hex;
         let sync_label = if snap.sync_offset_ms == 0 {
             "0ms".into()
@@ -488,11 +328,17 @@ impl Render for DesktopMorePopover {
                 canvas(
                     |_, _, _| (),
                     move |_, _, window, cx| {
-                        chrome::set_light_theme(light_panel);
+                        let _ = (light_panel, surf_a);
+                        chrome::with_theme_mode(theme_mode.to_ui(), || {
                         let fb = |h: MoreHit| fb_map.get(&h).copied().unwrap_or_default();
                         let text = |a: f32| chrome::text(a * cont_a);
 
-                        paint_sidecar_glass_frame(window, card_rect, panel_radius, theme_mode, surf_a);
+                        crate::player::ui_v2::paint_dwm_popover_rim(
+                            window,
+                            card_rect,
+                            8.0,
+                            theme_mode.to_ui(),
+                        );
 
                         // Orientation segmented switcher
                         chrome::paint_segmented_well(window, seg_well, seg_well.h * 0.5, cont_a);
@@ -593,7 +439,7 @@ impl Render for DesktopMorePopover {
                             accent_hex,
                             cont_a,
                             chrome::MenuRowStyle {
-                                radius: 13.5,
+                                radius: 11.0,
                                 icon_size: 16.0,
                                 icon_inset: cx0 + 14.0 - display_row.x,
                                 label_inset: cx0 + 38.0 - display_row.x,
@@ -616,7 +462,7 @@ impl Render for DesktopMorePopover {
                             accent_hex,
                             cont_a,
                             chrome::MenuRowStyle {
-                                radius: 13.5,
+                                radius: 11.0,
                                 icon_size: 16.0,
                                 icon_inset: cx0 + 14.0 - picker_row.x,
                                 label_inset: cx0 + 38.0 - picker_row.x,
@@ -646,7 +492,7 @@ impl Render for DesktopMorePopover {
                             accent_hex,
                             cont_a,
                             chrome::MenuRowStyle {
-                                radius: 13.5,
+                                radius: 11.0,
                                 icon_size: 16.0,
                                 icon_inset: cx0 + 14.0 - ret_row.x,
                                 label_inset: cx0 + 38.0 - ret_row.x,
@@ -657,8 +503,7 @@ impl Render for DesktopMorePopover {
                                 icons::paint(window, cx, Icon::CoverExpand, icon_r, icon_col);
                             },
                         );
-
-                        chrome::set_light_theme(false);
+                        });
                     },
                 )
                 .size_full(),
@@ -671,10 +516,9 @@ impl Render for DesktopMorePopover {
 pub(in crate::player::desktop_lyrics) struct DesktopDisplayPopover {
     bridge: Arc<SharedDesktopBridge>,
     motion: PanelMotion,
-    auto_scroll_spring: Spring,
+    auto_scroll_spring: oly_ui::spring::Spring,
     feedback: HashMap<DisplayHit, Feedback>,
     elastics: HashMap<DisplayHit, Elastic>,
-    panel_elastic: Elastic,
     press_gesture: PressGesture,
     pressed_hit: Option<DisplayHit>,
     panel_dragging: bool,
@@ -698,7 +542,6 @@ impl DesktopDisplayPopover {
             auto_scroll_spring: state_icon_spring(if cfg.auto_scroll { 1.0 } else { 0.0 }),
             feedback: HashMap::new(),
             elastics: HashMap::new(),
-            panel_elastic: Elastic::default(),
             press_gesture: PressGesture::default(),
             pressed_hit: None,
             panel_dragging: false,
@@ -722,7 +565,7 @@ impl Render for DesktopDisplayPopover {
             if !self.configured {
                 self.configured = true;
                 window.defer(cx, move |_, _| {
-                    win32_window::configure_desktop_overlay(hwnd);
+                    win32_window::configure_blurred_popover(hwnd);
                 });
             }
         }
@@ -767,14 +610,10 @@ impl Render for DesktopDisplayPopover {
         let win_h = f32::from(vp.height).max(1.0);
 
         let raw_delta = self.press_gesture.delta();
-        let panel_held = self.panel_dragging || (self.pressed_hit.is_some() && self.press_gesture.dragged());
-        self.panel_elastic.step(raw_delta, panel_held, dt);
-        let pp = self.panel_elastic.pull();
-
         let card_w = (win_w - POPOVER_ELASTIC_PAD * 2.0).max(120.0);
         let card_h = (win_h - POPOVER_ELASTIC_PAD * 2.0).max(100.0);
-        let cx0 = POPOVER_ELASTIC_PAD + pp[0];
-        let cy0 = POPOVER_ELASTIC_PAD + pp[1];
+        let cx0 = POPOVER_ELASTIC_PAD;
+        let cy0 = POPOVER_ELASTIC_PAD;
         let card_rect = Box4::new(cx0, cy0, card_w, card_h);
         self.card_rect = card_rect;
 
@@ -823,7 +662,6 @@ impl Render for DesktopDisplayPopover {
         let cont_a = self.motion.content_alpha();
         let theme_mode = snap.display.theme_mode;
         let light_panel = theme_mode == ThemeMode::Light;
-        let panel_radius = snap.display.corner_radius.clamp(12.0, 22.0);
         let accent_hex = snap.display.accent_hex;
         let font_label = format!("{}px", cfg.font_size.round() as i32);
         let color_name = color_preset_label(cfg.text_color);
@@ -895,10 +733,16 @@ impl Render for DesktopDisplayPopover {
                 canvas(
                     |_, _, _| (),
                     move |_, _, window, cx| {
-                        chrome::set_light_theme(light_panel);
+                        let _ = (light_panel, surf_a);
+                        chrome::with_theme_mode(theme_mode.to_ui(), || {
                         let fb = |h: DisplayHit| fb_map.get(&h).copied().unwrap_or_default();
                         let text = |a: f32| chrome::text(a * cont_a);
-                        paint_sidecar_glass_frame(window, card_rect, panel_radius, theme_mode, surf_a);
+                        crate::player::ui_v2::paint_dwm_popover_rim(
+                            window,
+                            card_rect,
+                            8.0,
+                            theme_mode.to_ui(),
+                        );
 
                         // 1. 字号大小
                         icons::paint(
@@ -1053,8 +897,7 @@ impl Render for DesktopDisplayPopover {
                             accent_hex,
                             cont_a,
                         );
-
-                        chrome::set_light_theme(false);
+                        });
                     },
                 )
                 .size_full(),
@@ -1068,7 +911,6 @@ pub(in crate::player::desktop_lyrics) struct DesktopLinesPopover {
     bridge: Arc<SharedDesktopBridge>,
     motion: PanelMotion,
     feedback: [Feedback; 3],
-    panel_elastic: Elastic,
     press_gesture: PressGesture,
     pressed_line: Option<u8>,
     panel_dragging: bool,
@@ -1087,7 +929,6 @@ impl DesktopLinesPopover {
             bridge,
             motion: PanelMotion::default(),
             feedback: [Feedback::default(); 3],
-            panel_elastic: Elastic::default(),
             press_gesture: PressGesture::default(),
             pressed_line: None,
             panel_dragging: false,
@@ -1109,7 +950,7 @@ impl Render for DesktopLinesPopover {
             if !self.configured {
                 self.configured = true;
                 window.defer(cx, move |_, _| {
-                    win32_window::configure_desktop_overlay(hwnd);
+                    win32_window::configure_blurred_popover(hwnd);
                 });
             }
         }
@@ -1149,15 +990,10 @@ impl Render for DesktopLinesPopover {
         let win_w = f32::from(vp.width).max(1.0);
         let win_h = f32::from(vp.height).max(1.0);
 
-        let raw_delta = self.press_gesture.delta();
-        let panel_held = self.panel_dragging || (self.pressed_line.is_some() && self.press_gesture.dragged());
-        self.panel_elastic.step(raw_delta, panel_held, dt);
-        let pp = self.panel_elastic.pull();
-
         let card_w = (win_w - POPOVER_ELASTIC_PAD * 2.0).max(80.0);
         let card_h = (win_h - POPOVER_ELASTIC_PAD * 2.0).max(80.0);
-        let cx0 = POPOVER_ELASTIC_PAD + pp[0];
-        let cy0 = POPOVER_ELASTIC_PAD + pp[1];
+        let cx0 = POPOVER_ELASTIC_PAD;
+        let cy0 = POPOVER_ELASTIC_PAD;
         let card_rect = Box4::new(cx0, cy0, card_w, card_h);
         self.card_rect = card_rect;
 
@@ -1178,7 +1014,6 @@ impl Render for DesktopLinesPopover {
         let cont_a = self.motion.content_alpha();
         let theme_mode = snap.display.theme_mode;
         let light_panel = theme_mode == ThemeMode::Light;
-        let panel_radius = snap.display.corner_radius.clamp(12.0, 22.0);
         let accent_hex = snap.display.accent_hex;
         let cur_lines = cfg.display_lines.clamp(1, 3);
 
@@ -1229,8 +1064,14 @@ impl Render for DesktopLinesPopover {
                 canvas(
                     |_, _, _| (),
                     move |_, _, window, _| {
-                        chrome::with_light_theme(light_panel, || {
-                            paint_sidecar_glass_frame(window, card_rect, panel_radius, theme_mode, surf_a);
+                        let _ = (light_panel, surf_a);
+                        chrome::with_theme_mode(theme_mode.to_ui(), || {
+                            crate::player::ui_v2::paint_dwm_popover_rim(
+                                window,
+                                card_rect,
+                                8.0,
+                                theme_mode.to_ui(),
+                            );
                             for (idx, &(n, r)) in hits.iter().enumerate() {
                                 let selected = n == cur_lines;
                                 let label = format!("{n} 行");

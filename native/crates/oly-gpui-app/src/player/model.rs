@@ -62,6 +62,7 @@ pub struct Display {
     pub motion_cover: bool,
     pub immersion_background: bool,
     pub immersion_compact: bool,
+    pub desktop_refraction: bool,
     pub beat_follow: bool,
     pub beat_flash_threshold: f32,
     pub beat_flash_strength: f32,
@@ -70,6 +71,7 @@ pub struct Display {
     pub motion_cache_mb: u64,
     pub show_progress: bool,
     pub theme_mode: ThemeMode,
+    pub glass_preset: oly_ui::glass::FigmaGlassPreset,
     pub accent_auto: bool,
     pub accent_hex: u32,
     pub cover_radius: f32,
@@ -81,6 +83,16 @@ pub enum ThemeMode {
     LiquidGlass,
     Light,
     Dark,
+}
+
+impl ThemeMode {
+    pub const fn to_ui(self) -> oly_ui::theme::ThemeMode {
+        match self {
+            Self::LiquidGlass => oly_ui::theme::ThemeMode::Clear,
+            Self::Light => oly_ui::theme::ThemeMode::Light,
+            Self::Dark => oly_ui::theme::ThemeMode::Dark,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -201,6 +213,7 @@ impl Display {
             motion_cover: boolean("motionCover", true),
             immersion_background: string("windowBackground") != "glass",
             immersion_compact: boolean("immersionCompact", false),
+            desktop_refraction: boolean("desktopRefraction", false),
             beat_follow: boolean("beatFollow", true),
             beat_flash_threshold: num("beatFlashThreshold", 1.04).clamp(1.01, 2.0) as f32,
             beat_flash_strength: num("beatFlashStrength", 1.20).clamp(0.0, 2.50) as f32,
@@ -213,6 +226,9 @@ impl Display {
                 "dark" => ThemeMode::Dark,
                 _ => ThemeMode::LiquidGlass,
             },
+            glass_preset: oly_ui::glass::FigmaGlassPreset::from_config_str(
+                string("glassPreset").trim(),
+            ),
             accent_auto: {
                 let s = string("uiAccentColor").trim();
                 s.is_empty() || s.eq_ignore_ascii_case("auto")

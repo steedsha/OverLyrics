@@ -1,5 +1,5 @@
 //! Bounded pointer deformation and release semantics for liquid controls.
-use oly_core::scroll::{Spring, SpringParams};
+use crate::spring::{Spring, SpringParams};
 pub struct Elastic {
     x: Spring,
     y: Spring,

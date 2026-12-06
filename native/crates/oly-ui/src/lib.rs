@@ -5,12 +5,18 @@
 
 pub mod chrome;
 pub mod color;
+pub mod dda;
 pub mod details;
 pub mod elastic;
 pub mod geometry;
 pub mod glass;
+pub mod glass_pass;
 pub mod interaction;
 pub mod panel_motion;
+pub mod rubber;
 pub mod scrollbar;
+pub mod specular;
+pub mod spring;
+pub mod text_input;
 pub mod theme;
 pub mod win32_window;

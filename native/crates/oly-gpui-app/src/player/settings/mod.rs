@@ -1,6 +1,5 @@
 //! Live display drafts with isolated persistence and legacy profile keys.
 use super::model::{Box4, Display};
-use crate::ui::settings::SLIDERS;
 use oly_core::config::{merge, ConfigStore};
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -181,6 +180,27 @@ impl Settings {
         self.page_anim = 0.0;
         self.page = page;
         self.set_scroll_immediate(0.0);
+    }
+    pub fn set_page_immediate(&mut self, page: usize) {
+        let page = page.min(self.pages().len().saturating_sub(1));
+        if self.page == page {
+            return;
+        }
+        self.close_choice();
+        self.segmented_drag = None;
+        self.outgoing_page = None;
+        self.page_anim = 1.0;
+        self.page = page;
+        self.set_scroll_immediate(0.0);
+    }
+    /// Switches pages during a sidebar drag: keeps the smooth vertical scroll
+    /// transition on normal drags, and skips double-page overlap during rapid scrubbing.
+    pub fn set_page_drag(&mut self, page: usize) {
+        if self.page_anim < 0.35 {
+            self.set_page_immediate(page);
+        } else {
+            self.set_page(page);
+        }
     }
     pub fn pages(&self) -> &'static [&'static str] {
         match self.kind { SettingsKind::Application => APPLICATION_PAGES, SettingsKind::Lyrics => PAGES }
@@ -364,7 +384,7 @@ impl Settings {
         }
     }
     pub fn source_switch_track(row: Box4) -> Box4 {
-        crate::player::details::switch_track(row)
+        oly_ui::details::switch_track(row)
     }
     pub fn saved_player_offsets(&self) -> Vec<String> {
         let mut out: Vec<String> = self
@@ -513,6 +533,8 @@ impl Settings {
                 "beatFlashStrength" => return json!(1.20),
                 "beatWobbleThreshold" => return json!(1.10),
                 "beatWobbleStrength" => return json!(1.20),
+                "glassPreset" => return json!("frost_veil"),
+                "desktopRefraction" => return json!(false),
                 _ => {}
             }
         }
@@ -1261,12 +1283,13 @@ impl Settings {
     pub fn segmented_track_rect(row: Box4, count: usize) -> Box4 {
         let count = count.max(1);
         let preferred = if count >= 3 {
-            (row.w * 0.56).clamp(156.0, 210.0)
+            (row.w * 0.74).clamp(288.0, 344.0)
         } else {
-            (row.w * 0.48).clamp(132.0, 180.0)
+            (row.w * 0.50).clamp(176.0, 224.0)
         };
-        let w = preferred.min((row.w - 104.0).max(110.0));
-        Box4::new(row.right() - 8.0 - w, row.y + (row.h - 28.0) * 0.5, w, 28.0)
+        let min_label = if count >= 3 { 72.0 } else { 96.0 };
+        let w = preferred.min((row.w - min_label).max(120.0));
+        Box4::new(row.right() - 8.0 - w, row.y + (row.h - 38.0) * 0.5, w, 38.0)
     }
     pub fn begin_segmented_drag(&mut self, key: &'static str, x: f32, track: Box4, count: usize) {
         let lens = self.segmented_lenses.entry(key).or_default();
@@ -1350,8 +1373,8 @@ impl Settings {
                 if w <= 580.0 {
                     Box4::new(0., 0., w, h)
                 } else {
-                    let pw = 540.0_f32.min((w - 24.0).max(320.0)).min(w);
-                    let ph = 440.0_f32.min((h - 24.0).max(280.0)).min(h);
+                    let pw = 632.0_f32.min((w - 24.0).max(320.0)).min(w);
+                    let ph = 496.0_f32.min((h - 24.0).max(280.0)).min(h);
                     Box4::new(12.0, ((h - ph) * 0.5).max(12.0), pw, ph)
                 }
             }
@@ -1423,7 +1446,13 @@ impl Settings {
         Self::content_for(self.kind, rect)
     }
     pub fn row_height(item: Item) -> f32 {
-        if item.control.slider_bounds().is_some() { 52.0 } else { 42.0 }
+        if item.control.slider_bounds().is_some() {
+            56.0
+        } else if matches!(item.control, Control::Segmented(_)) {
+            50.0
+        } else {
+            44.0
+        }
     }
     pub fn choice_pill_rect(row: Box4) -> Box4 {
         let pill_w = (row.w * 0.46).clamp(112.0, 186.0).min((row.w - 92.0).max(80.0));
@@ -1524,12 +1553,19 @@ impl Settings {
         self.rows_for(self.page, rect, self.scroll)
     }
     pub fn numeric(&self, item: Item) -> f64 {
-        self.value(item.key).as_f64().unwrap_or_else(|| {
-            SLIDERS
-                .iter()
-                .find(|s| s.key == item.key)
-                .map(|s| s.fallback)
-                .unwrap_or(0.)
+        self.value(item.key).as_f64().unwrap_or(match item.key {
+            "fontSize" | "transFontSize" | "brightAlpha" => 100.0,
+            "innerGap" => 0.3,
+            "romanFontScale" => 50.0,
+            "fontWeight" => 800.0,
+            "transFontWeight" => 500.0,
+            "letterSpacing" => 0.005,
+            "unplayedOriginalOpacity" | "translatedLyricsOpacity" => 60.0,
+            "transCurrentAlpha" => 85.0,
+            "bgLineScale" => 70.0,
+            "bgLineOpacity" => 40.0,
+            "idleLineOpacity" => 20.0,
+            _ => 0.0,
         })
     }
 }

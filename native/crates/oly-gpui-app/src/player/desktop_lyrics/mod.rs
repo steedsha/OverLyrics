@@ -23,22 +23,22 @@ use gpui_kit::*;
 use oly_core::interlude::InterludeDots;
 use oly_core::scroll::{Spring, SpringParams};
 use oly_render::emphasis::{PlainFloat, sample_float, sample_glow};
-use oly_render::glass::Rect as GlassRect;
+use oly_ui::glass_pass::Rect as GlassRect;
 
 use super::chrome::{self, SegmentedLens};
-use super::elastic::{Elastic, PressGesture};
+use oly_ui::elastic::{Elastic, PressGesture};
 use super::icons::{self, Icon};
 use super::interaction::{Feedback, state_icon_spring};
 use super::model::{Box4, Display, Row, ThemeMode};
 use super::paint::{self, LineAlign, WrapperTransform};
-use super::panel_motion::PanelMotion;
+use oly_ui::panel_motion::PanelMotion;
 use super::rows::{RowLines, Shaper};
 use super::view::{
     PickerEntry, VERSION_HEADER, VERSION_ROW, paint_lyrics_picker_contents,
-    paint_sidecar_glass_frame, paint_volume_panel_contents, picker_import_rect,
+    paint_volume_panel_contents, picker_import_rect,
     picker_refresh_rect, picker_smart_btn_rect,
 };
-use super::win32_window::{self, LockHotkeyListener};
+use oly_ui::win32_window::{self, LockHotkeyListener};
 
 pub const LONG_DEFAULT: f32 = 800.0;
 pub const LONG_MIN: f32 = 560.0;
@@ -62,7 +62,7 @@ pub const VERT_MAX_H: f32 = LONG_MAX;
 pub const MIN_FONT: f32 = 20.0;
 pub const MAX_FONT: f32 = 64.0;
 const DESKTOP_DROP_SHADOW: f32 = 0.68;
-const POPOVER_ELASTIC_PAD: f32 = 12.0;
+const POPOVER_ELASTIC_PAD: f32 = 0.0;
 
 /// Curated desktop lyrics text color presets (no black, no cluttered duplicates).
 pub const COLOR_PRESETS: &[(u32, &str)] = &[

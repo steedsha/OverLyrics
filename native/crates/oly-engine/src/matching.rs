@@ -91,18 +91,20 @@ fn strip_feat(s: &str) -> String {
     t.trim().to_string()
 }
 
-fn bigrams(s: &str) -> std::collections::HashSet<String> {
-    let chars: Vec<char> = s.chars().collect();
+fn bigrams(s: &str) -> std::collections::HashSet<(char, Option<char>)> {
     let mut out = std::collections::HashSet::new();
-    if chars.is_empty() {
+    let mut iter = s.chars();
+    let Some(mut prev) = iter.next() else {
         return out;
+    };
+    let mut had_pair = false;
+    for ch in iter {
+        out.insert((prev, Some(ch)));
+        prev = ch;
+        had_pair = true;
     }
-    if chars.len() == 1 {
-        out.insert(chars[0].to_string());
-        return out;
-    }
-    for i in 0..chars.len() - 1 {
-        out.insert(chars[i..i + 2].iter().collect());
+    if !had_pair {
+        out.insert((prev, None));
     }
     out
 }

@@ -441,7 +441,7 @@ fn motion_worker_disabled_and_cancel_behave_cleanly() {
             .as_nanos()
     ));
     let _ = std::fs::remove_dir_all(&dir);
-    let worker = oly_gpui_app::live::MotionWorker::start(dir.join("motion-cache"));
+    let worker = oly_gpui_app::live::MotionWorker::start(dir.join("motion-cache"), 500);
     worker.request(
         7,
         "track-7".into(),

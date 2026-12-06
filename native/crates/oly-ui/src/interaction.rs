@@ -85,10 +85,83 @@ pub fn panel_pixels(size: (f64, f64), scale: f32) -> (u32, u32) {
 }
 
 /// Quiet state-icon transition: near critical damping avoids a release rebound.
-pub fn state_icon_spring(position: f64) -> oly_core::scroll::Spring {
-    let mut spring = oly_core::scroll::Spring::new(position);
-    spring.update_params(oly_core::scroll::SpringParams::new(180.0, 27.0));
+pub fn state_icon_spring(position: f64) -> crate::spring::Spring {
+    let mut spring = crate::spring::Spring::new(position);
+    spring.update_params(crate::spring::SpringParams::new(180.0, 27.0));
     spring
+}
+
+/// Reusable hold-to-repeat + Shift-10x multiplier state machine for stepper buttons.
+#[derive(Clone, Copy, Debug)]
+pub struct StepperRepeat {
+    pub initial_delay_ms: f64,
+    pub interval_ms: f64,
+    pub shift_multiplier: i32,
+    active: Option<(i32, f64, bool)>,
+    shift: bool,
+}
+
+impl Default for StepperRepeat {
+    fn default() -> Self {
+        Self {
+            initial_delay_ms: 380.0,
+            interval_ms: 65.0,
+            shift_multiplier: 10,
+            active: None,
+            shift: false,
+        }
+    }
+}
+
+impl StepperRepeat {
+    /// Starts tracking a held stepper button (`dir` is typically `-1` or `+1`).
+    pub fn begin(&mut self, dir: i32, now_ms: f64, shift: bool) {
+        self.shift = shift;
+        self.active = Some((dir, now_ms + self.initial_delay_ms, false));
+    }
+
+    pub fn set_shift(&mut self, shift: bool) {
+        self.shift = shift;
+    }
+
+    pub fn cancel(&mut self) {
+        self.active = None;
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.active.is_some()
+    }
+
+    /// Returns whether at least one hold-repeat tick has already fired.
+    pub fn did_repeat(&self) -> bool {
+        self.active.is_some_and(|(_, _, repeated)| repeated)
+    }
+
+    /// Advances the repeat timer and returns the signed step delta to apply (0 if not due).
+    pub fn step(&mut self, now_ms: f64) -> i32 {
+        let Some((dir, next_at, repeated)) = &mut self.active else {
+            return 0;
+        };
+        if now_ms < *next_at {
+            return 0;
+        }
+        let mult = if self.shift { self.shift_multiplier } else { 1 };
+        let delta = *dir * mult;
+        *next_at = now_ms + self.interval_ms;
+        *repeated = true;
+        delta
+    }
+
+    /// Computes the click delta on release (0 if hold-repeat already fired) and clears active state.
+    pub fn finish_click(&mut self, dir: i32, shift: bool) -> i32 {
+        let repeated = self.did_repeat();
+        self.active = None;
+        if repeated {
+            0
+        } else {
+            dir * if shift { self.shift_multiplier } else { 1 }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -150,5 +223,24 @@ mod tests {
         assert_eq!(panel_pixels((240.0,96.0),1.0),(240,96));
         assert_eq!(panel_pixels((240.0,96.0),1.5),(360,144));
         assert_ne!(panel_pixels((240.0,96.0),1.5),panel_pixels((340.0,192.0),1.5));
+    }
+
+    #[test]
+    fn stepper_repeat_fires_after_delay_and_supports_shift_10x() {
+        let mut rep = StepperRepeat::default();
+        rep.begin(1, 100.0, false);
+        assert_eq!(rep.step(400.0), 0);
+        assert!(!rep.did_repeat());
+        assert_eq!(rep.step(480.0), 1);
+        assert!(rep.did_repeat());
+        rep.set_shift(true);
+        assert_eq!(rep.step(550.0), 10);
+        // Release after hold-repeat should not add an extra click step.
+        assert_eq!(rep.finish_click(1, true), 0);
+
+        // Quick tap without repeat applies Shift-10x cleanly.
+        rep.begin(-1, 600.0, true);
+        assert_eq!(rep.step(650.0), 0);
+        assert_eq!(rep.finish_click(-1, true), -10);
     }
 }

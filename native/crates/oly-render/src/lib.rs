@@ -13,7 +13,6 @@
 pub mod background;
 pub mod emphasis;
 pub mod frame;
-pub mod glass;
 pub mod glow;
 pub mod glyphs;
 pub mod layout;
@@ -21,13 +20,6 @@ pub mod mask;
 pub mod text;
 pub mod video;
 pub mod video_gpu;
-
-// `glass::Rect` is not re-exported: `layout::Rect` predates it and the
-// popover placement geometry stays namespaced under `glass`.
-pub use glass::{
-    DURATION_PRESS_MS, DURATION_RELEASE_MS, DURATION_SPRING_MS, Entrance, Material, Side,
-    composite_glass, place_popover, rounded_rect_sdf, spring_curve,
-};
 
 pub use emphasis::{
     CharAnimation, EmphasisParams, EmphasisPlan, FloatKeyframe, GlowKeyframe, GLOW_ALPHA_SCALE,

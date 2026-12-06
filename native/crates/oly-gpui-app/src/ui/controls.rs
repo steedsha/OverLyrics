@@ -22,7 +22,7 @@
 //!   invalidates in-flight previews — the draft snaps to the newly saved
 //!   offset even when the pending promise later resolves for the old track.
 
-use oly_render::glass::Rect;
+use oly_ui::glass_pass::Rect;
 
 /// The four modes the segmented control can select, in display order.
 /// `album` is exposed for completeness but the toolbar filters it out, as the

@@ -15,12 +15,12 @@ use std::time::Instant;
 use gpui_kit::*;
 
 use super::chrome;
-use super::elastic::{Elastic, PressGesture};
+use oly_ui::elastic::{Elastic, PressGesture};
 use super::icons::{self, Icon};
 use super::interaction::Feedback;
 use super::model::{Box4, ThemeMode};
-use super::panel_motion::PanelMotion;
-use super::win32_window;
+use oly_ui::panel_motion::PanelMotion;
+use oly_ui::win32_window;
 
 const TRAY_MENU_PAD: f32 = 12.0;
 pub const TRAY_MENU_CARD_W: f32 = 216.0;
@@ -579,7 +579,13 @@ impl Render for TrayMenuPopover {
                     |_, _, _| (),
                     move |_, _, window, cx| {
                         let dark_card = snap.theme_mode == ThemeMode::Dark;
-                        chrome::with_light_theme(!dark_card, || {
+                        chrome::with_theme_mode(
+                            if dark_card {
+                                oly_ui::theme::ThemeMode::Dark
+                            } else {
+                                oly_ui::theme::ThemeMode::Light
+                            },
+                            || {
                             let card_bg = if dark_card {
                                 hsla(0.0, 0.0, 0.125, 0.98 * surf_a)
                             } else {

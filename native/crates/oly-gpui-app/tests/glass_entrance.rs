@@ -16,11 +16,16 @@
 //! * the panel `opacity` stays 1 for the whole entrance (the glass surface
 //!   samples from the first frame); only the content fades in over 220 ms.
 
-use oly_gpui_app::ui::popover::PanelKind;
-use oly_render::glass::tracks::{
+#[derive(Clone, Copy, Debug)]
+enum PanelKind {
+    More,
+    Picker,
+    Volume,
+}
+use oly_ui::glass_pass::tracks::{
     ENTRANCE_MORE, ENTRANCE_MS, ENTRANCE_PICKER, ENTRANCE_VOLUME, EXIT_MS,
 };
-use oly_render::glass::Entrance;
+use oly_ui::glass_pass::Entrance;
 
 /// The frozen table for a panel kind.
 fn track(kind: PanelKind) -> &'static [(f32, f32, f32)] {

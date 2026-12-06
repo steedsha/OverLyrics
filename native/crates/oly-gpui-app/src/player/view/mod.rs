@@ -18,7 +18,7 @@ use std::time::Instant;
 
 use gpui_kit::*;
 use oly_contracts::lyrics::LyricDoc;
-use oly_render::glass::{place_popover, Material, Rect as GlassRect, Side};
+use oly_ui::glass_pass::{place_popover, Material, Rect as GlassRect, Side};
 use oly_render::mask::position_at;
 
 use crate::ui::controls::{Mode, ToolBarState};
@@ -33,10 +33,10 @@ use super::chrome;
 use super::{input,sync::SyncState};
 use super::settings::{self,Settings,Control};
 use super::icons::{self, Icon};
-use super::panel_motion::PanelMotion;
-use super::elastic::{Elastic,PressGesture};
+use oly_ui::panel_motion::PanelMotion;
+use oly_ui::elastic::{Elastic,PressGesture};
 use super::fonts;
-use super::glass::GlassPanel;
+use oly_ui::glass::GlassPanel;
 use super::interaction::{Feedback, panel_pixels};
 use super::model::{self as model, row_light, Box4, Display, Metrics, Row};
 use super::paint::{self, RowLight};
@@ -128,7 +128,7 @@ pub struct PlayerView {
     settings: Settings,
     sync:SyncState,
     pending_mode:Option<u8>,
-    switch_drag:Option<super::details::SwitchDrag>,
+    switch_drag:Option<oly_ui::details::SwitchDrag>,
     segmented_drag: Option<(usize, &'static str, Box4, usize)>,
     source_reorder_drag: Option<usize>,
     pre_fullscreen_mode: u8,
@@ -215,7 +215,7 @@ pub struct PlayerView {
     prev_viewport: (f32, f32),
     prev_display: Option<Display>,
     browse_state: Option<(usize, bool, bool)>,
-    thumb_elastic: super::elastic::Elastic,
+    thumb_elastic: oly_ui::elastic::Elastic,
     thumb_glass: Option<GlassPanel>,
     tool: ToolBarState,
     volume: VolumePanel,
@@ -247,7 +247,7 @@ pub struct PlayerView {
     picker_refresh_active: bool,
     picker_locked_rows: Option<usize>,
     translation_motion: Feedback,
-    smart_switch_springs: std::collections::HashMap<String, oly_core::scroll::Spring>,
+    smart_switch_springs: std::collections::HashMap<String, oly_ui::spring::Spring>,
     lyric_hover: super::interaction::LyricHover,
     mode_lens: chrome::SegmentedLens,
     more_glass: Option<GlassPanel>,
@@ -260,7 +260,11 @@ pub struct PlayerView {
     tab_lens_glass: Option<GlassPanel>,
     dropdown_glass: Option<GlassPanel>,
     island_glass: Option<GlassPanel>,
-    play_morph: oly_core::scroll::Spring,
+    dda_backdrop: oly_ui::dda::DdaBackdrop,
+    dda_window_glass: Option<GlassPanel>,
+    dda_exclude_applied: bool,
+    dda_poll_pending: bool,
+    play_morph: oly_ui::spring::Spring,
 
     /// The scripted interaction pass. `None` on every normal launch; the QA
     /// harness opts in so a recording can exercise the real entry points.
@@ -443,6 +447,10 @@ impl PlayerView {
             tab_lens_glass: None,
             dropdown_glass: None,
             island_glass: None,
+            dda_backdrop: oly_ui::dda::DdaBackdrop::new(),
+            dda_window_glass: None,
+            dda_exclude_applied: false,
+            dda_poll_pending: false,
             play_morph: {
                 super::interaction::state_icon_spring(1.0)
             },
@@ -2372,7 +2380,7 @@ impl PlayerView {
                     let child=self.settings_child.expect("settings sidecar must be created");
                     let host=window.bounds();let area=window.display(cx).unwrap().visible_bounds();
                     let b=|b:gpui_kit::Bounds<Pixels>|Box4::new(b.origin.x.into(),b.origin.y.into(),b.size.width.into(),b.size.height.into());
-                    let (expected,side)=super::details::side_panel(b(host),b(area),380.);
+                    let (expected,side)=oly_ui::details::side_panel(b(host),b(area),380.);
                     let actual=child.update(cx,|_,w,_|b(w.bounds())).expect("settings sidecar must remain open");
                     #[cfg(feature="qa-capture")]
                     child.update(cx,|_,w,_|{
@@ -2414,9 +2422,9 @@ impl PlayerView {
                             }
                         }
                         let (index,item,row)=child.settings.rows(panel).into_iter().find(|(_,item,_)|matches!(item.control,Control::Switch)).expect("visible switch");
-                        let before=child.settings.value(item.key).as_bool().unwrap();let track=super::details::switch_track(row);
-                        let from=super::details::switch_knob(track,if before{1.}else{0.},0.).centre();
-                        let to=super::details::switch_knob(track,if before{0.}else{1.},0.).centre();
+                        let before=child.settings.value(item.key).as_bool().unwrap();let track=oly_ui::details::switch_track(row);
+                        let from=oly_ui::details::switch_knob(track,if before{1.}else{0.},0.).centre();
+                        let to=oly_ui::details::switch_knob(track,if before{0.}else{1.},0.).centre();
                         child.on_down(from.0,from.1,true);child.on_drag(to.0,to.1);
                         assert_eq!(child.settings.value(item.key).as_bool(),Some(before));
                         assert!(child.settings.switch_preview.is_some());
@@ -2507,8 +2515,7 @@ impl PlayerView {
 
     fn open_settings_window(&mut self, _page: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.cursor = None;
-        const PAD: f32 = 14.0;
-        let (sw, sh) = (540.0 + PAD * 2.0, 440.0 + PAD * 2.0);
+        let (sw, sh) = (632.0_f32, 496.0_f32);
         let host = window.bounds();
         let area = window.display(cx).map(|d| d.visible_bounds()).unwrap_or(host);
         let b = |b: gpui_kit::Bounds<Pixels>| {
@@ -2519,7 +2526,7 @@ impl PlayerView {
                 b.size.height.into(),
             )
         };
-        let (rect, side) = super::details::side_panel_sized(b(host), b(area), sw, sh);
+        let (rect, side) = oly_ui::details::side_panel_sized(b(host), b(area), sw, sh);
         #[cfg(feature = "qa-capture")]
         if self.cfg.scenario.as_deref() == Some("settings-corners") {
             let _ = gpui_kit::open_window(
@@ -2549,7 +2556,7 @@ impl PlayerView {
     fn open_settings_window_at(
         &mut self,
         rect: Box4,
-        side: super::details::PanelSide,
+        side: oly_ui::details::PanelSide,
         display_id: Option<gpui_kit::DisplayId>,
         reposition_existing: bool,
         cx: &mut Context<Self>,
@@ -2612,7 +2619,7 @@ impl PlayerView {
                 appears_transparent: true,
                 ..Default::default()
             }),
-            window_background: WindowBackgroundAppearance::Transparent,
+            window_background: WindowBackgroundAppearance::Blurred,
             is_resizable: false,
             is_minimizable: false,
             display_id,
@@ -2657,8 +2664,8 @@ impl PlayerView {
                     let always_on_top = self.always_on_top;
                     let _ = root.update(cx, |r, w, cx| {
                         r.style().background = Some(gpui_kit::transparent_black().into());
-                        if let Some(h) = super::win32_window::hwnd_from_window(w) {
-                            super::win32_window::configure_desktop_overlay_zorder(h, always_on_top);
+                        if let Some(h) = oly_ui::win32_window::hwnd_from_window(w) {
+                            oly_ui::win32_window::configure_blurred_popover_zorder(h, always_on_top);
                         }
                         cx.notify();
                     });
@@ -2745,7 +2752,7 @@ impl PlayerView {
         self.picker_open = false;
         self.tool.set_more_open(false);
         if let Some(h) = self.main_hwnd {
-            super::win32_window::set_window_visible(h, false);
+            oly_ui::win32_window::set_window_visible(h, false);
         }
     }
 
@@ -2836,7 +2843,7 @@ impl PlayerView {
         }
         let Some(hwnd) = self
             .main_hwnd
-            .or_else(|| super::win32_window::hwnd_from_window(window))
+            .or_else(|| oly_ui::win32_window::hwnd_from_window(window))
         else {
             return;
         };
@@ -2887,7 +2894,7 @@ impl PlayerView {
 
         let (px_x, px_y, px_w, px_h) = phys_rect;
         // Hide briefly before re-parenting into WorkerW so the old window size never flashes.
-        super::win32_window::set_window_visible(hwnd, false);
+        oly_ui::win32_window::set_window_visible(hwnd, false);
         window.defer(cx, move |_, _| {
             super::wallpaper::win32_workerw::attach_to_workerw(hwnd, px_x, px_y, px_w, px_h);
         });
@@ -3035,7 +3042,7 @@ impl PlayerView {
             return;
         }
         if let Some(h) = self.main_hwnd {
-            super::win32_window::set_window_visible(h, true);
+            oly_ui::win32_window::set_window_visible(h, true);
             super::tray::focus_main_hwnd(h);
         }
     }
@@ -3148,8 +3155,7 @@ impl PlayerView {
     }
 
     fn open_standalone_settings_window(&mut self, cx: &mut Context<Self>) {
-        const PAD: f32 = 14.0;
-        let (sw, sh) = (540.0_f32 + PAD * 2.0, 440.0_f32 + PAD * 2.0);
+        let (sw, sh) = (632.0_f32, 496.0_f32);
         let (dx, dy, dw, dh, display_id) = cx
             .displays()
             .into_iter()
@@ -3166,7 +3172,7 @@ impl PlayerView {
             })
             .unwrap_or((0.0, 0.0, 1920.0, 1040.0, None));
         let rect = Box4::new(dx + (dw - sw) * 0.5, dy + (dh - sh) * 0.5, sw, sh);
-        self.open_settings_window_at(rect, super::details::PanelSide::Left, display_id, false, cx);
+        self.open_settings_window_at(rect, oly_ui::details::PanelSide::Left, display_id, false, cx);
     }
 
     fn open_tray_menu(&mut self, screen_x: i32, screen_y: i32, scale_factor: f32, cx: &mut Context<Self>) {
@@ -3245,8 +3251,8 @@ impl PlayerView {
             if let Some(root) = child.downcast::<gpui_kit::base::Root>() {
                 let _ = root.update(cx, |r, w, cx| {
                     r.style().background = Some(gpui_kit::transparent_black().into());
-                    if let Some(h) = super::win32_window::hwnd_from_window(w) {
-                        super::win32_window::configure_desktop_overlay(h);
+                    if let Some(h) = oly_ui::win32_window::hwnd_from_window(w) {
+                        oly_ui::win32_window::configure_desktop_overlay(h);
                     }
                     cx.notify();
                 });
@@ -3590,7 +3596,7 @@ impl PlayerView {
         if self.desktop_child.is_some() {
             if !self.wallpaper_mode {
                 if let Some(h) = self.main_hwnd {
-                    super::win32_window::set_window_visible(h, false);
+                    oly_ui::win32_window::set_window_visible(h, false);
                 }
             }
             return;
@@ -3648,7 +3654,7 @@ impl PlayerView {
                 if !self.wallpaper_mode {
                     if let Some(hwnd) = self.main_hwnd {
                         cx.defer(move |_| {
-                            super::win32_window::set_window_visible(hwnd, false);
+                            oly_ui::win32_window::set_window_visible(hwnd, false);
                         });
                     }
                 }

@@ -229,7 +229,6 @@ impl Render for CloseConfirmDialog {
         }
 
         let theme_mode = self.theme_mode;
-        let light = theme_mode == ThemeMode::Light;
         let radius = self.corner_radius.clamp(12.0, 18.0);
         let accent_hex = self.accent_hex;
         let surf_a = self.motion.surface_alpha();
@@ -304,12 +303,12 @@ impl Render for CloseConfirmDialog {
                 gpui_kit::canvas(
                     move |_, _, _| {},
                     move |_, _, window, cx| {
-                        chrome::with_light_theme(light, || {
-                            crate::player::view::paint_sidecar_glass_frame(
+                        chrome::with_theme_mode(theme_mode.to_ui(), || {
+                            chrome::paint_sidecar_glass_frame(
                                 window,
                                 card,
                                 radius,
-                                theme_mode,
+                                theme_mode.to_ui(),
                                 surf_a,
                             );
 

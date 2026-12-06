@@ -116,8 +116,9 @@ pub(super) fn config_path(key: &str) -> ConfigPath<'_> {
     if key.contains('.') { return ConfigPath::Document(key); }
     if matches!(key, "showCover" | "showProgress" | "uiAccentColor" | "coverRadius"
         | "cornerRadius" | "motionCover" | "motionCoverCacheMB" | "windowBackground"
-        | "immersionCompact" | "beatFollow" | "beatFlashThreshold" | "beatFlashStrength"
-        | "beatWobbleThreshold" | "beatWobbleStrength" | "backdropStyle" | "themeMode") {
+        | "immersionCompact" | "desktopRefraction" | "beatFollow" | "beatFlashThreshold" | "beatFlashStrength"
+        | "beatWobbleThreshold" | "beatWobbleStrength" | "backdropStyle" | "themeMode"
+        | "glassPreset") {
         ConfigPath::Display(key)
     } else { ConfigPath::Profile(key) }
 }
@@ -154,6 +155,16 @@ pub(super) fn application_items(page: usize) -> Vec<Item> {
         0 => vec![
             segmented("themeMode", "主题配色", &[("glass", "液体玻璃"), ("light", "浅色"), ("dark", "深色")]),
             segmented(
+                "glassPreset",
+                "玻璃材质",
+                &[
+                    ("clear_crystal", "通透水晶"),
+                    ("frost_veil", "雾面玻璃"),
+                    ("lens_bulge", "凸镜透镜"),
+                    ("prism_warp", "棱镜色散"),
+                ],
+            ),
+            segmented(
                 "uiAccentColor",
                 "强调色",
                 &[("auto", "跟随封面"), ("#0a84ff", "经典蓝"), ("#ff9f0a", "经典橙")],
@@ -163,6 +174,7 @@ pub(super) fn application_items(page: usize) -> Vec<Item> {
             slider("coverRadius", "封面圆角", 0., 48., 1.),
             segmented("windowBackground", "窗口背景", &[("immersion", "沉浸背景"), ("glass", "玻璃背景")]),
             toggle("immersionCompact", "迷你与歌词模式使用沉浸背景"),
+            toggle("desktopRefraction", "实时桌面折射（实验性，截屏不可见）"),
             toggle("beatFollow", "沉浸背景跟随鼓点"),
             slider("cornerRadius", "窗口与面板圆角", 0., 36., 1.),
         ],

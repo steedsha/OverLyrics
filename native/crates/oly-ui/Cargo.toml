@@ -10,17 +10,19 @@ rust-version.workspace = true
 anyhow.workspace = true
 gpui-kit.workspace = true
 log.workspace = true
-oly-core.workspace = true
-oly-render.workspace = true
 raw-window-handle = "0.6"
 
 [target.'cfg(target_os = "windows")'.dependencies.windows]
 version = "0.62"
 features = [
     "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D11",
-    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Direct3D_Fxc",
+    "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
     "Win32_System_Threading",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",

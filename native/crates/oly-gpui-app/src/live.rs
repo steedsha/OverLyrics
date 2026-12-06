@@ -1277,7 +1277,7 @@ pub struct MotionWorker {
 
 #[cfg(windows)]
 impl MotionWorker {
-    pub fn start(cache_dir: std::path::PathBuf) -> Self {
+    pub fn start(cache_dir: std::path::PathBuf, initial_max_cache_mb: u64) -> Self {
         let pending = Arc::new((Mutex::new(MotionState::default()), Condvar::new()));
         let answer = Arc::new(Mutex::new(None));
         let p = pending.clone();
@@ -1291,6 +1291,7 @@ impl MotionWorker {
                 );
                 let mut resolver =
                     oly_engine::motion_cover::MotionCoverResolver::new(cache_dir, store);
+                resolver.prune(initial_max_cache_mb);
                 loop {
                     let job = {
                         let (lock, wake) = &*p;
@@ -1488,6 +1489,12 @@ impl LiveSession {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .map(std::path::PathBuf::from);
+        let initial_motion_cache_mb = config
+            .get()
+            .pointer("/display/motionCoverCacheMB")
+            .and_then(|v| v.as_f64())
+            .map(|v| v.clamp(50.0, 4096.0).round() as u64)
+            .unwrap_or(500);
         Ok(Self {
             config,
             model: LiveModel::default(),
@@ -1498,7 +1505,10 @@ impl LiveSession {
             candidates: Vec::new(),
             status: "等待播放器".into(),
             artwork: ArtworkWorker::start_with_hd(root.as_path().join("cover-cache")),
-            motion: MotionWorker::start(root.as_path().join("motion-cache")),
+            motion: MotionWorker::start(
+                root.as_path().join("motion-cache"),
+                initial_motion_cache_mb,
+            ),
             custom_lyrics: oly_engine::custom_lyrics::CustomLyricsStore::load(root.as_path()),
             local_folder: oly_engine::local_folder::LocalFolderScanner::new(local_folder_dir),
             media_sessions: Vec::new(),

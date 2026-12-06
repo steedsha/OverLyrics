@@ -1,6 +1,6 @@
 //! Continuous presentation state independent of playback and frame rate.
 use super::interaction::Feedback;
-use oly_core::scroll::{Spring, SpringParams};
+use crate::spring::{Spring, SpringParams};
 
 pub struct PanelMotion {
     spring: Spring,

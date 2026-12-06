@@ -53,7 +53,7 @@ mod liquid_hit_tests {
  let m=model::compact_metrics(380.,650.,true,&Default::default());
  let chrome=Chrome::build(&m,(0.,0.,10.));
  assert!(chrome.scroll_thumb.h<=chrome.scroll_track.h*0.66);
- let fb=crate::player::details::fold_hit_box(m.win_w,m.win_h);
+ let fb=oly_ui::details::fold_hit_box(m.win_w,m.win_h);
  let rs=input::drag_regions(&m,[fb]);
  assert!(!rs.iter().any(|r|r.contains(m.win_w*0.5,m.win_h-6.)));
  }

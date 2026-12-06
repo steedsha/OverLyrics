@@ -424,6 +424,8 @@ pub(super) struct Plan {
     pub(super) metrics: Metrics,
     pub(super) chrome: Chrome,
     pub(super) bg: Option<CustomSurfaceHandle>,
+    pub(super) dda_backdrop: Option<CustomSurfaceHandle>,
+    pub(super) dda_window_glass: Option<(crate::player::ui_v2::OverlayGlassHandle, f32, f32)>,
     pub(super) cover: Option<CustomSurfaceHandle>,
     pub(super) prev_cover: Option<CustomSurfaceHandle>,
     pub(super) cover_fade: f32,
@@ -490,7 +492,7 @@ pub(super) struct Plan {
 }
 
 
-pub(super) struct SettingsHost {pub(super) parent:WeakEntity<PlayerView>,pub(super) side:crate::player::details::PanelSide,pub(super) last_config:serde_json::Value}
+pub(super) struct SettingsHost {pub(super) parent:WeakEntity<PlayerView>,pub(super) side:oly_ui::details::PanelSide,pub(super) last_config:serde_json::Value}
 
 #[derive(Clone)]
 pub(super) struct InlineSwitchDrag {

@@ -55,7 +55,7 @@ impl Render for PlayerView {
         }
         if self.settings_host.is_none() {
             if self.main_hwnd.is_none() {
-                self.main_hwnd = crate::player::win32_window::hwnd_from_window(window);
+                self.main_hwnd = oly_ui::win32_window::hwnd_from_window(window);
             }
             if self.pending_wallpaper_exit {
                 self.pending_wallpaper_exit = false;
@@ -110,8 +110,8 @@ impl Render for PlayerView {
         if self.settings_host.is_none() {
             let effective_top = self.always_on_top && !window.is_fullscreen();
             if self.applied_always_on_top != Some(effective_top) {
-                if let Some(hwnd) = crate::player::win32_window::hwnd_from_window(window) {
-                    crate::player::win32_window::set_always_on_top(hwnd, effective_top);
+                if let Some(hwnd) = oly_ui::win32_window::hwnd_from_window(window) {
+                    oly_ui::win32_window::set_always_on_top(hwnd, effective_top);
                     self.applied_always_on_top = Some(effective_top);
                 }
             }
@@ -910,7 +910,7 @@ impl Render for PlayerView {
         if reveal && (thumb_held || pressure > 0.02) {
             let size = (32.0, (chrome.scroll_thumb.h + 20.0).ceil().max(24.0) as f64);
             if self.ensure_glass(window, PanelKind::Thumb, size, scale) {
-                let shape = crate::player::scrollbar::held_shape(
+                let shape = oly_ui::scrollbar::held_shape(
                     chrome.scroll_thumb.h,
                     pressure,
                     self.thumb_elastic.pull(),
@@ -976,7 +976,7 @@ impl Render for PlayerView {
         if scrollable {
             hot.push((
                 Hot::Thumb,
-                crate::player::scrollbar::hit(chrome.scroll_track, chrome.scroll_thumb),
+                oly_ui::scrollbar::hit(chrome.scroll_track, chrome.scroll_thumb),
             ));
         }
 
@@ -987,10 +987,10 @@ impl Render for PlayerView {
         if render_mode == Mode::Mini && m.art_height > 0.0 {
             hot.push((Hot::AlbumEnter, m.cover));
         }
-        let fold_box = crate::player::details::fold_hit_box(m.win_w, m.win_h);
+        let fold_box = oly_ui::details::fold_hit_box(m.win_w, m.win_h);
         let compact_fold_allowed = self.settings_host.is_none()
             && matches!(self.tool.mode(), Some(Mode::Mini | Mode::Lyrics));
-        if compact_fold_allowed && crate::player::details::fold_visible(self.cursor, m.win_w, m.win_h) {
+        if compact_fold_allowed && oly_ui::details::fold_visible(self.cursor, m.win_w, m.win_h) {
             hot.push((Hot::Fold, fold_box));
         }
         let cap_allowed = self.settings_host.is_none();
@@ -1041,9 +1041,9 @@ impl Render for PlayerView {
         self.panel_motion[2].step(picker_open,dt);
         self.panel_motion[3].step(self.settings.open,dt);
         if let Some(grab) = self.dropdown_scroll_drag {
-            if !crate::player::win32_window::is_left_mouse_down() {
+            if !oly_ui::win32_window::is_left_mouse_down() {
                 self.dropdown_scroll_drag = None;
-            } else if let Some((lx, ly)) = crate::player::win32_window::cursor_in_window_logical(window) {
+            } else if let Some((lx, ly)) = oly_ui::win32_window::cursor_in_window_logical(window) {
                 self.cursor = Some((lx, ly));
                 if let Some(panel_r) = self.panel_bounds.last().copied() {
                     if let Some(mut d) = self.settings.dropdown_layout(panel_r) {
@@ -1065,11 +1065,11 @@ impl Render for PlayerView {
             self.dropdown_scroll_press = d_press_target;
         }
         if self.drag_panel.is_some() || self.panel_press_candidate.is_some() {
-            if !crate::player::win32_window::is_left_mouse_down() {
+            if !oly_ui::win32_window::is_left_mouse_down() {
                 self.drag_panel = None;
                 self.panel_press_candidate = None;
                 self.press_gesture.cancel();
-            } else if let Some((lx, ly)) = crate::player::win32_window::cursor_in_window_logical(window) {
+            } else if let Some((lx, ly)) = oly_ui::win32_window::cursor_in_window_logical(window) {
                 self.cursor = Some((lx, ly));
                 self.press_gesture.update(lx, ly);
                 if self.drag_panel.is_none() && self.press_gesture.dragged() {
@@ -1122,9 +1122,62 @@ impl Render for PlayerView {
             self.picker_glass.is_some()
         );
 
+        // Experimental real-time desktop refraction (DXGI DDA): active only when
+        // enabled in settings and the window is over the desktop (non-immersion or sidecar).
+        let want_dda = self.display.desktop_refraction
+            && (!immersion || self.settings_host.is_some());
+        if want_dda != self.dda_exclude_applied {
+            if let Some(hwnd) = oly_ui::win32_window::hwnd_from_window(window) {
+                oly_ui::win32_window::set_exclude_from_capture(hwnd, want_dda);
+                self.dda_exclude_applied = want_dda;
+            }
+        }
+        let dda_frame = if want_dda {
+            let dda_pw = (m.win_w * scale).round().max(1.0) as u32;
+            let dda_ph = (m.win_h * scale).round().max(1.0) as u32;
+            oly_ui::win32_window::hwnd_from_window(window)
+                .and_then(|hwnd| self.dda_backdrop.update(window, hwnd, dda_pw, dda_ph))
+        } else {
+            self.dda_backdrop.destroy(window);
+            if let Some(mut old) = self.dda_window_glass.take() {
+                old.destroy(window);
+            }
+            None
+        };
+        let dda_backdrop_surface = dda_frame.map(|f| f.surface);
+        let dda_changed = dda_frame.is_some_and(|f| f.changed);
+        let dda_window_glass = if !self.settings_host.is_some() {
+            if dda_backdrop_surface.is_some() {
+                let win_r = if render_fullscreen || self.wallpaper_mode {
+                    0.0
+                } else {
+                    8.0
+                };
+                crate::player::ui_v2::ensure_window_glass(
+                    &mut self.dda_window_glass,
+                    window,
+                    m.win_w,
+                    m.win_h,
+                    win_r,
+                    scale,
+                    self.display.glass_preset,
+                    self.display.theme_mode.to_ui(),
+                    self.mode_transition.is_some(),
+                )
+            } else {
+                if let Some(mut old) = self.dda_window_glass.take() {
+                    old.destroy(window);
+                }
+                None
+            }
+        } else {
+            None
+        };
+        let overlay_transparent_window = !immersion && dda_backdrop_surface.is_none();
+
         // Panels are glass surfaces over the frame that is already painted.
         let mut panels: Vec<PlanPanel> = Vec::new();
-        let mut panel_drag_targets: Vec<(usize, Box4)> = Vec::new();
+        let panel_drag_targets: Vec<(usize, Box4)> = Vec::new();
         let panel_radius = if self.settings_host.is_some() {
             self.display.corner_radius.clamp(12.0, 22.0)
         } else {
@@ -1152,23 +1205,18 @@ impl Render for PlayerView {
         if self.panel_motion[0].visible() {
             let size = input::more_size_for_rows(m.win_h, more_row_count);
             let (mut rect, side) = self.panel_rect(chrome.more, size, viewport);
-            let aim=self.cursor.map(|(x,y)|((x as f64-rect.left)/rect.width,(y as f64-rect.top)/rect.height));
-            let (lx,ly,energy)=match aim {Some((x,y)) if (-0.15..=1.15).contains(&x)&&(-0.15..=1.15).contains(&y)=>(x,y,1.0),_=>(0.25,0.05,0.35)};
-            self.panel_motion[0].aim_light(lx,ly,energy);
-            let light=self.panel_motion[0].light();
-            let presentation=&self.panel_motion[0];
-            rect.top += (if side==Side::Above {1.0} else {-1.0})*presentation.offset() as f64;
-            let p0 = self.panel_elastics[0].pull();
-            rect.left += p0[0] as f64;
-            rect.top += p0[1] as f64;
-            if more_open {
-                panel_drag_targets.push((0, Box4::new(rect.left as f32, rect.top as f32, rect.width as f32, rect.height as f32)));
+            if side == Side::Above && self.display.show_progress && chrome.progress.h > 0.0 {
+                let max_bot = chrome.progress.y as f64 - 10.0;
+                if rect.top + rect.height > max_bot {
+                    rect.top = (max_bot - rect.height).max(8.0);
+                }
             }
-            let content_alpha=presentation.content_alpha();
-            let surface_alpha=presentation.surface_alpha();
-            let optical_motion=(1.0-presentation.progress()).abs().min(1.0) as f32;
+            let presentation = &self.panel_motion[0];
+            rect.top += (if side == Side::Above { 1.0 } else { -1.0 }) * presentation.offset() as f64;
+            let content_alpha = presentation.content_alpha();
+            let surface_alpha = presentation.surface_alpha();
             mode_content_alpha = content_alpha;
-            let cell_w = (size.0 as f32 - 20.0) / 4.0;
+            let cell_w = (size.0 as f32 - 16.0) / 4.0;
             let mode_held = matches!(self.pressed, Some(Hot::MenuMode(_)));
             let target_mode_u8 = if mode_held {
                 current_window_mode
@@ -1192,20 +1240,20 @@ impl Render for PlayerView {
                 }
             }
             let base_well = Box4::new(
-                rect.left as f32 + 8.0,
-                rect.top as f32 + 6.0,
-                rect.width as f32 - 16.0,
-                32.0,
+                rect.left as f32 + 6.0,
+                rect.top as f32 + 5.0,
+                rect.width as f32 - 12.0,
+                34.0,
             );
             mode_well_rect = self.mode_lens.well_rect(base_well);
             mode_lens_rect = self.mode_lens.rect(
-                rect.left as f32 + 10.0,
-                rect.top as f32 + 10.0,
-                24.0,
+                rect.left as f32 + 8.0,
+                rect.top as f32 + 8.0,
+                28.0,
                 Feedback::default(),
             );
             mode_swell = self.mode_lens.swell();
-            let track_x = rect.left as f32 + 10.0;
+            let track_x = rect.left as f32 + 8.0;
             let visual_slot = (((mode_lens_rect.centre().0 - track_x) / cell_w).floor() as i32)
                 .clamp(0, 3) as u8;
             active_mode_u8 = if mode_held || self.mode_lens.pending() || self.staged_mode.is_some() {
@@ -1213,28 +1261,41 @@ impl Render for PlayerView {
             } else {
                 current_window_mode
             };
-            if self.ensure_glass(window, PanelKind::More, size, scale) {
-                if let Some(panel) = self.more_glass.as_mut() {
-                    Self::style_popover_glass(panel, PanelKind::More, immersion, self.display.theme_mode);
-                    panel.set_radius(panel_radius as f64 * scale as f64);
-                    panel.set_liquid(scale, surface_alpha, optical_motion);
-                    panel.set_light(light);
-                    panels.push(PlanPanel {
-                        content_alpha,
-                        surface_alpha,
-                        kind: PanelKind::More,
-                        rect,
-                        surface: panel.surface(),
-                        snapshot: panel.snapshot(),
-                        hook: panel.hook(),
-                    });
-                }
+            if let Some(handle) = crate::player::ui_v2::ensure_overlay_glass(
+                &mut self.more_glass,
+                window,
+                size.0 as f32,
+                size.1 as f32,
+                panel_radius,
+                scale,
+                self.display.glass_preset,
+                self.display.theme_mode.to_ui(),
+                false,
+                overlay_transparent_window,
+                surface_alpha,
+            ) {
+                panels.push(PlanPanel {
+                    content_alpha,
+                    surface_alpha,
+                    kind: PanelKind::More,
+                    rect,
+                    surface: handle.surface,
+                    snapshot: handle.snapshot,
+                    hook: handle.hook,
+                });
                 if more_open {
-                    let r=Box4::new(rect.left as f32,rect.top as f32,rect.width as f32,rect.height as f32);
+                    let r = Box4::new(rect.left as f32, rect.top as f32, rect.width as f32, rect.height as f32);
                     let row_count = more_row_count;
-                    for i in 0..4 {hot.push((Hot::MenuMode(i),input::mode_rect(r,i)));}
-                    for i in 1..row_count {hot.push((Hot::MoreRow(i as u8),input::row_rect_count(r,i as u8,row_count)));}
-                    if self.sync.enabled(){hot.push((Hot::SyncMinus,input::sync_rect_count(r,false,row_count)));hot.push((Hot::SyncPlus,input::sync_rect_count(r,true,row_count)));}
+                    for i in 0..4 {
+                        hot.push((Hot::MenuMode(i), input::mode_rect(r, i)));
+                    }
+                    for i in 1..row_count {
+                        hot.push((Hot::MoreRow(i as u8), input::row_rect_count(r, i as u8, row_count)));
+                    }
+                    if self.sync.enabled() {
+                        hot.push((Hot::SyncMinus, input::sync_rect_count(r, false, row_count)));
+                        hot.push((Hot::SyncPlus, input::sync_rect_count(r, true, row_count)));
+                    }
                 }
             }
         } else if let Some(staged) = self.staged_mode.take() {
@@ -1244,47 +1305,54 @@ impl Render for PlayerView {
         }
         if self.panel_motion[1].visible() {
             let size = (240.0, 96.0);
-            let (mut rect, side) = place_popover(GlassRect {left:chrome.volume.x as f64,top:chrome.volume.y as f64,width:chrome.volume.w as f64,height:chrome.volume.h as f64},size,viewport,Some(Side::Above));
-            let aim=self.cursor.map(|(x,y)|((x as f64-rect.left)/rect.width,(y as f64-rect.top)/rect.height));
-            let (lx,ly,energy)=match aim {Some((x,y)) if (-0.15..=1.15).contains(&x)&&(-0.15..=1.15).contains(&y)=>(x,y,1.0),_=>(0.25,0.05,0.35)};
-            self.panel_motion[1].aim_light(lx,ly,energy);
-            let light=self.panel_motion[1].light();
-            let presentation=&self.panel_motion[1];
-            rect.top += (if side==Side::Above {1.0} else {-1.0})*presentation.offset() as f64;
-            let p1 = self.panel_elastics[1].pull();
-            rect.left += p1[0] as f64;
-            rect.top += p1[1] as f64;
-            if volume_open {
-                panel_drag_targets.push((1, Box4::new(rect.left as f32, rect.top as f32, rect.width as f32, rect.height as f32)));
-            }
-            let content_alpha=presentation.content_alpha();
-            let surface_alpha=presentation.surface_alpha();
-            let optical_motion=(1.0-presentation.progress()).abs().min(1.0) as f32;
-            if self.ensure_glass(window, PanelKind::Volume, size, scale) {
-                if let Some(panel) = self.volume_glass.as_mut() {
-                    Self::style_popover_glass(panel, PanelKind::Volume, immersion, self.display.theme_mode);
-                    panel.set_radius(panel_radius as f64 * scale as f64);
-                    panel.set_liquid(scale, surface_alpha, optical_motion);
-                    panel.set_light(light);
-                    panels.push(PlanPanel {
-                        content_alpha,
-                        surface_alpha,
-                        kind: PanelKind::Volume,
-                        rect,
-                        surface: panel.surface(),
-                        snapshot: panel.snapshot(),
-                        hook: panel.hook(),
-                    });
+            let (mut rect, side) = place_popover(
+                GlassRect {
+                    left: chrome.volume.x as f64,
+                    top: chrome.volume.y as f64,
+                    width: chrome.volume.w as f64,
+                    height: chrome.volume.h as f64,
+                },
+                size,
+                viewport,
+                Some(Side::Above),
+            );
+            let presentation = &self.panel_motion[1];
+            rect.top += (if side == Side::Above { 1.0 } else { -1.0 }) * presentation.offset() as f64;
+            let content_alpha = presentation.content_alpha();
+            let surface_alpha = presentation.surface_alpha();
+            if let Some(handle) = crate::player::ui_v2::ensure_overlay_glass(
+                &mut self.volume_glass,
+                window,
+                size.0 as f32,
+                size.1 as f32,
+                panel_radius,
+                scale,
+                self.display.glass_preset,
+                self.display.theme_mode.to_ui(),
+                false,
+                overlay_transparent_window,
+                surface_alpha,
+            ) {
+                panels.push(PlanPanel {
+                    content_alpha,
+                    surface_alpha,
+                    kind: PanelKind::Volume,
+                    rect,
+                    surface: handle.surface,
+                    snapshot: handle.snapshot,
+                    hook: handle.hook,
+                });
+                if volume_open {
+                    hot.push((
+                        Hot::VolumeTrack,
+                        Box4::new(
+                            rect.left as f32 + 14.0,
+                            rect.top as f32 + 52.0,
+                            rect.width as f32 - 28.0,
+                            20.0,
+                        ),
+                    ));
                 }
-                if volume_open { hot.push((
-                    Hot::VolumeTrack,
-                    Box4::new(
-                        rect.left as f32 + 14.0,
-                        rect.top as f32 + 52.0,
-                        rect.width as f32 - 28.0,
-                        20.0,
-                    ),
-                )); }
             }
         }
         if self.panel_motion[2].visible() {
@@ -1306,39 +1374,34 @@ impl Render for PlayerView {
                 )
             };
             let (mut rect, side) = self.panel_rect(chrome.more, size, viewport);
-            let aim=self.cursor.map(|(x,y)|((x as f64-rect.left)/rect.width,(y as f64-rect.top)/rect.height));
-            let (lx,ly,energy)=match aim {Some((x,y)) if (-0.15..=1.15).contains(&x)&&(-0.15..=1.15).contains(&y)=>(x,y,1.0),_=>(0.25,0.05,0.35)};
-            self.panel_motion[2].aim_light(lx,ly,energy);
-            let light=self.panel_motion[2].light();
-            let presentation=&self.panel_motion[2];
-            rect.top += (if side==Side::Above {1.0} else {-1.0})*presentation.offset() as f64;
-            let p2 = self.panel_elastics[2].pull();
-            rect.left += p2[0] as f64;
-            rect.top += p2[1] as f64;
-            if picker_open {
-                panel_drag_targets.push((2, Box4::new(rect.left as f32, rect.top as f32, rect.width as f32, rect.height as f32)));
-            }
-            let content_alpha=presentation.content_alpha();
-            let surface_alpha=presentation.surface_alpha();
-            let optical_motion=(1.0-presentation.progress()).abs().min(1.0) as f32;
-            if self.ensure_glass(window, PanelKind::Picker, size, scale) {
-                if let Some(panel) = self.picker_glass.as_mut() {
-                    Self::style_popover_glass(panel, PanelKind::Picker, immersion, self.display.theme_mode);
-                    panel.set_radius(panel_radius as f64 * scale as f64);
-                    panel.set_liquid(scale, surface_alpha, optical_motion);
-                    panel.set_light(light);
-                    panels.push(PlanPanel {
-                        content_alpha,
-                        surface_alpha,
-                        kind: PanelKind::Picker,
-                        rect,
-                        surface: panel.surface(),
-                        snapshot: panel.snapshot(),
-                        hook: panel.hook(),
-                    });
-                }
+            let presentation = &self.panel_motion[2];
+            rect.top += (if side == Side::Above { 1.0 } else { -1.0 }) * presentation.offset() as f64;
+            let content_alpha = presentation.content_alpha();
+            let surface_alpha = presentation.surface_alpha();
+            if let Some(handle) = crate::player::ui_v2::ensure_overlay_glass(
+                &mut self.picker_glass,
+                window,
+                size.0 as f32,
+                size.1 as f32,
+                panel_radius,
+                scale,
+                self.display.glass_preset,
+                self.display.theme_mode.to_ui(),
+                false,
+                overlay_transparent_window,
+                surface_alpha,
+            ) {
+                panels.push(PlanPanel {
+                    content_alpha,
+                    surface_alpha,
+                    kind: PanelKind::Picker,
+                    rect,
+                    surface: handle.surface,
+                    snapshot: handle.snapshot,
+                    hook: handle.hook,
+                });
                 if !is_cover {
-                    self.picker_capacity=(((rect.height as f32-VERSION_HEADER)/VERSION_ROW).floor() as usize).min(4);
+                    self.picker_capacity = (((rect.height as f32 - VERSION_HEADER) / VERSION_ROW).floor() as usize).min(4);
                     let max_scroll_px = list.len().saturating_sub(self.picker_capacity) as f32 * VERSION_ROW;
                     let clamped_t = (self.picker_scroll_spring.target() as f32).clamp(0.0, max_scroll_px);
                     self.picker_scroll_spring.set_target_position(clamped_t as f64);
@@ -1366,15 +1429,15 @@ impl Render for PlayerView {
                         }
                         let list_top = rect.top as f32 + VERSION_HEADER;
                         let list_bot = list_top + self.picker_capacity as f32 * VERSION_ROW;
-                        for (i,entry) in list.iter().enumerate() {
+                        for (i, entry) in list.iter().enumerate() {
                             let y = list_top + i as f32 * VERSION_ROW - picker_scroll_px;
-                            let row_r=Box4::new(rect.left as f32+8.,y,rect.width as f32-16.,VERSION_ROW-4.);
+                            let row_r = Box4::new(rect.left as f32 + 8., y, rect.width as f32 - 16., VERSION_ROW - 4.);
                             if row_r.bottom() <= list_top + 2.0 || row_r.y >= list_bot - 2.0 {
                                 continue;
                             }
-                            hot.push((Hot::Candidate(i),row_r));
+                            hot.push((Hot::Candidate(i), row_r));
                             if !entry.has_translation && !entry.smart_translation_key.is_empty() {
-                                hot.push((Hot::SmartTranslation(i),picker_smart_btn_rect(row_r)));
+                                hot.push((Hot::SmartTranslation(i), picker_smart_btn_rect(row_r)));
                             }
                         }
                     }
@@ -1383,7 +1446,7 @@ impl Render for PlayerView {
         }
         let mut settings_paint=None;
         if self.panel_motion[3].visible() {
-            const SETTINGS_SIDECAR_PAD: f32 = 14.0;
+            const SETTINGS_SIDECAR_PAD: f32 = 0.0;
             let base_r = if self.settings_host.is_some() {
                 Box4::new(
                     SETTINGS_SIDECAR_PAD,
@@ -1399,148 +1462,168 @@ impl Render for PlayerView {
             let content_alpha = motion.content_alpha();
             let surface_alpha = motion.surface_alpha();
             let offset = motion.offset();
-            let optical_motion = (1.0 - motion.progress()).abs().min(1.0) as f32;
-            let p3 = self.panel_elastics[3].pull();
             let r = if self.settings_host.is_none() {
                 let displacement = (base_r.x + base_r.w + 16.0) * (offset / 14.0).clamp(0.0, 1.0);
-                Box4::new(base_r.x - displacement + p3[0], base_r.y + p3[1], base_r.w, base_r.h)
+                Box4::new(base_r.x - displacement, base_r.y, base_r.w, base_r.h)
             } else {
                 let displacement = base_r.w * (offset / 14.0).clamp(0.0, 1.0);
                 let direction = match self.settings_host.as_ref().map(|h| h.side) {
-                    Some(crate::player::details::PanelSide::Left) => 1.,
+                    Some(oly_ui::details::PanelSide::Left) => 1.,
                     _ => -1.,
                 };
                 Box4::new(
-                    base_r.x + direction * displacement + p3[0],
-                    base_r.y + p3[1],
+                    base_r.x + direction * displacement,
+                    base_r.y,
                     base_r.w,
                     base_r.h,
                 )
             };
-            if self.settings.open {
-                panel_drag_targets.push((3, r));
-            }
             let tab_held = matches!(self.pressed, Some(Hot::SettingsPage(_)));
             self.settings.step_tabs(r, tab_held, dt);
             self.settings.step_segmented(r, dt);
-            let rect=GlassRect{left:r.x as f64,top:r.y as f64,width:r.w as f64,height:r.h as f64};
-            let aim = self.cursor.map(|(x, y)| (((x - r.x) / r.w) as f64, ((y - r.y) / r.h) as f64));
-            let (lx, ly, energy) = match aim {
-                Some((x, y)) if (-0.15..=1.15).contains(&x) && (-0.15..=1.15).contains(&y) => (x, y, 0.65),
-                _ => (0.25, 0.05, 0.35),
+            let rect = GlassRect {
+                left: r.x as f64,
+                top: r.y as f64,
+                width: r.w as f64,
+                height: r.h as f64,
             };
-            self.panel_motion[3].aim_light(lx, ly, energy);
-            let light=self.panel_motion[3].light();
-            if self.ensure_glass(window,PanelKind::Settings,(r.w as f64,r.h as f64),scale) {
-                if let Some(panel)=self.settings_glass.as_mut() {
-                    Self::style_popover_glass(panel, PanelKind::Settings, immersion, self.display.theme_mode);
-                    panel.set_radius(panel_radius as f64 * scale as f64);
-                    panel.set_liquid(scale,surface_alpha,optical_motion);panel.set_light(light);
-                    panels.push(PlanPanel{content_alpha,surface_alpha,kind:PanelKind::Settings,rect,surface:panel.surface(),snapshot:panel.snapshot(),hook:panel.hook()});
-                    if self.settings.open {
-                        if let Some(modal) = &self.settings.modal {
-                            let mp = self.panel_elastics[4].pull();
-                            let (_, _, _, cancel, save) = Settings::modal_rects_with_offset(r, modal, mp);
-                            hot.push((Hot::ModalCancel, cancel));
-                            if save.w > 0.0 {
-                                hot.push((Hot::ModalSave, save));
-                            }
-                        } else {
-                            hot.push((Hot::SettingsClose,Settings::close_rect_for(self.settings.kind,r)));
-                            for i in 0..self.settings.pages().len() as u8 {hot.push((Hot::SettingsPage(i),self.settings.tab_rect_for(r,i as usize)));}
-                            let dp = self.panel_elastics[4].pull();
-                            let mut drop_layout = self.settings.dropdown_layout(r);
-                            if let Some(d) = drop_layout.as_mut() {
-                                d.translate(dp[0], dp[1]);
-                                panel_drag_targets.push((4, d.rect));
-                            }
-                            let hovered_opt = drop_layout.as_ref().and_then(|d| {
-                                self.cursor.and_then(|(cx, cy)| {
-                                    if !d.rect.contains(cx, cy) || d.options.is_empty() {
-                                        return None;
-                                    }
-                                    let idx = ((cy - (d.rect.y + 5.0) + d.scroll) / 31.0).floor() as isize;
-                                    Some(idx.clamp(0, d.options.len() as isize - 1) as usize)
-                                })
-                            });
-                            if drop_layout.is_some() {
-                                let held = matches!(self.pressed, Some(Hot::DropdownOption(_)));
-                                self.settings.step_dropdown(r, hovered_opt, held, dt);
-                            }
-                            for (i,item,row) in self.settings.rows(r) {
-                                hot.push((match item.control.slider_bounds() {Some(_)=>Hot::SettingSlider(i as u8),None=>Hot::SettingChoice(i as u8)},match item.control.slider_bounds(){Some(_)=>Box4::new(row.x+8.0,row.y+22.0,row.w-16.0,26.0),None=>row}));
-                            }
-                            if let Some(d) = drop_layout {
-                                let opt_count = d.options.len();
-                                for (opt_i, _, _, opt_r, _, _) in &d.options {
-                                    let full_h = if *opt_i + 1 < opt_count { opt_r.h + 2.0 } else { opt_r.h };
-                                    let top = opt_r.y.max(d.rect.y + 4.0);
-                                    let bot = (opt_r.y + full_h).min(d.rect.bottom() - 4.0);
-                                    if bot > top + 2.0 {
-                                        hot.push((
-                                            Hot::DropdownOption(*opt_i as u8),
-                                            Box4::new(opt_r.x, top, opt_r.w, bot - top),
-                                        ));
-                                    }
+            if let Some(handle) = crate::player::ui_v2::ensure_overlay_glass(
+                &mut self.settings_glass,
+                window,
+                r.w,
+                r.h,
+                panel_radius,
+                scale,
+                self.display.glass_preset,
+                self.display.theme_mode.to_ui(),
+                true,
+                overlay_transparent_window,
+                surface_alpha,
+            ) {
+                panels.push(PlanPanel {
+                    content_alpha,
+                    surface_alpha,
+                    kind: PanelKind::Settings,
+                    rect,
+                    surface: handle.surface,
+                    snapshot: handle.snapshot,
+                    hook: handle.hook,
+                });
+                if self.settings.open {
+                    if let Some(modal) = &self.settings.modal {
+                        let (_, _, _, cancel, save) = Settings::modal_rects_with_offset(r, modal, [0.0, 0.0]);
+                        hot.push((Hot::ModalCancel, cancel));
+                        if save.w > 0.0 {
+                            hot.push((Hot::ModalSave, save));
+                        }
+                    } else {
+                        hot.push((Hot::SettingsClose, Settings::close_rect_for(self.settings.kind, r)));
+                        for i in 0..self.settings.pages().len() as u8 {
+                            hot.push((Hot::SettingsPage(i), self.settings.tab_rect_for(r, i as usize)));
+                        }
+                        let drop_layout = self.settings.dropdown_layout(r);
+                        let hovered_opt = drop_layout.as_ref().and_then(|d| {
+                            self.cursor.and_then(|(cx, cy)| {
+                                if !d.rect.contains(cx, cy) || d.options.is_empty() {
+                                    return None;
+                                }
+                                let idx = ((cy - (d.rect.y + 5.0) + d.scroll) / 31.0).floor() as isize;
+                                Some(idx.clamp(0, d.options.len() as isize - 1) as usize)
+                            })
+                        });
+                        if drop_layout.is_some() {
+                            let held = matches!(self.pressed, Some(Hot::DropdownOption(_)));
+                            self.settings.step_dropdown(r, hovered_opt, held, dt);
+                        }
+                        for (i, item, row) in self.settings.rows(r) {
+                            hot.push((
+                                match item.control.slider_bounds() {
+                                    Some(_) => Hot::SettingSlider(i as u8),
+                                    None => Hot::SettingChoice(i as u8),
+                                },
+                                match item.control.slider_bounds() {
+                                    Some(_) => Box4::new(row.x + 8.0, row.y + 22.0, row.w - 16.0, 26.0),
+                                    None => row,
+                                },
+                            ));
+                        }
+                        if let Some(d) = drop_layout {
+                            let opt_count = d.options.len();
+                            for (opt_i, _, _, opt_r, _, _) in &d.options {
+                                let full_h = if *opt_i + 1 < opt_count { opt_r.h + 2.0 } else { opt_r.h };
+                                let top = opt_r.y.max(d.rect.y + 4.0);
+                                let bot = (opt_r.y + full_h).min(d.rect.bottom() - 4.0);
+                                if bot > top + 2.0 {
+                                    hot.push((
+                                        Hot::DropdownOption(*opt_i as u8),
+                                        Box4::new(opt_r.x, top, opt_r.w, bot - top),
+                                    ));
                                 }
                             }
                         }
                     }
-                    settings_paint=Some(self.settings.presentation(r));
-                    if let Some(sp) = settings_paint.as_mut() {
-                        if let Some(modal) = &sp.modal {
-                            let mp = self.panel_elastics[4].pull();
-                            sp.modal_offset = mp;
-                            let modal_box = Settings::modal_rects_with_offset(r, modal, mp).0;
-                            panel_drag_targets.push((4, modal_box));
-                            if self.ensure_glass(window, PanelKind::Dropdown, (modal_box.w as f64, modal_box.h as f64), scale)
-                            {
-                                if let Some(dp) = self.dropdown_glass.as_mut() {
-                                    Self::style_popover_glass(dp, PanelKind::Picker, immersion, self.display.theme_mode);
-                                    dp.set_radius(14.0 * scale as f64);
-                                    dp.set_liquid(scale, content_alpha, 0.25);
-                                    dp.set_light(light);
-                                    sp.modal_glass = Some((
-                                        GlassRect {
-                                            left: modal_box.x as f64,
-                                            top: modal_box.y as f64,
-                                            width: modal_box.w as f64,
-                                            height: modal_box.h as f64,
-                                        },
-                                        dp.surface(),
-                                        dp.snapshot(),
-                                        dp.hook(),
-                                    ));
-                                }
-                            }
+                }
+                settings_paint = Some(self.settings.presentation(r));
+                if let Some(sp) = settings_paint.as_mut() {
+                    if let Some(modal) = &sp.modal {
+                        sp.modal_offset = [0.0, 0.0];
+                        let modal_box = Settings::modal_rects_with_offset(r, modal, [0.0, 0.0]).0;
+                        if let Some(dh) = crate::player::ui_v2::ensure_overlay_glass(
+                            &mut self.dropdown_glass,
+                            window,
+                            modal_box.w,
+                            modal_box.h,
+                            16.0,
+                            scale,
+                            self.display.glass_preset,
+                            self.display.theme_mode.to_ui(),
+                            true,
+                            overlay_transparent_window,
+                            content_alpha,
+                        ) {
+                            sp.modal_glass = Some((
+                                GlassRect {
+                                    left: modal_box.x as f64,
+                                    top: modal_box.y as f64,
+                                    width: modal_box.w as f64,
+                                    height: modal_box.h as f64,
+                                },
+                                dh.surface,
+                                dh.snapshot,
+                                dh.hook,
+                            ));
                         }
-                        if let Some(d) = sp.dropdown.as_mut() {
-                            let dp = self.panel_elastics[4].pull();
-                            d.translate(dp[0], dp[1]);
-                            d.scrollbar_hovered = self.dropdown_scroll_drag.is_some()
-                                || d.scrollbar_rects().is_some_and(|(_, _, hit)| {
-                                    self.cursor.is_some_and(|(cx, cy)| hit.contains(cx, cy))
-                                });
-                            d.scrollbar_press = self.dropdown_scroll_press;
-                            if self.ensure_glass(window, PanelKind::Dropdown, (d.rect.w as f64, d.rect.h as f64), scale) {
-                                if let Some(dp) = self.dropdown_glass.as_mut() {
-                                    Self::style_popover_glass(dp, PanelKind::Picker, immersion, self.display.theme_mode);
-                                    dp.set_radius(12.0 * scale as f64);
-                                    dp.set_liquid(scale, content_alpha, 0.25);
-                                    dp.set_light(light);
-                                    d.glass = Some((
-                                        GlassRect {
-                                            left: d.rect.x as f64,
-                                            top: d.rect.y as f64,
-                                            width: d.rect.w as f64,
-                                            height: d.rect.h as f64,
-                                        },
-                                        dp.surface(),
-                                        dp.snapshot(),
-                                        dp.hook(),
-                                    ));
-                                }
-                            }
+                    }
+                    if let Some(d) = sp.dropdown.as_mut() {
+                        d.scrollbar_hovered = self.dropdown_scroll_drag.is_some()
+                            || d.scrollbar_rects().is_some_and(|(_, _, hit)| {
+                                self.cursor.is_some_and(|(cx, cy)| hit.contains(cx, cy))
+                            });
+                        d.scrollbar_press = self.dropdown_scroll_press;
+                        if let Some(dh) = crate::player::ui_v2::ensure_overlay_glass(
+                            &mut self.dropdown_glass,
+                            window,
+                            d.rect.w,
+                            d.rect.h,
+                            14.0,
+                            scale,
+                            self.display.glass_preset,
+                            self.display.theme_mode.to_ui(),
+                            false,
+                            overlay_transparent_window,
+                            content_alpha,
+                        ) {
+                            d.glass = Some((
+                                GlassRect {
+                                    left: d.rect.x as f64,
+                                    top: d.rect.y as f64,
+                                    width: d.rect.w as f64,
+                                    height: d.rect.h as f64,
+                                },
+                                dh.surface,
+                                dh.snapshot,
+                                dh.hook,
+                            ));
                         }
                     }
                 }
@@ -1616,7 +1699,7 @@ impl Render for PlayerView {
         };
         let scroll_line = if reveal {
             if thumb_held || pressure > 0.02 {
-                let shape = crate::player::scrollbar::held_shape(
+                let shape = oly_ui::scrollbar::held_shape(
                     chrome.scroll_thumb.h,
                     pressure,
                     self.thumb_elastic.pull(),
@@ -1633,7 +1716,7 @@ impl Render for PlayerView {
             } else {
                 let hovered_thumb = hovered == Some(Hot::Thumb);
                 Some((
-                    crate::player::scrollbar::rest_line(
+                    oly_ui::scrollbar::rest_line(
                         chrome.scroll_track,
                         chrome.scroll_thumb,
                         hovered_thumb,
@@ -2147,13 +2230,16 @@ impl Render for PlayerView {
             if let Some(mut old) = self.button_lens_glass.take() { old.destroy(window); }
         }
         let seg_lens_used = mode_lens_glass.is_some()
+            || self.panel_motion[0].visible()
+            || self.panel_motion[3].visible()
             || settings_paint
                 .as_ref()
                 .is_some_and(|sp| sp.segmented.values().any(|s| s.glass.is_some()));
         if !seg_lens_used {
             if let Some(mut old) = self.segmented_lens_glass.take() { old.destroy(window); }
         }
-        let tab_lens_used = settings_paint.as_ref().is_some_and(|sp| sp.tab_lens_glass.is_some());
+        let tab_lens_used = self.panel_motion[3].visible()
+            || settings_paint.as_ref().is_some_and(|sp| sp.tab_lens_glass.is_some());
         if !tab_lens_used {
             if let Some(mut old) = self.tab_lens_glass.take() { old.destroy(window); }
         }
@@ -2163,6 +2249,8 @@ impl Render for PlayerView {
             metrics: m.clone(),
             chrome: chrome.clone(),
             bg: if !immersion || !self.scene.as_ref().is_some_and(PlayerScene::has_background) { None } else { self.bg_surface },
+            dda_backdrop: dda_backdrop_surface,
+            dda_window_glass,
             cover: self.cover_surface,
             prev_cover: self.prev_cover_surface,
             cover_fade: self.cover_fade,
@@ -2250,7 +2338,6 @@ impl Render for PlayerView {
 
         let picked = self.picked;
         let volume_value = self.volume.value();
-        let more_items = input::MORE_LABELS;
 
         // The frame must be recomputed while anything moves.
         // A paused player still needs frames while a scripted pass or a bounded
@@ -2342,9 +2429,17 @@ impl Render for PlayerView {
         {
             window.request_animation_frame();
         }
-        if animating && window.is_visible() && !self.wallpaper_sleeping {
+        if (animating || dda_changed) && window.is_visible() && !self.wallpaper_sleeping {
             window.request_animation_frame();
         } else {
+            if dda_backdrop_surface.is_some() && window.is_visible() && !self.dda_poll_pending {
+                self.dda_poll_pending = true;
+                let timer = cx.background_executor().timer(std::time::Duration::from_millis(100));
+                cx.spawn(async move |view, cx| {
+                    timer.await;
+                    let _ = view.update(cx, |view, cx| { view.dda_poll_pending = false; cx.notify(); });
+                }).detach();
+            }
             if self.source == Source::Live && !self.live_poll_pending {
                 self.live_poll_pending = true;
                 let timer = cx.background_executor().timer(std::time::Duration::from_millis(120));
@@ -2407,7 +2502,6 @@ impl Render for PlayerView {
                     window,
                     cx,
                     &plan,
-                    &more_items,
                     &candidates,
                     picked,
                     volume_value,
