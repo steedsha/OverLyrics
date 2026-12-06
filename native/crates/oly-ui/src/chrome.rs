@@ -1445,8 +1445,11 @@ mod track_label_tests {
         assert_eq!(artist_label(" — Album", "Album"), "— Album");
     }
 
+    static THEME_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn with_light_theme_restores_previous_state_on_return_and_panic() {
+        let _guard = THEME_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         use super::{is_light_theme, set_light_theme, with_light_theme};
         set_light_theme(false);
         with_light_theme(true, || {
@@ -1523,6 +1526,7 @@ mod track_label_tests {
 
     #[test]
     fn with_theme_mode_and_lens_magnification_work_on_both_axes() {
+        let _guard = THEME_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         use super::{is_clear_glass, is_light_theme, lens_slot_magnification, theme_mode, with_theme_mode};
         use crate::geometry::Box4;
         use crate::theme::ThemeMode;

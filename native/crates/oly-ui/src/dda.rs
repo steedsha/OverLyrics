@@ -125,6 +125,59 @@ pub struct DdaFrame {
     pub surface: CustomSurfaceHandle,
     /// `true` if a new desktop frame arrived or the window moved/resized since the last update.
     pub changed: bool,
+    /// `true` specifically if the window screen origin or pixel size changed (e.g. window drag/resize).
+    pub origin_changed: bool,
+}
+
+/// Adaptive refresh cadence chosen by [`DdaIdlePacer`] to avoid idle 144Hz GPU spin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DdaCadence {
+    /// Active UI animation, drag, window movement, or waiting for the initial desktop frame.
+    Immediate,
+    /// Idle desktop poll interval (33ms while background moves, 100ms → 250ms while static).
+    PollAfter(Duration),
+}
+
+/// Pure state machine that paces DDA desktop polling when a window is otherwise idle.
+#[derive(Clone, Debug, Default)]
+pub struct DdaIdlePacer {
+    still_polls: u8,
+}
+
+impl DdaIdlePacer {
+    /// ~30 fps cap for tracking moving background video/animation when UI itself is idle.
+    pub const VIDEO_POLL: Duration = Duration::from_millis(33);
+    /// Warm idle probe interval right after the desktop goes still.
+    pub const IDLE_WARM_POLL: Duration = Duration::from_millis(100);
+    /// Deep idle probe interval (4 Hz) once the desktop has stayed still for ~1 second.
+    pub const IDLE_DEEP_POLL: Duration = Duration::from_millis(250);
+
+    pub fn reset(&mut self) {
+        self.still_polls = 0;
+    }
+
+    pub fn next(
+        &mut self,
+        animating: bool,
+        awaiting_first_frame: bool,
+        frame_changed: bool,
+        origin_changed: bool,
+    ) -> DdaCadence {
+        if animating || awaiting_first_frame || origin_changed {
+            self.still_polls = 0;
+            return DdaCadence::Immediate;
+        }
+        if frame_changed {
+            self.still_polls = 0;
+            return DdaCadence::PollAfter(Self::VIDEO_POLL);
+        }
+        self.still_polls = self.still_polls.saturating_add(1);
+        if self.still_polls <= 8 {
+            DdaCadence::PollAfter(Self::IDLE_WARM_POLL)
+        } else {
+            DdaCadence::PollAfter(Self::IDLE_DEEP_POLL)
+        }
+    }
 }
 
 /// Manages a live DXGI DDA desktop capture cropped to a single GPUI window,
@@ -318,9 +371,9 @@ impl DdaBackdrop {
             };
 
             // Ensure our window-sized GPU surface matches the current device pixel size.
-            let mut changed = frame_seq != self.last_seen_seq
-                || (origin.x, origin.y) != self.last_origin
+            let origin_changed = (origin.x, origin.y) != self.last_origin
                 || self.pixels != (width, height);
+            let mut changed = frame_seq != self.last_seen_seq || origin_changed;
             if self.surface.is_none() || self.pixels != (width, height) {
                 if let Some(old) = self.surface.take() {
                     window.destroy_custom_surface(old);
@@ -394,7 +447,11 @@ impl DdaBackdrop {
                 self.last_origin = (origin.x, origin.y);
                 self.last_seen_seq = frame_seq;
             }
-            self.surface.map(|surface| DdaFrame { surface, changed })
+            self.surface.map(|surface| DdaFrame {
+                surface,
+                changed,
+                origin_changed,
+            })
         }
     }
 
@@ -580,5 +637,38 @@ mod tests {
 
         // Completely outside monitor returns None.
         assert!(compute_crop_rect((-500, 0), (300, 200), (0, 0), (1920, 1080)).is_none());
+    }
+
+    #[test]
+    fn idle_pacer_backs_off_when_still_and_wakes_immediately_on_motion() {
+        let mut pacer = DdaIdlePacer::default();
+        assert_eq!(pacer.next(true, false, false, false), DdaCadence::Immediate);
+        assert_eq!(pacer.next(false, true, false, false), DdaCadence::Immediate);
+        assert_eq!(pacer.next(false, false, true, true), DdaCadence::Immediate);
+
+        // Background video moves while UI is idle -> capped at ~30 fps.
+        assert_eq!(
+            pacer.next(false, false, true, false),
+            DdaCadence::PollAfter(DdaIdlePacer::VIDEO_POLL)
+        );
+
+        // Static desktop steps down from 100ms to 250ms after 8 still polls.
+        for _ in 0..8 {
+            assert_eq!(
+                pacer.next(false, false, false, false),
+                DdaCadence::PollAfter(DdaIdlePacer::IDLE_WARM_POLL)
+            );
+        }
+        assert_eq!(
+            pacer.next(false, false, false, false),
+            DdaCadence::PollAfter(DdaIdlePacer::IDLE_DEEP_POLL)
+        );
+
+        // Any new background frame resets backoff to 30 fps; window drag returns to full rate.
+        assert_eq!(
+            pacer.next(false, false, true, false),
+            DdaCadence::PollAfter(DdaIdlePacer::VIDEO_POLL)
+        );
+        assert_eq!(pacer.next(false, false, true, true), DdaCadence::Immediate);
     }
 }

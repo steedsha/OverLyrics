@@ -123,7 +123,7 @@ pub fn wrap_greedy(
 ) -> Vec<Range<usize>> {
     let total = x_at_byte(pens, text.len());
     if max_width <= 0.0 || total <= max_width {
-        return vec![0..text.len()];
+        return std::iter::once(0..text.len()).collect();
     }
     let opportunities = break_opportunities(text);
     let mut lines = Vec::new();
@@ -179,11 +179,11 @@ pub fn wrap_balanced(
 ) -> Vec<Range<usize>> {
     let total = x_at_byte(pens, text.len());
     if max_width <= 0.0 || total <= max_width {
-        return vec![0..text.len()];
+        return std::iter::once(0..text.len()).collect();
     }
     let target_lines = wrap_greedy(text, pens, max_width).len();
     if target_lines <= 1 {
-        return vec![0..text.len()];
+        return std::iter::once(0..text.len()).collect();
     }
     let mut lo = max_width / target_lines as f32;
     let mut hi = max_width;

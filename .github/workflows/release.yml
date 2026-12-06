@@ -11,14 +11,27 @@ permissions:
 jobs:
   build-windows:
     runs-on: windows-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
 
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: native
+
+      - name: Check and clippy workspace
+        working-directory: native
+        run: cargo clippy --workspace --all-targets -- -A clippy::all -D clippy::correctness -D clippy::suspicious -D warnings
+
+      - name: Run unit and integration tests
+        working-directory: native
+        run: |
+          cargo test --workspace --lib
+          cargo test --workspace --exclude oly-render --tests
 
       - name: Build standalone release binary
         working-directory: native

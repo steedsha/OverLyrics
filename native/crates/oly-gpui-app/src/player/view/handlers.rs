@@ -586,9 +586,9 @@ impl PlayerView {
 
     pub(super) fn has_active_press(&self) -> bool {
         self.pressed.is_some()
-            || self.drag_panel.is_some()
             || self.drag_thumb.is_some()
             || self.switch_drag.is_some()
+            || self.text_drag.is_some()
             || self.inline_switch_drag.is_some()
             || self.source_reorder_drag.is_some()
             || self.segmented_drag.is_some()
@@ -662,8 +662,7 @@ impl PlayerView {
         if self.settings.open {
             if let Some(modal) = self.settings.modal.clone() {
                 let panel_r = self.panel_bounds.last().copied().unwrap_or(Box4::new(0.0, 0.0, 540.0, 440.0));
-                let mp = self.panel_elastics[4].pull();
-                let (box_r, f1, f2, cancel, save) = Settings::modal_rects_with_offset(panel_r, &modal, mp);
+                let (box_r, f1, f2, cancel, save) = Settings::modal_rects(panel_r, &modal);
                 if cancel.contains(x, y) {
                     self.pressed = Some(Hot::ModalCancel);
                     self.press_gesture.begin(x, y);
@@ -671,10 +670,7 @@ impl PlayerView {
                     self.pressed = Some(Hot::ModalSave);
                     self.press_gesture.begin(x, y);
                 } else if f1.contains(x, y) || f2.is_some_and(|r| r.contains(x, y)) || !box_r.contains(x, y) {
-                    self.settings.handle_modal_click(x, y, panel_r, mp, self.now_ms());
-                } else {
-                    self.panel_press_candidate = Some(4);
-                    self.press_gesture.begin(x, y);
+                    self.settings.handle_modal_click(x, y, panel_r, [0.0, 0.0], self.now_ms());
                 }
                 return;
             }
@@ -684,15 +680,24 @@ impl PlayerView {
             self.settings.items().get(i as usize).is_some_and(|item|Some(item.key)==self.settings.editing_key && matches!(item.control,Control::Text{..}))
         } else {false};
         if self.settings.editing_key.is_some() && !editing_same {self.settings.finish_edit(self.now_ms(),true);}
+        if let Some(Hot::SettingChoice(i)) = hit {
+            if !editing_same
+                && self
+                    .settings
+                    .items()
+                    .get(i as usize)
+                    .is_some_and(|item| matches!(item.control, Control::Text { .. }))
+            {
+                self.settings.begin_edit(i as usize);
+            }
+        }
         self.pressed_candidate=if let Some(Hot::Candidate(i))=hit{self.candidates().get(i).map(|r|(r.source.clone(),r.id.clone(),r.candidate_index))}else{None};
         self.pressed = hit;
         self.press_gesture.begin(x,y);
         self.cursor=Some((x,y));
         if self.settings.open_choice.is_some() {
             let scrollbar_hit = self.panel_bounds.last().and_then(|panel_r| {
-                self.settings.dropdown_layout(*panel_r).and_then(|mut d| {
-                    let dp = self.panel_elastics[4].pull();
-                    d.translate(dp[0], dp[1]);
+                self.settings.dropdown_layout(*panel_r).and_then(|d| {
                     let (track, thumb, track_hit) = d.scrollbar_rects()?;
                     track_hit.contains(x, y).then_some((track, thumb, d.max_scroll))
                 })
@@ -709,8 +714,6 @@ impl PlayerView {
                 };
                 self.dropdown_scroll_drag = Some(grab);
                 self.pressed = None;
-                self.drag_panel = None;
-                self.panel_press_candidate = None;
                 return;
             }
         }
@@ -718,16 +721,12 @@ impl PlayerView {
             && !matches!(hit, Some(Hot::DropdownOption(_) | Hot::SettingChoice(_)))
         {
             let in_dropdown = self.panel_bounds.last().is_some_and(|panel_r| {
-                self.settings.dropdown_layout(*panel_r).is_some_and(|mut d| {
-                    let dp = self.panel_elastics[4].pull();
-                    d.translate(dp[0], dp[1]);
-                    d.rect.contains(x, y)
-                })
+                self.settings
+                    .dropdown_layout(*panel_r)
+                    .is_some_and(|d| d.rect.contains(x, y))
             });
             if in_dropdown {
                 self.pressed = None;
-                self.drag_panel = Some(4);
-                self.panel_press_candidate = None;
                 return;
             }
             self.settings.close_choice();
@@ -824,18 +823,6 @@ impl PlayerView {
                     return;
                 }
             }
-        }
-        let panel_hit = self
-            .panel_drag_targets
-            .iter()
-            .rev()
-            .find(|(_, r)| r.contains(x, y))
-            .map(|(idx, _)| *idx);
-        if hit.is_none() {
-            self.drag_panel = panel_hit;
-            self.panel_press_candidate = None;
-        } else {
-            self.panel_press_candidate = panel_hit;
         }
         if matches!(hit, Some(Hot::SyncMinus | Hot::SyncPlus)) {
             let dir = if hit == Some(Hot::SyncPlus) { 1 } else { -1 };
@@ -952,10 +939,8 @@ impl PlayerView {
             return;
         }
         if matches!(hit, Some(Hot::DropdownOption(_))) {
-            if self.drag_panel.is_none() {
-                if let Some(Hot::DropdownOption(opt_i)) = pointer_hit(&self.hot, &self.panel_bounds, x, y) {
-                    self.activate(Some(Hot::DropdownOption(opt_i)), x, y);
-                }
+            if let Some(Hot::DropdownOption(opt_i)) = pointer_hit(&self.hot, &self.panel_bounds, x, y) {
+                self.activate(Some(Hot::DropdownOption(opt_i)), x, y);
             }
             self.cancel_press();
             return;
@@ -986,9 +971,8 @@ impl PlayerView {
     pub(super) fn cancel_press(&mut self) {
         self.seek_preview_ms=None;
         self.pressed_candidate=None;
-        self.drag_panel=None;
-        self.panel_press_candidate=None;
         self.settings_sheet_drag=None;
+        self.text_drag=None;
         self.inline_switch_drag=None;
         self.switch_drag=None;self.settings.switch_preview=None;
         self.source_reorder_drag=None;self.settings.source_drag=None;
@@ -1412,9 +1396,7 @@ impl PlayerView {
         }
         if let Some(grab) = self.dropdown_scroll_drag {
             if let Some(panel_r) = self.panel_bounds.last().copied() {
-                if let Some(mut d) = self.settings.dropdown_layout(panel_r) {
-                    let dp = self.panel_elastics[4].pull();
-                    d.translate(dp[0], dp[1]);
+                if let Some(d) = self.settings.dropdown_layout(panel_r) {
                     if let Some((track, thumb, _)) = d.scrollbar_rects() {
                         let travel = (track.h - thumb.h).max(1.0);
                         let frac = ((y - grab - track.y) / travel).clamp(0.0, 1.0);
@@ -1470,20 +1452,6 @@ impl PlayerView {
         if let Some((gx, gy, start)) = self.settings_sheet_drag {
             self.settings_sheet_offset = [start[0] + (x - gx), start[1] + (y - gy)];
             return;
-        }
-        if self.drag_panel.is_none()
-            && self.press_gesture.dragged()
-            && self.drag_thumb.is_none()
-            && !matches!(
-                self.pressed,
-                Some(Hot::SettingSlider(_) | Hot::VolumeTrack | Hot::Progress)
-            )
-        {
-            if let Some(idx) = self.panel_press_candidate.take() {
-                self.drag_panel = Some(idx);
-                self.pressed = None;
-                self.pressed_candidate = None;
-            }
         }
     }
 

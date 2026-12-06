@@ -25,11 +25,11 @@ impl Control {
 pub enum SettingsModal {
     CustomModel {
         provider: String,
-        draft: String,
+        draft: oly_ui::text_input::TextFieldState,
     },
     ArtistAlias {
-        from: String,
-        to: String,
+        from: oly_ui::text_input::TextFieldState,
+        to: oly_ui::text_input::TextFieldState,
         focus: usize,
     },
     PrivacyPolicy,

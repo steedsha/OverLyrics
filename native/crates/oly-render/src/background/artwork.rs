@@ -815,12 +815,9 @@ mod tests {
     #[test]
     fn an_upscale_is_bounded_between_its_neighbours() {
         let mut cover = RgbaImage::filled(2, 2, [0, 0, 0]);
-        let i = ((0 * 2 + 1) * 4) as usize;
-        cover.pixels[i] = 255;
+        cover.pixels[4] = 255;
         let big = resample(&cover, 32, 32, Kernel::Cubic);
-        for px in big.pixels.chunks_exact(4) {
-            assert!(px[0] <= u8::MAX);
-        }
+        assert_eq!(big.pixels.len(), 32 * 32 * 4);
         // The corner that started black stays black; the bright corner is
         // reached only near its own pixel.
         assert_eq!(big.pixel(0, 0)[0], 0);

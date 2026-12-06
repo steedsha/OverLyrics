@@ -79,7 +79,7 @@ impl DesktopMorePopover {
 
 impl Render for DesktopMorePopover {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        window.request_animation_frame();
+        let just_configured = !self.configured;
         if let Some(hwnd) = win32_window::hwnd_from_window(window) {
             if !self.configured {
                 self.configured = true;
@@ -231,13 +231,16 @@ impl Render for DesktopMorePopover {
             }
         }
 
+        let mut fb_pending = false;
+        let mut el_pending = false;
         for (hit, rect) in &hits {
             let hot = self.cursor.is_some_and(|(mx, my)| rect.contains(mx, my));
             let held = self.pressed_hit == Some(*hit);
             let fb = self.feedback.entry(*hit).or_default();
-            fb.step(hot, held, dt);
+            fb_pending |= fb.step(hot, held, dt);
             let el = self.elastics.entry(*hit).or_default();
             el.step(raw_delta, held, dt);
+            el_pending |= el.pending();
             fb.pull = el.pull();
             fb.squeeze = el.squeeze();
             fb.press = el.pressure().clamp(0.0, 1.0);
@@ -262,29 +265,49 @@ impl Render for DesktopMorePopover {
         } else {
             format!("{}ms", snap.sync_offset_ms)
         };
+        let dda_enabled = self.dda_window && snap.display.desktop_refraction;
         let dda_frame = self.dda_glass.prepare_popover(
             window,
-            self.dda_window && snap.display.desktop_refraction,
+            dda_enabled,
             card_rect,
             16.0,
             snap.display.panel_glass_preset,
             theme_mode.to_ui(),
             surf_a,
         );
+        let animating = just_configured
+            || self.motion.pending()
+            || fb_pending
+            || el_pending
+            || self.pressed_hit.is_some()
+            || self.panel_dragging
+            || self.sync_repeat.is_active()
+            || self.hover_submenu.is_some_and(|(_, since)| now - since < 110.0);
+        crate::player::ui_v2::SidecarDdaGlass::schedule_popover_refresh(
+            window,
+            cx,
+            animating,
+            dda_enabled,
+            dda_frame.as_ref(),
+            Some(std::time::Duration::from_millis(120)),
+            |v| &mut v.dda_glass,
+            &mut self.dda_glass,
+        );
 
         div()
             .size_full()
             .bg(gpui_kit::transparent_black())
-            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, _| {
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
                 this.cursor = Some((x, y));
                 if this.pressed_hit.is_some() || this.panel_dragging {
                     this.press_gesture.update(x, y);
                 }
+                cx.notify();
             }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, ev: &MouseDownEvent, _, _| {
+                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
                     let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
                     let hit = this.hits.iter().find(|(_, r)| r.contains(x, y)).map(|(h, _)| *h);
                     this.press_gesture.begin(x, y);
@@ -300,11 +323,12 @@ impl Render for DesktopMorePopover {
                         this.pressed_hit = None;
                         this.panel_dragging = true;
                     }
+                    cx.notify();
                 }),
             )
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, ev: &MouseUpEvent, window, _| {
+                cx.listener(|this, ev: &MouseUpEvent, window, cx| {
                     let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
                     this.press_gesture.update(x, y);
                     this.panel_dragging = false;
@@ -313,12 +337,15 @@ impl Render for DesktopMorePopover {
                     let same = pressed.is_some() && cur_hit == pressed;
                     if !this.press_gesture.release(same) {
                         this.sync_repeat.cancel();
+                        cx.notify();
                         return;
                     }
                     let Some(hit) = pressed else {
                         this.sync_repeat.cancel();
+                        cx.notify();
                         return;
                     };
+                    cx.notify();
                     match hit {
                         MoreHit::OrientRow => {
                             let wb = window.bounds();
@@ -625,7 +652,7 @@ impl DesktopDisplayPopover {
 
 impl Render for DesktopDisplayPopover {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        window.request_animation_frame();
+        let just_configured = !self.configured;
         if let Some(hwnd) = win32_window::hwnd_from_window(window) {
             if !self.configured {
                 self.configured = true;
@@ -786,13 +813,16 @@ impl Render for DesktopDisplayPopover {
             }
         }
 
+        let mut fb_pending = false;
+        let mut el_pending = false;
         for (hit, rect) in &hits {
             let hot = self.cursor.is_some_and(|(mx, my)| rect.contains(mx, my));
             let held = self.pressed_hit == Some(*hit);
             let fb = self.feedback.entry(*hit).or_default();
-            fb.step(hot, held, dt);
+            fb_pending |= fb.step(hot, held, dt);
             let el = self.elastics.entry(*hit).or_default();
             el.step(raw_delta, held, dt);
+            el_pending |= el.pending();
             fb.pull = el.pull();
             fb.squeeze = el.squeeze();
             fb.press = el.pressure().clamp(0.0, 1.0);
@@ -807,29 +837,50 @@ impl Render for DesktopDisplayPopover {
         let font_label = format!("{}px", cfg.font_size.round() as i32);
         let color_name = color_preset_label(cfg.text_color);
         let lines_label = format!("{} 行", cfg.display_lines.clamp(1, 3));
+        let dda_enabled = self.dda_window && snap.display.desktop_refraction;
         let dda_frame = self.dda_glass.prepare_popover(
             window,
-            self.dda_window && snap.display.desktop_refraction,
+            dda_enabled,
             card_rect,
             16.0,
             snap.display.panel_glass_preset,
             theme_mode.to_ui(),
             surf_a,
         );
+        let animating = just_configured
+            || self.motion.pending()
+            || fb_pending
+            || el_pending
+            || !self.auto_scroll_spring.arrived()
+            || self.pressed_hit.is_some()
+            || self.panel_dragging
+            || self.font_repeat.is_active()
+            || self.hover_submenu.is_some_and(|(_, since)| now - since < 110.0);
+        crate::player::ui_v2::SidecarDdaGlass::schedule_popover_refresh(
+            window,
+            cx,
+            animating,
+            dda_enabled,
+            dda_frame.as_ref(),
+            Some(std::time::Duration::from_millis(120)),
+            |v| &mut v.dda_glass,
+            &mut self.dda_glass,
+        );
 
         div()
             .size_full()
             .bg(gpui_kit::transparent_black())
-            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, _| {
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
                 this.cursor = Some((x, y));
                 if this.pressed_hit.is_some() || this.panel_dragging {
                     this.press_gesture.update(x, y);
                 }
+                cx.notify();
             }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, ev: &MouseDownEvent, _, _| {
+                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
                     let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
                     let hit = this.hits.iter().find(|(_, r)| r.contains(x, y)).map(|(h, _)| *h);
                     this.press_gesture.begin(x, y);
@@ -845,11 +896,12 @@ impl Render for DesktopDisplayPopover {
                         this.pressed_hit = None;
                         this.panel_dragging = true;
                     }
+                    cx.notify();
                 }),
             )
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, ev: &MouseUpEvent, window, _| {
+                cx.listener(|this, ev: &MouseUpEvent, window, cx| {
                     let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
                     this.press_gesture.update(x, y);
                     this.panel_dragging = false;
@@ -858,12 +910,15 @@ impl Render for DesktopDisplayPopover {
                     let same = pressed.is_some() && cur_hit == pressed;
                     if !this.press_gesture.release(same) {
                         this.font_repeat.cancel();
+                        cx.notify();
                         return;
                     }
                     let Some(hit) = pressed else {
                         this.font_repeat.cancel();
+                        cx.notify();
                         return;
                     };
+                    cx.notify();
                     let wb = window.bounds();
                     let card_screen = Box4::new(
                         f32::from(wb.origin.x) + this.card_rect.x,
@@ -1125,7 +1180,7 @@ impl DesktopOrientPopover {
 
 impl Render for DesktopOrientPopover {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        window.request_animation_frame();
+        let just_configured = !self.configured;
         if let Some(hwnd) = win32_window::hwnd_from_window(window) {
             if !self.configured {
                 self.configured = true;
@@ -1203,10 +1258,11 @@ impl Render for DesktopOrientPopover {
         ];
         self.hits = hits;
 
+        let mut fb_pending = false;
         for (idx, &(orient, rect)) in hits.iter().enumerate() {
             let hot = self.cursor.is_some_and(|(mx, my)| rect.contains(mx, my));
             let held = self.pressed_orient == Some(orient);
-            self.feedback[idx].step(hot, held, dt);
+            fb_pending |= self.feedback[idx].step(hot, held, dt);
         }
 
         let fb_arr = self.feedback;
@@ -1216,29 +1272,46 @@ impl Render for DesktopOrientPopover {
         let light_panel = theme_mode == ThemeMode::Light;
         let accent_hex = snap.display.accent_hex;
         let cur_orient = cfg.orientation;
+        let dda_enabled = self.dda_window && snap.display.desktop_refraction;
         let dda_frame = self.dda_glass.prepare_popover(
             window,
-            self.dda_window && snap.display.desktop_refraction,
+            dda_enabled,
             card_rect,
             16.0,
             snap.display.panel_glass_preset,
             theme_mode.to_ui(),
             surf_a,
         );
+        let animating = just_configured
+            || self.motion.pending()
+            || fb_pending
+            || self.pressed_orient.is_some()
+            || self.panel_dragging;
+        crate::player::ui_v2::SidecarDdaGlass::schedule_popover_refresh(
+            window,
+            cx,
+            animating,
+            dda_enabled,
+            dda_frame.as_ref(),
+            Some(std::time::Duration::from_millis(120)),
+            |v| &mut v.dda_glass,
+            &mut self.dda_glass,
+        );
 
         div()
             .size_full()
             .bg(gpui_kit::transparent_black())
-            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, _| {
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
                 this.cursor = Some((x, y));
                 if this.pressed_orient.is_some() || this.panel_dragging {
                     this.press_gesture.update(x, y);
                 }
+                cx.notify();
             }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, ev: &MouseDownEvent, _, _| {
+                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
                     let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
                     let hit = this.hits.iter().find(|(_, r)| r.contains(x, y)).map(|(o, _)| *o);
                     this.press_gesture.begin(x, y);
@@ -1249,11 +1322,12 @@ impl Render for DesktopOrientPopover {
                         this.pressed_orient = None;
                         this.panel_dragging = true;
                     }
+                    cx.notify();
                 }),
             )
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, ev: &MouseUpEvent, window, _| {
+                cx.listener(|this, ev: &MouseUpEvent, window, cx| {
                     let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
                     this.press_gesture.update(x, y);
                     this.panel_dragging = false;
@@ -1267,6 +1341,7 @@ impl Render for DesktopOrientPopover {
                             window.remove_window();
                         }
                     }
+                    cx.notify();
                 }),
             )
             .child(
@@ -1365,7 +1440,7 @@ impl DesktopLinesPopover {
 
 impl Render for DesktopLinesPopover {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        window.request_animation_frame();
+        let just_configured = !self.configured;
         if let Some(hwnd) = win32_window::hwnd_from_window(window) {
             if !self.configured {
                 self.configured = true;
@@ -1437,10 +1512,11 @@ impl Render for DesktopLinesPopover {
         });
         self.hits = hits;
 
+        let mut fb_pending = false;
         for (idx, &(n, rect)) in hits.iter().enumerate() {
             let hot = self.cursor.is_some_and(|(mx, my)| rect.contains(mx, my));
             let held = self.pressed_line == Some(n);
-            self.feedback[idx].step(hot, held, dt);
+            fb_pending |= self.feedback[idx].step(hot, held, dt);
         }
 
         let fb_arr = self.feedback;
@@ -1450,29 +1526,46 @@ impl Render for DesktopLinesPopover {
         let light_panel = theme_mode == ThemeMode::Light;
         let accent_hex = snap.display.accent_hex;
         let cur_lines = cfg.display_lines.clamp(1, 3);
+        let dda_enabled = self.dda_window && snap.display.desktop_refraction;
         let dda_frame = self.dda_glass.prepare_popover(
             window,
-            self.dda_window && snap.display.desktop_refraction,
+            dda_enabled,
             card_rect,
             16.0,
             snap.display.panel_glass_preset,
             theme_mode.to_ui(),
             surf_a,
         );
+        let animating = just_configured
+            || self.motion.pending()
+            || fb_pending
+            || self.pressed_line.is_some()
+            || self.panel_dragging;
+        crate::player::ui_v2::SidecarDdaGlass::schedule_popover_refresh(
+            window,
+            cx,
+            animating,
+            dda_enabled,
+            dda_frame.as_ref(),
+            Some(std::time::Duration::from_millis(120)),
+            |v| &mut v.dda_glass,
+            &mut self.dda_glass,
+        );
 
         div()
             .size_full()
             .bg(gpui_kit::transparent_black())
-            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, _| {
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
                 this.cursor = Some((x, y));
                 if this.pressed_line.is_some() || this.panel_dragging {
                     this.press_gesture.update(x, y);
                 }
+                cx.notify();
             }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, ev: &MouseDownEvent, _, _| {
+                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
                     let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
                     let hit = this.hits.iter().find(|(_, r)| r.contains(x, y)).map(|(n, _)| *n);
                     this.press_gesture.begin(x, y);
@@ -1483,11 +1576,12 @@ impl Render for DesktopLinesPopover {
                         this.pressed_line = None;
                         this.panel_dragging = true;
                     }
+                    cx.notify();
                 }),
             )
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, ev: &MouseUpEvent, window, _| {
+                cx.listener(|this, ev: &MouseUpEvent, window, cx| {
                     let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
                     this.press_gesture.update(x, y);
                     this.panel_dragging = false;
@@ -1501,6 +1595,7 @@ impl Render for DesktopLinesPopover {
                             window.remove_window();
                         }
                     }
+                    cx.notify();
                 }),
             )
             .child(

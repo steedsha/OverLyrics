@@ -238,12 +238,9 @@ pub struct PlayerView {
     picker_open: bool,
 
     panel_motion: [PanelMotion;4],
-    panel_elastics: [Elastic; 5],
-    panel_drag_targets: Vec<(usize, Box4)>,
-    drag_panel: Option<usize>,
-    panel_press_candidate: Option<usize>,
     settings_sheet_offset: [f32; 2],
     settings_sheet_drag: Option<(f32, f32, [f32; 2])>,
+    text_drag: Option<(Box4, bool)>,
     picker_refresh_angle: f32,
     picker_refresh_spinning: bool,
     picker_refresh_active: bool,
@@ -268,6 +265,7 @@ pub struct PlayerView {
     dda_reset_pending: bool,
     dda_visible_frames: u8,
     sync_repeat: oly_ui::interaction::StepperRepeat,
+    dda_pacer: oly_ui::dda::DdaIdlePacer,
     dda_poll_pending: bool,
     play_morph: oly_ui::spring::Spring,
 
@@ -430,12 +428,9 @@ impl PlayerView {
             picked: 0,
             picker_open: false,
             panel_motion: std::array::from_fn(|_| PanelMotion::default()),
-            panel_elastics: std::array::from_fn(|_| Elastic::default()),
-            panel_drag_targets: Vec::new(),
-            drag_panel: None,
-            panel_press_candidate: None,
             settings_sheet_offset: [0.0, 0.0],
             settings_sheet_drag: None,
+            text_drag: None,
             picker_refresh_angle: 0.0,
             picker_refresh_spinning: false,
             picker_refresh_active: false,
@@ -460,6 +455,7 @@ impl PlayerView {
             dda_reset_pending: false,
             dda_visible_frames: 0,
             sync_repeat: oly_ui::interaction::StepperRepeat::default(),
+            dda_pacer: oly_ui::dda::DdaIdlePacer::default(),
             dda_poll_pending: false,
             play_morph: {
                 super::interaction::state_icon_spring(1.0)

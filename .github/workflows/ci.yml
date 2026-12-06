@@ -21,13 +21,15 @@ jobs:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
 
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: native
 
-      - name: Check workspace
-        run: cargo check --workspace --all-targets
+      - name: Check and clippy workspace
+        run: cargo clippy --workspace --all-targets -- -A clippy::all -D clippy::correctness -D clippy::suspicious -D warnings
 
       - name: Run unit and integration tests
         run: |

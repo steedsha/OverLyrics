@@ -74,7 +74,7 @@ pub struct Presentation {
     pub kind: SettingsKind,
     pub pages: &'static [&'static str],
     pub editing_key: Option<&'static str>,
-    pub editing_draft: String,
+    pub editing_field: oly_ui::text_input::TextFieldState,
     pub caret_visible: bool,
     pub rect: Box4,
     pub page: usize,
@@ -234,8 +234,8 @@ impl Settings {
             kind: self.kind,
             pages: self.pages(),
             editing_key: self.editing_key,
-            editing_draft: self.editing_draft.clone(),
-            caret_visible: (self.editing_key.is_some() || self.modal.is_some())
+            editing_field: self.editing_field.clone(),
+            caret_visible: self.active_text_field().is_some()
                 && ((self.last_tick_ms.unwrap_or(0.0) / 530.0) as u64).is_multiple_of(2),
             rect,
             page: self.page,
@@ -692,37 +692,61 @@ pub fn paint(
             chrome::paint_glass_button(window, cancel, "关闭", p.accent_hex, true, false, modal_btns[0], opacity);
             return;
         }
-        let (title, l1, ph1, v1, f1_active, l2, ph2, v2, f2_active) = match modal {
+        let (title, l1, ph1, f1_field, f1_active, l2, ph2, f2_field, f2_active) = match modal {
             SettingsModal::CustomModel { draft, .. } => (
                 "添加自定义模型",
                 "模型 API 名称",
                 "例如 gpt-5-mini",
-                draft.as_str(),
+                draft,
                 true,
                 "",
                 "",
-                "",
+                None,
                 false,
             ),
             SettingsModal::ArtistAlias { from, to, focus } => (
                 "添加歌手名映射",
                 "原始歌手名（播放器显示）",
                 "例如 Yanzi Sun",
-                from.as_str(),
+                from,
                 *focus == 0,
                 "目标歌手名（用于匹配歌词）",
                 "例如 孙燕姿",
-                to.as_str(),
+                Some(to),
                 *focus == 1,
             ),
             SettingsModal::PrivacyPolicy => unreachable!(),
         };
         chrome::paint_text(window, title, box_r.x + 16.0, box_r.y + 15.0, 14.5, 650.0, color(0.95));
         chrome::paint_text(window, l1, f1.x + 2.0, f1.y - 16.5, 11.5, 580.0, color(0.62));
-        chrome::paint_glass_input(window, f1, ph1, v1, false, f1_active, p.caret_visible, p.accent_hex, opacity);
-        if let Some(f2_rect) = f2 {
+        chrome::paint_glass_input_selectable(
+            window,
+            f1,
+            ph1,
+            &f1_field.text,
+            false,
+            f1_active,
+            p.caret_visible,
+            f1_field.caret(),
+            f1_field.selection(),
+            p.accent_hex,
+            opacity,
+        );
+        if let (Some(f2_rect), Some(field2)) = (f2, f2_field) {
             chrome::paint_text(window, l2, f2_rect.x + 2.0, f2_rect.y - 16.5, 11.5, 580.0, color(0.62));
-            chrome::paint_glass_input(window, f2_rect, ph2, v2, false, f2_active, p.caret_visible, p.accent_hex, opacity);
+            chrome::paint_glass_input_selectable(
+                window,
+                f2_rect,
+                ph2,
+                &field2.text,
+                false,
+                f2_active,
+                p.caret_visible,
+                field2.caret(),
+                field2.selection(),
+                p.accent_hex,
+                opacity,
+            );
         }
         chrome::paint_glass_button(window, cancel, "取消", p.accent_hex, false, false, modal_btns[0], opacity);
         chrome::paint_glass_button(window, save, "保存", p.accent_hex, true, false, modal_btns[1], opacity);
@@ -1082,9 +1106,11 @@ fn paint_page_rows(
                     color(0.84),
                 );
                 let active = p.editing_key == Some(item.key);
-                let raw = if active { p.editing_draft.as_str() } else { value.as_str().unwrap_or_default() };
+                let raw = if active { p.editing_field.text.as_str() } else { value.as_str().unwrap_or_default() };
+                let caret_char = if active { p.editing_field.caret() } else { raw.chars().count() };
+                let selection = if active { p.editing_field.selection() } else { None };
                 let placeholder = if active { "输入后按回车确认" } else { "点击输入" };
-                chrome::paint_glass_input(
+                chrome::paint_glass_input_selectable(
                     window,
                     field,
                     placeholder,
@@ -1092,6 +1118,8 @@ fn paint_page_rows(
                     secret,
                     active,
                     p.caret_visible,
+                    caret_char,
+                    selection,
                     p.accent_hex,
                     opacity,
                 );

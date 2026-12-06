@@ -57,7 +57,7 @@ impl DesktopVolumePopover {
 
 impl Render for DesktopVolumePopover {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        window.request_animation_frame();
+        let just_configured = !self.configured;
         if let Some(hwnd) = win32_window::hwnd_from_window(window) {
             if !self.configured {
                 self.configured = true;
@@ -124,21 +124,37 @@ impl Render for DesktopVolumePopover {
         self.card = card;
         self.track = track;
         let hovered = self.cursor.is_some_and(|(mx, my)| track.contains(mx, my));
-        self.track_fb.step(hovered, self.dragging, dt);
+        let fb_pending = self.track_fb.step(hovered, self.dragging, dt);
         let track_fb = self.track_fb;
         let surf_a = self.motion.surface_alpha();
         let cont_a = self.motion.content_alpha();
         let theme_mode = snap.display.theme_mode;
         let light_panel = theme_mode == ThemeMode::Light;
         let panel_radius = snap.display.corner_radius.clamp(12.0, 22.0);
+        let dda_enabled = self.dda_window && snap.display.desktop_refraction;
         let dda_frame = self.dda_glass.prepare_popover(
             window,
-            self.dda_window && snap.display.desktop_refraction,
+            dda_enabled,
             card,
             16.0,
             snap.display.panel_glass_preset,
             theme_mode.to_ui(),
             surf_a,
+        );
+        let animating = just_configured
+            || self.motion.pending()
+            || fb_pending
+            || self.dragging
+            || self.panel_dragging;
+        crate::player::ui_v2::SidecarDdaGlass::schedule_popover_refresh(
+            window,
+            cx,
+            animating,
+            dda_enabled,
+            dda_frame.as_ref(),
+            Some(std::time::Duration::from_millis(120)),
+            |v| &mut v.dda_glass,
+            &mut self.dda_glass,
         );
         let panel_rect = GlassRect {
             left: card.x as f64,
@@ -156,7 +172,7 @@ impl Render for DesktopVolumePopover {
         div()
             .size_full()
             .bg(gpui_kit::transparent_black())
-            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, _| {
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
                 this.cursor = Some((x, y));
                 if this.dragging {
@@ -164,10 +180,11 @@ impl Render for DesktopVolumePopover {
                 } else if this.panel_dragging {
                     this.press_gesture.update(x, y);
                 }
+                cx.notify();
             }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, ev: &MouseDownEvent, _, _| {
+                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
                     let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
                     if this.track.contains(x, y) && this.bridge.read_snapshot().volume_enabled {
                         this.dragging = true;
@@ -176,15 +193,17 @@ impl Render for DesktopVolumePopover {
                         this.panel_dragging = true;
                         this.press_gesture.begin(x, y);
                     }
+                    cx.notify();
                 }),
             )
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, _| {
+                cx.listener(|this, _, _, cx| {
                     this.dragging = false;
                     this.drag_pct = None;
                     this.panel_dragging = false;
                     this.press_gesture.cancel();
+                    cx.notify();
                 }),
             )
             .child(

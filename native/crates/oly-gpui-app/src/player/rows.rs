@@ -276,7 +276,7 @@ impl Shaper {
         }
 
         let ranges: Vec<Range<usize>> = if raw.width <= gpui_kit::px(wrap_width) && !text.is_empty() {
-            vec![0..text.len()]
+            std::iter::once(0..text.len()).collect()
         } else if d.balanced {
             wrap_balanced(&text, &pens, wrap_width)
         } else {

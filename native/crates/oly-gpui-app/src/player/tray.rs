@@ -421,7 +421,7 @@ impl TrayMenuPopover {
 
 impl Render for TrayMenuPopover {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        window.request_animation_frame();
+        let just_configured = !self.configured;
         if !self.configured {
             if let Some(hwnd) = win32_window::hwnd_from_window(window) {
                 self.configured = true;
@@ -486,11 +486,12 @@ impl Render for TrayMenuPopover {
         hits.push((TrayAction::Quit, r_quit));
         self.hits = hits.clone();
 
+        let mut fb_pending = false;
         for (act, rect) in &hits {
             let hot = self.cursor.is_some_and(|(mx, my)| rect.contains(mx, my));
             let held = self.pressed == Some(*act);
             let fb = self.feedback.entry(*act).or_default();
-            fb.step(hot, held, dt);
+            fb_pending |= fb.step(hot, held, dt);
         }
 
         let fb_map = self.feedback.clone();
@@ -508,17 +509,32 @@ impl Render for TrayMenuPopover {
             theme_ui,
             surf_a,
         );
+        let animating = just_configured
+            || self.motion.pending()
+            || fb_pending
+            || self.pressed.is_some();
+        ui_v2::SidecarDdaGlass::schedule_popover_refresh(
+            window,
+            cx,
+            animating,
+            snap.desktop_refraction,
+            dda_frame.as_ref(),
+            Some(std::time::Duration::from_millis(120)),
+            |v| &mut v.dda_glass,
+            &mut self.dda_glass,
+        );
 
         div()
             .size_full()
             .bg(gpui_kit::transparent_black())
-            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, _| {
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
                 this.cursor = Some((x, y));
+                cx.notify();
             }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, ev: &MouseDownEvent, _, _| {
+                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
                     let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
                     this.cursor = Some((x, y));
                     let hit = this
@@ -527,11 +543,12 @@ impl Render for TrayMenuPopover {
                         .find(|(_, r)| r.contains(x, y))
                         .map(|(a, _)| *a);
                     this.pressed = hit;
+                    cx.notify();
                 }),
             )
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, ev: &MouseUpEvent, window, _| {
+                cx.listener(|this, ev: &MouseUpEvent, window, cx| {
                     let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
                     let pressed = this.pressed.take();
                     let cur = this
@@ -547,6 +564,7 @@ impl Render for TrayMenuPopover {
                             }
                         }
                     }
+                    cx.notify();
                 }),
             )
             .child(

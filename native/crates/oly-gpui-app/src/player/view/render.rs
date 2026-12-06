@@ -1046,9 +1046,7 @@ impl Render for PlayerView {
             } else if let Some((lx, ly)) = oly_ui::win32_window::cursor_in_window_logical(window) {
                 self.cursor = Some((lx, ly));
                 if let Some(panel_r) = self.panel_bounds.last().copied() {
-                    if let Some(mut d) = self.settings.dropdown_layout(panel_r) {
-                        let dp = self.panel_elastics[4].pull();
-                        d.translate(dp[0], dp[1]);
+                    if let Some(d) = self.settings.dropdown_layout(panel_r) {
                         if let Some((track, thumb, _)) = d.scrollbar_rects() {
                             let travel = (track.h - thumb.h).max(1.0);
                             let frac = ((ly - grab - track.y) / travel).clamp(0.0, 1.0);
@@ -1063,33 +1061,6 @@ impl Render for PlayerView {
         self.dropdown_scroll_press += (d_press_target - self.dropdown_scroll_press) * (1.0 - (1.0 - d_press_step).powi(2));
         if (d_press_target - self.dropdown_scroll_press).abs() < 0.005 {
             self.dropdown_scroll_press = d_press_target;
-        }
-        if self.drag_panel.is_some() || self.panel_press_candidate.is_some() {
-            if !oly_ui::win32_window::is_left_mouse_down() {
-                self.drag_panel = None;
-                self.panel_press_candidate = None;
-                self.press_gesture.cancel();
-            } else if let Some((lx, ly)) = oly_ui::win32_window::cursor_in_window_logical(window) {
-                self.cursor = Some((lx, ly));
-                self.press_gesture.update(lx, ly);
-                if self.drag_panel.is_none() && self.press_gesture.dragged() {
-                    if let Some(panel_idx) = self.panel_press_candidate.take() {
-                        self.drag_panel = Some(panel_idx);
-                    }
-                }
-            }
-        }
-        let mut panel_elastic_pending = false;
-        let raw_panel_drag = self.press_gesture.delta();
-        for (idx, elastic) in self.panel_elastics.iter_mut().enumerate() {
-            let held = self.drag_panel == Some(idx);
-            let delta = if held {
-                [raw_panel_drag[0] * 1.15, raw_panel_drag[1] * 1.15]
-            } else {
-                [0.0, 0.0]
-            };
-            elastic.step(delta, held, dt);
-            panel_elastic_pending |= elastic.pending();
         }
         let refresh_searching = self.picker_refresh_active
             || self.live.as_ref().is_some_and(|l| l.status == "正在搜索歌词…");
@@ -1167,6 +1138,7 @@ impl Render for PlayerView {
         };
         let dda_backdrop_surface = dda_frame.map(|f| f.surface);
         let dda_changed = dda_frame.is_some_and(|f| f.changed);
+        let dda_origin_changed = dda_frame.is_some_and(|f| f.origin_changed);
         let dda_window_glass = if !self.settings_host.is_some() {
             if dda_backdrop_surface.is_some() {
                 let win_r = if render_fullscreen || self.wallpaper_mode {
@@ -1200,7 +1172,6 @@ impl Render for PlayerView {
 
         // Panels are glass surfaces over the frame that is already painted.
         let mut panels: Vec<PlanPanel> = Vec::new();
-        let panel_drag_targets: Vec<(usize, Box4)> = Vec::new();
         let panel_radius = if self.settings_host.is_some() {
             self.display.corner_radius.clamp(12.0, 22.0)
         } else {
@@ -1690,7 +1661,6 @@ impl Render for PlayerView {
             }
         }
         if self.settings_host.is_some(){hot.retain(|(h,_)|matches!(h,Hot::SettingsClose|Hot::SettingsPage(_)|Hot::SettingSlider(_)|Hot::SettingChoice(_)|Hot::DropdownOption(_)|Hot::ModalCancel|Hot::ModalSave));}
-        self.panel_drag_targets = panel_drag_targets;
         self.panel_bounds=panels.iter().map(|p|Box4::new(p.rect.left as f32,p.rect.top as f32,p.rect.width as f32,p.rect.height as f32)).collect();
         let hovered = self.cursor.and_then(|(x,y)| pointer_hit(&hot,&self.panel_bounds,x,y));
         self.feedback.retain(|(h,_)| hot.iter().any(|(key,_)| key == h));
@@ -2451,9 +2421,6 @@ impl Render for PlayerView {
             || feedback_pending
             || translation_pending
             || self.panel_motion.iter().any(PanelMotion::pending)
-            || panel_elastic_pending
-            || self.drag_panel.is_some()
-            || self.panel_press_candidate.is_some()
             || self.dropdown_scroll_drag.is_some()
             || (self.dropdown_scroll_press > 0.005 && self.dropdown_scroll_press < 0.995)
             || self.picker_refresh_spinning
@@ -2495,7 +2462,6 @@ impl Render for PlayerView {
             && !self.settings.open
             && !self.picker_open
             && self.pressed.is_none()
-            && self.drag_panel.is_none()
             && self.drag_thumb.is_none()
             && self.switch_drag.is_none()
             && self.settings.editing_key.is_none()
@@ -2510,16 +2476,34 @@ impl Render for PlayerView {
         {
             window.request_animation_frame();
         }
-        if (animating || dda_changed) && window.is_visible() && !self.wallpaper_sleeping {
+        let dda_cadence = if want_dda {
+            Some(self.dda_pacer.next(
+                animating,
+                dda_frame.is_none(),
+                dda_changed,
+                dda_origin_changed,
+            ))
+        } else {
+            self.dda_pacer.reset();
+            None
+        };
+        let drive_immediate = match dda_cadence {
+            Some(oly_ui::dda::DdaCadence::Immediate) => true,
+            Some(oly_ui::dda::DdaCadence::PollAfter(_)) => false,
+            None => animating,
+        };
+        if drive_immediate && window.is_visible() && !self.wallpaper_sleeping {
             window.request_animation_frame();
         } else {
-            if want_dda && window.is_visible() && !self.dda_poll_pending {
-                self.dda_poll_pending = true;
-                let timer = cx.background_executor().timer(std::time::Duration::from_millis(100));
-                cx.spawn(async move |view, cx| {
-                    timer.await;
-                    let _ = view.update(cx, |view, cx| { view.dda_poll_pending = false; cx.notify(); });
-                }).detach();
+            if let Some(oly_ui::dda::DdaCadence::PollAfter(delay)) = dda_cadence {
+                if window.is_visible() && !self.wallpaper_sleeping && !self.dda_poll_pending {
+                    self.dda_poll_pending = true;
+                    let timer = cx.background_executor().timer(delay);
+                    cx.spawn(async move |view, cx| {
+                        timer.await;
+                        let _ = view.update(cx, |view, cx| { view.dda_poll_pending = false; cx.notify(); });
+                    }).detach();
+                }
             }
             if self.source == Source::Live && !self.live_poll_pending {
                 self.live_poll_pending = true;
@@ -2579,8 +2563,7 @@ impl Render for PlayerView {
         let drag_view = cx.entity().downgrade();
         let input_entity = cx.entity();
         let input_focus = self.focus.clone();
-        let input_active = self.settings.open
-            && (self.settings.modal.is_some() || self.settings.editing_key.is_some());
+        let input_active = self.settings.open && self.settings.active_text_field().is_some();
         let view_w = plan.metrics.win_w;
         let view_h = plan.metrics.win_h;
         let canvas = canvas(
@@ -2684,7 +2667,31 @@ impl Render for PlayerView {
                     let now = this.now_ms();
                     this.record_cursor_activity(now);
                     window.focus(&this.focus, cx);
-                    this.on_down(ev.position.x.into(), ev.position.y.into(), window.is_window_active());
+                    let mx: f32 = ev.position.x.into();
+                    let my: f32 = ev.position.y.into();
+                    this.on_down(mx, my, window.is_window_active());
+                    if this.settings.open {
+                        let panel_r = this
+                            .panel_bounds
+                            .last()
+                            .copied()
+                            .unwrap_or(Box4::new(0.0, 0.0, 540.0, 440.0));
+                        if let Some((rect, secret)) = this.settings.active_text_rect(panel_r) {
+                            if rect.contains(mx, my) {
+                                if let Some(field) = this.settings.active_text_field_mut() {
+                                    let idx = field.hit_char_index(
+                                        window, rect.x, rect.w, 10.0, 12.0, 12.0, secret, mx,
+                                    );
+                                    if ev.modifiers.shift {
+                                        field.extend_selection(idx);
+                                    } else {
+                                        field.set_cursor(idx);
+                                    }
+                                    this.text_drag = Some((rect, secret));
+                                }
+                            }
+                        }
+                    }
                     cx.notify();
                 }),
             )
@@ -2717,7 +2724,7 @@ impl Render for PlayerView {
                     cx.notify();
                 }
             }))
-            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _window, cx| {
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
                 let next_pos = (f32::from(ev.position.x), f32::from(ev.position.y));
                 let moved = this.cursor.is_none_or(|(px, py)| {
                     (px - next_pos.0).abs() > 0.5 || (py - next_pos.1).abs() > 0.5
@@ -2732,12 +2739,21 @@ impl Render for PlayerView {
                 }
                 if moved
                     && this.mode_transition.is_none()
-                    && next_pos.1 > f32::from(_window.viewport_size().height) - 190.
+                    && next_pos.1 > f32::from(window.viewport_size().height) - 190.
                 {
                     this.chrome_wake_ms = now;
                 }
                 if ev.dragging() {
-                    this.on_drag(next_pos.0, next_pos.1);
+                    if let Some((rect, secret)) = this.text_drag {
+                        if let Some(field) = this.settings.active_text_field_mut() {
+                            let idx = field.hit_char_index(
+                                window, rect.x, rect.w, 10.0, 12.0, 12.0, secret, next_pos.0,
+                            );
+                            field.extend_selection(idx);
+                        }
+                    } else {
+                        this.on_drag(next_pos.0, next_pos.1);
+                    }
                 }
                 cx.notify();
             }))
@@ -2759,35 +2775,69 @@ impl Render for PlayerView {
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _window, cx| {
                 let now = this.now_ms();
                 this.record_cursor_activity(now);
-                if this.settings.modal.is_some() {
-                    if ev.keystroke.modifiers.control && ev.keystroke.key == "v" {
-                        if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
-                            this.settings.insert_modal_text(&text);
-                        }
-                    } else if ev.keystroke.modifiers.control && ev.keystroke.key == "a" {
-                        this.settings.clear_modal_field();
-                    } else if matches!(
-                        ev.keystroke.key.as_str(),
-                        "enter" | "return" | "escape" | "backspace" | "delete" | "tab"
-                    ) {
-                        this.settings.handle_modal_key(&ev.keystroke.key, now);
-                    } else if let Some(text) = ev.keystroke.key_char.as_deref() {
-                        this.settings.insert_modal_text(text);
-                    } else {
-                        this.settings.handle_modal_key(&ev.keystroke.key, now);
+                let key = ev.keystroke.key.as_str();
+                let ctrl = ev.keystroke.modifiers.control;
+                let shift = ev.keystroke.modifiers.shift;
+                if this.settings.open && matches!(this.settings.modal, Some(settings::SettingsModal::PrivacyPolicy)) {
+                    if matches!(key, "escape" | "enter" | "return") {
+                        this.settings.handle_modal_key(key, now);
                     }
                     cx.stop_propagation();
                     cx.notify();
                     return;
                 }
-                if this.settings.editing_key.is_some() {
-                    if ev.keystroke.modifiers.control && ev.keystroke.key == "v" {
-                        if let Some(text)=cx.read_from_clipboard().and_then(|c|c.text()){this.settings.insert_text(&text);}
-                    } else if ev.keystroke.modifiers.control && ev.keystroke.key == "a" {this.settings.editing_draft.clear();}
-                    else if let Some(text)=ev.keystroke.key_char.as_deref(){this.settings.insert_text(text);}
-                    else {this.settings.edit_key(&ev.keystroke.key,this.now_ms());}
-                    cx.stop_propagation();
-                } else {this.on_key(&ev.keystroke.key);}
+                if this.settings.open && this.settings.active_text_field().is_some() {
+                    let is_modal = this.settings.modal.is_some();
+                    if ctrl && key == "a" {
+                        if let Some(field) = this.settings.active_text_field_mut() {
+                            field.select_all();
+                        }
+                        cx.stop_propagation();
+                        cx.notify();
+                    } else if ctrl && key == "c" {
+                        if !this.settings.active_text_is_secret() {
+                            if let Some(sel) = this.settings.selected_text() {
+                                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(sel));
+                            }
+                        }
+                        cx.stop_propagation();
+                    } else if ctrl && key == "x" {
+                        if !this.settings.active_text_is_secret() {
+                            if let Some(sel) = this.settings.selected_text() {
+                                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(sel));
+                                if let Some(field) = this.settings.active_text_field_mut() {
+                                    field.backspace();
+                                }
+                                cx.notify();
+                            }
+                        }
+                        cx.stop_propagation();
+                    } else if ctrl && key == "v" {
+                        if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                            if let Some(field) = this.settings.active_text_field_mut() {
+                                field.insert_text(&text);
+                            }
+                            cx.notify();
+                        }
+                        cx.stop_propagation();
+                    } else if matches!(
+                        key,
+                        "enter" | "return" | "escape" | "backspace" | "delete" | "tab"
+                            | "left" | "right" | "home" | "end"
+                    ) {
+                        if is_modal {
+                            this.settings.handle_modal_key_with_shift(key, shift, now);
+                        } else {
+                            this.settings.edit_key_with_shift(key, shift, now);
+                        }
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                    // Printable characters fall through to TranslateMessage -> WM_CHAR / IME
+                    // so EntityInputHandler handles both direct typing and CJK composition cleanly.
+                    return;
+                }
+                this.on_key(key);
                 cx.notify();
             }))
             .child(canvas)
@@ -2815,18 +2865,20 @@ impl Render for PlayerView {
 
 impl gpui_kit::EntityInputHandler for PlayerView {
     fn accepts_text_input(&self, _window: &mut Window, _cx: &mut Context<Self>) -> bool {
-        self.settings.open
-            && (self.settings.modal.is_some() || self.settings.editing_key.is_some())
+        self.settings.open && self.settings.active_text_field().is_some()
     }
 
     fn text_for_range(
         &mut self,
-        _range: std::ops::Range<usize>,
-        _adjusted_range: &mut Option<std::ops::Range<usize>>,
+        range: std::ops::Range<usize>,
+        adjusted_range: &mut Option<std::ops::Range<usize>>,
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<String> {
-        None
+        let field = self.settings.active_text_field()?;
+        let (text, adj) = field.text_for_utf16_range(range);
+        *adjusted_range = Some(adj);
+        Some(text)
     }
 
     fn selected_text_range(
@@ -2835,9 +2887,10 @@ impl gpui_kit::EntityInputHandler for PlayerView {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<gpui_kit::UTF16Selection> {
+        let field = self.settings.active_text_field()?;
         Some(gpui_kit::UTF16Selection {
-            range: 0..0,
-            reversed: false,
+            range: field.selected_utf16_range(),
+            reversed: field.head < field.anchor,
         })
     }
 
@@ -2846,36 +2899,41 @@ impl gpui_kit::EntityInputHandler for PlayerView {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<std::ops::Range<usize>> {
-        None
+        self.settings.active_text_field()?.marked_utf16_range()
     }
 
-    fn unmark_text(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
+    fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(field) = self.settings.active_text_field_mut() {
+            field.unmark();
+            cx.notify();
+        }
+    }
 
     fn replace_text_in_range(
         &mut self,
-        _range: Option<std::ops::Range<usize>>,
+        range: Option<std::ops::Range<usize>>,
         text: &str,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.settings.modal.is_some() {
-            if self.settings.insert_modal_text(text) {
-                cx.notify();
-            }
-        } else if self.settings.editing_key.is_some() {
-            self.settings.insert_text(text);
+        if let Some(field) = self.settings.active_text_field_mut() {
+            field.replace_text_in_utf16_range(range, text);
             cx.notify();
         }
     }
 
     fn replace_and_mark_text_in_range(
         &mut self,
-        _range: Option<std::ops::Range<usize>>,
-        _new_text: &str,
-        _new_selected_range: Option<std::ops::Range<usize>>,
+        range: Option<std::ops::Range<usize>>,
+        new_text: &str,
+        new_selected_range: Option<std::ops::Range<usize>>,
         _window: &mut Window,
-        _cx: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) {
+        if let Some(field) = self.settings.active_text_field_mut() {
+            field.replace_and_mark_text_in_utf16_range(range, new_text, new_selected_range);
+            cx.notify();
+        }
     }
 
     fn bounds_for_range(
@@ -2885,28 +2943,15 @@ impl gpui_kit::EntityInputHandler for PlayerView {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<gpui_kit::Bounds<gpui_kit::Pixels>> {
-        if let Some(modal) = &self.settings.modal {
-            let panel_r = self
-                .panel_bounds
-                .last()
-                .copied()
-                .unwrap_or(Box4::new(0.0, 0.0, 540.0, 440.0));
-            let mp = self.panel_elastics[4].pull();
-            let (box_r, f1, f2, _, _) = Settings::modal_rects_with_offset(panel_r, modal, mp);
-            let r = match modal {
-                settings::SettingsModal::CustomModel { .. } => f1,
-                settings::SettingsModal::ArtistAlias { focus, .. } => {
-                    if *focus == 1 {
-                        f2.unwrap_or(f1)
-                    } else {
-                        f1
-                    }
-                }
-                settings::SettingsModal::PrivacyPolicy => box_r,
-            };
+        let panel_r = self
+            .panel_bounds
+            .last()
+            .copied()
+            .unwrap_or(Box4::new(0.0, 0.0, 540.0, 440.0));
+        if let Some((r, _)) = self.settings.active_text_rect(panel_r) {
             return Some(gpui_kit::Bounds {
                 origin: point(px(r.x + 12.0), px(r.y + 4.0)),
-                size: gpui_kit::size(px(2.0), px(r.h - 8.0)),
+                size: gpui_kit::size(px(2.0), px((r.h - 8.0).max(4.0))),
             });
         }
         Some(element_bounds)

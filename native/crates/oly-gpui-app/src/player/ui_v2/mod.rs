@@ -320,6 +320,8 @@ pub struct SidecarDdaGlass {
     panel: Option<GlassPanel>,
     exclude_applied: bool,
     frames: u8,
+    pacer: oly_ui::dda::DdaIdlePacer,
+    poll_pending: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -331,6 +333,8 @@ pub struct SidecarDdaFrame {
     pub bucket_h: f32,
     pub radius: f32,
     pub use_overlay_pad: bool,
+    pub changed: bool,
+    pub origin_changed: bool,
 }
 
 impl SidecarDdaGlass {
@@ -427,6 +431,8 @@ impl SidecarDdaGlass {
                 bucket_h: rect.h,
                 radius,
                 use_overlay_pad: true,
+                changed: dda_frame.changed,
+                origin_changed: dda_frame.origin_changed,
             })
         } else {
             let (glass, bucket_w, bucket_h) = ensure_window_glass(
@@ -450,7 +456,59 @@ impl SidecarDdaGlass {
                 bucket_h,
                 radius,
                 use_overlay_pad: false,
+                changed: dda_frame.changed,
+                origin_changed: dda_frame.origin_changed,
             })
+        }
+    }
+
+    /// Drives adaptive refresh for standalone popover windows so idle popovers
+    /// back off instead of spinning at 144 Hz.
+    #[allow(clippy::too_many_arguments)]
+    pub fn schedule_popover_refresh<V: 'static>(
+        window: &mut Window,
+        cx: &mut gpui_kit::Context<V>,
+        animating: bool,
+        dda_enabled: bool,
+        frame: Option<&SidecarDdaFrame>,
+        idle_fallback: Option<std::time::Duration>,
+        mut access: impl FnMut(&mut V) -> &mut SidecarDdaGlass + 'static,
+        state: &mut SidecarDdaGlass,
+    ) {
+        if !window.is_visible() {
+            return;
+        }
+        let delay = if dda_enabled {
+            let awaiting = frame.is_none();
+            let changed = frame.is_some_and(|f| f.changed);
+            let origin_changed = frame.is_some_and(|f| f.origin_changed);
+            match state.pacer.next(animating, awaiting, changed, origin_changed) {
+                oly_ui::dda::DdaCadence::Immediate => {
+                    window.request_animation_frame();
+                    return;
+                }
+                oly_ui::dda::DdaCadence::PollAfter(d) => Some(d),
+            }
+        } else if animating {
+            state.pacer.reset();
+            window.request_animation_frame();
+            return;
+        } else {
+            idle_fallback
+        };
+        if let Some(delay) = delay {
+            if !state.poll_pending {
+                state.poll_pending = true;
+                let timer = cx.background_executor().timer(delay);
+                cx.spawn(async move |view, cx| {
+                    timer.await;
+                    let _ = view.update(cx, |view, cx| {
+                        access(view).poll_pending = false;
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
         }
     }
 }

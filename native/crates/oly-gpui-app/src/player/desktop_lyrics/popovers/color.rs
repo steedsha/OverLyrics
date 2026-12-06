@@ -89,7 +89,7 @@ impl DesktopColorPopover {
 
 impl Render for DesktopColorPopover {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        window.request_animation_frame();
+        let just_configured = !self.configured;
         if let Some(hwnd) = win32_window::hwnd_from_window(window) {
             if !self.configured {
                 self.configured = true;
@@ -205,13 +205,16 @@ impl Render for DesktopColorPopover {
         }
         self.hits = hits.clone();
 
+        let mut fb_pending = false;
+        let mut el_pending = false;
         for (hit, rect) in &hits {
             let hot = self.cursor.is_some_and(|(mx, my)| rect.contains(mx, my));
             let held = self.pressed_hit == Some(*hit);
             let fb = self.feedback.entry(*hit).or_default();
-            fb.step(hot, held, dt);
+            fb_pending |= fb.step(hot, held, dt);
             let el = self.elastics.entry(*hit).or_default();
             el.step(raw_delta, held, dt);
+            el_pending |= el.pending();
             fb.pull = el.pull();
             fb.squeeze = el.squeeze();
             fb.press = el.pressure().clamp(0.0, 1.0);
@@ -231,21 +234,39 @@ impl Render for DesktopColorPopover {
         let theme_mode = snap.display.theme_mode;
         let light_panel = theme_mode == ThemeMode::Light;
         let panel_radius = snap.display.corner_radius.clamp(12.0, 22.0);
+        let dda_enabled = self.dda_window && snap.display.desktop_refraction;
         let dda_frame = self.dda_glass.prepare_popover(
             window,
-            self.dda_window && snap.display.desktop_refraction,
+            dda_enabled,
             card_rect,
             16.0,
             snap.display.panel_glass_preset,
             theme_mode.to_ui(),
             surf_a,
         );
+        let animating = just_configured
+            || self.motion.pending()
+            || fb_pending
+            || el_pending
+            || self.pressed_hit.is_some()
+            || self.palette_drag.is_some()
+            || self.panel_dragging;
+        crate::player::ui_v2::SidecarDdaGlass::schedule_popover_refresh(
+            window,
+            cx,
+            animating,
+            dda_enabled,
+            dda_frame.as_ref(),
+            Some(std::time::Duration::from_millis(120)),
+            |v| &mut v.dda_glass,
+            &mut self.dda_glass,
+        );
         let accent_hex = snap.display.accent_hex;
 
         div()
             .size_full()
             .bg(gpui_kit::transparent_black())
-            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, _| {
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
                 this.cursor = Some((x, y));
                 if let Some(drag) = this.palette_drag {
@@ -253,20 +274,23 @@ impl Render for DesktopColorPopover {
                 } else if this.pressed_hit.is_some() || this.panel_dragging {
                     this.press_gesture.update(x, y);
                 }
+                cx.notify();
             }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, ev: &MouseDownEvent, _, _| {
+                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
                     let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
                     if this.view == ColorView::CustomPalette {
                         if this.sv_rect.contains(x, y) {
                             this.palette_drag = Some(PaletteDrag::Sv);
                             this.apply_palette_pointer(PaletteDrag::Sv, x, y);
+                            cx.notify();
                             return;
                         }
                         if this.hue_rect.contains(x, y) {
                             this.palette_drag = Some(PaletteDrag::Hue);
                             this.apply_palette_pointer(PaletteDrag::Hue, x, y);
+                            cx.notify();
                             return;
                         }
                     }
@@ -279,13 +303,15 @@ impl Render for DesktopColorPopover {
                         this.pressed_hit = None;
                         this.panel_dragging = true;
                     }
+                    cx.notify();
                 }),
             )
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, ev: &MouseUpEvent, window, _| {
+                cx.listener(|this, ev: &MouseUpEvent, window, cx| {
                     let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
                     if this.palette_drag.take().is_some() {
+                        cx.notify();
                         return;
                     }
                     this.press_gesture.update(x, y);
@@ -294,9 +320,11 @@ impl Render for DesktopColorPopover {
                     let cur_hit = this.hits.iter().find(|(_, r)| r.contains(x, y)).map(|(h, _)| *h);
                     let same = pressed.is_some() && cur_hit == pressed;
                     if !this.press_gesture.release(same) {
+                        cx.notify();
                         return;
                     }
                     let Some(hit) = pressed else {
+                        cx.notify();
                         return;
                     };
                     match hit {
@@ -324,6 +352,7 @@ impl Render for DesktopColorPopover {
                             window.remove_window();
                         }
                     }
+                    cx.notify();
                 }),
             )
             .child(

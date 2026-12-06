@@ -225,7 +225,13 @@ mod separation_tests {
         let key_row = settings.items().iter().position(|i| i.key == "lyrics.aiKey").unwrap();
         assert!(settings.begin_edit(key_row));
         settings.insert_text("Key-大写\n");
-        assert_eq!(settings.editing_draft, "Key-大写");
+        assert_eq!(settings.editing_field.text, "Key-大写");
+        // Cursor navigation and Shift-selection replace only the selected slice.
+        settings.edit_key_with_shift("left", true, 0.5);
+        settings.edit_key_with_shift("left", true, 0.6);
+        assert_eq!(settings.selected_text().as_deref(), Some("大写"));
+        settings.insert_text("小写");
+        assert_eq!(settings.editing_field.text, "Key-小写");
         settings.edit_key("escape", 1.);
         assert_eq!(settings.value("lyrics.aiKey"), "");
         assert!(settings.begin_edit(key_row));

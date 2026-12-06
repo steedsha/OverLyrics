@@ -12,12 +12,16 @@ mod tests;
 pub use paint::*;
 pub use schema::*;
 
+fn new_text_field(initial: impl Into<String>) -> oly_ui::text_input::TextFieldState {
+    oly_ui::text_input::TextFieldState::new(initial).with_max_chars(0)
+}
+
 pub struct Settings {
     pub kind: SettingsKind,
     pub profile: &'static str,
     pub display_mode_label: Option<&'static str>,
     pub editing_key: Option<&'static str>,
-    pub editing_draft: String,
+    pub editing_field: oly_ui::text_input::TextFieldState,
     pub config: Value,
     pub open: bool,
     pub page: usize,
@@ -67,7 +71,7 @@ impl Default for Settings {
             profile: "cover",
             display_mode_label: None,
             editing_key: None,
-            editing_draft: String::new(),
+            editing_field: new_text_field(""),
             config: oly_core::config::default_config(),
             open: false,
             page: 0,
@@ -122,7 +126,7 @@ impl Default for Settings {
 impl Settings {
     pub fn set_kind(&mut self, kind: SettingsKind) {
         self.editing_key = None;
-        self.editing_draft.clear();
+        self.editing_field.clear();
         self.kind = kind;
         self.title = match kind { SettingsKind::Application => "设置", SettingsKind::Lyrics => "歌词设置" };
         self.page = 0;
@@ -443,34 +447,100 @@ impl Settings {
             std::borrow::Cow::Borrowed(key)
         }
     }
+    pub fn active_text_field(&self) -> Option<&oly_ui::text_input::TextFieldState> {
+        match self.modal.as_ref() {
+            Some(SettingsModal::CustomModel { draft, .. }) => Some(draft),
+            Some(SettingsModal::ArtistAlias { from, to, focus }) => {
+                Some(if *focus == 0 { from } else { to })
+            }
+            Some(SettingsModal::PrivacyPolicy) => None,
+            None => self.editing_key.map(|_| &self.editing_field),
+        }
+    }
+    pub fn active_text_field_mut(&mut self) -> Option<&mut oly_ui::text_input::TextFieldState> {
+        match self.modal.as_mut() {
+            Some(SettingsModal::CustomModel { draft, .. }) => Some(draft),
+            Some(SettingsModal::ArtistAlias { from, to, focus }) => {
+                Some(if *focus == 0 { from } else { to })
+            }
+            Some(SettingsModal::PrivacyPolicy) => None,
+            None => self.editing_key.map(|_| &mut self.editing_field),
+        }
+    }
+    pub fn active_text_is_secret(&self) -> bool {
+        if self.modal.is_some() {
+            return false;
+        }
+        let Some(key) = self.editing_key else {
+            return false;
+        };
+        self.items()
+            .into_iter()
+            .find(|i| i.key == key)
+            .is_some_and(|i| matches!(i.control, Control::Text { secret: true }))
+    }
+    pub fn active_text_rect(&self, panel_rect: Box4) -> Option<(Box4, bool)> {
+        if let Some(modal) = &self.modal {
+            let (_, f1, f2, _, _) = Self::modal_rects(panel_rect, modal);
+            return match modal {
+                SettingsModal::CustomModel { .. } => Some((f1, false)),
+                SettingsModal::ArtistAlias { focus, .. } => {
+                    Some((if *focus == 1 { f2.unwrap_or(f1) } else { f1 }, false))
+                }
+                SettingsModal::PrivacyPolicy => None,
+            };
+        }
+        let key = self.editing_key?;
+        self.rows(panel_rect).into_iter().find_map(|(_, item, row)| {
+            if item.key == key {
+                if let Control::Text { secret } = item.control {
+                    return Some((Self::choice_pill_rect(row), secret));
+                }
+            }
+            None
+        })
+    }
+    pub fn selected_text(&self) -> Option<String> {
+        let field = self.active_text_field()?;
+        let (lo, hi) = field.selection()?;
+        let b0 = oly_ui::text_input::TextFieldState::char_to_utf8_offset(&field.text, lo);
+        let b1 = oly_ui::text_input::TextFieldState::char_to_utf8_offset(&field.text, hi);
+        Some(field.text[b0..b1].to_owned())
+    }
     pub fn begin_edit(&mut self, index: usize) -> bool {
         let Some(item) = self.items().get(index).copied() else { return false; };
         if !matches!(item.control, Control::Text { .. }) { return false; }
         self.close_choice();
         self.editing_key = Some(item.key);
-        self.editing_draft = self.value(item.key).as_str().unwrap_or_default().to_owned();
+        self.editing_field = new_text_field(self.value(item.key).as_str().unwrap_or_default());
         true
     }
     pub fn insert_text(&mut self, text: &str) -> bool {
         if self.editing_key.is_none() { return false; }
-        self.editing_draft.extend(text.chars().filter(|c| !c.is_control()));
-        true
+        self.editing_field.insert_text(text)
     }
     pub fn finish_edit(&mut self, now: f64, commit: bool) {
         if let Some(key) = self.editing_key.take() {
-            let draft = std::mem::take(&mut self.editing_draft);
+            let draft = std::mem::replace(&mut self.editing_field, new_text_field("")).text;
             if commit { self.set(key, json!(draft), now, false); }
         }
     }
     /// Physical key names are accepted for commands; pass actual typed text to
     /// insert_text so keyboard layout, case and pasted credentials are preserved.
     pub fn edit_key(&mut self, key: &str, now: f64) -> bool {
+        self.edit_key_with_shift(key, false, now)
+    }
+    pub fn edit_key_with_shift(&mut self, key: &str, shift: bool, now: f64) -> bool {
         if self.editing_key.is_none() { return false; }
         match key {
             "enter" | "return" => self.finish_edit(now, true),
             "escape" => self.finish_edit(now, false),
-            "backspace" => { self.editing_draft.pop(); },
-            "delete" => self.editing_draft.clear(),
+            "backspace" => { self.editing_field.backspace(); },
+            "delete" => { self.editing_field.delete(); },
+            "left" => self.editing_field.move_left(shift),
+            "right" => self.editing_field.move_right(shift),
+            "home" => self.editing_field.move_home(shift),
+            "end" => self.editing_field.move_end(shift),
             "space" => { self.insert_text(" "); },
             _ if key.chars().count() == 1 => { self.insert_text(key); },
             _ => {},
@@ -820,28 +890,18 @@ impl Settings {
         };
         match modal {
             SettingsModal::CustomModel { provider, draft } => {
-                self.add_custom_model(&provider, &draft, now)
+                self.add_custom_model(&provider, &draft.text, now)
             }
             SettingsModal::ArtistAlias { from, to, .. } => {
-                self.add_artist_alias(&from, &to, now)
+                self.add_artist_alias(&from.text, &to.text, now)
             }
             SettingsModal::PrivacyPolicy => false,
         }
     }
-    pub fn clear_modal_field(&mut self) {
-        match self.modal.as_mut() {
-            Some(SettingsModal::CustomModel { draft, .. }) => draft.clear(),
-            Some(SettingsModal::ArtistAlias { from, to, focus }) => {
-                if *focus == 0 {
-                    from.clear();
-                } else {
-                    to.clear();
-                }
-            }
-            Some(SettingsModal::PrivacyPolicy) | None => {}
-        }
-    }
     pub fn handle_modal_key(&mut self, key: &str, now: f64) -> bool {
+        self.handle_modal_key_with_shift(key, false, now)
+    }
+    pub fn handle_modal_key_with_shift(&mut self, key: &str, shift: bool, now: f64) -> bool {
         if self.modal.is_none() {
             return false;
         }
@@ -867,23 +927,39 @@ impl Settings {
                 true
             }
             "backspace" => {
-                match self.modal.as_mut() {
-                    Some(SettingsModal::CustomModel { draft, .. }) => {
-                        draft.pop();
-                    }
-                    Some(SettingsModal::ArtistAlias { from, to, focus }) => {
-                        if *focus == 0 {
-                            from.pop();
-                        } else {
-                            to.pop();
-                        }
-                    }
-                    Some(SettingsModal::PrivacyPolicy) | None => {}
+                if let Some(field) = self.active_text_field_mut() {
+                    field.backspace();
                 }
                 true
             }
             "delete" => {
-                self.clear_modal_field();
+                if let Some(field) = self.active_text_field_mut() {
+                    field.delete();
+                }
+                true
+            }
+            "left" => {
+                if let Some(field) = self.active_text_field_mut() {
+                    field.move_left(shift);
+                }
+                true
+            }
+            "right" => {
+                if let Some(field) = self.active_text_field_mut() {
+                    field.move_right(shift);
+                }
+                true
+            }
+            "home" => {
+                if let Some(field) = self.active_text_field_mut() {
+                    field.move_home(shift);
+                }
+                true
+            }
+            "end" => {
+                if let Some(field) = self.active_text_field_mut() {
+                    field.move_end(shift);
+                }
                 true
             }
             "space" => {
@@ -898,25 +974,10 @@ impl Settings {
         }
     }
     pub fn insert_modal_text(&mut self, text: &str) -> bool {
-        let cleaned: String = text.chars().filter(|c| !c.is_control()).collect();
-        if cleaned.is_empty() {
+        let Some(field) = self.active_text_field_mut() else {
             return false;
-        }
-        match self.modal.as_mut() {
-            Some(SettingsModal::CustomModel { draft, .. }) => {
-                draft.push_str(&cleaned);
-                true
-            }
-            Some(SettingsModal::ArtistAlias { from, to, focus }) => {
-                if *focus == 0 {
-                    from.push_str(&cleaned);
-                } else {
-                    to.push_str(&cleaned);
-                }
-                true
-            }
-            Some(SettingsModal::PrivacyPolicy) | None => false,
-        }
+        };
+        field.insert_text(text)
     }
     pub fn activate_row(&mut self, index: usize, now: f64) -> bool {
         let Some(item) = self.items().get(index).copied() else {
@@ -954,8 +1015,8 @@ impl Settings {
                         let prefill = self.current_track_artist.trim().to_string();
                         let focus = if prefill.is_empty() { 0 } else { 1 };
                         self.modal = Some(SettingsModal::ArtistAlias {
-                            from: prefill,
-                            to: String::new(),
+                            from: new_text_field(prefill),
+                            to: new_text_field(""),
                             focus,
                         });
                     }
@@ -1010,7 +1071,7 @@ impl Settings {
                 self.finish_edit(now, true);
                 self.modal = Some(SettingsModal::CustomModel {
                     provider,
-                    draft: String::new(),
+                    draft: new_text_field(""),
                 });
                 return false;
             }
