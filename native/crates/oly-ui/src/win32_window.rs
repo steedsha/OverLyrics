@@ -22,7 +22,7 @@ use windows::Win32::{
     UI::{
         Input::KeyboardAndMouse::{
             GetAsyncKeyState, HOT_KEY_MODIFIERS, MOD_CONTROL, MOD_NOREPEAT,
-            RegisterHotKey, UnregisterHotKey, VK_LBUTTON,
+            RegisterHotKey, UnregisterHotKey, VK_LBUTTON, VK_SHIFT,
         },
         WindowsAndMessaging::{
             GWL_EXSTYLE, GetCursorPos, GetMessageW, GetWindowLongW, GetWindowRect, HWND_NOTOPMOST,
@@ -332,6 +332,18 @@ pub fn is_left_mouse_down() -> bool {
     #[cfg(target_os = "windows")]
     unsafe {
         (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
+/// Returns true while either Shift key is physically pressed.
+pub fn is_shift_down() -> bool {
+    #[cfg(target_os = "windows")]
+    unsafe {
+        (GetAsyncKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0
     }
     #[cfg(not(target_os = "windows"))]
     {

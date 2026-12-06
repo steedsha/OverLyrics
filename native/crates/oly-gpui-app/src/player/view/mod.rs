@@ -242,6 +242,8 @@ pub struct PlayerView {
     panel_drag_targets: Vec<(usize, Box4)>,
     drag_panel: Option<usize>,
     panel_press_candidate: Option<usize>,
+    settings_sheet_offset: [f32; 2],
+    settings_sheet_drag: Option<(f32, f32, [f32; 2])>,
     picker_refresh_angle: f32,
     picker_refresh_spinning: bool,
     picker_refresh_active: bool,
@@ -263,6 +265,9 @@ pub struct PlayerView {
     dda_backdrop: oly_ui::dda::DdaBackdrop,
     dda_window_glass: Option<GlassPanel>,
     dda_exclude_applied: bool,
+    dda_reset_pending: bool,
+    dda_visible_frames: u8,
+    sync_repeat: oly_ui::interaction::StepperRepeat,
     dda_poll_pending: bool,
     play_morph: oly_ui::spring::Spring,
 
@@ -429,6 +434,8 @@ impl PlayerView {
             panel_drag_targets: Vec::new(),
             drag_panel: None,
             panel_press_candidate: None,
+            settings_sheet_offset: [0.0, 0.0],
+            settings_sheet_drag: None,
             picker_refresh_angle: 0.0,
             picker_refresh_spinning: false,
             picker_refresh_active: false,
@@ -450,6 +457,9 @@ impl PlayerView {
             dda_backdrop: oly_ui::dda::DdaBackdrop::new(),
             dda_window_glass: None,
             dda_exclude_applied: false,
+            dda_reset_pending: false,
+            dda_visible_frames: 0,
+            sync_repeat: oly_ui::interaction::StepperRepeat::default(),
             dda_poll_pending: false,
             play_morph: {
                 super::interaction::state_icon_spring(1.0)
@@ -580,8 +590,36 @@ impl PlayerView {
         window.on_window_should_close(cx,move|_,cx|{
             let Some(view)=owner.upgrade() else{return true;};
             if view.read(cx).settings_host.is_some(){view.update(cx,|v,cx|{v.settings.close_choice();v.settings.open=false;cx.notify();});return false;}
-            view.update(cx,|v,cx|v.quit_app(cx));
-            true
+            if view.read(cx).quitting {
+                return true;
+            }
+            let action = view
+                .read(cx)
+                .settings
+                .value("window.closeAction")
+                .as_str()
+                .unwrap_or("ask")
+                .to_string();
+            match action.as_str() {
+                "minimize" => {
+                    view.update(cx, |v, cx| {
+                        v.pending_minimize_to_tray = true;
+                        cx.notify();
+                    });
+                    false
+                }
+                "quit" => {
+                    view.update(cx, |v, cx| v.quit_app(cx));
+                    true
+                }
+                _ => {
+                    view.update(cx, |v, cx| {
+                        v.pending_close_dialog = true;
+                        cx.notify();
+                    });
+                    false
+                }
+            }
         });
         cx.observe_window_activation(window,|view,w,cx|{
             if view.settings_host.is_some() && !w.is_window_active(){view.settings.close_choice();view.settings.open=false;cx.notify();}
@@ -2675,6 +2713,8 @@ impl PlayerView {
             }
             Err(error) => {
                 log::warn!("settings window: {error}");
+                self.settings_sheet_offset = [0.0, 0.0];
+                self.settings_sheet_drag = None;
                 self.settings.open = true;
             }
         }
@@ -2751,6 +2791,7 @@ impl PlayerView {
         self.settings.open = false;
         self.picker_open = false;
         self.tool.set_more_open(false);
+        self.prepare_main_window_dda_reset();
         if let Some(h) = self.main_hwnd {
             oly_ui::win32_window::set_window_visible(h, false);
         }
@@ -2988,6 +3029,9 @@ impl PlayerView {
         let show = restore_main && self.desktop_child.is_none();
         if let Some(h) = self.main_hwnd {
             self.wallpaper_bridge.unregister_hwnd(h);
+            if show {
+                self.prepare_main_window_dda_reset();
+            }
             super::wallpaper::win32_workerw::detach_from_workerw_and_refresh(h, saved_win, show);
             if show {
                 super::tray::focus_main_hwnd(h);
@@ -3001,8 +3045,9 @@ impl PlayerView {
         if let Some(old) = self.close_dialog.take() {
             let _ = old.update(cx, |_, w, _| w.remove_window());
         }
-        let origin = super::close_dialog::dialog_origin_for(window, cx);
-        let bounds = super::close_dialog::dialog_bounds(origin);
+        let dda = self.display.desktop_refraction;
+        let origin = super::close_dialog::dialog_origin_for(window, cx, dda);
+        let bounds = super::close_dialog::dialog_bounds(origin, dda);
         let options = WindowOptions {
             inactive_frame_interval: None,
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -3011,7 +3056,11 @@ impl PlayerView {
                 appears_transparent: true,
                 traffic_light_position: None,
             }),
-            window_background: WindowBackgroundAppearance::Transparent,
+            window_background: if dda {
+                WindowBackgroundAppearance::Transparent
+            } else {
+                WindowBackgroundAppearance::Blurred
+            },
             is_resizable: false,
             is_minimizable: false,
             focus: true,
@@ -3020,18 +3069,45 @@ impl PlayerView {
         };
         let bridge = self.close_dialog_bridge.clone();
         let theme_mode = self.display.theme_mode;
-        let corner_radius = self.display.corner_radius;
         let accent_hex = self.display.accent_hex;
+        let panel_glass_preset = self.display.panel_glass_preset;
         if let Ok((child, _)) = gpui_kit::open_window(options, cx, move |_, cx| {
-            cx.new(|_| super::close_dialog::CloseConfirmDialog::new(bridge, theme_mode, corner_radius, accent_hex))
+            cx.new(|_| {
+                super::close_dialog::CloseConfirmDialog::new(
+                    bridge,
+                    theme_mode,
+                    accent_hex,
+                    dda,
+                    panel_glass_preset,
+                )
+            })
         }) {
             if let Some(root) = child.downcast::<gpui_kit::base::Root>() {
-                let _ = root.update(cx, |r, _, cx| {
+                let _ = root.update(cx, |r, w, cx| {
                     r.style().background = Some(gpui_kit::transparent_black().into());
+                    if let Some(h) = oly_ui::win32_window::hwnd_from_window(w) {
+                        if dda {
+                            oly_ui::win32_window::configure_desktop_overlay(h);
+                        } else {
+                            oly_ui::win32_window::configure_blurred_popover(h);
+                        }
+                    }
                     cx.notify();
                 });
             }
             self.close_dialog = Some(child);
+        }
+    }
+
+    /// Clears WDA capture affinity and schedules a clean DDA/DWM surface teardown + 2-frame
+    /// warmup across `SW_HIDE -> SW_SHOW` transitions so Win11 DirectComposition never blanks.
+    fn prepare_main_window_dda_reset(&mut self) {
+        self.native_background = None;
+        self.dda_exclude_applied = false;
+        self.dda_reset_pending = true;
+        self.dda_visible_frames = 0;
+        if let Some(h) = self.main_hwnd {
+            oly_ui::win32_window::set_exclude_from_capture(h, false);
         }
     }
 
@@ -3041,6 +3117,7 @@ impl PlayerView {
         if self.wallpaper_mode || self.quitting {
             return;
         }
+        self.prepare_main_window_dda_reset();
         if let Some(h) = self.main_hwnd {
             oly_ui::win32_window::set_window_visible(h, true);
             super::tray::focus_main_hwnd(h);
@@ -3054,7 +3131,9 @@ impl PlayerView {
                     if self.wallpaper_mode {
                         self.exit_wallpaper_mode(cx, true);
                     } else if let Some(h) = self.main_hwnd {
+                        self.prepare_main_window_dda_reset();
                         super::tray::focus_main_hwnd(h);
+                        cx.notify();
                     }
                 }
                 super::tray::TrayEvent::ContextMenu(sx, sy) => {
@@ -3068,12 +3147,15 @@ impl PlayerView {
                     if self.wallpaper_mode {
                         self.exit_wallpaper_mode(cx, true);
                     } else if let Some(h) = self.main_hwnd {
+                        self.prepare_main_window_dda_reset();
                         super::tray::focus_main_hwnd(h);
+                        cx.notify();
                     }
                 }
                 super::tray::TrayAction::ToggleDesktopLyrics => {
                     if self.close_desktop_child(cx) {
                         self.restore_from_desktop_lyrics();
+                        cx.notify();
                     } else {
                         self.pending_desktop_lyrics = true;
                         if !self.wallpaper_mode {
@@ -3100,6 +3182,8 @@ impl PlayerView {
                         theme_mode: self.display.theme_mode,
                         corner_radius: self.display.corner_radius,
                         accent_hex: self.display.accent_hex,
+                        desktop_refraction: self.display.desktop_refraction,
+                        panel_glass_preset: self.display.panel_glass_preset,
                         desktop_open: self.desktop_child.is_some(),
                         desktop_locked: cfg.locked,
                         wallpaper_open: self.wallpaper_mode,
@@ -3141,6 +3225,8 @@ impl PlayerView {
                                 self.pending_settings_window = Some(0);
                             }
                             _ => {
+                                self.settings_sheet_offset = [0.0, 0.0];
+                                self.settings_sheet_drag = None;
                                 self.settings.open = true;
                             }
                         }
@@ -3172,7 +3258,7 @@ impl PlayerView {
             })
             .unwrap_or((0.0, 0.0, 1920.0, 1040.0, None));
         let rect = Box4::new(dx + (dw - sw) * 0.5, dy + (dh - sh) * 0.5, sw, sh);
-        self.open_settings_window_at(rect, oly_ui::details::PanelSide::Left, display_id, false, cx);
+        self.open_settings_window_at(rect, oly_ui::details::PanelSide::Left, display_id, true, cx);
     }
 
     fn open_tray_menu(&mut self, screen_x: i32, screen_y: i32, scale_factor: f32, cx: &mut Context<Self>) {
@@ -3185,6 +3271,8 @@ impl PlayerView {
             theme_mode: self.display.theme_mode,
             corner_radius: self.display.corner_radius,
             accent_hex: self.display.accent_hex,
+            desktop_refraction: self.display.desktop_refraction,
+            panel_glass_preset: self.display.panel_glass_preset,
             desktop_open,
             desktop_locked: dcfg.locked,
             wallpaper_open: self.wallpaper_mode,
@@ -3595,6 +3683,7 @@ impl PlayerView {
     fn open_desktop_lyrics_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.desktop_child.is_some() {
             if !self.wallpaper_mode {
+                self.prepare_main_window_dda_reset();
                 if let Some(h) = self.main_hwnd {
                     oly_ui::win32_window::set_window_visible(h, false);
                 }
@@ -3652,6 +3741,7 @@ impl PlayerView {
                 self.desktop_child = Some(child);
                 self.desktop_child_view = Some(view.downgrade());
                 if !self.wallpaper_mode {
+                    self.prepare_main_window_dda_reset();
                     if let Some(hwnd) = self.main_hwnd {
                         cx.defer(move |_| {
                             oly_ui::win32_window::set_window_visible(hwnd, false);

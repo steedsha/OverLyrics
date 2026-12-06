@@ -34,6 +34,8 @@ pub(in crate::player::desktop_lyrics) struct DesktopColorPopover {
     cursor: Option<(f32, f32)>,
     was_active: bool,
     configured: bool,
+    dda_window: bool,
+    dda_glass: crate::player::ui_v2::SidecarDdaGlass,
     started: Instant,
     last_ms: f64,
 }
@@ -41,6 +43,7 @@ pub(in crate::player::desktop_lyrics) struct DesktopColorPopover {
 impl DesktopColorPopover {
     pub(in crate::player::desktop_lyrics) fn new(bridge: Arc<SharedDesktopBridge>) -> Self {
         let cfg = bridge.read_cfg();
+        let dda_window = bridge.read_snapshot().display.desktop_refraction;
         Self {
             bridge,
             motion: PanelMotion::default(),
@@ -59,6 +62,8 @@ impl DesktopColorPopover {
             cursor: None,
             was_active: false,
             configured: false,
+            dda_window,
+            dda_glass: crate::player::ui_v2::SidecarDdaGlass::default(),
             started: Instant::now(),
             last_ms: 0.0,
         }
@@ -88,8 +93,13 @@ impl Render for DesktopColorPopover {
         if let Some(hwnd) = win32_window::hwnd_from_window(window) {
             if !self.configured {
                 self.configured = true;
+                let dda = self.dda_window;
                 window.defer(cx, move |_, _| {
-                    win32_window::configure_blurred_popover(hwnd);
+                    if dda {
+                        win32_window::configure_desktop_overlay(hwnd);
+                    } else {
+                        win32_window::configure_blurred_popover(hwnd);
+                    }
                 });
             }
         }
@@ -137,10 +147,19 @@ impl Render for DesktopColorPopover {
         let win_h = f32::from(vp.height).max(1.0);
 
         let raw_delta = self.press_gesture.delta();
-        let card_w = (win_w - POPOVER_ELASTIC_PAD * 2.0).max(120.0);
-        let card_h = (win_h - POPOVER_ELASTIC_PAD * 2.0).max(120.0);
-        let cx0 = POPOVER_ELASTIC_PAD;
-        let cy0 = POPOVER_ELASTIC_PAD;
+        let (pad_x, pad_top, pad_bot) = if self.dda_window {
+            (
+                crate::player::ui_v2::OVERLAY_PAD_X,
+                crate::player::ui_v2::OVERLAY_PAD_TOP,
+                crate::player::ui_v2::OVERLAY_PAD_BOT,
+            )
+        } else {
+            (POPOVER_ELASTIC_PAD, POPOVER_ELASTIC_PAD, POPOVER_ELASTIC_PAD)
+        };
+        let card_w = (win_w - pad_x * 2.0).max(120.0);
+        let card_h = (win_h - pad_top - pad_bot).max(120.0);
+        let cx0 = pad_x;
+        let cy0 = pad_top;
         let card_rect = Box4::new(cx0, cy0, card_w, card_h);
         self.card_rect = card_rect;
 
@@ -212,6 +231,15 @@ impl Render for DesktopColorPopover {
         let theme_mode = snap.display.theme_mode;
         let light_panel = theme_mode == ThemeMode::Light;
         let panel_radius = snap.display.corner_radius.clamp(12.0, 22.0);
+        let dda_frame = self.dda_glass.prepare_popover(
+            window,
+            self.dda_window && snap.display.desktop_refraction,
+            card_rect,
+            16.0,
+            snap.display.panel_glass_preset,
+            theme_mode.to_ui(),
+            surf_a,
+        );
         let accent_hex = snap.display.accent_hex;
 
         div()
@@ -307,12 +335,16 @@ impl Render for DesktopColorPopover {
                         let fb = |h: ColorHit| fb_map.get(&h).copied().unwrap_or_default();
                         let text = |a: f32| chrome::text(a * cont_a);
 
-                        crate::player::ui_v2::paint_dwm_popover_rim(
-                            window,
-                            card_rect,
-                            8.0,
-                            theme_mode.to_ui(),
-                        );
+                        if let Some(frame) = dda_frame {
+                            crate::player::ui_v2::paint_sidecar_dda_glass(window, frame);
+                        } else {
+                            crate::player::ui_v2::paint_dwm_popover_rim(
+                                window,
+                                card_rect,
+                                8.0,
+                                theme_mode.to_ui(),
+                            );
+                        }
 
                         if view_mode == ColorView::CustomPalette {
                             let back_fb = fb(ColorHit::PaletteBack);
@@ -430,77 +462,112 @@ impl Render for DesktopColorPopover {
                             let selected = cfg.text_color == rgb_v;
                             matched_preset |= selected;
                             let f = fb(ColorHit::Preset(i));
-                            chrome::control_surface_alpha_radius(
-                                window, r, f, selected, cont_a, 10.0,
-                            );
-                            chrome::paint_list_item(
+                            chrome::paint_menu_row(
                                 window,
                                 r,
                                 label,
-                                selected,
-                                Some(rgb_v),
-                                accent_hex,
                                 f,
+                                accent_hex,
                                 cont_a,
+                                chrome::MenuRowStyle {
+                                    radius: 10.0,
+                                    font_size: 12.0,
+                                    icon_size: 11.0,
+                                    icon_inset: 10.0,
+                                    label_inset: 28.0,
+                                    selected: false,
+                                    trailing: if selected {
+                                        chrome::MenuRowTrailing::Checkmark
+                                    } else {
+                                        chrome::MenuRowTrailing::None
+                                    },
+                                    ..Default::default()
+                                },
+                                |window, icon_r, _| {
+                                    chrome::fill_round(
+                                        window,
+                                        icon_r.x,
+                                        icon_r.y,
+                                        icon_r.w,
+                                        icon_r.h,
+                                        icon_r.h * 0.5,
+                                        Hsla::from(rgb(rgb_v)).opacity(0.96 * cont_a),
+                                    );
+                                    chrome::stroke_round(
+                                        window,
+                                        icon_r.x,
+                                        icon_r.y,
+                                        icon_r.w,
+                                        icon_r.h,
+                                        icon_r.h * 0.5,
+                                        0.6,
+                                        chrome::themed_border(0.28 * cont_a),
+                                    );
+                                },
                             );
                         }
                         let div_y = list_top + COLOR_PRESETS.len() as f32 * item_h + 2.5;
-                        chrome::fill_round(
+                        chrome::paint_menu_divider(
                             window,
                             cx0 + 12.0,
                             div_y,
                             (card_w - 24.0).max(20.0),
-                            0.75,
-                            0.35,
-                            text(0.10),
+                            cont_a,
                         );
                         let custom_r = Box4::new(cx0 + 6.0, div_y + 3.5, card_w - 12.0, item_h);
                         let cf = fb(ColorHit::CustomOpen);
-                        chrome::control_surface_alpha_radius(
+                        chrome::paint_menu_row(
                             window,
                             custom_r,
+                            "自定义调色板…",
                             cf,
-                            !matched_preset,
+                            accent_hex,
                             cont_a,
-                            10.0,
+                            chrome::MenuRowStyle {
+                                radius: 10.0,
+                                font_size: 12.0,
+                                icon_size: 11.0,
+                                icon_inset: 10.0,
+                                label_inset: 28.0,
+                                selected: false,
+                                trailing: chrome::MenuRowTrailing::Chevron,
+                                ..Default::default()
+                            },
+                            |window, icon_r, _| {
+                                window.paint_quad(quad(
+                                    bounds(
+                                        point(px(icon_r.x), px(icon_r.y)),
+                                        size(px(icon_r.w), px(icon_r.h)),
+                                    ),
+                                    Corners::all(px(icon_r.h * 0.5)),
+                                    linear_gradient(
+                                        135.0,
+                                        linear_color_stop(
+                                            Hsla::from(rgb(0xFF5E94)).opacity(cont_a),
+                                            0.0,
+                                        ),
+                                        linear_color_stop(
+                                            Hsla::from(rgb(0x4FC3FF)).opacity(cont_a),
+                                            1.0,
+                                        ),
+                                    ),
+                                    Edges::all(px(0.6)),
+                                    chrome::themed_border(0.30 * cont_a),
+                                    BorderStyle::Solid,
+                                ));
+                            },
                         );
                         if !matched_preset {
-                            chrome::checkmark(
+                            chrome::paint_text_vcentred(
                                 window,
-                                custom_r.x + 12.0,
-                                custom_r.y + (custom_r.h - 8.0) * 0.5,
-                                text(0.94),
+                                "✓",
+                                custom_r.right() - 32.0,
+                                custom_r.centre().1,
+                                12.5,
+                                650.0,
+                                chrome::accent_rgb(accent_hex, 0.95 * cont_a),
                             );
                         }
-                        let dot_x = custom_r.x + 38.0;
-                        let dot_y = custom_r.y + (custom_r.h - 10.0) * 0.5;
-                        window.paint_quad(quad(
-                            bounds(point(px(dot_x), px(dot_y)), size(px(10.0), px(10.0))),
-                            Corners::all(px(5.0)),
-                            linear_gradient(
-                                135.0,
-                                linear_color_stop(Hsla::from(rgb(0xFF5E94)).opacity(cont_a), 0.0),
-                                linear_color_stop(Hsla::from(rgb(0x4FC3FF)).opacity(cont_a), 1.0),
-                            ),
-                            Edges::all(px(0.6)),
-                            chrome::themed_border(0.30 * cont_a),
-                            BorderStyle::Solid,
-                        ));
-                        chrome::paint_text_vcentred(
-                            window,
-                            "自定义调色板…",
-                            dot_x + 18.0,
-                            custom_r.centre().1,
-                            12.0,
-                            500.0,
-                            text(0.88 + 0.08 * cf.hover),
-                        );
-                        chrome::chevron(
-                            window,
-                            custom_r.right() - 14.0,
-                            custom_r.centre().1 - 4.0,
-                            text(0.45 + 0.30 * cf.hover),
-                        );
 
                         });
                     },

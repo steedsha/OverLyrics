@@ -72,6 +72,7 @@ pub struct Display {
     pub show_progress: bool,
     pub theme_mode: ThemeMode,
     pub glass_preset: oly_ui::glass::FigmaGlassPreset,
+    pub panel_glass_preset: oly_ui::glass::FigmaGlassPreset,
     pub accent_auto: bool,
     pub accent_hex: u32,
     pub cover_radius: f32,
@@ -228,6 +229,9 @@ impl Display {
             },
             glass_preset: oly_ui::glass::FigmaGlassPreset::from_config_str(
                 string("glassPreset").trim(),
+            ),
+            panel_glass_preset: oly_ui::glass::FigmaGlassPreset::from_config_str(
+                string("panelGlassPreset").trim(),
             ),
             accent_auto: {
                 let s = string("uiAccentColor").trim();

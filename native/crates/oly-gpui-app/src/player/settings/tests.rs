@@ -167,7 +167,8 @@ mod separation_tests {
         assert_eq!(settings.title, "设置");
         assert_eq!(settings.items()[0].key, "themeMode");
         assert_eq!(settings.items()[1].key, "glassPreset");
-        assert_eq!(settings.items()[2].key, "uiAccentColor");
+        assert_eq!(settings.items()[2].key, "panelGlassPreset");
+        assert_eq!(settings.items()[3].key, "uiAccentColor");
         assert_eq!(settings.items().last().map(|i| i.key), Some("cornerRadius"));
         settings.page = 3;
         assert_eq!(settings.items()[0].key, "lyrics.enabledSources.amlldb");
@@ -370,15 +371,18 @@ mod separation_tests {
     }
 
     #[test]
-    fn glass_preset_setting_sits_below_theme_mode_with_wide_4_slot_track() {
+    fn glass_preset_setting_sits_below_theme_mode_with_compact_4_slot_track() {
         let mut settings = Settings::default();
         settings.set_kind(SettingsKind::Application);
         settings.page = 0;
         let items = settings.items();
         let theme_idx = items.iter().position(|i| i.key == "themeMode").unwrap();
         let glass_idx = items.iter().position(|i| i.key == "glassPreset").unwrap();
+        let panel_idx = items.iter().position(|i| i.key == "panelGlassPreset").unwrap();
         assert_eq!(glass_idx, theme_idx + 1);
+        assert_eq!(panel_idx, glass_idx + 1);
         assert_eq!(settings.value("glassPreset"), json!("frost_veil"));
+        assert_eq!(settings.value("panelGlassPreset"), json!("frost_veil"));
 
         let Control::Segmented(opts) = items[glass_idx].control else {
             panic!("glassPreset should be a 4-option segmented control");
@@ -391,12 +395,16 @@ mod separation_tests {
 
         let row = Box4::new(100.0, 40.0, 380.0, 40.0);
         let track = Settings::segmented_track_rect(row, 4);
-        assert!(track.w >= 248.0, "4-option segmented track should be wide enough: {}", track.w);
+        assert!(
+            (220.0..=248.0).contains(&track.w),
+            "4-option segmented track should stay compact: {}",
+            track.w
+        );
 
         settings.set("glassPreset", json!("prism_warp"), 1.0, true);
-        assert_eq!(
-            Display::from_config(&settings.config).glass_preset,
-            oly_ui::glass::FigmaGlassPreset::PrismWarp
-        );
+        settings.set("panelGlassPreset", json!("clear_crystal"), 1.0, true);
+        let disp = Display::from_config(&settings.config);
+        assert_eq!(disp.glass_preset, oly_ui::glass::FigmaGlassPreset::PrismWarp);
+        assert_eq!(disp.panel_glass_preset, oly_ui::glass::FigmaGlassPreset::ClearCrystal);
     }
 }

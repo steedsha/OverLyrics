@@ -1918,10 +1918,10 @@ pub fn paint_segmented_well(window: &mut Window, r: crate::geometry::Box4, radiu
         return;
     }
     if is_light_theme() {
-        elevation(window, r, radius, 0.16 * opacity);
-        let top = Hsla::from(rgb(0xFF_FF_FF)).opacity(0.92 * opacity);
-        let bot = Hsla::from(rgb(0xF6_F8_FC)).opacity(0.88 * opacity);
-        let rim = Hsla::from(rgb(0x14_18_1F)).opacity(0.08 * opacity);
+        elevation(window, r, radius, 0.11 * opacity);
+        let top = Hsla::from(rgb(0xFF_FF_FF)).opacity(0.44 * opacity);
+        let bot = Hsla::from(rgb(0xF6_F8_FC)).opacity(0.32 * opacity);
+        let rim = Hsla::from(rgb(0xFF_FF_FF)).opacity(0.68 * opacity);
         window.paint_quad(quad(
             bounds(point(px(r.x), px(r.y)), size(px(r.w), px(r.h))),
             Corners::all(px(radius)),
@@ -1930,7 +1930,7 @@ pub fn paint_segmented_well(window: &mut Window, r: crate::geometry::Box4, radiu
                 linear_color_stop(top, 0.0),
                 linear_color_stop(bot, 1.0),
             ),
-            Edges::all(px(0.85)),
+            Edges::all(px(0.95)),
             rim,
             BorderStyle::Solid,
         ));

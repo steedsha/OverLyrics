@@ -29,6 +29,8 @@ pub(crate) struct DesktopLyricsPickerPopover {
     was_active: bool,
     keep_open_for_dialog: bool,
     configured: bool,
+    dda_window: bool,
+    dda_glass: crate::player::ui_v2::SidecarDdaGlass,
     started: Instant,
     last_ms: f64,
 }
@@ -37,6 +39,7 @@ impl DesktopLyricsPickerPopover {
     pub(crate) fn new(bridge: Arc<SharedDesktopBridge>) -> Self {
         let mut scroll_spring = Spring::new(0.0);
         scroll_spring.update_params(SpringParams::new(220.0, 26.0));
+        let dda_window = bridge.read_snapshot().display.desktop_refraction;
         Self {
             bridge,
             motion: PanelMotion::default(),
@@ -55,6 +58,8 @@ impl DesktopLyricsPickerPopover {
             was_active: false,
             keep_open_for_dialog: false,
             configured: false,
+            dda_window,
+            dda_glass: crate::player::ui_v2::SidecarDdaGlass::default(),
             started: Instant::now(),
             last_ms: 0.0,
         }
@@ -67,8 +72,13 @@ impl Render for DesktopLyricsPickerPopover {
         if let Some(hwnd) = win32_window::hwnd_from_window(window) {
             if !self.configured {
                 self.configured = true;
+                let dda = self.dda_window;
                 window.defer(cx, move |_, _| {
-                    win32_window::configure_blurred_popover(hwnd);
+                    if dda {
+                        win32_window::configure_desktop_overlay(hwnd);
+                    } else {
+                        win32_window::configure_blurred_popover(hwnd);
+                    }
                 });
             }
         }
@@ -101,9 +111,18 @@ impl Render for DesktopLyricsPickerPopover {
         let vp = window.viewport_size();
         let w = f32::from(vp.width).max(1.0);
         let h = f32::from(vp.height).max(1.0);
-        let card_w = (w - PICKER_PAD * 2.0).max(120.0);
-        let card_h = (h - PICKER_PAD * 2.0).max(80.0);
-        let card = Box4::new(PICKER_PAD, PICKER_PAD, card_w, card_h);
+        let (pad_x, pad_top, pad_bot) = if self.dda_window {
+            (
+                crate::player::ui_v2::OVERLAY_PAD_X,
+                crate::player::ui_v2::OVERLAY_PAD_TOP,
+                crate::player::ui_v2::OVERLAY_PAD_BOT,
+            )
+        } else {
+            (PICKER_PAD, PICKER_PAD, PICKER_PAD)
+        };
+        let card_w = (w - pad_x * 2.0).max(120.0);
+        let card_h = (h - pad_top - pad_bot).max(80.0);
+        let card = Box4::new(pad_x, pad_top, card_w, card_h);
         self.card_rect = card;
         let panel_rect = GlassRect {
             left: card.x as f64,
@@ -185,6 +204,15 @@ impl Render for DesktopLyricsPickerPopover {
         let theme_mode = snap.display.theme_mode;
         let light_panel = theme_mode == ThemeMode::Light;
         let panel_radius = snap.display.corner_radius.clamp(12.0, 22.0);
+        let dda_frame = self.dda_glass.prepare_popover(
+            window,
+            self.dda_window && snap.display.desktop_refraction,
+            card,
+            16.0,
+            snap.display.panel_glass_preset,
+            theme_mode.to_ui(),
+            surf_a,
+        );
         let refresh_angle = self.refresh_angle;
         let import_fb = self.import_fb;
         let refresh_fb = self.refresh_fb;
@@ -296,12 +324,16 @@ impl Render for DesktopLyricsPickerPopover {
                     move |_, _, window, cx| {
                         let _ = (surf_a, panel_radius);
                         chrome::with_theme_mode(theme_mode.to_ui(), || {
-                            crate::player::ui_v2::paint_dwm_popover_rim(
-                                window,
-                                card,
-                                8.0,
-                                theme_mode.to_ui(),
-                            );
+                            if let Some(frame) = dda_frame {
+                                crate::player::ui_v2::paint_sidecar_dda_glass(window, frame);
+                            } else {
+                                crate::player::ui_v2::paint_dwm_popover_rim(
+                                    window,
+                                    card,
+                                    8.0,
+                                    theme_mode.to_ui(),
+                                );
+                            }
                             paint_lyrics_picker_contents(
                                 window,
                                 cx,

@@ -20,10 +20,13 @@ pub(crate) struct DesktopVolumePopover {
     last_ms: f64,
     card: Box4,
     track: Box4,
+    dda_window: bool,
+    dda_glass: crate::player::ui_v2::SidecarDdaGlass,
 }
 
 impl DesktopVolumePopover {
     pub(crate) fn new(bridge: Arc<SharedDesktopBridge>) -> Self {
+        let dda_window = bridge.read_snapshot().display.desktop_refraction;
         Self {
             bridge,
             motion: PanelMotion::default(),
@@ -39,6 +42,8 @@ impl DesktopVolumePopover {
             last_ms: 0.0,
             card: Box4::new(POPOVER_ELASTIC_PAD, POPOVER_ELASTIC_PAD, 240.0, 96.0),
             track: Box4::new(POPOVER_ELASTIC_PAD + 14.0, POPOVER_ELASTIC_PAD + 50.0, 212.0, 24.0),
+            dda_window,
+            dda_glass: crate::player::ui_v2::SidecarDdaGlass::default(),
         }
     }
 
@@ -56,8 +61,13 @@ impl Render for DesktopVolumePopover {
         if let Some(hwnd) = win32_window::hwnd_from_window(window) {
             if !self.configured {
                 self.configured = true;
+                let dda = self.dda_window;
                 window.defer(cx, move |_, _| {
-                    win32_window::configure_blurred_popover(hwnd);
+                    if dda {
+                        win32_window::configure_desktop_overlay(hwnd);
+                    } else {
+                        win32_window::configure_blurred_popover(hwnd);
+                    }
                 });
             }
         }
@@ -98,10 +108,18 @@ impl Render for DesktopVolumePopover {
         let vp = window.viewport_size();
         let w = f32::from(vp.width).max(1.0);
         let h = f32::from(vp.height).max(1.0);
-        let pad = POPOVER_ELASTIC_PAD;
-        let card_w = (w - pad * 2.0).max(120.0);
-        let card_h = (h - pad * 2.0).max(60.0);
-        let card = Box4::new(pad, pad, card_w, card_h);
+        let (pad_x, pad_top, pad_bot) = if self.dda_window {
+            (
+                crate::player::ui_v2::OVERLAY_PAD_X,
+                crate::player::ui_v2::OVERLAY_PAD_TOP,
+                crate::player::ui_v2::OVERLAY_PAD_BOT,
+            )
+        } else {
+            (POPOVER_ELASTIC_PAD, POPOVER_ELASTIC_PAD, POPOVER_ELASTIC_PAD)
+        };
+        let card_w = (w - pad_x * 2.0).max(120.0);
+        let card_h = (h - pad_top - pad_bot).max(60.0);
+        let card = Box4::new(pad_x, pad_top, card_w, card_h);
         let track = Box4::new(card.x + 14.0, card.y + 50.0, (card.w - 28.0).max(60.0), 24.0);
         self.card = card;
         self.track = track;
@@ -113,6 +131,15 @@ impl Render for DesktopVolumePopover {
         let theme_mode = snap.display.theme_mode;
         let light_panel = theme_mode == ThemeMode::Light;
         let panel_radius = snap.display.corner_radius.clamp(12.0, 22.0);
+        let dda_frame = self.dda_glass.prepare_popover(
+            window,
+            self.dda_window && snap.display.desktop_refraction,
+            card,
+            16.0,
+            snap.display.panel_glass_preset,
+            theme_mode.to_ui(),
+            surf_a,
+        );
         let panel_rect = GlassRect {
             left: card.x as f64,
             top: card.y as f64,
@@ -166,12 +193,16 @@ impl Render for DesktopVolumePopover {
                     move |_, _, window, _| {
                         let _ = (light_panel, surf_a, panel_radius);
                         chrome::with_theme_mode(theme_mode.to_ui(), || {
-                            crate::player::ui_v2::paint_dwm_popover_rim(
-                                window,
-                                card,
-                                8.0,
-                                theme_mode.to_ui(),
-                            );
+                            if let Some(frame) = dda_frame {
+                                crate::player::ui_v2::paint_sidecar_dda_glass(window, frame);
+                            } else {
+                                crate::player::ui_v2::paint_dwm_popover_rim(
+                                    window,
+                                    card,
+                                    8.0,
+                                    theme_mode.to_ui(),
+                                );
+                            }
                             paint_volume_panel_contents(
                                 window,
                                 panel_rect,

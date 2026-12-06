@@ -636,7 +636,7 @@ impl PlayerView {
             lens_box.w,
             lens_box.h,
             scale,
-            self.display.glass_preset,
+            self.display.panel_glass_preset,
             self.display.theme_mode.to_ui(),
             lens_alpha,
         )?;
@@ -812,6 +812,19 @@ impl PlayerView {
             }
             return;
         }
+        if self.settings_host.is_none()
+            && self.settings.open
+            && hit.is_none()
+            && self.settings.modal.is_none()
+            && self.settings.open_choice.is_none()
+        {
+            if let Some(panel_r) = self.panel_bounds.last().copied() {
+                if panel_r.contains(x, y) && y <= panel_r.y + 48.0 {
+                    self.settings_sheet_drag = Some((x, y, self.settings_sheet_offset));
+                    return;
+                }
+            }
+        }
         let panel_hit = self
             .panel_drag_targets
             .iter()
@@ -823,6 +836,10 @@ impl PlayerView {
             self.panel_press_candidate = None;
         } else {
             self.panel_press_candidate = panel_hit;
+        }
+        if matches!(hit, Some(Hot::SyncMinus | Hot::SyncPlus)) {
+            let dir = if hit == Some(Hot::SyncPlus) { 1 } else { -1 };
+            self.sync_repeat.begin(dir, self.now_ms(), oly_ui::win32_window::is_shift_down());
         }
         if hit.is_none() || matches!(hit,Some(Hot::Progress | Hot::VolumeTrack | Hot::Thumb | Hot::SettingSlider(_))) {self.activate(hit,x,y);}
     }
@@ -945,7 +962,13 @@ impl PlayerView {
         }
         let same=hit.is_some()&&pointer_hit(&self.hot,&self.panel_bounds,x,y)==hit;
         let click=self.press_gesture.release(same);
-        if click&&!matches!(hit,Some(Hot::Progress | Hot::VolumeTrack | Hot::Thumb | Hot::SettingSlider(_))) {self.activate(hit,x,y);}
+        if matches!(hit, Some(Hot::SyncMinus | Hot::SyncPlus)) {
+            let dir = if hit == Some(Hot::SyncPlus) { 1 } else { -1 };
+            let step = self.sync_repeat.finish_click(dir, oly_ui::win32_window::is_shift_down());
+            if click && step != 0 {
+                self.nudge_sync(step as i64 * 200);
+            }
+        } else if click&&!matches!(hit,Some(Hot::Progress | Hot::VolumeTrack | Hot::Thumb | Hot::SettingSlider(_))) {self.activate(hit,x,y);}
         if self.source == Source::Live && hit == Some(Hot::Progress) {
             let target = self
                 .hot
@@ -965,11 +988,13 @@ impl PlayerView {
         self.pressed_candidate=None;
         self.drag_panel=None;
         self.panel_press_candidate=None;
+        self.settings_sheet_drag=None;
         self.inline_switch_drag=None;
         self.switch_drag=None;self.settings.switch_preview=None;
         self.source_reorder_drag=None;self.settings.source_drag=None;
         self.segmented_drag=None;self.settings.cancel_segmented_drag();
         self.pressed=None;
+        self.sync_repeat.cancel();
         self.press_gesture.cancel();
         self.drag_thumb=None;
         self.dropdown_scroll_drag = None;
@@ -1141,6 +1166,8 @@ impl PlayerView {
                         self.settings.open = false;
                         self.pending_settings_window = Some(0);
                     } else {
+                        self.settings_sheet_offset = [0.0, 0.0];
+                        self.settings_sheet_drag = None;
                         self.settings.open = true;
                     }
                     self.tool.set_more_open(false);
@@ -1439,6 +1466,10 @@ impl PlayerView {
                     self.send_volume_write(write);
                 }
             }
+        }
+        if let Some((gx, gy, start)) = self.settings_sheet_drag {
+            self.settings_sheet_offset = [start[0] + (x - gx), start[1] + (y - gy)];
+            return;
         }
         if self.drag_panel.is_none()
             && self.press_gesture.dragged()

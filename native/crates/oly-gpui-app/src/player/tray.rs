@@ -15,14 +15,16 @@ use std::time::Instant;
 use gpui_kit::*;
 
 use super::chrome;
-use oly_ui::elastic::{Elastic, PressGesture};
 use super::icons::{self, Icon};
 use super::interaction::Feedback;
 use super::model::{Box4, ThemeMode};
+use super::ui_v2;
 use oly_ui::panel_motion::PanelMotion;
 use oly_ui::win32_window;
 
-const TRAY_MENU_PAD: f32 = 12.0;
+const TRAY_PAD_X: f32 = ui_v2::OVERLAY_PAD_X;
+const TRAY_PAD_TOP: f32 = ui_v2::OVERLAY_PAD_TOP;
+const TRAY_PAD_BOT: f32 = ui_v2::OVERLAY_PAD_BOT;
 pub const TRAY_MENU_CARD_W: f32 = 216.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,6 +48,8 @@ pub struct TrayMenuSnapshot {
     pub theme_mode: ThemeMode,
     pub corner_radius: f32,
     pub accent_hex: u32,
+    pub desktop_refraction: bool,
+    pub panel_glass_preset: oly_ui::glass::FigmaGlassPreset,
     pub desktop_open: bool,
     pub desktop_locked: bool,
     pub wallpaper_open: bool,
@@ -57,6 +61,8 @@ impl Default for TrayMenuSnapshot {
             theme_mode: ThemeMode::LiquidGlass,
             corner_radius: 16.0,
             accent_hex: 0x0A84FF,
+            desktop_refraction: false,
+            panel_glass_preset: oly_ui::glass::FigmaGlassPreset::FrostVeil,
             desktop_open: false,
             desktop_locked: false,
             wallpaper_open: false,
@@ -370,17 +376,14 @@ pub fn is_hwnd_visible(raw_hwnd: isize) -> bool {
     }
 }
 
-/// Compact Liquid Glass tray context menu reusing `oly-ui` glass, switch, and elastic drag primitives.
+/// Compact Liquid Glass tray context menu aligned with `oly-ui` and experimental DDA glass.
 pub struct TrayMenuPopover {
     bridge: Arc<SharedTrayBridge>,
     motion: PanelMotion,
     feedback: HashMap<TrayAction, Feedback>,
-    elastics: HashMap<TrayAction, Elastic>,
-    panel_elastic: Elastic,
-    press_gesture: PressGesture,
     pressed: Option<TrayAction>,
-    panel_dragging: bool,
     card_rect: Box4,
+    dda_glass: ui_v2::SidecarDdaGlass,
     was_active: bool,
     configured: bool,
     cursor: Option<(f32, f32)>,
@@ -395,12 +398,9 @@ impl TrayMenuPopover {
             bridge,
             motion: PanelMotion::default(),
             feedback: HashMap::new(),
-            elastics: HashMap::new(),
-            panel_elastic: Elastic::default(),
-            press_gesture: PressGesture::default(),
             pressed: None,
-            panel_dragging: false,
             card_rect: Box4::default(),
+            dda_glass: ui_v2::SidecarDdaGlass::default(),
             was_active: false,
             configured: false,
             cursor: None,
@@ -413,8 +413,8 @@ impl TrayMenuPopover {
     pub fn window_size(desktop_open: bool) -> (f32, f32) {
         let card_h = if desktop_open { 242.0 } else { 206.0 };
         (
-            TRAY_MENU_CARD_W + TRAY_MENU_PAD * 2.0,
-            card_h + TRAY_MENU_PAD * 2.0,
+            TRAY_MENU_CARD_W + TRAY_PAD_X * 2.0,
+            card_h + TRAY_PAD_TOP + TRAY_PAD_BOT,
         )
     }
 }
@@ -432,25 +432,12 @@ impl Render for TrayMenuPopover {
         }
         if window.is_window_active() {
             self.was_active = true;
-        } else if self.was_active && !self.panel_dragging {
+        } else if self.was_active {
             window.remove_window();
             return div().into_any_element();
         }
         if !win32_window::is_left_mouse_down() {
-            if self.pressed.is_some() || self.panel_dragging {
-                self.pressed = None;
-                self.panel_dragging = false;
-                self.press_gesture.cancel();
-            }
-        } else if self.panel_dragging || self.pressed.is_some() {
-            if let Some((cx_p, cy_p)) = win32_window::cursor_screen_pos() {
-                let sf = window.scale_factor().max(0.5);
-                let wb = window.bounds();
-                let lx = (cx_p as f32 / sf) - f32::from(wb.origin.x);
-                let ly = (cy_p as f32 / sf) - f32::from(wb.origin.y);
-                self.cursor = Some((lx, ly));
-                self.press_gesture.update(lx, ly);
-            }
+            self.pressed = None;
         }
 
         let now = self.started.elapsed().as_secs_f64() * 1000.0;
@@ -463,14 +450,9 @@ impl Render for TrayMenuPopover {
         let win_w = f32::from(vp.width).max(1.0);
         let win_h = f32::from(vp.height).max(1.0);
 
-        let raw_delta = self.press_gesture.delta();
-        let panel_held = self.panel_dragging || (self.pressed.is_some() && self.press_gesture.dragged());
-        self.panel_elastic.step(raw_delta, panel_held, dt);
-        let pp = self.panel_elastic.pull();
-
-        let card_w = (win_w - TRAY_MENU_PAD * 2.0).max(120.0);
-        let card_h = (win_h - TRAY_MENU_PAD * 2.0).max(100.0);
-        let card = Box4::new(TRAY_MENU_PAD + pp[0], TRAY_MENU_PAD + pp[1], card_w, card_h);
+        let card_w = (win_w - TRAY_PAD_X * 2.0).max(120.0);
+        let card_h = (win_h - TRAY_PAD_TOP - TRAY_PAD_BOT).max(100.0);
+        let card = Box4::new(TRAY_PAD_X, TRAY_PAD_TOP, card_w, card_h);
         self.card_rect = card;
 
         let row_x = card.x + 6.0;
@@ -509,17 +491,23 @@ impl Render for TrayMenuPopover {
             let held = self.pressed == Some(*act);
             let fb = self.feedback.entry(*act).or_default();
             fb.step(hot, held, dt);
-            let el = self.elastics.entry(*act).or_default();
-            el.step(raw_delta, held, dt);
-            fb.pull = el.pull();
-            fb.squeeze = el.squeeze();
-            fb.press = el.pressure().clamp(0.0, 1.0);
         }
 
         let fb_map = self.feedback.clone();
         let surf_a = self.motion.surface_alpha();
         let cont_a = self.motion.content_alpha();
         let accent_hex = snap.accent_hex;
+        let theme_ui = snap.theme_mode.to_ui();
+        let menu_r = 16.0_f32;
+        let dda_frame = self.dda_glass.prepare_popover(
+            window,
+            snap.desktop_refraction,
+            card,
+            menu_r,
+            snap.panel_glass_preset,
+            theme_ui,
+            surf_a,
+        );
 
         div()
             .size_full()
@@ -527,9 +515,6 @@ impl Render for TrayMenuPopover {
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, _| {
                 let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
                 this.cursor = Some((x, y));
-                if this.pressed.is_some() || this.panel_dragging {
-                    this.press_gesture.update(x, y);
-                }
             }))
             .on_mouse_down(
                 MouseButton::Left,
@@ -541,30 +526,20 @@ impl Render for TrayMenuPopover {
                         .iter()
                         .find(|(_, r)| r.contains(x, y))
                         .map(|(a, _)| *a);
-                    this.press_gesture.begin(x, y);
-                    if let Some(a) = hit {
-                        this.pressed = Some(a);
-                        this.panel_dragging = false;
-                    } else if this.card_rect.contains(x, y) {
-                        this.pressed = None;
-                        this.panel_dragging = true;
-                    }
+                    this.pressed = hit;
                 }),
             )
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseUpEvent, window, _| {
                     let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
-                    this.press_gesture.update(x, y);
-                    this.panel_dragging = false;
                     let pressed = this.pressed.take();
                     let cur = this
                         .hits
                         .iter()
                         .find(|(_, r)| r.contains(x, y))
                         .map(|(a, _)| *a);
-                    let same = pressed.is_some() && cur == pressed;
-                    if this.press_gesture.release(same) {
+                    if pressed.is_some() && cur == pressed {
                         if let Some(act) = pressed {
                             this.bridge.push_action(act);
                             if act != TrayAction::ToggleDesktopLock {
@@ -578,27 +553,18 @@ impl Render for TrayMenuPopover {
                 canvas(
                     |_, _, _| (),
                     move |_, _, window, cx| {
-                        let dark_card = snap.theme_mode == ThemeMode::Dark;
-                        chrome::with_theme_mode(
-                            if dark_card {
-                                oly_ui::theme::ThemeMode::Dark
+                        chrome::with_theme_mode(theme_ui, || {
+                            if let Some(frame) = dda_frame {
+                                ui_v2::paint_sidecar_dda_glass(window, frame);
                             } else {
-                                oly_ui::theme::ThemeMode::Light
-                            },
-                            || {
-                            let card_bg = if dark_card {
-                                hsla(0.0, 0.0, 0.125, 0.98 * surf_a)
-                            } else {
-                                hsla(0.0, 0.0, 0.985, 0.99 * surf_a)
-                            };
-                            let card_border = if dark_card {
-                                hsla(0.0, 0.0, 1.0, 0.13 * surf_a)
-                            } else {
-                                hsla(0.0, 0.0, 0.0, 0.11 * surf_a)
-                            };
-                            let menu_r = 12.0_f32;
-                            chrome::fill_round(window, card.x, card.y, card.w, card.h, menu_r, card_bg);
-                            chrome::stroke_round(window, card.x, card.y, card.w, card.h, menu_r, 1.0, card_border);
+                                chrome::paint_sidecar_glass_frame(
+                                    window,
+                                    card,
+                                    menu_r,
+                                    theme_ui,
+                                    surf_a,
+                                );
+                            }
 
                             let paint_row = |window: &mut Window,
                                              cx: &mut App,
@@ -623,7 +589,7 @@ impl Render for TrayMenuPopover {
                                         icon_inset: card.x + 14.0 - r.x,
                                         label_inset: card.x + 38.0 - r.x,
                                         interactive: true,
-                                        selected: checked,
+                                        selected: false,
                                         danger,
                                         trailing: if checked {
                                             chrome::MenuRowTrailing::Checkmark

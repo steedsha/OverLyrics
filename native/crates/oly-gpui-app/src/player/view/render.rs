@@ -391,7 +391,7 @@ impl Render for PlayerView {
         if let Some(host)=self.settings_host.as_mut(){
             if host.last_config!=self.settings.config{
                 let config=self.settings.config.clone();host.last_config=config.clone();
-                let _=host.parent.update(cx,|parent,cx|{parent.settings.config=config;parent.sync_profile_display();cx.notify();});
+                let _=host.parent.update(cx,|parent,cx|{parent.settings.config=config;parent.sync_profile_display();parent.sync_desktop_bridge();cx.notify();});
             }
             if host.parent.upgrade().is_none(){self.settings.open=false;}
         }
@@ -1123,8 +1123,29 @@ impl Render for PlayerView {
         );
 
         // Experimental real-time desktop refraction (DXGI DDA): active only when
-        // enabled in settings and the window is over the desktop (non-immersion or sidecar).
+        // enabled in settings, after the first swapchain present (`self.frames >= 2`) and
+        // after any `SW_HIDE -> SW_SHOW` restore completes a clean teardown + 2-frame warmup.
+        if !window.is_visible() {
+            self.dda_visible_frames = 0;
+        }
+        if self.dda_reset_pending {
+            self.dda_reset_pending = false;
+            self.dda_visible_frames = 0;
+            self.dda_backdrop.destroy(window);
+            if let Some(mut old) = self.dda_window_glass.take() {
+                old.destroy(window);
+            }
+            if let Some(hwnd) = oly_ui::win32_window::hwnd_from_window(window) {
+                oly_ui::win32_window::set_exclude_from_capture(hwnd, false);
+            }
+            self.dda_exclude_applied = false;
+        } else if window.is_visible() {
+            self.dda_visible_frames = self.dda_visible_frames.saturating_add(1);
+        }
         let want_dda = self.display.desktop_refraction
+            && self.frames >= 2
+            && self.dda_visible_frames >= 2
+            && window.is_visible()
             && (!immersion || self.settings_host.is_some());
         if want_dda != self.dda_exclude_applied {
             if let Some(hwnd) = oly_ui::win32_window::hwnd_from_window(window) {
@@ -1161,8 +1182,10 @@ impl Render for PlayerView {
                     win_r,
                     scale,
                     self.display.glass_preset,
-                    self.display.theme_mode.to_ui(),
+                    oly_ui::theme::ThemeMode::Clear,
                     self.mode_transition.is_some(),
+                    false,
+                    1.0,
                 )
             } else {
                 if let Some(mut old) = self.dda_window_glass.take() {
@@ -1268,7 +1291,7 @@ impl Render for PlayerView {
                 size.1 as f32,
                 panel_radius,
                 scale,
-                self.display.glass_preset,
+                self.display.panel_glass_preset,
                 self.display.theme_mode.to_ui(),
                 false,
                 overlay_transparent_window,
@@ -1327,7 +1350,7 @@ impl Render for PlayerView {
                 size.1 as f32,
                 panel_radius,
                 scale,
-                self.display.glass_preset,
+                self.display.panel_glass_preset,
                 self.display.theme_mode.to_ui(),
                 false,
                 overlay_transparent_window,
@@ -1385,7 +1408,7 @@ impl Render for PlayerView {
                 size.1 as f32,
                 panel_radius,
                 scale,
-                self.display.glass_preset,
+                self.display.panel_glass_preset,
                 self.display.theme_mode.to_ui(),
                 false,
                 overlay_transparent_window,
@@ -1445,6 +1468,10 @@ impl Render for PlayerView {
             }
         }
         let mut settings_paint=None;
+        if !self.settings.open && !self.panel_motion[3].visible() {
+            self.settings_sheet_offset = [0.0, 0.0];
+            self.settings_sheet_drag = None;
+        }
         if self.panel_motion[3].visible() {
             const SETTINGS_SIDECAR_PAD: f32 = 0.0;
             let base_r = if self.settings_host.is_some() {
@@ -1455,7 +1482,17 @@ impl Render for PlayerView {
                     (m.win_h - SETTINGS_SIDECAR_PAD * 2.0).max(280.0),
                 )
             } else {
-                self.settings.panel_rect(m.win_w, m.win_h)
+                let mut pr = self.settings.panel_rect(m.win_w, m.win_h);
+                let min_x = 8.0_f32;
+                let max_x = (m.win_w - pr.w - 8.0).max(min_x);
+                let min_y = 8.0_f32;
+                let max_y = (m.win_h - pr.h - 8.0).max(min_y);
+                let target_x = (pr.x + self.settings_sheet_offset[0]).clamp(min_x, max_x);
+                let target_y = (pr.y + self.settings_sheet_offset[1]).clamp(min_y, max_y);
+                self.settings_sheet_offset = [target_x - pr.x, target_y - pr.y];
+                pr.x = target_x;
+                pr.y = target_y;
+                pr
             };
             self.settings.clamp_scroll(self.settings.max_scroll(base_r));
             let motion = &self.panel_motion[3];
@@ -1464,7 +1501,12 @@ impl Render for PlayerView {
             let offset = motion.offset();
             let r = if self.settings_host.is_none() {
                 let displacement = (base_r.x + base_r.w + 16.0) * (offset / 14.0).clamp(0.0, 1.0);
-                Box4::new(base_r.x - displacement, base_r.y, base_r.w, base_r.h)
+                Box4::new(
+                    (base_r.x - displacement).round(),
+                    base_r.y.round(),
+                    base_r.w.round(),
+                    base_r.h.round(),
+                )
             } else {
                 let displacement = base_r.w * (offset / 14.0).clamp(0.0, 1.0);
                 let direction = match self.settings_host.as_ref().map(|h| h.side) {
@@ -1472,10 +1514,10 @@ impl Render for PlayerView {
                     _ => -1.,
                 };
                 Box4::new(
-                    base_r.x + direction * displacement,
-                    base_r.y,
-                    base_r.w,
-                    base_r.h,
+                    (base_r.x + direction * displacement).round(),
+                    base_r.y.round(),
+                    base_r.w.round(),
+                    base_r.h.round(),
                 )
             };
             let tab_held = matches!(self.pressed, Some(Hot::SettingsPage(_)));
@@ -1487,19 +1529,37 @@ impl Render for PlayerView {
                 width: r.w as f64,
                 height: r.h as f64,
             };
-            if let Some(handle) = crate::player::ui_v2::ensure_overlay_glass(
-                &mut self.settings_glass,
-                window,
-                r.w,
-                r.h,
-                panel_radius,
-                scale,
-                self.display.glass_preset,
-                self.display.theme_mode.to_ui(),
-                true,
-                overlay_transparent_window,
-                surface_alpha,
-            ) {
+            let settings_handle = if self.settings_host.is_some() && dda_backdrop_surface.is_some() {
+                crate::player::ui_v2::ensure_window_glass(
+                    &mut self.settings_glass,
+                    window,
+                    r.w,
+                    r.h,
+                    8.0,
+                    scale,
+                    self.display.panel_glass_preset,
+                    self.display.theme_mode.to_ui(),
+                    false,
+                    true,
+                    surface_alpha,
+                )
+                .map(|(h, _, _)| h)
+            } else {
+                crate::player::ui_v2::ensure_overlay_glass(
+                    &mut self.settings_glass,
+                    window,
+                    r.w,
+                    r.h,
+                    panel_radius,
+                    scale,
+                    self.display.panel_glass_preset,
+                    self.display.theme_mode.to_ui(),
+                    true,
+                    overlay_transparent_window,
+                    surface_alpha,
+                )
+            };
+            if let Some(handle) = settings_handle {
                 panels.push(PlanPanel {
                     content_alpha,
                     surface_alpha,
@@ -1575,7 +1635,7 @@ impl Render for PlayerView {
                             modal_box.h,
                             16.0,
                             scale,
-                            self.display.glass_preset,
+                            self.display.panel_glass_preset,
                             self.display.theme_mode.to_ui(),
                             true,
                             overlay_transparent_window,
@@ -1607,7 +1667,7 @@ impl Render for PlayerView {
                             d.rect.h,
                             14.0,
                             scale,
-                            self.display.glass_preset,
+                            self.display.panel_glass_preset,
                             self.display.theme_mode.to_ui(),
                             false,
                             overlay_transparent_window,
@@ -2340,10 +2400,31 @@ impl Render for PlayerView {
         let volume_value = self.volume.value();
 
         // The frame must be recomputed while anything moves.
+        if self.sync_repeat.is_active() {
+            if matches!(self.pressed, Some(Hot::SyncMinus | Hot::SyncPlus))
+                && oly_ui::win32_window::is_left_mouse_down()
+            {
+                self.sync_repeat.set_shift(oly_ui::win32_window::is_shift_down());
+                let step = self.sync_repeat.step(now);
+                if step != 0 {
+                    self.nudge_sync(step as i64 * 200);
+                }
+            } else {
+                self.sync_repeat.cancel();
+            }
+        }
+
         // A paused player still needs frames while a scripted pass or a bounded
         // run is pending: the pass advances on wall time, so stopping the frame
         // loop would freeze the scenario (and the exit timer) mid-clip.
+        let dda_warming_up = self.dda_reset_pending
+            || (self.display.desktop_refraction
+                && window.is_visible()
+                && self.dda_visible_frames < 2
+                && (!immersion || self.settings_host.is_some()));
         let animating = self.settings.animating()
+            || dda_warming_up
+            || self.sync_repeat.is_active()
             || !self.picker_scroll_spring.arrived()
             || self.settings.status_alpha > 0.001
             || !self.lyrics_center.arrived()
@@ -2422,7 +2503,7 @@ impl Render for PlayerView {
         if cursor_can_hide && now - self.cursor_idle_ms >= 3000.0 && cx.is_cursor_visible() {
             window.hide_cursor_until_mouse_moves(cx);
         }
-        if self.settings_host.is_none()
+        if (self.settings_host.is_none() || self.display.desktop_refraction)
             && self.frames == 1
             && self.cfg.capture_rgba.is_none()
             && self.cfg.scenario.is_none()
@@ -2432,7 +2513,7 @@ impl Render for PlayerView {
         if (animating || dda_changed) && window.is_visible() && !self.wallpaper_sleeping {
             window.request_animation_frame();
         } else {
-            if dda_backdrop_surface.is_some() && window.is_visible() && !self.dda_poll_pending {
+            if want_dda && window.is_visible() && !self.dda_poll_pending {
                 self.dda_poll_pending = true;
                 let timer = cx.background_executor().timer(std::time::Duration::from_millis(100));
                 cx.spawn(async move |view, cx| {
@@ -2468,7 +2549,21 @@ impl Render for PlayerView {
             drag_metrics.lyric_viewport = Box4::default();
         }
         let drag_regions = if self.settings_host.is_some() {
-            Vec::new()
+            if self.settings.modal.is_none() && self.settings.open_choice.is_none() {
+                let r = Box4::new(0.0, 0.0, m.win_w.max(320.0), m.win_h.max(280.0));
+                let close_box = Settings::close_rect_for(self.settings.kind, r);
+                let mut regs = vec![Box4::new(0.0, 0.0, (close_box.x - 8.0).max(40.0), 44.0)];
+                if self.settings.kind == settings::SettingsKind::Application {
+                    let sw = Settings::sidebar_width_for(self.settings.kind, r);
+                    let last_tab_bot = 52.0 + self.settings.pages().len() as f32 * 38.0 + 6.0;
+                    if m.win_h > last_tab_bot + 16.0 {
+                        regs.push(Box4::new(0.0, last_tab_bot, sw, m.win_h - last_tab_bot));
+                    }
+                }
+                regs
+            } else {
+                Vec::new()
+            }
         } else {
             input::drag_regions(
                 &drag_metrics,

@@ -1,28 +1,39 @@
-//! Standalone close confirmation dialog styled to match the Settings panel,
-//! supporting elastic panel dragging within the outer padding and concise copy.
+//! Standalone close confirmation dialog aligned with the Liquid Glass UI v2
+//! popover pipeline (DDA refraction + native DWM fallback) and Settings controls.
 
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use gpui_kit::{
     App, Context, IntoElement, InteractiveElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, Render, Styled, Window, div, point, px, size,
+    MouseUpEvent, ParentElement, Render, Styled, Window, WindowControlArea, div, linear_color_stop,
+    linear_gradient, point, px, size,
 };
 use oly_ui::chrome;
+use oly_ui::details::{SwitchDrag, switch_fraction, switch_track};
 use oly_ui::elastic::{Elastic, PressGesture};
 use oly_ui::interaction::Feedback;
 use oly_ui::panel_motion::PanelMotion;
+use oly_ui::spring::{Spring, SpringParams};
 use oly_ui::win32_window;
 
 use super::icons::{self, Icon};
 use super::model::{Box4, ThemeMode};
+use super::ui_v2;
 
-const CARD_W: f32 = 260.0;
-const CARD_H: f32 = 136.0;
-const PAD: f32 = 10.0;
+const CARD_W: f32 = 272.0;
+const CARD_H: f32 = 140.0;
 
-pub const CLOSE_DIALOG_W: f32 = CARD_W + PAD * 2.0;
-pub const CLOSE_DIALOG_H: f32 = CARD_H + PAD * 2.0;
+pub fn dialog_size(dda_transparent: bool) -> (f32, f32) {
+    if dda_transparent {
+        (
+            CARD_W + ui_v2::OVERLAY_PAD_X * 2.0,
+            CARD_H + ui_v2::OVERLAY_PAD_TOP + ui_v2::OVERLAY_PAD_BOT,
+        )
+    } else {
+        (CARD_W, CARD_H)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CloseChoice {
@@ -72,31 +83,126 @@ enum Hit {
     CloseX,
 }
 
+fn subtract_rect(r: Box4, b: Box4) -> Vec<Box4> {
+    let l = r.x.max(b.x);
+    let t = r.y.max(b.y);
+    let right = r.right().min(b.right());
+    let bottom = r.bottom().min(b.bottom());
+    if l >= right || t >= bottom {
+        return vec![r];
+    }
+    [
+        Box4::new(r.x, r.y, r.w, t - r.y),
+        Box4::new(r.x, bottom, r.w, r.bottom() - bottom),
+        Box4::new(r.x, t, l - r.x, bottom - t),
+        Box4::new(right, t, r.right() - right, bottom - t),
+    ]
+    .into_iter()
+    .filter(|s| s.w > 1.0 && s.h > 1.0)
+    .collect()
+}
+
+fn drag_regions_for_card(card: Box4, obstacles: [Box4; 4]) -> Vec<Box4> {
+    let mut regions = vec![card];
+    for obs in obstacles {
+        let padded = Box4::new(obs.x - 2.0, obs.y - 2.0, obs.w + 4.0, obs.h + 4.0);
+        regions = regions
+            .into_iter()
+            .flat_map(|r| subtract_rect(r, padded))
+            .collect();
+    }
+    regions
+}
+
+/// Paints the borderless accent-filled primary button so the left "最小化到托盘"
+/// action keeps a crisp blue body without an extra bright outer rim stroke.
+#[allow(clippy::too_many_arguments)]
+fn paint_borderless_primary_button(
+    window: &mut Window,
+    r: Box4,
+    label: &str,
+    accent_hex: u32,
+    f: Feedback,
+    opacity: f32,
+) {
+    let press = f.press.max(0.0);
+    let w = (r.w * (1.0 + f.squeeze[0] - 0.018 * press)).max(12.0);
+    let h = (r.h * (1.0 + f.squeeze[1] - 0.024 * press)).max(12.0);
+    let x = r.x + (r.w - w) * 0.5 + f.pull[0];
+    let y = r.y + (r.h - h) * 0.5 + f.pull[1];
+    let radius = (h * 0.34).clamp(7.0, 10.0);
+    let light = chrome::is_light_theme();
+    let clear = chrome::is_clear_glass();
+
+    let base_a = if clear {
+        0.74
+    } else if light {
+        0.92
+    } else {
+        0.78
+    };
+    let top = chrome::accent_rgb(
+        accent_hex,
+        (base_a + 0.08 * f.hover + 0.06 * f.flash).clamp(0.0, 1.0) * opacity,
+    );
+    let bot = chrome::accent_rgb(
+        accent_hex,
+        (base_a - 0.14 + 0.06 * f.hover).clamp(0.0, 1.0) * opacity,
+    );
+    let fg = if clear {
+        gpui_kit::Hsla::from(gpui_kit::rgb(0xFF_FF_FF)).opacity(0.98 * opacity)
+    } else {
+        chrome::accent_contrast_text(accent_hex, 0.98 * opacity)
+    };
+
+    let btn_box = Box4::new(x, y, w, h);
+    chrome::paint_pseudo3d_shadow(window, btn_box, radius, f.pull, opacity);
+    chrome::paint_perspective_round_box(
+        window,
+        btn_box,
+        radius,
+        f.pull,
+        linear_gradient(
+            180.0,
+            linear_color_stop(top, 0.0),
+            linear_color_stop(bot, 1.0),
+        ),
+        0.0,
+        gpui_kit::transparent_black(),
+    );
+    chrome::paint_pseudo3d_tilt_sheen(window, btn_box, radius, f.pull, opacity);
+    chrome::paint_text_box_centred(window, label, btn_box, 12.0, 580.0, fg);
+}
+
 pub struct CloseConfirmDialog {
     bridge: Arc<SharedCloseDialogBridge>,
     theme_mode: ThemeMode,
-    corner_radius: f32,
     accent_hex: u32,
+    dda_window: bool,
+    panel_glass_preset: oly_ui::glass::FigmaGlassPreset,
     remember: bool,
-    remember_frac: f32,
-    configured: bool,
-    was_active: bool,
+    remember_spring: Spring,
+    switch_drag: Option<SwitchDrag>,
     cursor: Option<(f32, f32)>,
     pressed: Option<Hit>,
-    panel_dragging: bool,
     press_gesture: PressGesture,
-    panel_elastic: Elastic,
     fb_min: Feedback,
     fb_quit: Feedback,
     fb_rem: Feedback,
     fb_close: Feedback,
+    el_min: Elastic,
+    el_quit: Elastic,
+    el_rem: Elastic,
+    el_close: Elastic,
     motion: PanelMotion,
+    dda_glass: ui_v2::SidecarDdaGlass,
     started: Instant,
     last_ms: f64,
     card_rect: Box4,
     r_min: Box4,
     r_quit: Box4,
     r_rem: Box4,
+    r_switch: Box4,
     r_close: Box4,
 }
 
@@ -104,34 +210,41 @@ impl CloseConfirmDialog {
     pub fn new(
         bridge: Arc<SharedCloseDialogBridge>,
         theme_mode: ThemeMode,
-        corner_radius: f32,
         accent_hex: u32,
+        dda_window: bool,
+        panel_glass_preset: oly_ui::glass::FigmaGlassPreset,
     ) -> Self {
+        let mut remember_spring = Spring::new(0.0);
+        remember_spring.update_params(SpringParams::new(260.0, 26.0));
         Self {
             bridge,
             theme_mode,
-            corner_radius,
             accent_hex,
+            dda_window,
+            panel_glass_preset,
             remember: false,
-            remember_frac: 0.0,
-            configured: false,
-            was_active: false,
+            remember_spring,
+            switch_drag: None,
             cursor: None,
             pressed: None,
-            panel_dragging: false,
             press_gesture: PressGesture::default(),
-            panel_elastic: Elastic::default(),
             fb_min: Feedback::default(),
             fb_quit: Feedback::default(),
             fb_rem: Feedback::default(),
             fb_close: Feedback::default(),
+            el_min: Elastic::default(),
+            el_quit: Elastic::default(),
+            el_rem: Elastic::default(),
+            el_close: Elastic::default(),
             motion: PanelMotion::default(),
+            dda_glass: ui_v2::SidecarDdaGlass::default(),
             started: Instant::now(),
             last_ms: 0.0,
             card_rect: Box4::default(),
             r_min: Box4::default(),
             r_quit: Box4::default(),
             r_rem: Box4::default(),
+            r_switch: Box4::default(),
             r_close: Box4::default(),
         }
     }
@@ -153,35 +266,30 @@ impl CloseConfirmDialog {
 
 impl Render for CloseConfirmDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        window.request_animation_frame();
-        if let Some(hwnd) = win32_window::hwnd_from_window(window) {
-            if !self.configured {
-                self.configured = true;
-                window.defer(cx, move |_, _| {
-                    win32_window::configure_desktop_overlay(hwnd);
-                });
-            }
-        }
-        if window.is_window_active() {
-            self.was_active = true;
-        } else if self.was_active && self.pressed.is_none() && !self.panel_dragging {
-            window.remove_window();
-            return div().into_any_element();
-        }
         if !win32_window::is_left_mouse_down() {
-            if self.pressed.is_some() || self.panel_dragging {
+            if self.pressed.is_some() || self.switch_drag.is_some() {
                 self.pressed = None;
-                self.panel_dragging = false;
+                self.switch_drag = None;
                 self.press_gesture.cancel();
             }
-        } else if self.panel_dragging || self.pressed.is_some() {
-            if let Some((cx_p, cy_p)) = win32_window::cursor_screen_pos() {
-                let sf = window.scale_factor().max(0.5);
-                let wb = window.bounds();
-                let lx = (cx_p as f32 / sf) - f32::from(wb.origin.x);
-                let ly = (cy_p as f32 / sf) - f32::from(wb.origin.y);
+        } else if self.pressed.is_some() || self.switch_drag.is_some() {
+            // Keep elastic pull and switch dragging alive even after the cursor leaves
+            // the small standalone dialog bounds.
+            if let Some((lx, ly)) = win32_window::cursor_in_window_logical(window) {
                 self.cursor = Some((lx, ly));
+                if let Some(drag) = self.switch_drag.as_mut() {
+                    drag.update(lx);
+                }
                 self.press_gesture.update(lx, ly);
+            }
+        } else if let Some((lx, ly)) = win32_window::cursor_in_window_logical(window) {
+            let vp = window.viewport_size();
+            let inside = lx >= 0.0
+                && ly >= 0.0
+                && lx <= f32::from(vp.width)
+                && ly <= f32::from(vp.height);
+            if !inside {
+                self.cursor = None;
             }
         }
 
@@ -190,91 +298,178 @@ impl Render for CloseConfirmDialog {
         self.last_ms = now;
         self.motion.step(true, dt);
 
-        let raw_delta = self.press_gesture.delta();
-        let panel_held = self.panel_dragging || (self.pressed.is_some() && self.press_gesture.dragged());
-        self.panel_elastic.step(raw_delta, panel_held, dt);
-        let pp = self.panel_elastic.pull();
-
-        let card = Box4::new(PAD + pp[0], PAD + pp[1], CARD_W, CARD_H);
+        let (pad_x, pad_top) = if self.dda_window {
+            (ui_v2::OVERLAY_PAD_X, ui_v2::OVERLAY_PAD_TOP)
+        } else {
+            (0.0, 0.0)
+        };
+        let card = Box4::new(pad_x, pad_top, CARD_W, CARD_H);
         self.card_rect = card;
-        let pad_x = 16.0_f32;
-        let inner_w = card.w - pad_x * 2.0;
-        let r_close = Box4::new(card.right() - pad_x - 26.0, card.y + 13.0, 26.0, 26.0);
-        let r_rem = Box4::new(card.x + pad_x, card.y + 48.0, inner_w, 30.0);
+        let inset_x = 16.0_f32;
+        let inner_w = card.w - inset_x * 2.0;
+        let r_close = Box4::new(card.right() - inset_x - 26.0, card.y + 13.0, 26.0, 26.0);
+        let r_rem = Box4::new(card.x + inset_x, card.y + 49.0, inner_w, 32.0);
+        let sw_base = switch_track(r_rem);
+        let r_switch = Box4::new(r_rem.right() - sw_base.w, sw_base.y, sw_base.w, sw_base.h);
         let btn_y = card.bottom() - 14.0 - 32.0;
         let btn_h = 32.0;
         let gap = 10.0;
         let btn_w = (inner_w - gap) * 0.5;
-        let r_min = Box4::new(card.x + pad_x, btn_y, btn_w, btn_h);
+        let r_min = Box4::new(card.x + inset_x, btn_y, btn_w, btn_h);
         let r_quit = Box4::new(r_min.right() + gap, btn_y, btn_w, btn_h);
         self.r_min = r_min;
         self.r_quit = r_quit;
         self.r_rem = r_rem;
+        self.r_switch = r_switch;
         self.r_close = r_close;
 
         let hot = self.cursor.and_then(|(x, y)| self.hit_at(x, y));
-        self.fb_min
-            .step(hot == Some(Hit::Minimize), self.pressed == Some(Hit::Minimize), dt);
-        self.fb_quit
-            .step(hot == Some(Hit::Quit), self.pressed == Some(Hit::Quit), dt);
-        self.fb_rem
-            .step(hot == Some(Hit::Remember), self.pressed == Some(Hit::Remember), dt);
-        self.fb_close
-            .step(hot == Some(Hit::CloseX), self.pressed == Some(Hit::CloseX), dt);
-        let rem_target = if self.remember { 1.0_f32 } else { 0.0 };
-        let rem_step = (dt as f32 / 140.0).clamp(0.0, 1.0);
-        self.remember_frac += (rem_target - self.remember_frac) * (1.0 - (1.0 - rem_step).powi(2));
-        if (rem_target - self.remember_frac).abs() < 0.005 {
-            self.remember_frac = rem_target;
-        }
+        let raw_delta = self.press_gesture.delta();
+        let mut animating = self.motion.pending()
+            || self.pressed.is_some()
+            || self.switch_drag.is_some();
+        let mut step_ctrl = |fb: &mut Feedback, el: &mut Elastic, is_hot: bool, is_held: bool| {
+            let fb_pending = fb.step(is_hot, is_held, dt);
+            el.step(raw_delta, is_held, dt);
+            fb.pull = el.pull();
+            fb.squeeze = el.squeeze();
+            fb.press = el.pressure().clamp(0.0, 1.0);
+            if fb_pending
+                || fb.pull[0].abs() > 0.02
+                || fb.pull[1].abs() > 0.02
+                || fb.press > 0.005
+            {
+                animating = true;
+            }
+        };
+        step_ctrl(
+            &mut self.fb_min,
+            &mut self.el_min,
+            hot == Some(Hit::Minimize),
+            self.pressed == Some(Hit::Minimize),
+        );
+        step_ctrl(
+            &mut self.fb_quit,
+            &mut self.el_quit,
+            hot == Some(Hit::Quit),
+            self.pressed == Some(Hit::Quit),
+        );
+        step_ctrl(
+            &mut self.fb_rem,
+            &mut self.el_rem,
+            hot == Some(Hit::Remember) || self.switch_drag.is_some(),
+            self.pressed == Some(Hit::Remember) || self.switch_drag.is_some(),
+        );
+        step_ctrl(
+            &mut self.fb_close,
+            &mut self.el_close,
+            hot == Some(Hit::CloseX),
+            self.pressed == Some(Hit::CloseX),
+        );
+
+        let remember_frac = if let Some(drag) = self.switch_drag {
+            self.remember_spring.set_position(drag.fraction as f64);
+            self.remember_spring.set_target_position(drag.fraction as f64);
+            drag.fraction
+        } else {
+            self.remember_spring
+                .set_target_position(if self.remember { 1.0 } else { 0.0 });
+            self.remember_spring.update(dt / 1000.0);
+            if !self.remember_spring.arrived() {
+                animating = true;
+            }
+            self.remember_spring.position().clamp(0.0, 1.0) as f32
+        };
 
         let theme_mode = self.theme_mode;
-        let radius = self.corner_radius.clamp(12.0, 18.0);
         let accent_hex = self.accent_hex;
         let surf_a = self.motion.surface_alpha();
         let cont_a = self.motion.content_alpha();
         let remember = self.remember;
-        let remember_frac = self.remember_frac;
         let fb_min = self.fb_min;
         let fb_quit = self.fb_quit;
         let fb_rem = self.fb_rem;
         let fb_close = self.fb_close;
+        let dda_frame = self.dda_glass.prepare_popover(
+            window,
+            self.dda_window,
+            card,
+            16.0,
+            self.panel_glass_preset,
+            theme_mode.to_ui(),
+            surf_a,
+        );
+        // Only drive continuous frames while animating, dragging, or waiting for initial DDA capture;
+        // avoiding idle 144Hz commits prevents Windows 11 hardware-cursor flicker over stacked overlays.
+        if animating || (self.dda_window && dda_frame.is_none()) {
+            window.request_animation_frame();
+        }
+
+        let drag_regions = drag_regions_for_card(card, [r_close, r_rem, r_min, r_quit]);
 
         div()
             .size_full()
             .bg(gpui_kit::transparent_black())
-            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, _| {
+            .cursor_default()
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
                 this.cursor = Some((x, y));
-                if this.panel_dragging || this.pressed.is_some() {
+                if let Some(drag) = this.switch_drag.as_mut() {
+                    drag.update(x);
+                }
+                if this.pressed.is_some() || this.switch_drag.is_some() {
                     this.press_gesture.update(x, y);
                 }
+                cx.notify();
             }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, ev: &MouseDownEvent, _, _| {
+                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
                     let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
                     this.cursor = Some((x, y));
+                    this.press_gesture.begin(x, y);
                     let hit = this.hit_at(x, y);
-                    this.pressed = hit;
-                    if hit.is_some() {
-                        this.press_gesture.begin(x, y);
-                    } else if this.card_rect.contains(x, y) {
-                        this.panel_dragging = true;
-                        this.press_gesture.begin(x, y);
+                    if hit == Some(Hit::Remember) && this.r_switch.contains(x, y) {
+                        this.switch_drag = Some(SwitchDrag {
+                            index: 0,
+                            track: this.r_switch,
+                            origin: x,
+                            fraction: switch_fraction(this.r_switch, x),
+                            moved: false,
+                        });
+                        this.pressed = Some(Hit::Remember);
+                    } else {
+                        this.switch_drag = None;
+                        this.pressed = hit;
                     }
+                    cx.notify();
                 }),
             )
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, ev: &MouseUpEvent, window, _| {
+                cx.listener(|this, ev: &MouseUpEvent, window, cx| {
                     let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
-                    let dragged = this.press_gesture.dragged();
-                    this.press_gesture.cancel();
-                    this.panel_dragging = false;
+                    this.press_gesture.update(x, y);
+                    if let Some(mut drag) = this.switch_drag.take() {
+                        drag.update(x);
+                        this.pressed = None;
+                        this.press_gesture.cancel();
+                        this.remember = if drag.moved {
+                            drag.fraction >= 0.5
+                        } else {
+                            !this.remember
+                        };
+                        cx.notify();
+                        return;
+                    }
                     let pressed = this.pressed.take();
-                    if !dragged && pressed.is_some() && pressed == this.hit_at(x, y) {
-                        match pressed.unwrap() {
+                    let same = pressed.is_some() && pressed == this.hit_at(x, y);
+                    if !this.press_gesture.release(same) {
+                        cx.notify();
+                        return;
+                    }
+                    if let Some(hit) = pressed {
+                        match hit {
                             Hit::Minimize => {
                                 this.bridge.submit(CloseDialogResult {
                                     choice: CloseChoice::MinimizeToTray,
@@ -297,6 +492,7 @@ impl Render for CloseConfirmDialog {
                             }
                         }
                     }
+                    cx.notify();
                 }),
             )
             .child(
@@ -304,22 +500,25 @@ impl Render for CloseConfirmDialog {
                     move |_, _, _| {},
                     move |_, _, window, cx| {
                         chrome::with_theme_mode(theme_mode.to_ui(), || {
-                            chrome::paint_sidecar_glass_frame(
-                                window,
-                                card,
-                                radius,
-                                theme_mode.to_ui(),
-                                surf_a,
-                            );
+                            if let Some(frame) = dda_frame {
+                                ui_v2::paint_sidecar_dda_glass(window, frame);
+                            } else {
+                                ui_v2::paint_dwm_popover_rim(
+                                    window,
+                                    card,
+                                    8.0,
+                                    theme_mode.to_ui(),
+                                );
+                            }
 
                             let fg_primary = chrome::text(0.95 * cont_a);
-                            let fg_sub = chrome::text(0.82 * cont_a);
+                            let fg_sub = chrome::text(0.84 * cont_a);
 
-                            // Header: title aligned with circular glass close button (matches Settings header)
+                            // Header: title aligned with circular glass close button
                             chrome::paint_text_vcentred(
                                 window,
                                 "关闭窗口",
-                                card.x + pad_x,
+                                card.x + inset_x,
                                 r_close.centre().1,
                                 14.5,
                                 650.0,
@@ -341,10 +540,6 @@ impl Render for CloseConfirmDialog {
                             );
 
                             // Middle option row: Settings-identical switch control for "记住选择"
-                            let sw_w = 38.0_f32;
-                            let sw_h = 22.0_f32;
-                            let sw_x = r_rem.right() - sw_w;
-                            let sw_y = r_rem.y + (r_rem.h - sw_h) * 0.5;
                             chrome::paint_text_vcentred(
                                 window,
                                 "记住选择",
@@ -354,36 +549,61 @@ impl Render for CloseConfirmDialog {
                                 500.0,
                                 fg_sub,
                             );
-                            chrome::paint_switch_with_accent(
-                                window,
-                                sw_x,
-                                sw_y,
+                            let sw_w = (r_switch.w * (1.0 + fb_rem.squeeze[0])).max(24.0);
+                            let sw_h = (r_switch.h * (1.0 + fb_rem.squeeze[1])).max(16.0);
+                            let sw_box = Box4::new(
+                                r_switch.x + (r_switch.w - sw_w) * 0.5 + fb_rem.pull[0],
+                                r_switch.y + (r_switch.h - sw_h) * 0.5 + fb_rem.pull[1],
                                 sw_w,
                                 sw_h,
+                            );
+                            let sw_fb = Feedback {
+                                pull: [0.0, 0.0],
+                                squeeze: [0.0, 0.0],
+                                ..fb_rem
+                            };
+                            chrome::paint_pseudo3d_shadow(
+                                window,
+                                sw_box,
+                                sw_box.h * 0.5,
+                                fb_rem.pull,
+                                cont_a,
+                            );
+                            chrome::paint_switch_with_accent(
+                                window,
+                                sw_box.x,
+                                sw_box.y,
+                                sw_box.w,
+                                sw_box.h,
                                 remember,
                                 remember_frac,
-                                fb_rem,
+                                sw_fb,
                                 accent_hex,
+                                cont_a,
+                            );
+                            chrome::paint_pseudo3d_tilt_sheen(
+                                window,
+                                sw_box,
+                                sw_box.h * 0.5,
+                                fb_rem.pull,
                                 cont_a,
                             );
 
                             // Subtle divider between option row and bottom action buttons
                             chrome::paint_menu_divider(
                                 window,
-                                card.x + pad_x,
+                                card.x + inset_x,
                                 btn_y - 9.0,
                                 inner_w,
                                 cont_a,
                             );
 
-                            // Bottom action buttons: 100% aligned with Settings `Control::Action` glass material
-                            chrome::paint_glass_button(
+                            // Bottom action buttons: borderless accent primary + danger quit
+                            paint_borderless_primary_button(
                                 window,
                                 r_min,
                                 "最小化到托盘",
                                 accent_hex,
-                                false,
-                                false,
                                 fb_min,
                                 cont_a,
                             );
@@ -402,33 +622,83 @@ impl Render for CloseConfirmDialog {
                 )
                 .size_full(),
             )
+            .children(drag_regions.into_iter().map(|r| {
+                div()
+                    .absolute()
+                    .left(px(r.x))
+                    .top(px(r.y))
+                    .w(px(r.w))
+                    .h(px(r.h))
+                    .window_control_area(WindowControlArea::Drag)
+            }))
             .into_any_element()
     }
 }
 
 /// Computes a centered screen origin for the close confirmation dialog over `window`,
 /// clamped to the active display's visible bounds so mini/album modes never clip it.
-pub fn dialog_origin_for(window: &Window, cx: &App) -> (f32, f32) {
+pub fn dialog_origin_for(window: &Window, cx: &App, dda_transparent: bool) -> (f32, f32) {
+    let (dw, dh) = dialog_size(dda_transparent);
     let wb = window.bounds();
     let cx_win = f32::from(wb.origin.x) + f32::from(wb.size.width) * 0.5;
     let cy_win = f32::from(wb.origin.y) + f32::from(wb.size.height) * 0.5;
-    let mut x = cx_win - CLOSE_DIALOG_W * 0.5;
-    let mut y = cy_win - CLOSE_DIALOG_H * 0.5;
+    let mut x = cx_win - dw * 0.5;
+    let mut y = cy_win - dh * 0.5;
     if let Some(d) = window.display(cx) {
         let vb = d.visible_bounds();
         let min_x = f32::from(vb.origin.x) + 8.0;
         let min_y = f32::from(vb.origin.y) + 8.0;
-        let max_x = (f32::from(vb.origin.x) + f32::from(vb.size.width) - CLOSE_DIALOG_W - 8.0).max(min_x);
-        let max_y = (f32::from(vb.origin.y) + f32::from(vb.size.height) - CLOSE_DIALOG_H - 8.0).max(min_y);
+        let max_x = (f32::from(vb.origin.x) + f32::from(vb.size.width) - dw - 8.0).max(min_x);
+        let max_y = (f32::from(vb.origin.y) + f32::from(vb.size.height) - dh - 8.0).max(min_y);
         x = x.clamp(min_x, max_x);
         y = y.clamp(min_y, max_y);
     }
     (x, y)
 }
 
-pub fn dialog_bounds(origin: (f32, f32)) -> gpui_kit::Bounds<gpui_kit::Pixels> {
-    gpui_kit::bounds(
-        point(px(origin.0), px(origin.1)),
-        size(px(CLOSE_DIALOG_W), px(CLOSE_DIALOG_H)),
-    )
+pub fn dialog_bounds(origin: (f32, f32), dda_transparent: bool) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+    let (dw, dh) = dialog_size(dda_transparent);
+    gpui_kit::bounds(point(px(origin.0), px(origin.1)), size(px(dw), px(dh)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dialog_size_adds_overlay_padding_only_for_dda() {
+        assert_eq!(dialog_size(false), (CARD_W, CARD_H));
+        assert_eq!(
+            dialog_size(true),
+            (
+                CARD_W + ui_v2::OVERLAY_PAD_X * 2.0,
+                CARD_H + ui_v2::OVERLAY_PAD_TOP + ui_v2::OVERLAY_PAD_BOT
+            )
+        );
+    }
+
+    #[test]
+    fn close_choice_config_values() {
+        assert_eq!(CloseChoice::MinimizeToTray.as_config_str(), "minimize");
+        assert_eq!(CloseChoice::Quit.as_config_str(), "quit");
+    }
+
+    #[test]
+    fn drag_regions_cover_title_bar_and_exclude_all_controls() {
+        let card = Box4::new(24.0, 16.0, CARD_W, CARD_H);
+        let inset_x = 16.0;
+        let inner_w = card.w - inset_x * 2.0;
+        let r_close = Box4::new(card.right() - inset_x - 26.0, card.y + 13.0, 26.0, 26.0);
+        let r_rem = Box4::new(card.x + inset_x, card.y + 49.0, inner_w, 32.0);
+        let btn_y = card.bottom() - 14.0 - 32.0;
+        let btn_w = (inner_w - 10.0) * 0.5;
+        let r_min = Box4::new(card.x + inset_x, btn_y, btn_w, 32.0);
+        let r_quit = Box4::new(r_min.right() + 10.0, btn_y, btn_w, 32.0);
+        let regions = drag_regions_for_card(card, [r_close, r_rem, r_min, r_quit]);
+        assert!(regions.iter().any(|r| r.contains(card.x + 60.0, card.y + 24.0)));
+        for ctl in [r_close, r_rem, r_min, r_quit] {
+            let (cx, cy) = ctl.centre();
+            assert!(!regions.iter().any(|r| r.contains(cx, cy)));
+        }
+    }
 }

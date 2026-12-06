@@ -25,7 +25,6 @@ use gpui_kit::{
 use oly_core::scroll::{Spring, SpringParams};
 use oly_ui::chrome;
 use oly_ui::color::smoothstep01;
-use oly_ui::elastic::{Elastic, PressGesture};
 use oly_ui::interaction::{Feedback, state_icon_spring};
 use oly_ui::win32_window;
 
@@ -36,6 +35,7 @@ use crate::player::desktop_lyrics::{
 };
 use crate::player::icons::{self, Icon};
 use crate::player::model::{Box4, ThemeMode};
+use crate::player::ui_v2;
 use oly_ui::panel_motion::PanelMotion;
 use crate::player::view::{VERSION_HEADER, VERSION_ROW, offset_label};
 
@@ -92,6 +92,7 @@ pub struct WallpaperControlBar {
     pending_open_cover: Arc<AtomicBool>,
     more_closed_flag: Arc<AtomicBool>,
     idle_poll_pending: bool,
+    dda_glass: ui_v2::SidecarDdaGlass,
     started: Instant,
     last_ms: f64,
 }
@@ -130,6 +131,7 @@ impl WallpaperControlBar {
             pending_open_cover: Arc::new(AtomicBool::new(false)),
             more_closed_flag: Arc::new(AtomicBool::new(false)),
             idle_poll_pending: false,
+            dda_glass: ui_v2::SidecarDdaGlass::default(),
             started: Instant::now(),
             last_ms: 0.0,
         }
@@ -219,11 +221,13 @@ impl WallpaperControlBar {
             crate::player::desktop_lyrics::VOLUME_POPOVER_H,
         );
         let pos = self.popover_origin(anchor, pw, ph, window, cx);
+        let dda = self.dl_bridge.read_snapshot().display.desktop_refraction;
         let bridge = self.dl_bridge.clone();
         self.volume_popover = DesktopLyricsView::spawn_glass_popover(
             "OverLyrics Wallpaper Volume",
             pos,
             (pw, ph),
+            dda,
             window,
             cx,
             move |_, _| DesktopVolumePopover::new(bridge),
@@ -242,6 +246,7 @@ impl WallpaperControlBar {
         self.close_popovers(cx);
         let (pw, ph) = (MORE_WIN_W, MORE_WIN_H);
         let pos = self.popover_origin(anchor, pw, ph, window, cx);
+        let dda = self.dl_bridge.read_snapshot().display.desktop_refraction;
         let wp = self.wp_bridge.clone();
         let dl = self.dl_bridge.clone();
         let open_picker = self.pending_open_picker.clone();
@@ -251,6 +256,7 @@ impl WallpaperControlBar {
             "OverLyrics Wallpaper More",
             pos,
             (pw, ph),
+            dda,
             window,
             cx,
             move |_, _| WallpaperMorePopover::new(wp, dl, open_picker, open_cover, closed_flag),
@@ -267,12 +273,14 @@ impl WallpaperControlBar {
             .unwrap_or_else(|| Box4::new(CONTROL_BAR_W - 76.0, 6.0, 32.0, 44.0));
         let (pw, ph) = (COVER_CARD_W + COVER_PAD * 2.0, COVER_CARD_H + COVER_PAD * 2.0);
         let pos = self.popover_origin(anchor, pw, ph, window, cx);
+        let dda = self.dl_bridge.read_snapshot().display.desktop_refraction;
         let wp = self.wp_bridge.clone();
         let dl = self.dl_bridge.clone();
         self.cover_popover = DesktopLyricsView::spawn_glass_popover(
             "OverLyrics Wallpaper Cover",
             pos,
             (pw, ph),
+            dda,
             window,
             cx,
             move |_, _| WallpaperCoverPopover::new(wp, dl),
@@ -293,11 +301,13 @@ impl WallpaperControlBar {
             .map(|(_, r)| *r)
             .unwrap_or_else(|| Box4::new(CONTROL_BAR_W - 76.0, 6.0, 32.0, 44.0));
         let pos = self.popover_origin(anchor, pw, ph, window, cx);
+        let dda = snap.display.desktop_refraction;
         let bridge = self.dl_bridge.clone();
         self.picker_popover = DesktopLyricsView::spawn_glass_popover(
             "OverLyrics Wallpaper Lyrics",
             pos,
             (pw, ph),
+            dda,
             window,
             cx,
             move |_, _| DesktopLyricsPickerPopover::new(bridge),
@@ -542,6 +552,16 @@ impl Render for WallpaperControlBar {
         let theme_mode = snap.display.theme_mode;
         let light_panel = theme_mode == ThemeMode::Light;
         let pinned = self.pinned;
+        let dda_frame = self.dda_glass.prepare(
+            window,
+            snap.display.desktop_refraction,
+            pill,
+            pill.h * 0.5,
+            snap.display.panel_glass_preset,
+            theme_mode.to_ui(),
+            true,
+            1.0,
+        );
 
         div()
             .size_full()
@@ -649,8 +669,12 @@ impl Render for WallpaperControlBar {
                 canvas(
                     |_, _, _| (),
                     move |_, _, window, cx| {
-                        chrome::set_light_theme(light_panel);
-                        chrome::paint_sidecar_glass_frame(window, pill, pill.h * 0.5, theme_mode.to_ui(), 1.0);
+                        chrome::with_theme_mode(theme_mode.to_ui(), || {
+                        if let Some(frame) = dda_frame {
+                            ui_v2::paint_sidecar_dda_glass(window, frame);
+                        } else {
+                            chrome::paint_sidecar_glass_frame(window, pill, pill.h * 0.5, theme_mode.to_ui(), 1.0);
+                        }
 
                         // Collapsed rest state: main-window-style gradient progress bar with luminous endpoint.
                         let prog_alpha = 1.0 - smoothstep01((expand_t * 1.45).clamp(0.0, 1.0));
@@ -833,7 +857,7 @@ impl Render for WallpaperControlBar {
                                 }
                             }
                         }
-                        chrome::set_light_theme(false);
+                        });
                     },
                 )
                 .size_full(),
@@ -844,7 +868,7 @@ impl Render for WallpaperControlBar {
 
 const MORE_CARD_W: f32 = 248.0;
 const MORE_CARD_H: f32 = 194.0;
-const MORE_PAD: f32 = 12.0;
+const MORE_PAD: f32 = 0.0;
 const MORE_WIN_W: f32 = MORE_CARD_W + MORE_PAD * 2.0;
 const MORE_WIN_H: f32 = MORE_CARD_H + MORE_PAD * 2.0;
 
@@ -861,15 +885,16 @@ struct WallpaperMorePopover {
     open_cover_flag: Arc<AtomicBool>,
     closed_flag: Arc<AtomicBool>,
     motion: PanelMotion,
-    press_gesture: PressGesture,
-    panel_elastic: Elastic,
-    panel_dragging: bool,
     pressed_row: Option<usize>,
+    pressed_stepper: Option<i32>,
+    sync_repeat: oly_ui::interaction::StepperRepeat,
     cursor: Option<(f32, f32)>,
     row_fb: [Feedback; 5],
     minus_fb: Feedback,
     plus_fb: Feedback,
     card_rect: Box4,
+    dda_window: bool,
+    dda_glass: ui_v2::SidecarDdaGlass,
     was_active: bool,
     configured: bool,
     started: Instant,
@@ -884,6 +909,7 @@ impl WallpaperMorePopover {
         open_cover_flag: Arc<AtomicBool>,
         closed_flag: Arc<AtomicBool>,
     ) -> Self {
+        let dda_window = dl_bridge.read_snapshot().display.desktop_refraction;
         Self {
             wp_bridge,
             dl_bridge,
@@ -891,15 +917,16 @@ impl WallpaperMorePopover {
             open_cover_flag,
             closed_flag,
             motion: PanelMotion::default(),
-            press_gesture: PressGesture::default(),
-            panel_elastic: Elastic::default(),
-            panel_dragging: false,
             pressed_row: None,
+            pressed_stepper: None,
+            sync_repeat: oly_ui::interaction::StepperRepeat::default(),
             cursor: None,
             row_fb: [Feedback::default(); 5],
             minus_fb: Feedback::default(),
             plus_fb: Feedback::default(),
             card_rect: Box4::new(MORE_PAD, MORE_PAD, MORE_CARD_W, MORE_CARD_H),
+            dda_window,
+            dda_glass: ui_v2::SidecarDdaGlass::default(),
             was_active: false,
             configured: false,
             started: Instant::now(),
@@ -931,28 +958,30 @@ impl Render for WallpaperMorePopover {
         if let Some(hwnd) = win32_window::hwnd_from_window(window) {
             if !self.configured {
                 self.configured = true;
+                let dda = self.dda_window;
                 window.defer(cx, move |_, _| {
-                    win32_window::configure_desktop_overlay(hwnd);
+                    if dda {
+                        win32_window::configure_desktop_overlay(hwnd);
+                    } else {
+                        win32_window::configure_blurred_popover(hwnd);
+                    }
                 });
             }
         }
         if window.is_window_active() {
             self.was_active = true;
-        } else if self.was_active && !self.panel_dragging {
+        } else if self.was_active {
             self.closed_flag.store(true, Ordering::SeqCst);
             window.remove_window();
             return div().into_any_element();
         }
         if !win32_window::is_left_mouse_down() {
-            if self.panel_dragging || self.pressed_row.is_some() {
-                self.panel_dragging = false;
-                self.pressed_row = None;
-                self.press_gesture.cancel();
-            }
-        } else if self.panel_dragging || self.pressed_row.is_some() {
+            self.pressed_row = None;
+            self.pressed_stepper = None;
+            self.sync_repeat.cancel();
+        } else if self.pressed_row.is_some() || self.pressed_stepper.is_some() {
             if let Some((lx, ly)) = win32_window::cursor_in_window_logical(window) {
                 self.cursor = Some((lx, ly));
-                self.press_gesture.update(lx, ly);
             }
         }
 
@@ -961,11 +990,24 @@ impl Render for WallpaperMorePopover {
         self.last_ms = now;
         self.motion.step(true, dt);
 
-        let raw_delta = self.press_gesture.delta();
-        let held = self.panel_dragging || (self.pressed_row.is_some() && self.press_gesture.dragged());
-        self.panel_elastic.step(raw_delta, held, dt);
-        let pp = self.panel_elastic.pull();
-        let card = Box4::new(MORE_PAD + pp[0], MORE_PAD + pp[1], MORE_CARD_W, MORE_CARD_H);
+        if self.sync_repeat.is_active() {
+            if self.pressed_stepper.is_some() && win32_window::is_left_mouse_down() {
+                self.sync_repeat.set_shift(win32_window::is_shift_down());
+                let step = self.sync_repeat.step(now);
+                if step != 0 {
+                    self.dl_bridge.push(DesktopCommand::SyncNudge(step as i64 * 200));
+                }
+            } else {
+                self.sync_repeat.cancel();
+            }
+        }
+
+        let (pad_x, pad_top) = if self.dda_window {
+            (ui_v2::OVERLAY_PAD_X, ui_v2::OVERLAY_PAD_TOP)
+        } else {
+            (MORE_PAD, MORE_PAD)
+        };
+        let card = Box4::new(pad_x, pad_top, MORE_CARD_W, MORE_CARD_H);
         self.card_rect = card;
 
         let snap = self.dl_bridge.read_snapshot();
@@ -974,12 +1016,12 @@ impl Render for WallpaperMorePopover {
 
         self.minus_fb.step(
             self.cursor.is_some_and(|(mx, my)| minus_r.contains(mx, my)),
-            false,
+            self.pressed_stepper == Some(-1),
             dt,
         );
         self.plus_fb.step(
             self.cursor.is_some_and(|(mx, my)| plus_r.contains(mx, my)),
-            false,
+            self.pressed_stepper == Some(1),
             dt,
         );
         for i in 0..5 {
@@ -991,11 +1033,20 @@ impl Render for WallpaperMorePopover {
         let surf_a = self.motion.surface_alpha();
         let cont_a = self.motion.content_alpha();
         let theme_mode = snap.display.theme_mode;
-        let panel_radius = snap.display.corner_radius.clamp(12.0, 22.0);
+        let panel_radius = 8.0_f32;
         let sync_text = offset_label(snap.sync_offset_ms);
         let row_fb = self.row_fb;
         let minus_fb = self.minus_fb;
         let plus_fb = self.plus_fb;
+        let dda_frame = self.dda_glass.prepare_popover(
+            window,
+            self.dda_window && snap.display.desktop_refraction,
+            card,
+            16.0,
+            snap.display.panel_glass_preset,
+            theme_mode.to_ui(),
+            surf_a,
+        );
 
         div()
             .size_full()
@@ -1003,9 +1054,6 @@ impl Render for WallpaperMorePopover {
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, _| {
                 let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
                 this.cursor = Some((x, y));
-                if this.panel_dragging || this.pressed_row.is_some() {
-                    this.press_gesture.update(x, y);
-                }
             }))
             .on_mouse_down(
                 MouseButton::Left,
@@ -1016,37 +1064,44 @@ impl Render for WallpaperMorePopover {
                     let r0 = Self::row_rect(c, 0);
                     let (m_r, p_r) = Self::stepper_rects(r0);
                     if m_r.contains(mx, my) {
-                        this.dl_bridge.push(DesktopCommand::SyncNudge(-200));
+                        this.pressed_stepper = Some(-1);
+                        let now_ms = this.started.elapsed().as_secs_f64() * 1000.0;
+                        this.sync_repeat.begin(-1, now_ms, win32_window::is_shift_down());
                         return;
                     }
                     if p_r.contains(mx, my) {
-                        this.dl_bridge.push(DesktopCommand::SyncNudge(200));
+                        this.pressed_stepper = Some(1);
+                        let now_ms = this.started.elapsed().as_secs_f64() * 1000.0;
+                        this.sync_repeat.begin(1, now_ms, win32_window::is_shift_down());
                         return;
                     }
                     for i in 1..5 {
                         if Self::row_rect(c, i).contains(mx, my) {
                             this.pressed_row = Some(i);
-                            this.press_gesture.begin(mx, my);
                             return;
                         }
-                    }
-                    if c.contains(mx, my) {
-                        this.panel_dragging = true;
-                        this.press_gesture.begin(mx, my);
                     }
                 }),
             )
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseUpEvent, window, _| {
-                    let dragged = this.press_gesture.dragged();
-                    this.press_gesture.cancel();
-                    this.panel_dragging = false;
-                    let down = this.pressed_row.take();
-                    if dragged {
+                    let (mx, my) = (f32::from(ev.position.x), f32::from(ev.position.y));
+                    if let Some(dir) = this.pressed_stepper.take() {
+                        let r0 = Self::row_rect(this.card_rect, 0);
+                        let (m_r, p_r) = Self::stepper_rects(r0);
+                        let still_inside = if dir < 0 {
+                            m_r.contains(mx, my)
+                        } else {
+                            p_r.contains(mx, my)
+                        };
+                        let step = this.sync_repeat.finish_click(dir, win32_window::is_shift_down());
+                        if still_inside && step != 0 {
+                            this.dl_bridge.push(DesktopCommand::SyncNudge(step as i64 * 200));
+                        }
                         return;
                     }
-                    let (mx, my) = (f32::from(ev.position.x), f32::from(ev.position.y));
+                    let down = this.pressed_row.take();
                     if let Some(i) = down {
                         if Self::row_rect(this.card_rect, i).contains(mx, my) {
                             match i {
@@ -1074,7 +1129,11 @@ impl Render for WallpaperMorePopover {
                     |_, _, _| (),
                     move |_, _, window, cx| {
                         chrome::with_theme_mode(theme_mode.to_ui(), || {
-                            chrome::paint_sidecar_glass_frame(window, card, panel_radius, theme_mode.to_ui(), surf_a);
+                            if let Some(frame) = dda_frame {
+                                ui_v2::paint_sidecar_dda_glass(window, frame);
+                            } else {
+                                ui_v2::paint_dwm_popover_rim(window, card, panel_radius, theme_mode.to_ui());
+                            }
                             let rows: [(&str, Icon, bool); 5] = [
                                 ("歌词同步", Icon::Sync, false),
                                 ("歌词版本", Icon::List, true),
@@ -1138,7 +1197,7 @@ impl Render for WallpaperMorePopover {
 
 const COVER_CARD_W: f32 = 228.0;
 const COVER_CARD_H: f32 = 108.0;
-const COVER_PAD: f32 = 14.0;
+const COVER_PAD: f32 = 0.0;
 
 /// Compact Liquid Glass popover for toggling Wallpaper cover visibility & motion cover.
 struct WallpaperCoverPopover {
@@ -1148,11 +1207,10 @@ struct WallpaperCoverPopover {
     cursor: Option<(f32, f32)>,
     row_fb: [Feedback; 2],
     sw_springs: [oly_ui::spring::Spring; 2],
-    press_gesture: PressGesture,
-    panel_elastic: Elastic,
-    panel_dragging: bool,
     pressed_row: Option<usize>,
     card_rect: Box4,
+    dda_window: bool,
+    dda_glass: ui_v2::SidecarDdaGlass,
     was_active: bool,
     configured: bool,
     started: Instant,
@@ -1162,6 +1220,7 @@ struct WallpaperCoverPopover {
 impl WallpaperCoverPopover {
     fn new(wp_bridge: Arc<SharedWallpaperBridge>, dl_bridge: Arc<SharedDesktopBridge>) -> Self {
         let snap = dl_bridge.read_snapshot();
+        let dda_window = snap.display.desktop_refraction;
         Self {
             wp_bridge,
             dl_bridge,
@@ -1172,11 +1231,10 @@ impl WallpaperCoverPopover {
                 state_icon_spring(if snap.display.show_cover { 1.0 } else { 0.0 }),
                 state_icon_spring(if snap.display.motion_cover { 1.0 } else { 0.0 }),
             ],
-            press_gesture: PressGesture::default(),
-            panel_elastic: Elastic::default(),
-            panel_dragging: false,
             pressed_row: None,
             card_rect: Box4::new(COVER_PAD, COVER_PAD, COVER_CARD_W, COVER_CARD_H),
+            dda_window,
+            dda_glass: ui_v2::SidecarDdaGlass::default(),
             was_active: false,
             configured: false,
             started: Instant::now(),
@@ -1200,27 +1258,27 @@ impl Render for WallpaperCoverPopover {
         if let Some(hwnd) = win32_window::hwnd_from_window(window) {
             if !self.configured {
                 self.configured = true;
+                let dda = self.dda_window;
                 window.defer(cx, move |_, _| {
-                    win32_window::configure_desktop_overlay(hwnd);
+                    if dda {
+                        win32_window::configure_desktop_overlay(hwnd);
+                    } else {
+                        win32_window::configure_blurred_popover(hwnd);
+                    }
                 });
             }
         }
         if window.is_window_active() {
             self.was_active = true;
-        } else if self.was_active && !self.panel_dragging {
+        } else if self.was_active {
             window.remove_window();
             return div().into_any_element();
         }
         if !win32_window::is_left_mouse_down() {
-            if self.panel_dragging || self.pressed_row.is_some() {
-                self.panel_dragging = false;
-                self.pressed_row = None;
-                self.press_gesture.cancel();
-            }
-        } else if self.panel_dragging || self.pressed_row.is_some() {
+            self.pressed_row = None;
+        } else if self.pressed_row.is_some() {
             if let Some((lx, ly)) = win32_window::cursor_in_window_logical(window) {
                 self.cursor = Some((lx, ly));
-                self.press_gesture.update(lx, ly);
             }
         }
 
@@ -1229,11 +1287,12 @@ impl Render for WallpaperCoverPopover {
         self.last_ms = now;
         self.motion.step(true, dt);
 
-        let raw_delta = self.press_gesture.delta();
-        let held = self.panel_dragging || (self.pressed_row.is_some() && self.press_gesture.dragged());
-        self.panel_elastic.step(raw_delta, held, dt);
-        let pp = self.panel_elastic.pull();
-        let card = Box4::new(COVER_PAD + pp[0], COVER_PAD + pp[1], COVER_CARD_W, COVER_CARD_H);
+        let (pad_x, pad_top) = if self.dda_window {
+            (ui_v2::OVERLAY_PAD_X, ui_v2::OVERLAY_PAD_TOP)
+        } else {
+            (COVER_PAD, COVER_PAD)
+        };
+        let card = Box4::new(pad_x, pad_top, COVER_CARD_W, COVER_CARD_H);
         self.card_rect = card;
 
         let snap = self.dl_bridge.read_snapshot();
@@ -1249,13 +1308,22 @@ impl Render for WallpaperCoverPopover {
         let surf_a = self.motion.surface_alpha();
         let cont_a = self.motion.content_alpha();
         let theme_mode = snap.display.theme_mode;
-        let panel_radius = snap.display.corner_radius.clamp(12.0, 22.0);
+        let panel_radius = 8.0_f32;
         let accent_hex = snap.display.accent_hex;
         let row_fb = self.row_fb;
         let fracs = [
             self.sw_springs[0].position().clamp(0.0, 1.0) as f32,
             self.sw_springs[1].position().clamp(0.0, 1.0) as f32,
         ];
+        let dda_frame = self.dda_glass.prepare_popover(
+            window,
+            self.dda_window && snap.display.desktop_refraction,
+            card,
+            16.0,
+            snap.display.panel_glass_preset,
+            theme_mode.to_ui(),
+            surf_a,
+        );
 
         div()
             .size_full()
@@ -1263,9 +1331,6 @@ impl Render for WallpaperCoverPopover {
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, _| {
                 let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
                 this.cursor = Some((x, y));
-                if this.panel_dragging || this.pressed_row.is_some() {
-                    this.press_gesture.update(x, y);
-                }
             }))
             .on_mouse_down(
                 MouseButton::Left,
@@ -1276,26 +1341,15 @@ impl Render for WallpaperCoverPopover {
                     for i in 0..2 {
                         if Self::row_rect(c, i).contains(mx, my) {
                             this.pressed_row = Some(i);
-                            this.press_gesture.begin(mx, my);
                             return;
                         }
-                    }
-                    if c.contains(mx, my) {
-                        this.panel_dragging = true;
-                        this.press_gesture.begin(mx, my);
                     }
                 }),
             )
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseUpEvent, _, _| {
-                    let dragged = this.press_gesture.dragged();
-                    this.press_gesture.cancel();
-                    this.panel_dragging = false;
                     let down = this.pressed_row.take();
-                    if dragged {
-                        return;
-                    }
                     let (mx, my) = (f32::from(ev.position.x), f32::from(ev.position.y));
                     if let Some(i) = down {
                         if Self::row_rect(this.card_rect, i).contains(mx, my) {
@@ -1313,13 +1367,11 @@ impl Render for WallpaperCoverPopover {
                     |_, _, _| (),
                     move |_, _, window, cx| {
                         chrome::with_theme_mode(theme_mode.to_ui(), || {
-                            chrome::paint_sidecar_glass_frame(
-                                window,
-                                card,
-                                panel_radius,
-                                theme_mode.to_ui(),
-                                surf_a,
-                            );
+                            if let Some(frame) = dda_frame {
+                                ui_v2::paint_sidecar_dda_glass(window, frame);
+                            } else {
+                                ui_v2::paint_dwm_popover_rim(window, card, panel_radius, theme_mode.to_ui());
+                            }
                             let items = [
                                 ("显示封面", Icon::CoverArt, states[0], fracs[0]),
                                 ("动态封面", Icon::MotionCover, states[1], fracs[1]),

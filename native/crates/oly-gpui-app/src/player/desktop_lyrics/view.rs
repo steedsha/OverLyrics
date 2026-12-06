@@ -168,6 +168,7 @@ pub struct DesktopLyricsView {
     buttons: Vec<(Btn, Box4)>,
     volume_popover: Option<AnyWindowHandle>,
     more_popover: Option<AnyWindowHandle>,
+    orient_popover: Option<AnyWindowHandle>,
     display_popover: Option<AnyWindowHandle>,
     color_popover: Option<AnyWindowHandle>,
     lines_popover: Option<AnyWindowHandle>,
@@ -202,9 +203,10 @@ impl DesktopLyricsView {
                     let saved_cfg = dl.cfg.clone();
                     dl.close_popovers(cx);
                     if let Some(parent) = dl.parent.upgrade() {
-                        parent.update(cx, |pv, _| {
+                        parent.update(cx, |pv, cx| {
                             pv.save_desktop_lyrics_cfg(&saved_cfg);
                             pv.restore_from_desktop_lyrics();
+                            cx.notify();
                         });
                     }
                 });
@@ -269,6 +271,7 @@ impl DesktopLyricsView {
             buttons: Vec::new(),
             volume_popover: None,
             more_popover: None,
+            orient_popover: None,
             display_popover: None,
             color_popover: None,
             lines_popover: None,
@@ -343,7 +346,16 @@ impl DesktopLyricsView {
         }
     }
 
+    fn close_orient_popover(&mut self, cx: &mut App) {
+        self.bridge.orient_popover_open.store(false, Ordering::SeqCst);
+        self.bridge.orient_popover_side.store(0, Ordering::SeqCst);
+        if let Some(h) = self.orient_popover.take() {
+            let _ = h.update(cx, |_, w, _| w.remove_window());
+        }
+    }
+
     pub(crate) fn close_popovers(&mut self, cx: &mut App) {
+        self.close_orient_popover(cx);
         self.close_display_popover(cx);
         if let Some(h) = self.volume_popover.take() {
             let _ = h.update(cx, |_, w, _| w.remove_window());
@@ -492,22 +504,40 @@ impl DesktopLyricsView {
         title: &'static str,
         pos: (f32, f32),
         size_px: (f32, f32),
+        dda_transparent: bool,
         window: &Window,
         cx: &mut App,
         build: impl FnOnce(&mut Window, &mut Context<V>) -> V + 'static,
     ) -> Option<AnyWindowHandle> {
+        let (win_pos, win_size, bg_appearance) = if dda_transparent {
+            (
+                (
+                    pos.0 - crate::player::ui_v2::OVERLAY_PAD_X,
+                    pos.1 - crate::player::ui_v2::OVERLAY_PAD_TOP,
+                ),
+                (
+                    size_px.0 + crate::player::ui_v2::OVERLAY_PAD_X * 2.0,
+                    size_px.1
+                        + crate::player::ui_v2::OVERLAY_PAD_TOP
+                        + crate::player::ui_v2::OVERLAY_PAD_BOT,
+                ),
+                WindowBackgroundAppearance::Transparent,
+            )
+        } else {
+            (pos, size_px, WindowBackgroundAppearance::Blurred)
+        };
         let options = WindowOptions {
             inactive_frame_interval: None,
             window_bounds: Some(WindowBounds::Windowed(gpui_kit::bounds(
-                point(px(pos.0), px(pos.1)),
-                size(px(size_px.0), px(size_px.1)),
+                point(px(win_pos.0), px(win_pos.1)),
+                size(px(win_size.0), px(win_size.1)),
             ))),
             titlebar: Some(TitlebarOptions {
                 title: Some(title.into()),
                 appears_transparent: true,
                 traffic_light_position: None,
             }),
-            window_background: WindowBackgroundAppearance::Blurred,
+            window_background: bg_appearance,
             is_resizable: false,
             is_minimizable: false,
             focus: true,
@@ -521,7 +551,11 @@ impl DesktopLyricsView {
                 let _ = root.update(cx, |r, w, cx| {
                     r.style().background = Some(gpui_kit::transparent_black().into());
                     if let Some(h) = win32_window::hwnd_from_window(w) {
-                        win32_window::configure_blurred_popover(h);
+                        if dda_transparent {
+                            win32_window::configure_desktop_overlay(h);
+                        } else {
+                            win32_window::configure_blurred_popover(h);
+                        }
                     }
                     cx.notify();
                 });
@@ -545,11 +579,13 @@ impl DesktopLyricsView {
         self.bridge.push(DesktopCommand::OpenVolume);
         let (pw, ph) = (VOLUME_POPOVER_W, VOLUME_POPOVER_H);
         let pos = self.open_popover_rect(anchor, pw, ph, window, cx);
+        let dda = self.bridge.read_snapshot().display.desktop_refraction;
         let bridge = self.bridge.clone();
         self.volume_popover = Self::spawn_glass_popover(
             "OverLyrics Desktop Volume",
             pos,
             (pw, ph),
+            dda,
             window,
             cx,
             move |_, _| DesktopVolumePopover::new(bridge),
@@ -571,11 +607,13 @@ impl DesktopLyricsView {
         self.close_popovers(cx);
         let (pw, ph) = (252.0_f32 + POPOVER_ELASTIC_PAD * 2.0, 212.0_f32 + POPOVER_ELASTIC_PAD * 2.0);
         let pos = self.open_popover_rect(anchor, pw, ph, window, cx);
+        let dda = self.bridge.read_snapshot().display.desktop_refraction;
         let bridge = self.bridge.clone();
         self.more_popover = Self::spawn_glass_popover(
             "OverLyrics Desktop Settings",
             pos,
             (pw, ph),
+            dda,
             window,
             cx,
             move |_, _| DesktopMorePopover::new(bridge),
@@ -653,23 +691,92 @@ impl DesktopLyricsView {
         ((px_c, py_c), side)
     }
 
+    fn open_orient_popover(
+        &mut self,
+        more_card_screen: Box4,
+        row_center_y_screen: f32,
+        toggle: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_display_popover(cx);
+        if let Some(h) = self.orient_popover {
+            if !toggle {
+                if h.update(cx, |_, _, _| ()).is_ok() {
+                    return;
+                }
+            }
+            if let Some(h) = self.orient_popover.take() {
+                self.bridge.orient_popover_open.store(false, Ordering::SeqCst);
+                self.bridge.orient_popover_side.store(0, Ordering::SeqCst);
+                if h.update(cx, |_, w, _| w.remove_window()).is_ok() && toggle {
+                    return;
+                }
+            }
+        }
+        if toggle && self.bridge.was_orient_recently_closed() {
+            return;
+        }
+        let card_w = 132.0_f32;
+        let card_h = 82.0_f32;
+        let pw = card_w + POPOVER_ELASTIC_PAD * 2.0;
+        let ph = card_h + POPOVER_ELASTIC_PAD * 2.0;
+        let sel_idx = match self.cfg.orientation {
+            DesktopOrientation::Horizontal => 0.0_f32,
+            DesktopOrientation::Vertical => 1.0_f32,
+        };
+        let align_y = 8.0 + sel_idx * 32.0 + 16.0;
+        let (pos, side) = Self::side_popover_origin(
+            more_card_screen,
+            row_center_y_screen,
+            card_w,
+            card_h,
+            align_y,
+            1,
+            window,
+            cx,
+        );
+        self.bridge.orient_popover_open.store(true, Ordering::SeqCst);
+        self.bridge.orient_popover_side.store(side, Ordering::SeqCst);
+        let dda = self.bridge.read_snapshot().display.desktop_refraction;
+        let bridge = self.bridge.clone();
+        self.orient_popover = Self::spawn_glass_popover(
+            "OverLyrics Desktop Orientation",
+            pos,
+            (pw, ph),
+            dda,
+            window,
+            cx,
+            move |_, _| DesktopOrientPopover::new(bridge),
+        );
+    }
+
     fn open_display_popover(
         &mut self,
         more_card_screen: Box4,
         row_center_y_screen: f32,
+        toggle: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(h) = self.display_popover.take() {
-            self.close_color_popover(cx);
-            self.close_lines_popover(cx);
-            self.bridge.display_popover_open.store(false, Ordering::SeqCst);
-            self.bridge.display_popover_side.store(0, Ordering::SeqCst);
-            if h.update(cx, |_, w, _| w.remove_window()).is_ok() {
-                return;
+        self.close_orient_popover(cx);
+        if let Some(h) = self.display_popover {
+            if !toggle {
+                if h.update(cx, |_, _, _| ()).is_ok() {
+                    return;
+                }
+            }
+            if let Some(h) = self.display_popover.take() {
+                self.close_color_popover(cx);
+                self.close_lines_popover(cx);
+                self.bridge.display_popover_open.store(false, Ordering::SeqCst);
+                self.bridge.display_popover_side.store(0, Ordering::SeqCst);
+                if h.update(cx, |_, w, _| w.remove_window()).is_ok() && toggle {
+                    return;
+                }
             }
         }
-        if self.bridge.was_display_recently_closed() {
+        if toggle && self.bridge.was_display_recently_closed() {
             return;
         }
         let card_w = 252.0_f32;
@@ -704,11 +811,13 @@ impl DesktopLyricsView {
         );
         self.bridge.display_popover_open.store(true, Ordering::SeqCst);
         self.bridge.display_popover_side.store(side, Ordering::SeqCst);
+        let dda = self.bridge.read_snapshot().display.desktop_refraction;
         let bridge = self.bridge.clone();
         self.display_popover = Self::spawn_glass_popover(
             "OverLyrics Desktop Display",
             pos,
             (pw, ph),
+            dda,
             window,
             cx,
             move |_, _| DesktopDisplayPopover::new(bridge),
@@ -719,18 +828,26 @@ impl DesktopLyricsView {
         &mut self,
         parent_card_screen: Box4,
         color_row_center_y_screen: f32,
+        toggle: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.close_lines_popover(cx);
-        if let Some(h) = self.color_popover.take() {
-            self.bridge.color_popover_open.store(false, Ordering::SeqCst);
-            self.bridge.color_popover_side.store(0, Ordering::SeqCst);
-            if h.update(cx, |_, w, _| w.remove_window()).is_ok() {
-                return;
+        if let Some(h) = self.color_popover {
+            if !toggle {
+                if h.update(cx, |_, _, _| ()).is_ok() {
+                    return;
+                }
+            }
+            if let Some(h) = self.color_popover.take() {
+                self.bridge.color_popover_open.store(false, Ordering::SeqCst);
+                self.bridge.color_popover_side.store(0, Ordering::SeqCst);
+                if h.update(cx, |_, w, _| w.remove_window()).is_ok() && toggle {
+                    return;
+                }
             }
         }
-        if self.bridge.was_color_recently_closed() {
+        if toggle && self.bridge.was_color_recently_closed() {
             return;
         }
         let card_w = 240.0_f32;
@@ -760,11 +877,13 @@ impl DesktopLyricsView {
         );
         self.bridge.color_popover_open.store(true, Ordering::SeqCst);
         self.bridge.color_popover_side.store(side, Ordering::SeqCst);
+        let dda = self.bridge.read_snapshot().display.desktop_refraction;
         let bridge = self.bridge.clone();
         self.color_popover = Self::spawn_glass_popover(
             "OverLyrics Desktop Color",
             pos,
             (pw, ph),
+            dda,
             window,
             cx,
             move |_, _| DesktopColorPopover::new(bridge),
@@ -775,18 +894,26 @@ impl DesktopLyricsView {
         &mut self,
         parent_card_screen: Box4,
         row_center_y_screen: f32,
+        toggle: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.close_color_popover(cx);
-        if let Some(h) = self.lines_popover.take() {
-            self.bridge.lines_popover_open.store(false, Ordering::SeqCst);
-            self.bridge.lines_popover_side.store(0, Ordering::SeqCst);
-            if h.update(cx, |_, w, _| w.remove_window()).is_ok() {
-                return;
+        if let Some(h) = self.lines_popover {
+            if !toggle {
+                if h.update(cx, |_, _, _| ()).is_ok() {
+                    return;
+                }
+            }
+            if let Some(h) = self.lines_popover.take() {
+                self.bridge.lines_popover_open.store(false, Ordering::SeqCst);
+                self.bridge.lines_popover_side.store(0, Ordering::SeqCst);
+                if h.update(cx, |_, w, _| w.remove_window()).is_ok() && toggle {
+                    return;
+                }
             }
         }
-        if self.bridge.was_lines_recently_closed() {
+        if toggle && self.bridge.was_lines_recently_closed() {
             return;
         }
         let card_w = 132.0_f32;
@@ -808,11 +935,13 @@ impl DesktopLyricsView {
         );
         self.bridge.lines_popover_open.store(true, Ordering::SeqCst);
         self.bridge.lines_popover_side.store(side, Ordering::SeqCst);
+        let dda = self.bridge.read_snapshot().display.desktop_refraction;
         let bridge = self.bridge.clone();
         self.lines_popover = Self::spawn_glass_popover(
             "OverLyrics Desktop Lines",
             pos,
             (pw, ph),
+            dda,
             window,
             cx,
             move |_, _| DesktopLinesPopover::new(bridge),
@@ -832,11 +961,13 @@ impl DesktopLyricsView {
             self.bar_rect
         };
         let pos = self.open_popover_rect(anchor, pw, ph, window, cx);
+        let dda = snap.display.desktop_refraction;
         let bridge = self.bridge.clone();
         self.picker_popover = Self::spawn_glass_popover(
             "OverLyrics Desktop Lyrics Picker",
             pos,
             (pw, ph),
+            dda,
             window,
             cx,
             move |_, _| DesktopLyricsPickerPopover::new(bridge),
@@ -1563,20 +1694,26 @@ impl Render for DesktopLyricsView {
                     self.bridge
                         .push(DesktopCommand::SaveConfig(self.cfg.clone()));
                 }
-                PopoverAction::OpenDisplayPopover(more_card_screen, row_center_y) => {
-                    self.open_display_popover(more_card_screen, row_center_y, window, cx);
+                PopoverAction::OpenOrientPopover(more_card_screen, row_center_y, toggle) => {
+                    self.open_orient_popover(more_card_screen, row_center_y, toggle, window, cx);
+                }
+                PopoverAction::CloseOrientPopover => {
+                    self.close_orient_popover(cx);
+                }
+                PopoverAction::OpenDisplayPopover(more_card_screen, row_center_y, toggle) => {
+                    self.open_display_popover(more_card_screen, row_center_y, toggle, window, cx);
                 }
                 PopoverAction::CloseDisplayPopover => {
                     self.close_display_popover(cx);
                 }
-                PopoverAction::OpenColorPopover(parent_card_screen, color_row_center_y) => {
-                    self.open_color_popover(parent_card_screen, color_row_center_y, window, cx);
+                PopoverAction::OpenColorPopover(parent_card_screen, color_row_center_y, toggle) => {
+                    self.open_color_popover(parent_card_screen, color_row_center_y, toggle, window, cx);
                 }
                 PopoverAction::CloseColorPopover => {
                     self.close_color_popover(cx);
                 }
-                PopoverAction::OpenLinesPopover(parent_card_screen, row_center_y) => {
-                    self.open_lines_popover(parent_card_screen, row_center_y, window, cx);
+                PopoverAction::OpenLinesPopover(parent_card_screen, row_center_y, toggle) => {
+                    self.open_lines_popover(parent_card_screen, row_center_y, toggle, window, cx);
                 }
                 PopoverAction::CloseLinesPopover => {
                     self.close_lines_popover(cx);
@@ -1587,6 +1724,7 @@ impl Render for DesktopLyricsView {
                 PopoverAction::DismissCascadeIfInactive => {
                     let any_active = [
                         self.more_popover,
+                        self.orient_popover,
                         self.display_popover,
                         self.color_popover,
                         self.lines_popover,
@@ -1608,9 +1746,10 @@ impl Render for DesktopLyricsView {
                     let saved_cfg = self.cfg.clone();
                     self.close_popovers(cx);
                     let parent = self.parent.clone();
-                    let _ = parent.update(cx, |pv, _| {
+                    let _ = parent.update(cx, |pv, cx| {
                         pv.save_desktop_lyrics_cfg(&saved_cfg);
                         pv.restore_from_desktop_lyrics();
+                        cx.notify();
                     });
                     window.remove_window();
                     return div().into_any_element();
@@ -2879,6 +3018,13 @@ impl Render for DesktopLyricsView {
             .detach();
         }
 
+        let hover_fr = Box4::new(
+            2.0,
+            2.0,
+            (win_w - 4.0).max(1.0),
+            (win_h - 4.0).max(1.0),
+        );
+
         div()
             .size_full()
             .bg(gpui_kit::transparent_black())
@@ -2963,33 +3109,9 @@ impl Render for DesktopLyricsView {
                     move |_, _, window, cx| {
                         chrome::set_light_theme(false);
 
-                        // 0. Subtle compact outer hover/drag/resize frame around the lyrics window
+                        // 0. Pure transparent hover/drag/resize outline around the lyrics window
                         if hover_alpha > 0.01 {
-                            let fr = Box4::new(
-                                2.0,
-                                2.0,
-                                (win_w - 4.0).max(1.0),
-                                (win_h - 4.0).max(1.0),
-                            );
-                            chrome::fill_round(
-                                window,
-                                fr.x,
-                                fr.y,
-                                fr.w,
-                                fr.h,
-                                15.0,
-                                Hsla::from(gpui_kit::rgb(0x0E1118)).opacity(0.16 * hover_alpha),
-                            );
-                            chrome::stroke_round(
-                                window,
-                                fr.x - 0.5,
-                                fr.y - 0.5,
-                                fr.w + 1.0,
-                                fr.h + 1.0,
-                                15.5,
-                                1.0,
-                                Hsla::from(gpui_kit::rgb(0x000000)).opacity(0.10 * hover_alpha),
-                            );
+                            let fr = hover_fr;
                             let border_a = if hover_resize_edges.is_some_and(|e| e.any()) {
                                 0.44
                             } else {

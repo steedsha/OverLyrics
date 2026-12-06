@@ -72,11 +72,13 @@ pub enum PopoverAction {
     SetColor(u32),
     ToggleAutoScroll,
     SetDisplayLines(u8),
-    OpenDisplayPopover(Box4, f32),
+    OpenOrientPopover(Box4, f32, bool),
+    CloseOrientPopover,
+    OpenDisplayPopover(Box4, f32, bool),
     CloseDisplayPopover,
-    OpenColorPopover(Box4, f32),
+    OpenColorPopover(Box4, f32, bool),
     CloseColorPopover,
-    OpenLinesPopover(Box4, f32),
+    OpenLinesPopover(Box4, f32, bool),
     CloseLinesPopover,
     OpenLyricsPicker,
     DismissCascadeIfInactive,
@@ -89,6 +91,8 @@ pub struct SharedDesktopBridge {
     commands: Mutex<Vec<DesktopCommand>>,
     cfg: Mutex<DesktopLyricsConfig>,
     popover_actions: Mutex<Vec<PopoverAction>>,
+    pub orient_popover_open: AtomicBool,
+    pub orient_popover_side: AtomicI8,
     pub display_popover_open: AtomicBool,
     pub display_popover_side: AtomicI8,
     pub color_popover_open: AtomicBool,
@@ -98,6 +102,7 @@ pub struct SharedDesktopBridge {
     pub lines_popover_side: AtomicI8,
     volume_closed_at: Mutex<Option<Instant>>,
     more_closed_at: Mutex<Option<Instant>>,
+    orient_closed_at: Mutex<Option<Instant>>,
     display_closed_at: Mutex<Option<Instant>>,
     color_closed_at: Mutex<Option<Instant>>,
     lines_closed_at: Mutex<Option<Instant>>,
@@ -129,6 +134,12 @@ impl SharedDesktopBridge {
         Self::mark_closed(&self.more_closed_at);
     }
 
+    pub fn mark_orient_closed(&self) {
+        self.orient_popover_open.store(false, Ordering::SeqCst);
+        self.orient_popover_side.store(0, Ordering::SeqCst);
+        Self::mark_closed(&self.orient_closed_at);
+    }
+
     pub fn mark_display_closed(&self) {
         self.display_popover_open.store(false, Ordering::SeqCst);
         self.display_popover_side.store(0, Ordering::SeqCst);
@@ -153,6 +164,10 @@ impl SharedDesktopBridge {
 
     pub fn was_more_recently_closed(&self) -> bool {
         Self::take_recently_closed(&self.more_closed_at, 260)
+    }
+
+    pub fn was_orient_recently_closed(&self) -> bool {
+        Self::take_recently_closed(&self.orient_closed_at, 260)
     }
 
     pub fn was_display_recently_closed(&self) -> bool {

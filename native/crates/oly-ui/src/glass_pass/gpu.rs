@@ -268,12 +268,16 @@ impl FigmaGlassSpec {
         };
         match mode {
             crate::theme::ThemeMode::Light => {
-                // Airy luminous Light crystal glass matching oly-ui-lab: glossy specular rim
-                // and crisp translucency without turning into a heavy opaque sheet.
-                let min_fill = if is_modal { 0.42 } else { 0.48 };
-                self.fill_alpha = (self.fill_alpha + if is_modal { 0.16 } else { 0.12 })
-                    .max(min_fill)
-                    .min(0.60);
+                // Keep ClearCrystal / PrismWarp genuinely transparent in Light mode (like oly-ui-lab),
+                // while frosted presets carry enough luminous veil for crisp dark text even over dark covers.
+                if self.frost_radius <= 8.0 {
+                    self.fill_alpha = (self.fill_alpha + if is_modal { 0.08 } else { 0.06 })
+                        .clamp(0.06, 0.16);
+                } else if is_modal {
+                    self.fill_alpha = (self.fill_alpha + 0.44).clamp(0.48, 0.56);
+                } else {
+                    self.fill_alpha = (self.fill_alpha + 0.32).clamp(0.36, 0.44);
+                }
                 self.stroke_weight = self.stroke_weight.min(1.5);
                 self.stroke_top_alpha *= 0.82;
                 self.stroke_mid_alpha *= 0.50;
@@ -1371,6 +1375,21 @@ mod tests {
         // Dark uses negative smoked fill_alpha; Clear uses near-zero fill_alpha.
         assert!(FigmaGlassPreset::FrostVeil.spec_for(ThemeMode::Dark).fill_alpha < -0.5);
         assert!(FigmaGlassPreset::FrostVeil.spec_for(ThemeMode::Clear).fill_alpha <= 0.03);
+        // Light ClearCrystal stays crystal-clear on overlays, while FrostVeil carries a frosted veil.
+        assert!(
+            FigmaGlassPreset::ClearCrystal
+                .spec_for(ThemeMode::Light)
+                .for_overlay(ThemeMode::Light, true)
+                .fill_alpha
+                <= 0.18
+        );
+        assert!(
+            FigmaGlassPreset::FrostVeil
+                .spec_for(ThemeMode::Light)
+                .for_overlay(ThemeMode::Light, true)
+                .fill_alpha
+                >= 0.24
+        );
 
         // Pills force true Euclidean circle/pill SDF (corner_smoothing == 0.0) and cap dark lens opacity.
         let dark_lens = FigmaGlassPreset::PrismWarp

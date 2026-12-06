@@ -71,7 +71,7 @@ pub fn ensure_overlay_glass(
     let mut spec = preset
         .spec_for(theme_mode)
         .for_overlay(theme_mode, is_modal);
-    if transparent_window && theme_mode == UiThemeMode::Clear {
+    if transparent_window && !is_modal && theme_mode == UiThemeMode::Clear {
         spec.frost_radius = spec.frost_radius.max(18.0);
         spec.fill_alpha = spec.fill_alpha.min(-0.18);
     }
@@ -125,18 +125,25 @@ pub fn ensure_window_glass(
     preset: FigmaGlassPreset,
     theme_mode: UiThemeMode,
     resizing: bool,
+    is_panel: bool,
+    opacity: f32,
 ) -> Option<(OverlayGlassHandle, f32, f32)> {
     let need_pw = (w * scale).ceil().max(1.0) as u32;
     let need_ph = (h * scale).ceil().max(1.0) as u32;
-    let bucket_pw = need_pw.next_multiple_of(256);
-    let bucket_ph = need_ph.next_multiple_of(256);
+    let (target_pw, target_ph) = if resizing {
+        (need_pw.next_multiple_of(256), need_ph.next_multiple_of(256))
+    } else {
+        (need_pw, need_ph)
+    };
 
     let needs_new = match slot {
         Some(p) => {
             let (cur_w, cur_h) = p.pixels();
-            cur_w < need_pw
-                || cur_h < need_ph
-                || (!resizing && (cur_w > bucket_pw + 512 || cur_h > bucket_ph + 512))
+            if resizing {
+                cur_w < need_pw || cur_h < need_ph
+            } else {
+                cur_w != need_pw || cur_h != need_ph
+            }
         }
         None => true,
     };
@@ -145,18 +152,32 @@ pub fn ensure_window_glass(
             old.destroy(window);
         }
         let mat = Material::popover_clear();
-        if let Ok(panel) = GlassPanel::create(window, bucket_pw, bucket_ph, mat, scale as f64) {
+        if let Ok(panel) = GlassPanel::create(window, target_pw, target_ph, mat, scale as f64) {
             *slot = Some(panel);
         }
     }
 
     let panel = slot.as_mut()?;
     let (cur_pw, cur_ph) = panel.pixels();
-    let mut spec = preset
-        .spec_for(theme_mode)
-        .for_overlay(theme_mode, true);
+    let mut spec = if is_panel {
+        preset.spec_for(theme_mode).for_overlay(theme_mode, true)
+    } else {
+        let mut s = preset.spec_for(theme_mode);
+        if theme_mode == UiThemeMode::Light {
+            s.stroke_weight = s.stroke_weight.min(1.5);
+            s.inner_top_y = s.inner_top_y.min(2.2);
+            s.inner_top_blur = s.inner_top_blur.min(4.5);
+            s.inner_top_alpha *= 0.42;
+            s.inner_bot_y = s.inner_bot_y.clamp(-2.5, 2.5);
+            s.inner_bot_blur = s.inner_bot_blur.min(5.5);
+            s.inner_bot_alpha *= 0.28;
+        }
+        s
+    };
+    spec.drop1_alpha = 0.0;
+    spec.drop2_alpha = 0.0;
     spec.corner_radius = radius;
-    spec.opacity = 1.0;
+    spec.opacity = opacity.clamp(0.0, 1.0);
     panel.set_figma_glass(Some(spec), scale);
     panel.set_shape(
         GlassRect {
@@ -289,4 +310,173 @@ pub fn paint_dwm_popover_rim(
         rim,
         BorderStyle::Solid,
     ));
+}
+
+/// Reusable per-window experimental DDA desktop refraction state for standalone
+/// sidecar/popover windows (wallpaper control bar, desktop lyrics bar & popovers).
+#[derive(Default)]
+pub struct SidecarDdaGlass {
+    backdrop: oly_ui::dda::DdaBackdrop,
+    panel: Option<GlassPanel>,
+    exclude_applied: bool,
+    frames: u8,
+}
+
+#[derive(Clone, Copy)]
+pub struct SidecarDdaFrame {
+    pub dda_surface: CustomSurfaceHandle,
+    pub glass: OverlayGlassHandle,
+    pub rect: Box4,
+    pub bucket_w: f32,
+    pub bucket_h: f32,
+    pub radius: f32,
+    pub use_overlay_pad: bool,
+}
+
+impl SidecarDdaGlass {
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare(
+        &mut self,
+        window: &Window,
+        enabled: bool,
+        rect: Box4,
+        radius: f32,
+        preset: FigmaGlassPreset,
+        theme_mode: UiThemeMode,
+        bucketed: bool,
+        opacity: f32,
+    ) -> Option<SidecarDdaFrame> {
+        self.prepare_inner(window, enabled, rect, radius, preset, theme_mode, bucketed, false, opacity)
+    }
+
+    /// Prepares a standalone transparent popover window with lab-identical Liquid Glass
+    /// (`ensure_overlay_glass(..., is_modal = false)` + outer analytical drop shadow in `OVERLAY_PAD`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_popover(
+        &mut self,
+        window: &Window,
+        enabled: bool,
+        rect: Box4,
+        radius: f32,
+        preset: FigmaGlassPreset,
+        theme_mode: UiThemeMode,
+        opacity: f32,
+    ) -> Option<SidecarDdaFrame> {
+        self.prepare_inner(window, enabled, rect, radius, preset, theme_mode, false, true, opacity)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_inner(
+        &mut self,
+        window: &Window,
+        enabled: bool,
+        rect: Box4,
+        radius: f32,
+        preset: FigmaGlassPreset,
+        theme_mode: UiThemeMode,
+        bucketed: bool,
+        use_overlay_pad: bool,
+        opacity: f32,
+    ) -> Option<SidecarDdaFrame> {
+        self.frames = self.frames.saturating_add(1);
+        let want = enabled
+            && self.frames >= 2
+            && window.is_visible()
+            && opacity > 0.01
+            && rect.w >= 4.0
+            && rect.h >= 4.0;
+        if want != self.exclude_applied {
+            if let Some(hwnd) = oly_ui::win32_window::hwnd_from_window(window) {
+                oly_ui::win32_window::set_exclude_from_capture(hwnd, want);
+                self.exclude_applied = want;
+            }
+        }
+        if !want {
+            self.backdrop.destroy(window);
+            if let Some(mut old) = self.panel.take() {
+                old.destroy(window);
+            }
+            return None;
+        }
+        let scale = window.scale_factor().max(1.0);
+        let hwnd = oly_ui::win32_window::hwnd_from_window(window)?;
+        let ox = (rect.x * scale).round() as i32;
+        let oy = (rect.y * scale).round() as i32;
+        let pw = (rect.w * scale).round().max(1.0) as u32;
+        let ph = (rect.h * scale).round().max(1.0) as u32;
+        let dda_frame = self.backdrop.update_subrect(window, hwnd, ox, oy, pw, ph)?;
+        if use_overlay_pad {
+            let glass = ensure_overlay_glass(
+                &mut self.panel,
+                window,
+                rect.w,
+                rect.h,
+                radius,
+                scale,
+                preset,
+                theme_mode,
+                false,
+                false,
+                opacity,
+            )?;
+            Some(SidecarDdaFrame {
+                dda_surface: dda_frame.surface,
+                glass,
+                rect,
+                bucket_w: rect.w,
+                bucket_h: rect.h,
+                radius,
+                use_overlay_pad: true,
+            })
+        } else {
+            let (glass, bucket_w, bucket_h) = ensure_window_glass(
+                &mut self.panel,
+                window,
+                rect.w,
+                rect.h,
+                radius,
+                scale,
+                preset,
+                theme_mode,
+                bucketed,
+                true,
+                opacity,
+            )?;
+            Some(SidecarDdaFrame {
+                dda_surface: dda_frame.surface,
+                glass,
+                rect,
+                bucket_w,
+                bucket_h,
+                radius,
+                use_overlay_pad: false,
+            })
+        }
+    }
+}
+
+/// Composites a [`SidecarDdaFrame`] onto a standalone sidecar/popover window:
+/// pixel-aligned rounded desktop crop first, followed by the Figma Liquid Glass shader pass.
+pub fn paint_sidecar_dda_glass(window: &mut Window, frame: SidecarDdaFrame) {
+    window.paint_custom_surface_rounded(
+        Bounds {
+            origin: point(px(frame.rect.x), px(frame.rect.y)),
+            size: size(px(frame.rect.w), px(frame.rect.h)),
+        },
+        px(frame.radius),
+        frame.dda_surface,
+    );
+    if frame.use_overlay_pad {
+        paint_overlay_glass(window, frame.rect, frame.glass);
+    } else {
+        window.paint_custom_surface_with_scene(
+            Bounds {
+                origin: point(px(frame.rect.x), px(frame.rect.y)),
+                size: size(px(frame.bucket_w), px(frame.bucket_h)),
+            },
+            frame.glass.surface,
+            frame.glass.snapshot,
+            frame.glass.hook,
+        );
+    }
 }

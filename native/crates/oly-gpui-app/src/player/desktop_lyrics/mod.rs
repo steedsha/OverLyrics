@@ -25,7 +25,7 @@ use oly_core::scroll::{Spring, SpringParams};
 use oly_render::emphasis::{PlainFloat, sample_float, sample_glow};
 use oly_ui::glass_pass::Rect as GlassRect;
 
-use super::chrome::{self, SegmentedLens};
+use super::chrome;
 use oly_ui::elastic::{Elastic, PressGesture};
 use super::icons::{self, Icon};
 use super::interaction::{Feedback, state_icon_spring};

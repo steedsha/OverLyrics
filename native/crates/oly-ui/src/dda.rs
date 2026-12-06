@@ -202,9 +202,23 @@ impl DdaBackdrop {
         width: u32,
         height: u32,
     ) -> Option<DdaFrame> {
+        self.update_subrect(window, hwnd, 0, 0, width, height)
+    }
+
+    /// Like [`Self::update`], but crops a client-relative sub-rectangle `(offset_x, offset_y, width, height)`
+    /// in physical pixels so rounded pills/cards inset inside a transparent window get 1:1 aligned desktop refraction.
+    pub fn update_subrect(
+        &mut self,
+        window: &Window,
+        hwnd: isize,
+        offset_x: i32,
+        offset_y: i32,
+        width: u32,
+        height: u32,
+    ) -> Option<DdaFrame> {
         #[cfg(not(target_os = "windows"))]
         {
-            let _ = (window, hwnd, width, height);
+            let _ = (window, hwnd, offset_x, offset_y, width, height);
             None
         }
         #[cfg(target_os = "windows")]
@@ -214,7 +228,7 @@ impl DdaBackdrop {
             }
             self.register_client();
 
-            let mut origin = POINT { x: 0, y: 0 };
+            let mut origin = POINT { x: offset_x, y: offset_y };
             if !unsafe { ClientToScreen(HWND(hwnd as *mut core::ffi::c_void), &mut origin) }
                 .as_bool()
             {
@@ -332,7 +346,18 @@ impl DdaBackdrop {
                         .is_none_or(|(k, _)| *k != key);
                     if needs_open {
                         let mut opened: Option<ID3D11Texture2D> = None;
-                        unsafe { device.OpenSharedResource(handle, &mut opened) }.ok()?;
+                        if unsafe { device.OpenSharedResource(handle, &mut opened) }.is_err()
+                            || opened.is_none()
+                        {
+                            // Owner window's D3D11 device may have been destroyed (e.g. closed popover);
+                            // drop stale shared outputs so the next frame recreates on a live device.
+                            self.opened_shared = None;
+                            if let Ok(mut h) = hub().lock() {
+                                h.outputs.clear();
+                                h.retry_after = None;
+                            }
+                            return None;
+                        }
                         self.opened_shared = Some((key, opened?));
                     }
                     self.opened_shared.as_ref()?.1.clone()
@@ -478,37 +503,42 @@ fn acquire_latest_frame(out: &mut SharedOutput) -> bool {
     match unsafe { out.dupl.AcquireNextFrame(timeout_ms, &mut info, &mut resource) } {
         Ok(()) => {
             let mut ok = true;
-            if let Some(res) = resource {
-                if let Ok(tex) = res.cast::<ID3D11Texture2D>() {
-                    let mut desc = D3D11_TEXTURE2D_DESC::default();
-                    unsafe { tex.GetDesc(&mut desc) };
-                    // shortcut: SDR BGRA8 only, add HDR FP16 tonemap pass when needed
-                    if desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM {
-                        ok = false;
-                    } else {
-                        let size = (desc.Width, desc.Height);
-                        if out.desktop_copy.is_none() || out.desktop_size != size {
-                            out.desktop_copy =
-                                create_bgra_texture(&out.owner_device, size.0, size.1, true);
-                            out.shared_handle = out.desktop_copy.as_ref().and_then(|t| {
-                                let dxgi_res: IDXGIResource = t.cast().ok()?;
-                                unsafe { dxgi_res.GetSharedHandle() }.ok()
-                            });
-                            out.desktop_size = size;
-                        }
-                        if let Some(copy) = out.desktop_copy.as_ref() {
-                            unsafe {
-                                out.owner_context.CopyResource(copy, &tex);
-                                out.owner_context.Flush();
-                            }
-                            out.has_frame = true;
-                            out.frame_seq = out.frame_seq.wrapping_add(1);
-                        } else {
+            // DXGI can return S_OK with LastPresentTime == 0 && AccumulatedFrames == 0
+            // (e.g. initial empty frame or cursor-only update) where `tex` is uninitialized/black.
+            let has_image_update = info.LastPresentTime != 0 || info.AccumulatedFrames > 0;
+            if has_image_update {
+                if let Some(res) = resource {
+                    if let Ok(tex) = res.cast::<ID3D11Texture2D>() {
+                        let mut desc = D3D11_TEXTURE2D_DESC::default();
+                        unsafe { tex.GetDesc(&mut desc) };
+                        // shortcut: SDR BGRA8 only, add HDR FP16 tonemap pass when needed
+                        if desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM {
                             ok = false;
+                        } else {
+                            let size = (desc.Width, desc.Height);
+                            if out.desktop_copy.is_none() || out.desktop_size != size {
+                                out.desktop_copy =
+                                    create_bgra_texture(&out.owner_device, size.0, size.1, true);
+                                out.shared_handle = out.desktop_copy.as_ref().and_then(|t| {
+                                    let dxgi_res: IDXGIResource = t.cast().ok()?;
+                                    unsafe { dxgi_res.GetSharedHandle() }.ok()
+                                });
+                                out.desktop_size = size;
+                            }
+                            if let Some(copy) = out.desktop_copy.as_ref() {
+                                unsafe {
+                                    out.owner_context.CopyResource(copy, &tex);
+                                    out.owner_context.Flush();
+                                }
+                                out.has_frame = true;
+                                out.frame_seq = out.frame_seq.wrapping_add(1);
+                            } else {
+                                ok = false;
+                            }
                         }
+                    } else {
+                        ok = false;
                     }
-                } else {
-                    ok = false;
                 }
             }
             let _ = unsafe { out.dupl.ReleaseFrame() };

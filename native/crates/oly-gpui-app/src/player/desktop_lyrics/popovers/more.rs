@@ -2,8 +2,7 @@ use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum MoreHit {
-    OrientH,
-    OrientV,
+    OrientRow,
     SyncMinus,
     SyncPlus,
     OpenDisplay,
@@ -30,45 +29,48 @@ pub(in crate::player::desktop_lyrics) enum PaletteDrag {
 pub(in crate::player::desktop_lyrics) struct DesktopMorePopover {
     bridge: Arc<SharedDesktopBridge>,
     motion: PanelMotion,
-    orient_lens: SegmentedLens,
-    orient_dragging: bool,
-    orient_track: (f32, f32),
-    orient_well: Box4,
     feedback: HashMap<MoreHit, Feedback>,
     elastics: HashMap<MoreHit, Elastic>,
     press_gesture: PressGesture,
     pressed_hit: Option<MoreHit>,
+    sync_repeat: oly_ui::interaction::StepperRepeat,
     panel_dragging: bool,
     card_rect: Box4,
+    orient_row_center_y: f32,
     display_row_center_y: f32,
+    hover_submenu: Option<(MoreHit, f64)>,
     was_active: bool,
     configured: bool,
     cursor: Option<(f32, f32)>,
     hits: Vec<(MoreHit, Box4)>,
+    dda_window: bool,
+    dda_glass: crate::player::ui_v2::SidecarDdaGlass,
     started: Instant,
     last_ms: f64,
 }
 
 impl DesktopMorePopover {
     pub(in crate::player::desktop_lyrics) fn new(bridge: Arc<SharedDesktopBridge>) -> Self {
+        let dda_window = bridge.read_snapshot().display.desktop_refraction;
         Self {
             bridge,
             motion: PanelMotion::default(),
-            orient_lens: SegmentedLens::default(),
-            orient_dragging: false,
-            orient_track: (POPOVER_ELASTIC_PAD + 10.0, 232.0),
-            orient_well: Box4::default(),
             feedback: HashMap::new(),
             elastics: HashMap::new(),
             press_gesture: PressGesture::default(),
             pressed_hit: None,
+            sync_repeat: oly_ui::interaction::StepperRepeat::default(),
             panel_dragging: false,
             card_rect: Box4::default(),
+            orient_row_center_y: 0.0,
             display_row_center_y: 0.0,
+            hover_submenu: None,
             was_active: false,
             configured: false,
             cursor: None,
             hits: Vec::new(),
+            dda_window,
+            dda_glass: crate::player::ui_v2::SidecarDdaGlass::default(),
             started: Instant::now(),
             last_ms: 0.0,
         }
@@ -81,45 +83,44 @@ impl Render for DesktopMorePopover {
         if let Some(hwnd) = win32_window::hwnd_from_window(window) {
             if !self.configured {
                 self.configured = true;
+                let dda = self.dda_window;
                 window.defer(cx, move |_, _| {
-                    win32_window::configure_blurred_popover(hwnd);
+                    if dda {
+                        win32_window::configure_desktop_overlay(hwnd);
+                    } else {
+                        win32_window::configure_blurred_popover(hwnd);
+                    }
                 });
             }
         }
-        let child_open = self.bridge.display_popover_open.load(Ordering::SeqCst)
+        let orient_open = self.bridge.orient_popover_open.load(Ordering::SeqCst);
+        let child_open = orient_open
+            || self.bridge.display_popover_open.load(Ordering::SeqCst)
             || self.bridge.color_popover_open.load(Ordering::SeqCst)
             || self.bridge.lines_popover_open.load(Ordering::SeqCst);
         let display_open = self.bridge.display_popover_open.load(Ordering::SeqCst);
         if window.is_window_active() {
             self.was_active = true;
-        } else if self.was_active && !self.orient_dragging && !self.panel_dragging && !child_open {
+        } else if self.was_active && !self.panel_dragging && !child_open {
             self.bridge.mark_more_closed();
             window.remove_window();
             return div().into_any_element();
         }
         if !win32_window::is_left_mouse_down() {
-            if self.orient_dragging {
-                self.orient_dragging = false;
-                self.orient_lens.end_drag();
-            }
             if self.pressed_hit.is_some() || self.panel_dragging {
                 self.pressed_hit = None;
+                self.sync_repeat.cancel();
                 self.panel_dragging = false;
                 self.press_gesture.cancel();
             }
-        } else if self.orient_dragging || self.panel_dragging || self.pressed_hit.is_some() {
+        } else if self.panel_dragging || self.pressed_hit.is_some() {
             if let Some((cx_p, cy_p)) = win32_window::cursor_screen_pos() {
                 let sf = window.scale_factor().max(0.5);
                 let wb = window.bounds();
                 let lx = (cx_p as f32 / sf) - f32::from(wb.origin.x);
                 let ly = (cy_p as f32 / sf) - f32::from(wb.origin.y);
                 self.cursor = Some((lx, ly));
-                if self.orient_dragging {
-                    let (tx, tw) = self.orient_track;
-                    self.orient_lens.update_drag(lx, tx, tw, 2, 1.0);
-                } else {
-                    self.press_gesture.update(lx, ly);
-                }
+                self.press_gesture.update(lx, ly);
             }
         }
 
@@ -128,6 +129,20 @@ impl Render for DesktopMorePopover {
         self.last_ms = now;
         self.motion.step(true, dt);
 
+        if self.sync_repeat.is_active() {
+            if matches!(self.pressed_hit, Some(MoreHit::SyncMinus | MoreHit::SyncPlus))
+                && win32_window::is_left_mouse_down()
+            {
+                self.sync_repeat.set_shift(win32_window::is_shift_down());
+                let step = self.sync_repeat.step(now);
+                if step != 0 {
+                    self.bridge.push(DesktopCommand::SyncNudge(step as i64 * 200));
+                }
+            } else {
+                self.sync_repeat.cancel();
+            }
+        }
+
         let cfg = self.bridge.read_cfg();
         let snap = self.bridge.read_snapshot();
         let vp = window.viewport_size();
@@ -135,50 +150,32 @@ impl Render for DesktopMorePopover {
         let win_h = f32::from(vp.height).max(1.0);
 
         let raw_delta = self.press_gesture.delta();
-        let card_w = (win_w - POPOVER_ELASTIC_PAD * 2.0).max(120.0);
-        let card_h = (win_h - POPOVER_ELASTIC_PAD * 2.0).max(120.0);
-        let cx0 = POPOVER_ELASTIC_PAD;
-        let cy0 = POPOVER_ELASTIC_PAD;
+        let (pad_x, pad_top, pad_bot) = if self.dda_window {
+            (
+                crate::player::ui_v2::OVERLAY_PAD_X,
+                crate::player::ui_v2::OVERLAY_PAD_TOP,
+                crate::player::ui_v2::OVERLAY_PAD_BOT,
+            )
+        } else {
+            (POPOVER_ELASTIC_PAD, POPOVER_ELASTIC_PAD, POPOVER_ELASTIC_PAD)
+        };
+        let card_w = (win_w - pad_x * 2.0).max(120.0);
+        let card_h = (win_h - pad_top - pad_bot).max(120.0);
+        let cx0 = pad_x;
+        let cy0 = pad_top;
         let card_rect = Box4::new(cx0, cy0, card_w, card_h);
         self.card_rect = card_rect;
-
-        let track_x = cx0 + 10.0;
-        let track_w = (card_w - 20.0).max(40.0);
-        let cell_w = track_w * 0.5;
-        let base_well = Box4::new(cx0 + 8.0, cy0 + 6.0, (card_w - 16.0).max(40.0), 32.0);
-        let seg_h = Box4::new(track_x + 1.0, cy0 + 8.0, (cell_w - 2.0).max(16.0), 28.0);
-        let seg_v = Box4::new(track_x + cell_w + 1.0, cy0 + 8.0, (cell_w - 2.0).max(16.0), 28.0);
-        self.orient_track = (track_x, track_w);
-        self.orient_well = base_well;
-
-        let cfg_orient_slot = match cfg.orientation {
-            DesktopOrientation::Horizontal => 0usize,
-            DesktopOrientation::Vertical => 1usize,
-        };
-        let active_orient_hit = if cfg_orient_slot == 0 {
-            MoreHit::OrientH
-        } else {
-            MoreHit::OrientV
-        };
-        let active_orient_fb = self.feedback.get(&active_orient_hit).copied().unwrap_or_default();
-        self.orient_lens.step(
-            cfg_orient_slot as f32 * cell_w + 4.0,
-            (cell_w - 8.0).max(16.0),
-            self.orient_dragging,
-            dt,
-        );
-        let seg_well = self.orient_lens.well_rect(base_well);
-        let orient_lens_box = self.orient_lens.rect(track_x, cy0 + 10.0, 24.0, active_orient_fb);
-        let orient_swell = self.orient_lens.swell();
-        let visual_orient_slot = if self.orient_dragging || self.orient_lens.pending() {
-            (((orient_lens_box.centre().0 - track_x) / cell_w).floor() as i32).clamp(0, 1) as usize
-        } else {
-            cfg_orient_slot
-        };
 
         let row_x = cx0 + 6.0;
         let row_w = (card_w - 12.0).max(40.0);
         let row_h = 35.0_f32;
+        let orient_row = Box4::new(row_x, cy0 + 6.0, row_w, row_h);
+        let orient_pill = Box4::new(cx0 + card_w - 92.0, orient_row.y + (row_h - 25.0) * 0.5, 84.0, 25.0);
+        self.orient_row_center_y = orient_row.centre().1;
+        let orient_label = match cfg.orientation {
+            DesktopOrientation::Horizontal => "横排",
+            DesktopOrientation::Vertical => "竖排",
+        };
         let sync_row = Box4::new(row_x, cy0 + 46.0, row_w, row_h);
         let sync_minus = Box4::new(cx0 + card_w - 119.0, sync_row.y + (row_h - 24.0) * 0.5, 24.0, 24.0);
         let sync_plus = Box4::new(cx0 + card_w - 32.0, sync_row.y + (row_h - 24.0) * 0.5, 24.0, 24.0);
@@ -188,8 +185,7 @@ impl Render for DesktopMorePopover {
         let ret_row = Box4::new(row_x, cy0 + 168.0, row_w, row_h);
 
         let hits = vec![
-            (MoreHit::OrientH, seg_h),
-            (MoreHit::OrientV, seg_v),
+            (MoreHit::OrientRow, orient_row),
             (MoreHit::SyncMinus, sync_minus),
             (MoreHit::SyncPlus, sync_plus),
             (MoreHit::OpenDisplay, display_row),
@@ -197,6 +193,43 @@ impl Render for DesktopMorePopover {
             (MoreHit::ReturnMain, ret_row),
         ];
         self.hits = hits.clone();
+
+        // Hover-triggered cascading submenu for 显示方向; 显示样式 requires manual click.
+        let hovered_sub = self.cursor.and_then(|(mx, my)| {
+            if orient_row.contains(mx, my) {
+                Some(MoreHit::OrientRow)
+            } else {
+                None
+            }
+        });
+        match hovered_sub {
+            Some(target) => {
+                let entered_ms = match self.hover_submenu {
+                    Some((prev, t)) if prev == target => t,
+                    _ => {
+                        self.hover_submenu = Some((target, now));
+                        now
+                    }
+                };
+                if now - entered_ms >= 90.0 && target == MoreHit::OrientRow && !orient_open {
+                    let wb = window.bounds();
+                    let card_screen = Box4::new(
+                        f32::from(wb.origin.x) + card_rect.x,
+                        f32::from(wb.origin.y) + card_rect.y,
+                        card_rect.w,
+                        card_rect.h,
+                    );
+                    self.bridge.push_popover(PopoverAction::OpenOrientPopover(
+                        card_screen,
+                        f32::from(wb.origin.y) + self.orient_row_center_y,
+                        false,
+                    ));
+                }
+            }
+            None => {
+                self.hover_submenu = None;
+            }
+        }
 
         for (hit, rect) in &hits {
             let hot = self.cursor.is_some_and(|(mx, my)| rect.contains(mx, my));
@@ -229,6 +262,15 @@ impl Render for DesktopMorePopover {
         } else {
             format!("{}ms", snap.sync_offset_ms)
         };
+        let dda_frame = self.dda_glass.prepare_popover(
+            window,
+            self.dda_window && snap.display.desktop_refraction,
+            card_rect,
+            16.0,
+            snap.display.panel_glass_preset,
+            theme_mode.to_ui(),
+            surf_a,
+        );
 
         div()
             .size_full()
@@ -236,10 +278,7 @@ impl Render for DesktopMorePopover {
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, _| {
                 let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
                 this.cursor = Some((x, y));
-                if this.orient_dragging {
-                    let (tx, tw) = this.orient_track;
-                    this.orient_lens.update_drag(x, tx, tw, 2, 1.0);
-                } else if this.pressed_hit.is_some() || this.panel_dragging {
+                if this.pressed_hit.is_some() || this.panel_dragging {
                     this.press_gesture.update(x, y);
                 }
             }))
@@ -247,17 +286,16 @@ impl Render for DesktopMorePopover {
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseDownEvent, _, _| {
                     let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
-                    if this.orient_well.contains(x, y) {
-                        this.orient_dragging = true;
-                        let (tx, tw) = this.orient_track;
-                        this.orient_lens.update_drag(x, tx, tw, 2, 1.0);
-                        return;
-                    }
                     let hit = this.hits.iter().find(|(_, r)| r.contains(x, y)).map(|(h, _)| *h);
                     this.press_gesture.begin(x, y);
                     if let Some(h) = hit {
                         this.pressed_hit = Some(h);
                         this.panel_dragging = false;
+                        if matches!(h, MoreHit::SyncMinus | MoreHit::SyncPlus) {
+                            let dir = if h == MoreHit::SyncPlus { 1 } else { -1 };
+                            let now_ms = this.started.elapsed().as_secs_f64() * 1000.0;
+                            this.sync_repeat.begin(dir, now_ms, win32_window::is_shift_down());
+                        }
                     } else if this.card_rect.contains(x, y) {
                         this.pressed_hit = None;
                         this.panel_dragging = true;
@@ -268,42 +306,52 @@ impl Render for DesktopMorePopover {
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseUpEvent, window, _| {
                     let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
-                    if this.orient_dragging {
-                        let (tx, tw) = this.orient_track;
-                        let slot = this.orient_lens.slot_at_release(tx, tw, 2, x);
-                        this.orient_lens.end_drag();
-                        this.orient_dragging = false;
-                        let target = if slot == 0 {
-                            DesktopOrientation::Horizontal
-                        } else {
-                            DesktopOrientation::Vertical
-                        };
-                        if target != this.bridge.read_cfg().orientation {
-                            this.bridge.push_popover(PopoverAction::SetOrientation(target));
-                            window.remove_window();
-                        }
-                        return;
-                    }
                     this.press_gesture.update(x, y);
                     this.panel_dragging = false;
                     let pressed = this.pressed_hit.take();
                     let cur_hit = this.hits.iter().find(|(_, r)| r.contains(x, y)).map(|(h, _)| *h);
                     let same = pressed.is_some() && cur_hit == pressed;
                     if !this.press_gesture.release(same) {
+                        this.sync_repeat.cancel();
                         return;
                     }
                     let Some(hit) = pressed else {
+                        this.sync_repeat.cancel();
                         return;
                     };
                     match hit {
-                        MoreHit::OrientH | MoreHit::OrientV => {}
-                        MoreHit::SyncMinus => this.bridge.push(DesktopCommand::SyncNudge(-200)),
-                        MoreHit::SyncPlus => this.bridge.push(DesktopCommand::SyncNudge(200)),
+                        MoreHit::OrientRow => {
+                            let wb = window.bounds();
+                            let card_screen = Box4::new(
+                                f32::from(wb.origin.x) + this.card_rect.x,
+                                f32::from(wb.origin.y) + this.card_rect.y,
+                                this.card_rect.w,
+                                this.card_rect.h,
+                            );
+                            let row_cy_screen = f32::from(wb.origin.y) + this.orient_row_center_y;
+                            this.bridge.push_popover(PopoverAction::OpenOrientPopover(
+                                card_screen,
+                                row_cy_screen,
+                                true,
+                            ));
+                        }
+                        MoreHit::SyncMinus => {
+                            let step = this.sync_repeat.finish_click(-1, win32_window::is_shift_down());
+                            if step != 0 {
+                                this.bridge.push(DesktopCommand::SyncNudge(step as i64 * 200));
+                            }
+                        }
+                        MoreHit::SyncPlus => {
+                            let step = this.sync_repeat.finish_click(1, win32_window::is_shift_down());
+                            if step != 0 {
+                                this.bridge.push(DesktopCommand::SyncNudge(step as i64 * 200));
+                            }
+                        }
                         MoreHit::OpenDisplay => {
                             let wb = window.bounds();
                             let card_screen = Box4::new(
-                                f32::from(wb.origin.x) + POPOVER_ELASTIC_PAD,
-                                f32::from(wb.origin.y) + POPOVER_ELASTIC_PAD,
+                                f32::from(wb.origin.x) + this.card_rect.x,
+                                f32::from(wb.origin.y) + this.card_rect.y,
                                 this.card_rect.w,
                                 this.card_rect.h,
                             );
@@ -311,6 +359,7 @@ impl Render for DesktopMorePopover {
                             this.bridge.push_popover(PopoverAction::OpenDisplayPopover(
                                 card_screen,
                                 row_cy_screen,
+                                true,
                             ));
                         }
                         MoreHit::LyricsPicker => {
@@ -333,68 +382,71 @@ impl Render for DesktopMorePopover {
                         let fb = |h: MoreHit| fb_map.get(&h).copied().unwrap_or_default();
                         let text = |a: f32| chrome::text(a * cont_a);
 
-                        crate::player::ui_v2::paint_dwm_popover_rim(
-                            window,
-                            card_rect,
-                            8.0,
-                            theme_mode.to_ui(),
-                        );
+                        if let Some(frame) = dda_frame {
+                            crate::player::ui_v2::paint_sidecar_dda_glass(window, frame);
+                        } else {
+                            crate::player::ui_v2::paint_dwm_popover_rim(
+                                window,
+                                card_rect,
+                                8.0,
+                                theme_mode.to_ui(),
+                            );
+                        }
 
-                        // Orientation segmented switcher
-                        chrome::paint_segmented_well(window, seg_well, seg_well.h * 0.5, cont_a);
-                        let (rest_alpha, _) = chrome::segmented_crossfade(orient_swell);
-                        chrome::paint_segmented_rest_pill(
+                        // Row 0: 显示方向 › (hover/click opens side DesktopOrientPopover)
+                        let of = fb(MoreHit::OrientRow);
+                        chrome::control_surface_alpha_radius(window, orient_row, of, orient_open, cont_a, 11.0);
+                        icons::paint(
                             window,
-                            orient_lens_box,
-                            orient_lens_box.h * 0.5,
-                            accent_hex,
-                            rest_alpha,
-                            cont_a,
+                            cx,
+                            Icon::DesktopLyrics,
+                            Box4::new(cx0 + 14.0, orient_row.y + (orient_row.h - 16.0) * 0.5, 16.0, 16.0),
+                            text(0.55 + 0.25 * of.hover),
                         );
-                        for (idx, (label, box_r, hit)) in [
-                            ("横排", seg_h, MoreHit::OrientH),
-                            ("竖排", seg_v, MoreHit::OrientV),
-                        ]
-                        .into_iter()
-                        .enumerate()
-                        {
-                            let selected = idx == visual_orient_slot;
-                            let mf = fb(hit);
-                            if !selected && mf.hover > 0.01 && orient_swell < 0.1 {
-                                chrome::control_surface_alpha(window, box_r, mf, false, cont_a * 0.45);
-                            }
-                            chrome::paint_text_box_centred(
-                                window,
-                                label,
-                                box_r,
-                                12.0,
-                                if selected { 650.0 } else { 550.0 },
-                                if selected {
-                                    chrome::segmented_active_text_blended(accent_hex, rest_alpha, 0.96 * cont_a)
-                                } else {
-                                    text(0.62 + 0.22 * mf.hover)
-                                },
-                            );
-                        }
-                        if orient_swell > 0.005 {
-                            chrome::paint_segmented_lens(
-                                window,
-                                orient_lens_box,
-                                orient_lens_box.h * 0.5,
-                                orient_swell,
-                                fb(if visual_orient_slot == 0 {
-                                    MoreHit::OrientH
-                                } else {
-                                    MoreHit::OrientV
-                                }),
-                                cont_a,
-                            );
-                        }
+                        chrome::paint_text_vcentred(
+                            window,
+                            "显示方向",
+                            cx0 + 38.0,
+                            orient_row.centre().1,
+                            12.0,
+                            if orient_open { 600.0 } else { 500.0 },
+                            if orient_open {
+                                chrome::accent_rgb(accent_hex, 0.96 * cont_a)
+                            } else {
+                                text(0.88 + 0.10 * of.hover)
+                            },
+                        );
+                        chrome::control_surface_alpha_radius(
+                            window,
+                            orient_pill,
+                            of,
+                            orient_open,
+                            cont_a,
+                            orient_pill.h * 0.5,
+                        );
+                        chrome::paint_text_vcentred(
+                            window,
+                            orient_label,
+                            orient_pill.x + 12.0,
+                            orient_pill.centre().1,
+                            11.5,
+                            550.0,
+                            text(0.88),
+                        );
+                        chrome::paint_text_vcentred(
+                            window,
+                            "›",
+                            orient_pill.right() - 14.0,
+                            orient_pill.centre().1 - 0.5,
+                            13.0,
+                            500.0,
+                            text(0.45 + 0.30 * of.hover),
+                        );
 
                         chrome::fill_round(
                             window,
                             cx0 + 12.0,
-                            cy0 + 41.0,
+                            cy0 + 43.0,
                             (card_w - 24.0).max(20.0),
                             0.75,
                             0.35,
@@ -521,14 +573,18 @@ pub(in crate::player::desktop_lyrics) struct DesktopDisplayPopover {
     elastics: HashMap<DisplayHit, Elastic>,
     press_gesture: PressGesture,
     pressed_hit: Option<DisplayHit>,
+    font_repeat: oly_ui::interaction::StepperRepeat,
     panel_dragging: bool,
     card_rect: Box4,
     color_row_center_y: f32,
     lines_row_center_y: f32,
+    hover_submenu: Option<(DisplayHit, f64)>,
     was_active: bool,
     configured: bool,
     cursor: Option<(f32, f32)>,
     hits: Vec<(DisplayHit, Box4)>,
+    dda_window: bool,
+    dda_glass: crate::player::ui_v2::SidecarDdaGlass,
     started: Instant,
     last_ms: f64,
 }
@@ -536,6 +592,7 @@ pub(in crate::player::desktop_lyrics) struct DesktopDisplayPopover {
 impl DesktopDisplayPopover {
     pub(in crate::player::desktop_lyrics) fn new(bridge: Arc<SharedDesktopBridge>) -> Self {
         let cfg = bridge.read_cfg();
+        let dda_window = bridge.read_snapshot().display.desktop_refraction;
         Self {
             bridge,
             motion: PanelMotion::default(),
@@ -544,14 +601,22 @@ impl DesktopDisplayPopover {
             elastics: HashMap::new(),
             press_gesture: PressGesture::default(),
             pressed_hit: None,
+            font_repeat: {
+                let mut r = oly_ui::interaction::StepperRepeat::default();
+                r.shift_multiplier = 3;
+                r
+            },
             panel_dragging: false,
             card_rect: Box4::default(),
             color_row_center_y: 0.0,
             lines_row_center_y: 0.0,
+            hover_submenu: None,
             was_active: false,
             configured: false,
             cursor: None,
             hits: Vec::new(),
+            dda_window,
+            dda_glass: crate::player::ui_v2::SidecarDdaGlass::default(),
             started: Instant::now(),
             last_ms: 0.0,
         }
@@ -564,8 +629,13 @@ impl Render for DesktopDisplayPopover {
         if let Some(hwnd) = win32_window::hwnd_from_window(window) {
             if !self.configured {
                 self.configured = true;
+                let dda = self.dda_window;
                 window.defer(cx, move |_, _| {
-                    win32_window::configure_blurred_popover(hwnd);
+                    if dda {
+                        win32_window::configure_desktop_overlay(hwnd);
+                    } else {
+                        win32_window::configure_blurred_popover(hwnd);
+                    }
                 });
             }
         }
@@ -584,6 +654,7 @@ impl Render for DesktopDisplayPopover {
         if !win32_window::is_left_mouse_down() {
             if self.pressed_hit.is_some() || self.panel_dragging {
                 self.pressed_hit = None;
+                self.font_repeat.cancel();
                 self.panel_dragging = false;
                 self.press_gesture.cancel();
             }
@@ -603,6 +674,20 @@ impl Render for DesktopDisplayPopover {
         self.last_ms = now;
         self.motion.step(true, dt);
 
+        if self.font_repeat.is_active() {
+            if matches!(self.pressed_hit, Some(DisplayHit::FontMinus | DisplayHit::FontPlus))
+                && win32_window::is_left_mouse_down()
+            {
+                self.font_repeat.set_shift(win32_window::is_shift_down());
+                let step = self.font_repeat.step(now);
+                if step != 0 {
+                    self.bridge.push_popover(PopoverAction::FontDelta(step as f32 * 4.0));
+                }
+            } else {
+                self.font_repeat.cancel();
+            }
+        }
+
         let cfg = self.bridge.read_cfg();
         let snap = self.bridge.read_snapshot();
         let vp = window.viewport_size();
@@ -610,10 +695,19 @@ impl Render for DesktopDisplayPopover {
         let win_h = f32::from(vp.height).max(1.0);
 
         let raw_delta = self.press_gesture.delta();
-        let card_w = (win_w - POPOVER_ELASTIC_PAD * 2.0).max(120.0);
-        let card_h = (win_h - POPOVER_ELASTIC_PAD * 2.0).max(100.0);
-        let cx0 = POPOVER_ELASTIC_PAD;
-        let cy0 = POPOVER_ELASTIC_PAD;
+        let (pad_x, pad_top, pad_bot) = if self.dda_window {
+            (
+                crate::player::ui_v2::OVERLAY_PAD_X,
+                crate::player::ui_v2::OVERLAY_PAD_TOP,
+                crate::player::ui_v2::OVERLAY_PAD_BOT,
+            )
+        } else {
+            (POPOVER_ELASTIC_PAD, POPOVER_ELASTIC_PAD, POPOVER_ELASTIC_PAD)
+        };
+        let card_w = (win_w - pad_x * 2.0).max(120.0);
+        let card_h = (win_h - pad_top - pad_bot).max(100.0);
+        let cx0 = pad_x;
+        let cy0 = pad_top;
         let card_rect = Box4::new(cx0, cy0, card_w, card_h);
         self.card_rect = card_rect;
 
@@ -645,6 +739,53 @@ impl Render for DesktopDisplayPopover {
         ];
         self.hits = hits.clone();
 
+        // Hover-triggered cascading L3 submenus for 文字颜色 and 显示行数.
+        let hovered_sub = self.cursor.and_then(|(mx, my)| {
+            if color_row.contains(mx, my) {
+                Some(DisplayHit::ColorPill)
+            } else if lines_row.contains(mx, my) {
+                Some(DisplayHit::LinesPill)
+            } else {
+                None
+            }
+        });
+        match hovered_sub {
+            Some(target) => {
+                let entered_ms = match self.hover_submenu {
+                    Some((prev, t)) if prev == target => t,
+                    _ => {
+                        self.hover_submenu = Some((target, now));
+                        now
+                    }
+                };
+                if now - entered_ms >= 90.0 {
+                    let wb = window.bounds();
+                    let card_screen = Box4::new(
+                        f32::from(wb.origin.x) + card_rect.x,
+                        f32::from(wb.origin.y) + card_rect.y,
+                        card_rect.w,
+                        card_rect.h,
+                    );
+                    if target == DisplayHit::ColorPill && !color_open {
+                        self.bridge.push_popover(PopoverAction::OpenColorPopover(
+                            card_screen,
+                            f32::from(wb.origin.y) + self.color_row_center_y,
+                            false,
+                        ));
+                    } else if target == DisplayHit::LinesPill && !lines_open {
+                        self.bridge.push_popover(PopoverAction::OpenLinesPopover(
+                            card_screen,
+                            f32::from(wb.origin.y) + self.lines_row_center_y,
+                            false,
+                        ));
+                    }
+                }
+            }
+            None => {
+                self.hover_submenu = None;
+            }
+        }
+
         for (hit, rect) in &hits {
             let hot = self.cursor.is_some_and(|(mx, my)| rect.contains(mx, my));
             let held = self.pressed_hit == Some(*hit);
@@ -666,6 +807,15 @@ impl Render for DesktopDisplayPopover {
         let font_label = format!("{}px", cfg.font_size.round() as i32);
         let color_name = color_preset_label(cfg.text_color);
         let lines_label = format!("{} 行", cfg.display_lines.clamp(1, 3));
+        let dda_frame = self.dda_glass.prepare_popover(
+            window,
+            self.dda_window && snap.display.desktop_refraction,
+            card_rect,
+            16.0,
+            snap.display.panel_glass_preset,
+            theme_mode.to_ui(),
+            surf_a,
+        );
 
         div()
             .size_full()
@@ -686,6 +836,11 @@ impl Render for DesktopDisplayPopover {
                     if let Some(h) = hit {
                         this.pressed_hit = Some(h);
                         this.panel_dragging = false;
+                        if matches!(h, DisplayHit::FontMinus | DisplayHit::FontPlus) {
+                            let dir = if h == DisplayHit::FontPlus { 1 } else { -1 };
+                            let now_ms = this.started.elapsed().as_secs_f64() * 1000.0;
+                            this.font_repeat.begin(dir, now_ms, win32_window::is_shift_down());
+                        }
                     } else if this.card_rect.contains(x, y) {
                         this.pressed_hit = None;
                         this.panel_dragging = true;
@@ -702,29 +857,41 @@ impl Render for DesktopDisplayPopover {
                     let cur_hit = this.hits.iter().find(|(_, r)| r.contains(x, y)).map(|(h, _)| *h);
                     let same = pressed.is_some() && cur_hit == pressed;
                     if !this.press_gesture.release(same) {
+                        this.font_repeat.cancel();
                         return;
                     }
                     let Some(hit) = pressed else {
+                        this.font_repeat.cancel();
                         return;
                     };
                     let wb = window.bounds();
                     let card_screen = Box4::new(
-                        f32::from(wb.origin.x) + POPOVER_ELASTIC_PAD,
-                        f32::from(wb.origin.y) + POPOVER_ELASTIC_PAD,
+                        f32::from(wb.origin.x) + this.card_rect.x,
+                        f32::from(wb.origin.y) + this.card_rect.y,
                         this.card_rect.w,
                         this.card_rect.h,
                     );
                     match hit {
-                        DisplayHit::FontMinus => this.bridge.push_popover(PopoverAction::FontDelta(-4.0)),
-                        DisplayHit::FontPlus => this.bridge.push_popover(PopoverAction::FontDelta(4.0)),
+                        DisplayHit::FontMinus => {
+                            let step = this.font_repeat.finish_click(-1, win32_window::is_shift_down());
+                            if step != 0 {
+                                this.bridge.push_popover(PopoverAction::FontDelta(step as f32 * 4.0));
+                            }
+                        }
+                        DisplayHit::FontPlus => {
+                            let step = this.font_repeat.finish_click(1, win32_window::is_shift_down());
+                            if step != 0 {
+                                this.bridge.push_popover(PopoverAction::FontDelta(step as f32 * 4.0));
+                            }
+                        }
                         DisplayHit::AutoScroll => this.bridge.push_popover(PopoverAction::ToggleAutoScroll),
                         DisplayHit::ColorPill => {
                             let row_cy = f32::from(wb.origin.y) + this.color_row_center_y;
-                            this.bridge.push_popover(PopoverAction::OpenColorPopover(card_screen, row_cy));
+                            this.bridge.push_popover(PopoverAction::OpenColorPopover(card_screen, row_cy, true));
                         }
                         DisplayHit::LinesPill => {
                             let row_cy = f32::from(wb.origin.y) + this.lines_row_center_y;
-                            this.bridge.push_popover(PopoverAction::OpenLinesPopover(card_screen, row_cy));
+                            this.bridge.push_popover(PopoverAction::OpenLinesPopover(card_screen, row_cy, true));
                         }
                     }
                 }),
@@ -737,12 +904,16 @@ impl Render for DesktopDisplayPopover {
                         chrome::with_theme_mode(theme_mode.to_ui(), || {
                         let fb = |h: DisplayHit| fb_map.get(&h).copied().unwrap_or_default();
                         let text = |a: f32| chrome::text(a * cont_a);
-                        crate::player::ui_v2::paint_dwm_popover_rim(
-                            window,
-                            card_rect,
-                            8.0,
-                            theme_mode.to_ui(),
-                        );
+                        if let Some(frame) = dda_frame {
+                            crate::player::ui_v2::paint_sidecar_dda_glass(window, frame);
+                        } else {
+                            crate::player::ui_v2::paint_dwm_popover_rim(
+                                window,
+                                card_rect,
+                                8.0,
+                                theme_mode.to_ui(),
+                            );
+                        }
 
                         // 1. 字号大小
                         icons::paint(
@@ -907,6 +1078,250 @@ impl Render for DesktopDisplayPopover {
 }
 
 /// Level 3 side Liquid Glass list for Display Lines (`1 行` / `2 行` / `3 行`).
+/// Level 2 side popover for selecting Desktop Lyrics orientation (横排 / 竖排).
+pub(in crate::player::desktop_lyrics) struct DesktopOrientPopover {
+    bridge: Arc<SharedDesktopBridge>,
+    motion: PanelMotion,
+    feedback: [Feedback; 2],
+    press_gesture: PressGesture,
+    pressed_orient: Option<DesktopOrientation>,
+    panel_dragging: bool,
+    card_rect: Box4,
+    was_active: bool,
+    configured: bool,
+    cursor: Option<(f32, f32)>,
+    hits: [(DesktopOrientation, Box4); 2],
+    dda_window: bool,
+    dda_glass: crate::player::ui_v2::SidecarDdaGlass,
+    started: Instant,
+    last_ms: f64,
+}
+
+impl DesktopOrientPopover {
+    pub(in crate::player::desktop_lyrics) fn new(bridge: Arc<SharedDesktopBridge>) -> Self {
+        let dda_window = bridge.read_snapshot().display.desktop_refraction;
+        Self {
+            bridge,
+            motion: PanelMotion::default(),
+            feedback: [Feedback::default(); 2],
+            press_gesture: PressGesture::default(),
+            pressed_orient: None,
+            panel_dragging: false,
+            card_rect: Box4::default(),
+            was_active: false,
+            configured: false,
+            cursor: None,
+            hits: [
+                (DesktopOrientation::Horizontal, Box4::default()),
+                (DesktopOrientation::Vertical, Box4::default()),
+            ],
+            dda_window,
+            dda_glass: crate::player::ui_v2::SidecarDdaGlass::default(),
+            started: Instant::now(),
+            last_ms: 0.0,
+        }
+    }
+}
+
+impl Render for DesktopOrientPopover {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        window.request_animation_frame();
+        if let Some(hwnd) = win32_window::hwnd_from_window(window) {
+            if !self.configured {
+                self.configured = true;
+                let dda = self.dda_window;
+                window.defer(cx, move |_, _| {
+                    if dda {
+                        win32_window::configure_desktop_overlay(hwnd);
+                    } else {
+                        win32_window::configure_blurred_popover(hwnd);
+                    }
+                });
+            }
+        }
+        if window.is_window_active() {
+            self.was_active = true;
+        } else if self.was_active && !self.panel_dragging {
+            self.bridge.mark_orient_closed();
+            self.bridge.push_popover(PopoverAction::DismissCascadeIfInactive);
+            window.remove_window();
+            return div().into_any_element();
+        }
+        if !win32_window::is_left_mouse_down() {
+            if self.pressed_orient.is_some() || self.panel_dragging {
+                self.pressed_orient = None;
+                self.panel_dragging = false;
+                self.press_gesture.cancel();
+            }
+        } else if self.panel_dragging || self.pressed_orient.is_some() {
+            if let Some((cx_p, cy_p)) = win32_window::cursor_screen_pos() {
+                let sf = window.scale_factor().max(0.5);
+                let wb = window.bounds();
+                let lx = (cx_p as f32 / sf) - f32::from(wb.origin.x);
+                let ly = (cy_p as f32 / sf) - f32::from(wb.origin.y);
+                self.cursor = Some((lx, ly));
+                self.press_gesture.update(lx, ly);
+            }
+        }
+
+        let now = self.started.elapsed().as_secs_f64() * 1000.0;
+        let dt = (now - self.last_ms).clamp(1.0, 80.0);
+        self.last_ms = now;
+        self.motion.step(true, dt);
+
+        let cfg = self.bridge.read_cfg();
+        let snap = self.bridge.read_snapshot();
+        let vp = window.viewport_size();
+        let win_w = f32::from(vp.width).max(1.0);
+        let win_h = f32::from(vp.height).max(1.0);
+
+        let (pad_x, pad_top, pad_bot) = if self.dda_window {
+            (
+                crate::player::ui_v2::OVERLAY_PAD_X,
+                crate::player::ui_v2::OVERLAY_PAD_TOP,
+                crate::player::ui_v2::OVERLAY_PAD_BOT,
+            )
+        } else {
+            (POPOVER_ELASTIC_PAD, POPOVER_ELASTIC_PAD, POPOVER_ELASTIC_PAD)
+        };
+        let card_w = (win_w - pad_x * 2.0).max(80.0);
+        let card_h = (win_h - pad_top - pad_bot).max(64.0);
+        let cx0 = pad_x;
+        let cy0 = pad_top;
+        let card_rect = Box4::new(cx0, cy0, card_w, card_h);
+        self.card_rect = card_rect;
+
+        let hits = [
+            (
+                DesktopOrientation::Horizontal,
+                Box4::new(cx0 + 6.0, cy0 + 8.0, (card_w - 12.0).max(40.0), 30.0),
+            ),
+            (
+                DesktopOrientation::Vertical,
+                Box4::new(cx0 + 6.0, cy0 + 40.0, (card_w - 12.0).max(40.0), 30.0),
+            ),
+        ];
+        self.hits = hits;
+
+        for (idx, &(orient, rect)) in hits.iter().enumerate() {
+            let hot = self.cursor.is_some_and(|(mx, my)| rect.contains(mx, my));
+            let held = self.pressed_orient == Some(orient);
+            self.feedback[idx].step(hot, held, dt);
+        }
+
+        let fb_arr = self.feedback;
+        let surf_a = self.motion.surface_alpha();
+        let cont_a = self.motion.content_alpha();
+        let theme_mode = snap.display.theme_mode;
+        let light_panel = theme_mode == ThemeMode::Light;
+        let accent_hex = snap.display.accent_hex;
+        let cur_orient = cfg.orientation;
+        let dda_frame = self.dda_glass.prepare_popover(
+            window,
+            self.dda_window && snap.display.desktop_refraction,
+            card_rect,
+            16.0,
+            snap.display.panel_glass_preset,
+            theme_mode.to_ui(),
+            surf_a,
+        );
+
+        div()
+            .size_full()
+            .bg(gpui_kit::transparent_black())
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, _| {
+                let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
+                this.cursor = Some((x, y));
+                if this.pressed_orient.is_some() || this.panel_dragging {
+                    this.press_gesture.update(x, y);
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseDownEvent, _, _| {
+                    let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
+                    let hit = this.hits.iter().find(|(_, r)| r.contains(x, y)).map(|(o, _)| *o);
+                    this.press_gesture.begin(x, y);
+                    if let Some(o) = hit {
+                        this.pressed_orient = Some(o);
+                        this.panel_dragging = false;
+                    } else if this.card_rect.contains(x, y) {
+                        this.pressed_orient = None;
+                        this.panel_dragging = true;
+                    }
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseUpEvent, window, _| {
+                    let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
+                    this.press_gesture.update(x, y);
+                    this.panel_dragging = false;
+                    let pressed = this.pressed_orient.take();
+                    let cur = this.hits.iter().find(|(_, r)| r.contains(x, y)).map(|(o, _)| *o);
+                    let same = pressed.is_some() && cur == pressed;
+                    if this.press_gesture.release(same) {
+                        if let Some(o) = pressed {
+                            this.bridge.push_popover(PopoverAction::SetOrientation(o));
+                            this.bridge.mark_orient_closed();
+                            window.remove_window();
+                        }
+                    }
+                }),
+            )
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |_, _, window, _| {
+                        let _ = (light_panel, surf_a);
+                        chrome::with_theme_mode(theme_mode.to_ui(), || {
+                            if let Some(frame) = dda_frame {
+                                crate::player::ui_v2::paint_sidecar_dda_glass(window, frame);
+                            } else {
+                                crate::player::ui_v2::paint_dwm_popover_rim(
+                                    window,
+                                    card_rect,
+                                    8.0,
+                                    theme_mode.to_ui(),
+                                );
+                            }
+                            for (idx, &(orient, r)) in hits.iter().enumerate() {
+                                let selected = orient == cur_orient;
+                                let label = match orient {
+                                    DesktopOrientation::Horizontal => "横排",
+                                    DesktopOrientation::Vertical => "竖排",
+                                };
+                                chrome::paint_menu_row(
+                                    window,
+                                    r,
+                                    label,
+                                    fb_arr[idx],
+                                    accent_hex,
+                                    cont_a,
+                                    chrome::MenuRowStyle {
+                                        radius: 10.0,
+                                        icon_size: 0.0,
+                                        label_inset: 12.0,
+                                        selected: false,
+                                        trailing: if selected {
+                                            chrome::MenuRowTrailing::Checkmark
+                                        } else {
+                                            chrome::MenuRowTrailing::None
+                                        },
+                                        ..Default::default()
+                                    },
+                                    |_, _, _| {},
+                                );
+                            }
+                        });
+                    },
+                )
+                .size_full(),
+            )
+            .into_any_element()
+    }
+}
+
 pub(in crate::player::desktop_lyrics) struct DesktopLinesPopover {
     bridge: Arc<SharedDesktopBridge>,
     motion: PanelMotion,
@@ -919,12 +1334,15 @@ pub(in crate::player::desktop_lyrics) struct DesktopLinesPopover {
     configured: bool,
     cursor: Option<(f32, f32)>,
     hits: [(u8, Box4); 3],
+    dda_window: bool,
+    dda_glass: crate::player::ui_v2::SidecarDdaGlass,
     started: Instant,
     last_ms: f64,
 }
 
 impl DesktopLinesPopover {
     pub(in crate::player::desktop_lyrics) fn new(bridge: Arc<SharedDesktopBridge>) -> Self {
+        let dda_window = bridge.read_snapshot().display.desktop_refraction;
         Self {
             bridge,
             motion: PanelMotion::default(),
@@ -937,6 +1355,8 @@ impl DesktopLinesPopover {
             configured: false,
             cursor: None,
             hits: [(1, Box4::default()), (2, Box4::default()), (3, Box4::default())],
+            dda_window,
+            dda_glass: crate::player::ui_v2::SidecarDdaGlass::default(),
             started: Instant::now(),
             last_ms: 0.0,
         }
@@ -949,8 +1369,13 @@ impl Render for DesktopLinesPopover {
         if let Some(hwnd) = win32_window::hwnd_from_window(window) {
             if !self.configured {
                 self.configured = true;
+                let dda = self.dda_window;
                 window.defer(cx, move |_, _| {
-                    win32_window::configure_blurred_popover(hwnd);
+                    if dda {
+                        win32_window::configure_desktop_overlay(hwnd);
+                    } else {
+                        win32_window::configure_blurred_popover(hwnd);
+                    }
                 });
             }
         }
@@ -990,10 +1415,19 @@ impl Render for DesktopLinesPopover {
         let win_w = f32::from(vp.width).max(1.0);
         let win_h = f32::from(vp.height).max(1.0);
 
-        let card_w = (win_w - POPOVER_ELASTIC_PAD * 2.0).max(80.0);
-        let card_h = (win_h - POPOVER_ELASTIC_PAD * 2.0).max(80.0);
-        let cx0 = POPOVER_ELASTIC_PAD;
-        let cy0 = POPOVER_ELASTIC_PAD;
+        let (pad_x, pad_top, pad_bot) = if self.dda_window {
+            (
+                crate::player::ui_v2::OVERLAY_PAD_X,
+                crate::player::ui_v2::OVERLAY_PAD_TOP,
+                crate::player::ui_v2::OVERLAY_PAD_BOT,
+            )
+        } else {
+            (POPOVER_ELASTIC_PAD, POPOVER_ELASTIC_PAD, POPOVER_ELASTIC_PAD)
+        };
+        let card_w = (win_w - pad_x * 2.0).max(80.0);
+        let card_h = (win_h - pad_top - pad_bot).max(80.0);
+        let cx0 = pad_x;
+        let cy0 = pad_top;
         let card_rect = Box4::new(cx0, cy0, card_w, card_h);
         self.card_rect = card_rect;
 
@@ -1016,6 +1450,15 @@ impl Render for DesktopLinesPopover {
         let light_panel = theme_mode == ThemeMode::Light;
         let accent_hex = snap.display.accent_hex;
         let cur_lines = cfg.display_lines.clamp(1, 3);
+        let dda_frame = self.dda_glass.prepare_popover(
+            window,
+            self.dda_window && snap.display.desktop_refraction,
+            card_rect,
+            16.0,
+            snap.display.panel_glass_preset,
+            theme_mode.to_ui(),
+            surf_a,
+        );
 
         div()
             .size_full()
@@ -1066,12 +1509,16 @@ impl Render for DesktopLinesPopover {
                     move |_, _, window, _| {
                         let _ = (light_panel, surf_a);
                         chrome::with_theme_mode(theme_mode.to_ui(), || {
-                            crate::player::ui_v2::paint_dwm_popover_rim(
-                                window,
-                                card_rect,
-                                8.0,
-                                theme_mode.to_ui(),
-                            );
+                            if let Some(frame) = dda_frame {
+                                crate::player::ui_v2::paint_sidecar_dda_glass(window, frame);
+                            } else {
+                                crate::player::ui_v2::paint_dwm_popover_rim(
+                                    window,
+                                    card_rect,
+                                    8.0,
+                                    theme_mode.to_ui(),
+                                );
+                            }
                             for (idx, &(n, r)) in hits.iter().enumerate() {
                                 let selected = n == cur_lines;
                                 let label = format!("{n} 行");
@@ -1086,7 +1533,7 @@ impl Render for DesktopLinesPopover {
                                         radius: 10.0,
                                         icon_size: 0.0,
                                         label_inset: 12.0,
-                                        selected,
+                                        selected: false,
                                         trailing: if selected {
                                             chrome::MenuRowTrailing::Checkmark
                                         } else {

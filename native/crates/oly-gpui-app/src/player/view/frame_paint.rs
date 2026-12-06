@@ -16,7 +16,10 @@ pub(super) fn paint_frame(
     _picked: usize,
     volume_value: f64,
 ) {
-    let light_window = plan.display.theme_mode == model::ThemeMode::Light && !plan.immersion && plan.mode == Mode::Window;
+    let light_window = plan.display.theme_mode == model::ThemeMode::Light
+        && !plan.immersion
+        && plan.mode == Mode::Window
+        && plan.dda_window_glass.is_none();
     let light_panel = plan.display.theme_mode == model::ThemeMode::Light;
     chrome::set_light_theme(if plan.settings_only { light_panel } else { light_window });
     let m = &plan.metrics;
@@ -54,10 +57,7 @@ pub(super) fn paint_frame(
     } else {
         let bg_color = match plan.display.theme_mode {
             model::ThemeMode::Light if !plan.immersion && plan.mode == Mode::Window => {
-                Hsla::from(rgb(0xFA_FC_FF)).opacity(0.90)
-            }
-            model::ThemeMode::Dark if !plan.immersion => {
-                Hsla::from(rgb(0x14_16_1A)).opacity(0.84)
+                Hsla::from(rgb(0xFA_FC_FF)).opacity(0.46)
             }
             _ => Hsla::from(rgb(0x18_19_1C)).opacity(if plan.immersion { 1.0 } else { 0.29 }),
         };
@@ -840,7 +840,7 @@ pub(super) fn paint_frame(
             }
         }
         if matches!(panel.kind, PanelKind::More | PanelKind::Volume | PanelKind::Picker)
-            || (panel.kind == PanelKind::Settings && (!plan.settings_only || plan.dda_backdrop.is_some()))
+            || (panel.kind == PanelKind::Settings && !plan.settings_only)
         {
             crate::player::ui_v2::paint_overlay_glass(
                 window,
@@ -851,6 +851,8 @@ pub(super) fn paint_frame(
                     hook: panel.hook,
                 },
             );
+        } else if plan.settings_only && panel.kind == PanelKind::Settings && plan.dda_backdrop.is_some() {
+            window.paint_custom_surface_with_scene(bounds, panel.surface, panel.snapshot, panel.hook);
         } else if plan.settings_only && matches!(panel.kind, PanelKind::Settings | PanelKind::Dropdown) {
             crate::player::ui_v2::paint_dwm_popover_rim(
                 window,
@@ -1017,7 +1019,7 @@ pub(super) fn paint_frame(
             lens.hook,
         );
     }
-    if !plan.settings_only && !plan.fullscreen && win_radius > 0.5 {
+    if !plan.settings_only && !plan.fullscreen && win_radius > 0.5 && plan.dda_window_glass.is_none() {
         chrome::stroke_round(
             window,
             0.0,

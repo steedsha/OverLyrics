@@ -533,7 +533,7 @@ impl Settings {
                 "beatFlashStrength" => return json!(1.20),
                 "beatWobbleThreshold" => return json!(1.10),
                 "beatWobbleStrength" => return json!(1.20),
-                "glassPreset" => return json!("frost_veil"),
+                "glassPreset" | "panelGlassPreset" => return json!("frost_veil"),
                 "desktopRefraction" => return json!(false),
                 _ => {}
             }
@@ -1069,8 +1069,8 @@ impl Settings {
         } else {
             (window_bottom - list_h).max(min_top)
         };
-        let list_w = pill.w.max(204.0).min((panel_rect.w - 24.0).max(140.0));
-        let list_x = (pill.right() - list_w).max(panel_rect.x + 12.0);
+        let list_w = pill.w;
+        let list_x = pill.x;
         let rect = Box4::new(list_x, list_y, list_w, list_h);
         let max_scroll = (total_h - list_h).max(0.0);
         let scroll = self.choice_scroll.clamp(0.0, max_scroll);
@@ -1282,14 +1282,15 @@ impl Settings {
     }
     pub fn segmented_track_rect(row: Box4, count: usize) -> Box4 {
         let count = count.max(1);
-        let preferred = if count >= 3 {
-            (row.w * 0.74).clamp(288.0, 344.0)
-        } else {
-            (row.w * 0.50).clamp(176.0, 224.0)
+        let cell_w = match count {
+            1 => 72.0,
+            2 | 3 => 60.0,
+            _ => 56.0,
         };
-        let min_label = if count >= 3 { 72.0 } else { 96.0 };
-        let w = preferred.min((row.w - min_label).max(120.0));
-        Box4::new(row.right() - 8.0 - w, row.y + (row.h - 38.0) * 0.5, w, 38.0)
+        let preferred = (count as f32 * cell_w + 8.0).min(row.w * 0.72);
+        let min_label = if count >= 4 { 72.0 } else { 96.0 };
+        let w = preferred.min((row.w - min_label).max(108.0));
+        Box4::new(row.right() - 8.0 - w, row.y + (row.h - 34.0) * 0.5, w, 34.0)
     }
     pub fn begin_segmented_drag(&mut self, key: &'static str, x: f32, track: Box4, count: usize) {
         let lens = self.segmented_lenses.entry(key).or_default();
