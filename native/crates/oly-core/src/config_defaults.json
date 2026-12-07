@@ -82,7 +82,7 @@
     "glassRenderer": "css",
     "windowBackground": "immersion",
     "immersionCompact": false,
-    "beatFollow": false,
+    "beatFollow": true,
     "beatFlashThreshold": 1.08,
     "beatFlashStrength": 1.2,
     "beatWobbleThreshold": 1.2,

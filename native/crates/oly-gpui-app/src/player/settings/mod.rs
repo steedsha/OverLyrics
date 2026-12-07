@@ -602,7 +602,7 @@ impl Settings {
         };
         if raw.is_null() {
             match resolved.as_ref() {
-                "beatFollow" => return json!(false),
+                "beatFollow" => return json!(true),
                 "beatFlashThreshold" => return json!(1.08),
                 "beatFlashStrength" => return json!(1.20),
                 "beatWobbleThreshold" => return json!(1.20),

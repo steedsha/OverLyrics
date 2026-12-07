@@ -311,29 +311,14 @@ mod separation_tests {
         settings.set_kind(SettingsKind::Application);
         settings.page = 0;
 
-        assert_eq!(settings.value("beatFollow"), json!(false));
+        assert_eq!(settings.value("beatFollow"), json!(true));
         let keys_default: Vec<_> = settings.items().into_iter().map(|i| i.key).collect();
-        assert!(keys_default.contains(&"beatFollow"));
-        for hidden in [
-            "beatFlashThreshold",
-            "beatFlashStrength",
-            "beatWobbleThreshold",
-            "beatWobbleStrength",
-        ] {
-            assert!(
-                !keys_default.contains(&hidden),
-                "{hidden} should be hidden by default when beatFollow is off"
-            );
-        }
-
-        settings.set("beatFollow", json!(true), 0.5, false);
-        let keys_on: Vec<_> = settings.items().into_iter().map(|i| i.key).collect();
-        let follow_pos = keys_on
+        let follow_pos = keys_default
             .iter()
             .position(|&k| k == "beatFollow")
             .expect("beatFollow switch on appearance page");
         assert_eq!(
-            &keys_on[follow_pos + 1..follow_pos + 5],
+            &keys_default[follow_pos + 1..follow_pos + 5],
             &[
                 "beatFlashThreshold",
                 "beatFlashStrength",
@@ -341,7 +326,6 @@ mod separation_tests {
                 "beatWobbleStrength",
             ]
         );
-        assert_eq!(settings.value("beatFollow"), json!(true));
         assert_eq!(settings.value("beatFlashThreshold"), json!(1.08));
         assert_eq!(settings.value("beatFlashStrength"), json!(1.2));
         assert_eq!(settings.value("beatWobbleThreshold"), json!(1.2));
@@ -366,6 +350,22 @@ mod separation_tests {
             assert!(!keys_off.contains(&hidden), "{hidden} should be hidden when beatFollow is off");
         }
         assert!(!Display::from_config(&settings.config).beat_follow);
+
+        settings.set("beatFollow", json!(true), 4., false);
+        let keys_re_on: Vec<_> = settings.items().into_iter().map(|i| i.key).collect();
+        let re_pos = keys_re_on
+            .iter()
+            .position(|&k| k == "beatFollow")
+            .expect("beatFollow switch on appearance page");
+        assert_eq!(
+            &keys_re_on[re_pos + 1..re_pos + 5],
+            &[
+                "beatFlashThreshold",
+                "beatFlashStrength",
+                "beatWobbleThreshold",
+                "beatWobbleStrength",
+            ]
+        );
     }
 
     #[test]
