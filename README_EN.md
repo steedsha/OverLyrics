@@ -23,23 +23,23 @@
   <img src="docs/images/preview-2.png" width="49%" alt="OverLyrics Preview 2" />
 </p>
 
+<p align="center">
+  ▶ Demo Video: <a href="https://www.bilibili.com/video/BV1x51BzjEV6/"><strong>vampire - OverLyrics Lyrics Demo (Bilibili)</strong></a>
+</p>
+
 ## Features
 
-- **Liquid Glass**: DirectWrite text shaping paired with Direct3D 11 shaders, offering `Liquid Glass`, `Light`, and `Dark` themes with customizable corner radii and accent colors.
-- **Dynamic Backdrop**: Real-time OKLCH palette flow extracted from album artwork (with motion cover support) and optional WASAPI audio capture for subtle beat response.
-- **Flexible Modes**: Switch between `Mini`, `Album`, `Lyrics`, and `Window` (including fullscreen), plus an immersive **Wallpaper Mode** that integrates cover art and lyrics into your desktop with a minimalist floating control bar.
-- **Desktop Lyrics**: Borderless always-on-top transparent overlay supporting horizontal and vertical layouts, single/multi-line display, harmony rows, interlude dots, and click-through lock (`Ctrl+L`).
-- **Multi-Source & Offline**: Aggregates **AMLL TTML DB**, **QQ Music**, **Kugou**, **NetEase Cloud Music**, and **LRCLIB**, with manual version switching, automatic local lyrics folder matching, and drag-and-drop import (`.ttml` / `.lrc` / `.qrc` / `.yrc` / `.txt`).
-- **Word Motion & Translation**: Per-syllable sweep, held-note glow and lift emphasis, harmony and duet layouts, plus built-in free and configurable AI translation.
-- **Portable & Auto-Update**: Bundles `Pretendard` and `Qinfeng Hei CHS` fonts inside a single portable `overlyrics.exe` with one-shot tray update notifications and one-click self-update.
+- **Liquid Glass & Immersive Backdrop**: Modern Liquid Glass UI paired with dynamic backgrounds that react to album art and music rhythm.
+- **Flexible Modes & Desktop Integration**: Switch between `Mini`, `Album`, `Lyrics`, `Window`, and fullscreen modes, plus immersive **Wallpaper Mode** and floating **Desktop Lyrics**.
+- **Multi-Source Word Lyrics & Translation**: Aggregates major online lyric providers and local lyrics with word-by-word motion, built-in free translation, and AI translation.
+- **Portable & Ready to Use**: Zero-dependency standalone executable with update notifications and one-click self-update.
 
 ## Quick Start
 
-### Download Release
-
 Grab the standalone **`overlyrics.exe`** from the **[Official Website](https://overlyrics.steedsha.cn)** or **[GitHub Releases](https://github.com/steedsha/OverLyrics/releases)** and launch it directly.
 
-### Build from Source
+<details>
+<summary>Build from Source (Developers)</summary>
 
 **Prerequisites**: Windows 10/11, Rust `>= 1.90` (`x86_64-pc-windows-msvc`), and Visual Studio Build Tools 2022 (Desktop development with C++ + Windows SDK).
 
@@ -50,6 +50,8 @@ cargo build --release -p oly-gpui-app --bin overlyrics
 ```
 
 The standalone binary is produced at `native/target/release/overlyrics.exe`.
+
+</details>
 
 ## Keyboard Shortcuts
 
@@ -67,26 +69,26 @@ The standalone binary is produced at `native/target/release/overlyrics.exe`.
 ## FAQ
 
 <details>
+<summary>Player is not detected (Kugou Music / NetEase Cloud Music / foobar2000 / AIMP)</summary>
+
+OverLyrics reads playback state via Windows System Media Transport Controls (**SMTC**). Some desktop players do not expose standard SMTC out of the box or have buggy native implementations:
+
+| Player | Solution |
+| :--- | :--- |
+| **Kugou Music** | The official desktop client has broken SMTC support; using a third-party client with standard SMTC support is recommended |
+| **NetEase Cloud Music** | Install [BetterNCM (chromatic)](https://github.com/std-microblock/chromatic) and the **[InfLink-rs](https://github.com/apoint123/inflink-rs)** plugin, then restart the player |
+| **foobar2000** | Install the **[foo_mediacontrol](https://github.com/dumbie/foo_mediacontrol)** component and restart foobar2000 |
+| **AIMP** | Install the **[aimp-smtc-sync](https://github.com/kongrolo/aimp-smtc-sync)** plugin and restart AIMP |
+
+</details>
+
+<details>
 <summary>Lyrics are out of sync with playback</summary>
 
-Due to differences across audio releases and lyric sources (such as intro lengths or album vs. single edits), some tracks may naturally have timing offsets that cannot be eliminated automatically. You can adjust them manually:
+Due to differences across audio releases and lyric sources (such as intro lengths or album vs. single edits), some tracks may naturally have timing offsets. You can adjust them manually:
 - Open **More → Lyrics Sync** (`更多 → 歌词同步`) to nudge the offset for the current track;
 - Switch to another candidate in **More → Lyrics Version** (`更多 → 歌词版本`);
 - Adjust the global player offset under **Settings → Global** (`设置 → 全局`) if a specific player has a consistent delay.
-
-</details>
-
-<details>
-<summary>NetEase Cloud Music is not detected</summary>
-
-The NetEase Cloud Music desktop client does not expose full Windows SMTC playback info by default. Install [BetterNCM (chromatic)](https://github.com/std-microblock/chromatic) and the **[InfLink-rs](https://github.com/apoint123/inflink-rs)** plugin, then restart NetEase Cloud Music.
-
-</details>
-
-<details>
-<summary>foobar2000 is not detected</summary>
-
-foobar2000 does not expose Windows System Media Transport Controls (SMTC) by default. Install the **[foo_mediacontrol](https://github.com/dumbie/foo_mediacontrol)** component and restart foobar2000 to enable playback detection and lyrics sync.
 
 </details>
 

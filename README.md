@@ -23,23 +23,23 @@
   <img src="docs/images/preview-2.png" width="49%" alt="OverLyrics 界面预览 2" />
 </p>
 
+<p align="center">
+  ▶ 效果演示：<a href="https://www.bilibili.com/video/BV1x51BzjEV6/"><strong>vampire - OverLyrics 歌词效果演示（哔哩哔哩）</strong></a>
+</p>
+
 ## 核心特性
 
-- **液体玻璃**：DirectWrite 文本排版配合 Direct3D 11 实时着色器，提供「液体玻璃 / 浅色 / 深色」三种主题与可自定义圆角、强调色。
-- **动态背景**：基于 OKLCH 色彩空间实时提取专辑封面色流（支持动态封面），并可通过 WASAPI 音频捕获响应音乐鼓点。
-- **多种形态**：支持 **迷你 / 封面 / 歌词 / 窗口（含全屏）** 四种窗口形态，以及将封面与歌词直接融入桌面的 **沉浸式壁纸模式**（附极简悬浮控制条）。
-- **桌面歌词**：无边框置顶透明桌面歌词，支持横/竖排、单行与多行、和声副歌、间奏呼吸灯与锁定鼠标穿透（`Ctrl+L`）。
-- **多源离线**：聚合 **AMLL（TTML）**、**QQ 音乐**、**酷狗**、**网易云**、**LRCLIB**，支持手动切源、本地歌词目录自动扫描匹配与文件拖拽导入（`.ttml` / `.lrc` / `.qrc` / `.yrc` / `.txt`）。
-- **逐字翻译**：支持逐字扫光、长音微光上浮强调、和声与双人对唱排版，内置免费翻译及可配置 AI 翻译。
-- **开箱即用**：内嵌「Pretendard」与「檎风黑体 CHS」双字体，单个 `overlyrics.exe` 绿色运行，支持新版本托盘提醒与一键自更新。
+- **液体玻璃与沉浸背景**：液体玻璃质感界面，搭配随专辑封面与音乐律动变化的动态背景。
+- **多形态与桌面融入**：自由切换迷你、封面、歌词、窗口、全屏形态，支持沉浸式壁纸模式与悬浮桌面歌词。
+- **多源逐字与翻译**：聚合主流在线词源与本地歌词，支持逐字动效、免费翻译与 AI 翻译。
+- **轻量开箱即用**：单文件零依赖绿色运行，支持新版本提醒与一键自更新。
 
 ## 快速开始
 
-### 直接下载使用
-
 前往 **[官方网站](https://overlyrics.steedsha.cn)** 或 **[GitHub Releases](https://github.com/steedsha/OverLyrics/releases)** 下载最新单文件 **`overlyrics.exe`**，双击即可运行（无需安装额外运行库）。
 
-### 从源码构建
+<details>
+<summary>从源码构建（开发者）</summary>
 
 **环境要求**：Windows 10/11、Rust `>= 1.90`（`x86_64-pc-windows-msvc`）、Visual Studio Build Tools 2022（C++ 桌面开发工作负载 + Windows SDK）。
 
@@ -50,6 +50,8 @@ cargo build --release -p oly-gpui-app --bin overlyrics
 ```
 
 编译产物位于 `native/target/release/overlyrics.exe`。
+
+</details>
 
 ## 快捷键
 
@@ -67,26 +69,26 @@ cargo build --release -p oly-gpui-app --bin overlyrics
 ## 常见问题
 
 <details>
+<summary>无法识别播放器（酷狗音乐 / 网易云音乐 / foobar2000 / AIMP）</summary>
+
+OverLyrics 通过 Windows 系统媒体传输控制（**SMTC**）获取当前播放信息。部分播放器默认未完整接入 SMTC 或实现存在异常，可参考下表配置：
+
+| 播放器 | 解决方案 |
+| :--- | :--- |
+| **酷狗音乐** | 官方原版客户端的 SMTC 接口存在异常，建议改用兼容标准 SMTC 的第三方客户端 |
+| **网易云音乐** | 安装 [BetterNCM (chromatic)](https://github.com/std-microblock/chromatic) 并安装 **[InfLink-rs](https://github.com/apoint123/inflink-rs)** 插件后重启客户端 |
+| **foobar2000** | 安装 **[foo_mediacontrol](https://github.com/dumbie/foo_mediacontrol)** 插件并重启客户端 |
+| **AIMP** | 安装 **[aimp-smtc-sync](https://github.com/kongrolo/aimp-smtc-sync)** 插件并重启客户端 |
+
+</details>
+
+<details>
 <summary>播放进度与歌词不同步</summary>
 
-不同音源或歌词版本（例如专辑版、单曲版、前奏长短差异）的原始时间轴本身可能存在偏差，受限于歌词源数据，无法做到完全自动对齐。可通过以下方式手动调整：
-- 点击底部 **更多 → 歌词同步** 手动微调当前歌曲偏移；
+不同音源或歌词版本（如专辑版、单曲版、前奏长短差异）的原始时间轴可能存在偏差，可通过以下方式手动微调：
+- 点击底部 **更多 → 歌词同步** 调整当前歌曲偏移；
 - 在 **更多 → 歌词版本** 中切换其他词源版本；
-- 如某一播放器整体存在固定延迟，可在 **设置 → 全局** 中调整对应播放器的同步偏移。
-
-</details>
-
-<details>
-<summary>无法识别网易云音乐</summary>
-
-网易云音乐 PC 客户端默认未完整接入 Windows 系统媒体传输控制（SMTC），需安装 [BetterNCM (chromatic)](https://github.com/std-microblock/chromatic) 并安装 **[InfLink-rs](https://github.com/apoint123/inflink-rs)** 插件后，重启网易云音乐即可正常识别与控制。
-
-</details>
-
-<details>
-<summary>无法识别 foobar2000</summary>
-
-foobar2000 默认未接入 Windows 系统媒体传输控制（SMTC），需安装 **[foo_mediacontrol](https://github.com/dumbie/foo_mediacontrol)** 插件并重启 foobar2000，即可正常识别播放状态、曲目信息与歌词同步。
+- 若某一播放器整体存在固定延迟，可在 **设置 → 全局** 中调整对应播放器的全局同步偏移。
 
 </details>
 
