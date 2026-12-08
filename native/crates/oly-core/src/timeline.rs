@@ -23,9 +23,23 @@
 //! highlight must not be able to start one. Collapsing the two would light a
 //! held syllable in the silence after its line finished.
 
-use std::collections::BTreeSet;
-
 use oly_contracts::AmllLine;
+
+#[inline]
+fn set_contains(set: &[usize], val: usize) -> bool {
+    set.binary_search(&val).is_ok()
+}
+
+#[inline]
+fn set_insert(set: &mut Vec<usize>, val: usize) -> bool {
+    match set.binary_search(&val) {
+        Ok(_) => false,
+        Err(pos) => {
+            set.insert(pos, val);
+            true
+        }
+    }
+}
 
 /// A gap shorter than this stays a plain gap: the reference treats shorter
 /// silences as part of the phrasing, and only a longer one earns the interlude
@@ -97,10 +111,12 @@ pub struct Timeline {
     max_end_ms: f64,
     playback_cursor: usize,
     interlude_cursor: usize,
-    playing: BTreeSet<usize>,
-    highlighted: BTreeSet<usize>,
-    next_playing: BTreeSet<usize>,
-    next_highlighted: BTreeSet<usize>,
+    /// Active playing row indices, kept strictly sorted and deduplicated.
+    playing: Vec<usize>,
+    /// Active highlighted row indices, kept strictly sorted and deduplicated.
+    highlighted: Vec<usize>,
+    next_playing: Vec<usize>,
+    next_highlighted: Vec<usize>,
     snapshot: TimelineSnapshot,
     diff: TimelineDiff,
 }
@@ -108,17 +124,23 @@ pub struct Timeline {
 impl Timeline {
     pub fn new(bounds: Vec<LineWindow>) -> Self {
         let interludes = Self::calculate_interludes(&bounds);
-        let max_end_ms = bounds.iter().fold(0.0_f64, |acc, b| acc.max(b.end_ms));
+        let max_end_ms = bounds.iter().fold(0.0_f64, |acc, b| {
+            if b.end_ms.is_finite() {
+                acc.max(b.end_ms)
+            } else {
+                acc
+            }
+        });
         Self {
             bounds,
             interludes,
             max_end_ms,
             playback_cursor: 0,
             interlude_cursor: 0,
-            playing: BTreeSet::new(),
-            highlighted: BTreeSet::new(),
-            next_playing: BTreeSet::new(),
-            next_highlighted: BTreeSet::new(),
+            playing: Vec::with_capacity(4),
+            highlighted: Vec::with_capacity(4),
+            next_playing: Vec::with_capacity(4),
+            next_highlighted: Vec::with_capacity(4),
             snapshot: TimelineSnapshot::default(),
             diff: TimelineDiff::default(),
         }
@@ -139,15 +161,11 @@ impl Timeline {
     /// Whether a row is playing at the current playhead. This is the gate the
     /// long-note animator asks about; a future row must answer `false`.
     pub fn is_playing(&self, index: usize) -> bool {
-        self.playing.contains(&index)
+        set_contains(&self.playing, index)
     }
 
-    /// Advance (or rebuild) the timeline for a playhead.
-    ///
-    /// `force_seek` marks a jump the caller already knows about; time going
-    /// backwards is treated as a jump even without the flag, because a clock
-    /// that rewound cannot have done so by playing.
-    pub fn sync(&mut self, time_ms: f64, force_seek: bool) -> TimelineDiff {
+    /// Zero-clone variant of [`Self::sync`] returning a borrowed diff.
+    pub fn sync_in_place(&mut self, time_ms: f64, force_seek: bool) -> &TimelineDiff {
         self.diff.added_playing.clear();
         self.diff.removed_playing.clear();
         self.diff.added_highlighted.clear();
@@ -157,6 +175,10 @@ impl Timeline {
         self.diff.is_interlude_changed = false;
         self.diff.is_scroll_to_changed = false;
         self.diff.is_end_of_song_changed = false;
+
+        if !time_ms.is_finite() {
+            return &self.diff;
+        }
 
         let prev_interlude = self.snapshot.active_interlude;
         let prev_focus = self.snapshot.focus_on_interlude;
@@ -207,39 +229,46 @@ impl Timeline {
         self.diff.is_end_of_song_changed = end_changed;
 
         self.snapshot.current_ms = time_ms;
-        self.snapshot.latest_highlighted_index = self.highlighted.iter().next_back().copied();
+        self.snapshot.latest_highlighted_index = self.highlighted.last().copied();
         self.snapshot.is_end_of_song = past_last;
         if self.diff.has_changed || self.snapshot.playing.len() != self.playing.len() {
             self.snapshot.playing.clear();
-            self.snapshot.playing.extend(self.playing.iter().copied());
+            self.snapshot.playing.extend_from_slice(&self.playing);
         }
         if self.diff.has_changed || self.snapshot.highlighted.len() != self.highlighted.len() {
             self.snapshot.highlighted.clear();
-            self.snapshot.highlighted.extend(self.highlighted.iter().copied());
+            self.snapshot.highlighted.extend_from_slice(&self.highlighted);
         }
 
-        self.diff.clone()
+        &self.diff
+    }
+
+    /// Advance (or rebuild) the timeline for a playhead.
+    ///
+    /// `force_seek` marks a jump the caller already knows about; time going
+    /// backwards is treated as a jump even without the flag, because a clock
+    /// that rewound cannot have done so by playing.
+    pub fn sync(&mut self, time_ms: f64, force_seek: bool) -> TimelineDiff {
+        self.sync_in_place(time_ms, force_seek).clone()
     }
 
     /// Step the sets forward from the playhead. Only rows the cursor has not
     /// passed yet can start, which is what makes this O(new rows) per frame.
     fn perform_playback(&mut self, time_ms: f64) {
-        let mut any_expired = false;
-        for &id in &self.playing {
-            let expired = match self.bounds.get(id) {
+        let bounds = &self.bounds;
+        let removed_playing = &mut self.diff.removed_playing;
+        self.playing.retain(|&id| {
+            let expired = match bounds.get(id) {
                 Some(bound) => time_ms < bound.start_ms || bound.end_ms <= time_ms,
                 None => true,
             };
             if expired {
-                any_expired = true;
-                self.diff.removed_playing.push(id);
+                removed_playing.push(id);
+                false
+            } else {
+                true
             }
-        }
-        if any_expired {
-            for &id in &self.diff.removed_playing {
-                self.playing.remove(&id);
-            }
-        }
+        });
 
         let len = self.bounds.len();
         let mut cursor = self.playback_cursor.min(len);
@@ -248,8 +277,7 @@ impl Timeline {
             if bound.start_ms > time_ms {
                 break;
             }
-            if bound.end_ms > time_ms && !self.playing.contains(&cursor) {
-                self.playing.insert(cursor);
+            if bound.end_ms > time_ms && set_insert(&mut self.playing, cursor) {
                 self.diff.added_playing.push(cursor);
             }
             cursor += 1;
@@ -258,24 +286,22 @@ impl Timeline {
 
         // A row that stopped playing is only *expired*; it keeps its highlight
         // until a new row starts and displaces it.
-        let expired_highlighted: Vec<usize> = self
-            .highlighted
-            .iter()
-            .copied()
-            .filter(|id| !self.playing.contains(id))
-            .collect();
-
-        let started = self.diff.added_playing.clone();
-        for id in &started {
-            self.highlighted.insert(*id);
-            self.diff.added_highlighted.push(*id);
-        }
-        if !started.is_empty() {
-            for id in expired_highlighted {
-                self.highlighted.remove(&id);
-                self.diff.removed_highlighted.push(id);
+        if !self.diff.added_playing.is_empty() {
+            let playing = &self.playing;
+            let removed_hl = &mut self.diff.removed_highlighted;
+            self.highlighted.retain(|&id| {
+                if !set_contains(playing, id) {
+                    removed_hl.push(id);
+                    false
+                } else {
+                    true
+                }
+            });
+            for &id in &self.diff.added_playing {
+                set_insert(&mut self.highlighted, id);
+                self.diff.added_highlighted.push(id);
             }
-            if let Some(min) = self.highlighted.iter().next().copied() {
+            if let Some(&min) = self.highlighted.first() {
                 self.snapshot.scroll_to_index = min;
             }
         }
@@ -331,12 +357,15 @@ impl Timeline {
                 continue;
             }
             if bound.start_ms <= time_ms && bound.end_ms > time_ms {
-                self.next_playing.insert(i);
+                self.next_playing.push(i);
                 min_playing = Some(i);
             }
-            self.next_highlighted.insert(i);
+            self.next_highlighted.push(i);
             min_highlighted = Some(i);
         }
+        // Loop walked in reverse, so reversing restores strict ascending order.
+        self.next_playing.reverse();
+        self.next_highlighted.reverse();
 
         if drop_lingering_when_idle && self.next_playing.is_empty() {
             self.next_highlighted.clear();
@@ -348,56 +377,37 @@ impl Timeline {
     }
 
     fn commit_seek_diff(&mut self) {
-        let stale_playing: Vec<usize> = self
-            .playing
-            .iter()
-            .copied()
-            .filter(|id| !self.next_playing.contains(id))
-            .collect();
-        for id in stale_playing {
-            self.playing.remove(&id);
-            self.diff.removed_playing.push(id);
+        // Both `playing` and `next_playing` are sorted ascending; compute set diff with zero alloc.
+        for &id in &self.playing {
+            if !set_contains(&self.next_playing, id) {
+                self.diff.removed_playing.push(id);
+            }
         }
-        let fresh_playing: Vec<usize> = self
-            .next_playing
-            .iter()
-            .copied()
-            .filter(|id| !self.playing.contains(id))
-            .collect();
-        for id in fresh_playing {
-            self.playing.insert(id);
-            self.diff.added_playing.push(id);
+        for &id in &self.next_playing {
+            if !set_contains(&self.playing, id) {
+                self.diff.added_playing.push(id);
+            }
         }
+        std::mem::swap(&mut self.playing, &mut self.next_playing);
 
-        let stale_highlighted: Vec<usize> = self
-            .highlighted
-            .iter()
-            .copied()
-            .filter(|id| !self.next_highlighted.contains(id))
-            .collect();
-        for id in stale_highlighted {
-            self.highlighted.remove(&id);
-            self.diff.removed_highlighted.push(id);
+        for &id in &self.highlighted {
+            if !set_contains(&self.next_highlighted, id) {
+                self.diff.removed_highlighted.push(id);
+            }
         }
-        let fresh_highlighted: Vec<usize> = self
-            .next_highlighted
-            .iter()
-            .copied()
-            .filter(|id| !self.highlighted.contains(id))
-            .collect();
-        for id in fresh_highlighted {
-            self.highlighted.insert(id);
-            self.diff.added_highlighted.push(id);
+        for &id in &self.next_highlighted {
+            if !set_contains(&self.highlighted, id) {
+                self.diff.added_highlighted.push(id);
+            }
         }
+        std::mem::swap(&mut self.highlighted, &mut self.next_highlighted);
     }
 
     fn flush_all_highlighted(&mut self) {
         if self.highlighted.is_empty() {
             return;
         }
-        for id in std::mem::take(&mut self.highlighted) {
-            self.diff.removed_highlighted.push(id);
-        }
+        self.diff.removed_highlighted.extend(self.highlighted.drain(..));
     }
 
     /// Gaps are measured from the furthest end time seen so far, so a long
@@ -411,9 +421,15 @@ impl Timeline {
         }
         for i in -1..(bounds.len() as isize - 1) {
             if i >= 0 {
-                max_end = max_end.max(bounds[i as usize].end_ms);
+                let end = bounds[i as usize].end_ms;
+                if end.is_finite() {
+                    max_end = max_end.max(end);
+                }
             }
             let next_start = bounds[(i + 1) as usize].start_ms;
+            if !next_start.is_finite() {
+                continue;
+            }
             let gap_end = max_end.max(next_start);
             if gap_end - max_end >= MIN_INTERLUDE_GAP_MS {
                 interludes.push(Interlude {

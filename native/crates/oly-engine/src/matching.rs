@@ -14,8 +14,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::data::pinyin;
-use crate::data::t2s::T2S_PAIRS;
+use crate::data::{pinyin, t2s};
 use crate::title_bridge;
 use crate::types::{Track, Candidate};
 
@@ -55,10 +54,7 @@ fn simplify_char(c: char) -> char {
     if c.is_ascii() {
         return c;
     }
-    T2S_PAIRS
-        .binary_search_by_key(&c, |(t, _)| *t)
-        .map(|i| T2S_PAIRS[i].1)
-        .unwrap_or(c)
+    t2s::lookup(c).unwrap_or(c)
 }
 
 /// Traditional -> simplified, per character, matching layer only.

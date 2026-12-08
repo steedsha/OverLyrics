@@ -18,28 +18,90 @@ fn re(pattern: &str) -> Regex {
     Regex::new(pattern).expect("static parser regex compiles")
 }
 
+/// Upper bound for parsed lyric timestamps (1 year in ms), keeping `start + 5000`
+/// and downstream `i64` arithmetic strictly overflow-free.
+const MAX_LYRIC_TIME_MS: f64 = 86_400_000.0 * 365.0;
+
+fn finite_nonneg_ms(ms: f64) -> Option<i64> {
+    if !ms.is_finite() || ms < 0.0 || ms > MAX_LYRIC_TIME_MS {
+        return None;
+    }
+    Some(ms.round() as i64)
+}
+
+#[inline]
+fn parse_u64_digits(bytes: &[u8]) -> Option<u64> {
+    if bytes.is_empty() {
+        return None;
+    }
+    let mut acc: u64 = 0;
+    for &b in bytes {
+        if !b.is_ascii_digit() {
+            return None;
+        }
+        acc = acc.checked_mul(10)?.checked_add((b - b'0') as u64)?;
+    }
+    Some(acc)
+}
+
+#[inline]
+fn parse_nonneg_decimal(bytes: &[u8]) -> Option<f64> {
+    if bytes.is_empty() {
+        return None;
+    }
+    let dot = bytes.iter().position(|&b| b == b'.');
+    match dot {
+        None => Some(parse_u64_digits(bytes)? as f64),
+        Some(d) => {
+            if d == 0 || d + 1 >= bytes.len() {
+                return None;
+            }
+            let int_part = parse_u64_digits(&bytes[..d])? as f64;
+            let frac_bytes = &bytes[d + 1..];
+            let mut frac: u64 = 0;
+            let mut scale: f64 = 1.0;
+            for (idx, &b) in frac_bytes.iter().enumerate() {
+                if !b.is_ascii_digit() {
+                    return None;
+                }
+                if idx < 9 {
+                    frac = frac * 10 + (b - b'0') as u64;
+                    scale *= 10.0;
+                }
+            }
+            Some(int_part + frac as f64 / scale)
+        }
+    }
+}
+
 /// `[mm:ss.xx]` / `[mm:ss.xxx]` / `[m:ss]` / `[mm:ss:xx]` (colon fraction) → ms.
 pub fn parse_lrc_time(tag: &str) -> Option<i64> {
-    static DOT: LazyLock<Regex> =
-        LazyLock::new(|| re(r"^\s*(\d+):(\d+(?:\.\d+)?)\s*$"));
-    static COLON: LazyLock<Regex> =
-        LazyLock::new(|| re(r"^\s*(\d{1,3}):(\d{1,2}):(\d{1,3})\s*$"));
-
-    if let Some(m) = DOT.captures(tag) {
-        let minutes: i64 = m[1].parse::<i64>().ok()?;
-        let seconds: f64 = m[2].parse::<f64>().ok()?;
-        return Some(((minutes as f64 * 60.0 + seconds) * 1000.0).round() as i64);
+    let bytes = tag.trim().as_bytes();
+    let c1 = bytes.iter().position(|&b| b == b':')?;
+    let min_bytes = &bytes[..c1];
+    let rest = &bytes[c1 + 1..];
+    if let Some(c2) = rest.iter().position(|&b| b == b':') {
+        let sec_bytes = &rest[..c2];
+        let frac_bytes = &rest[c2 + 1..];
+        if !(1..=3).contains(&min_bytes.len())
+            || !(1..=2).contains(&sec_bytes.len())
+            || !(1..=3).contains(&frac_bytes.len())
+        {
+            return None;
+        }
+        let minutes = parse_u64_digits(min_bytes)? as f64;
+        let seconds = parse_u64_digits(sec_bytes)? as f64;
+        let frac_val = parse_u64_digits(frac_bytes)? as f64;
+        let div = match frac_bytes.len() {
+            1 => 10.0,
+            2 => 100.0,
+            _ => 1000.0,
+        };
+        return finite_nonneg_ms((minutes * 60.0 + seconds + frac_val / div) * 1000.0);
     }
-    // `[00:12:34]` means 12.34 seconds: some sources, and users hand-editing an
-    // LRC, use a colon as the decimal separator.
-    if let Some(m) = COLON.captures(tag) {
-        let minutes: i64 = m[1].parse::<i64>().ok()?;
-        let seconds: i64 = m[2].parse::<i64>().ok()?;
-        let frac_text = &m[3];
-        let frac = frac_text.parse::<f64>().ok()? / 10f64.powi(frac_text.len() as i32);
-        return Some(((minutes as f64 * 60.0 + seconds as f64 + frac) * 1000.0).round() as i64);
-    }
-    None
+    let minutes = parse_u64_digits(min_bytes)? as f64;
+    let seconds = parse_nonneg_decimal(rest)?;
+    finite_nonneg_ms((minutes * 60.0 + seconds) * 1000.0)
 }
 
 /// `[offset:-500]` → ms; absent means 0.
@@ -53,13 +115,10 @@ pub fn lrc_offset(text: &str) -> i64 {
 }
 
 /// Blank lines and `//`-only lines never occupy a row.
+#[inline]
 pub fn is_placeholder(s: &str) -> bool {
     let t = s.trim();
-    if t.is_empty() {
-        return true;
-    }
-    static SLASHES: LazyLock<Regex> = LazyLock::new(|| re(r"^/+$"));
-    SLASHES.is_match(t)
+    t.is_empty() || t.bytes().all(|b| b == b'/')
 }
 
 /// Read a local lyric file with automatic encoding detection:
@@ -105,7 +164,7 @@ fn fill_gaps(lines: &mut [ParsedLine]) {
                 .iter()
                 .filter_map(|l| l.start)
                 .find(|&s| s > start);
-            lines[i].end = Some(next.unwrap_or(start + 5000));
+            lines[i].end = Some(next.unwrap_or_else(|| start.saturating_add(5000)));
         }
     }
 }
@@ -306,53 +365,92 @@ fn apply_end_markers(lines: &mut [ParsedLine], end_markers: &mut Vec<i64>) {
     }
 }
 
+/// Strip a leading `[mm:ss(.xxx|:xxx)]` stamp from `s` without regex/allocation.
+#[inline]
+fn strip_leading_lrc_stamp(s: &str) -> Option<(&str, &str)> {
+    let bytes = s.as_bytes();
+    if bytes.first().copied() != Some(b'[') {
+        return None;
+    }
+    let close = bytes[1..].iter().position(|&b| b == b']')? + 1;
+    let inner = &s[1..close];
+    let ib = inner.as_bytes();
+    let c1 = ib.iter().position(|&b| b == b':')?;
+    if !(1..=3).contains(&c1) || !ib[..c1].iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let after = &ib[c1 + 1..];
+    if let Some(sep) = after.iter().position(|&b| b == b'.' || b == b':') {
+        if !(1..=2).contains(&sep) || !after[..sep].iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        let frac = &after[sep + 1..];
+        if !(1..=3).contains(&frac.len()) || !frac.iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+    } else if !(1..=2).contains(&after.len()) || !after.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    Some((inner, &s[close + 1..]))
+}
+
+#[inline]
+fn parse_lrc_meta_tag(line: &str) -> Option<(&str, &str)> {
+    let inner = line.strip_prefix('[')?.strip_suffix(']')?;
+    let colon = inner.find(':')?;
+    let key = &inner[..colon];
+    let val = &inner[colon + 1..];
+    if key.is_empty()
+        || !key.bytes().all(|b| b.is_ascii_alphabetic() || b == b'#')
+        || val.as_bytes().contains(&b']')
+    {
+        return None;
+    }
+    Some((key, val))
+}
+
 /// Parse LRC, including the enhanced `<mm:ss.xx>` per-word stamps.
 pub fn parse_lrc(raw: &str) -> Option<ParsedLyrics> {
-    static GATE: LazyLock<Regex> =
-        LazyLock::new(|| re(r"\[\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?\]"));
-    static STAMP: LazyLock<Regex> =
-        LazyLock::new(|| re(r"^\[(\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?)\]"));
-    static TAG: LazyLock<Regex> = LazyLock::new(|| re(r"^\[([a-zA-Z#]+):([^\]]*)\]$"));
     static WORD_MARK: LazyLock<Regex> =
         LazyLock::new(|| re(r"<\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?>"));
     static WORD_SPLIT: LazyLock<Regex> =
         LazyLock::new(|| re(r"(<\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?>)"));
 
-    let text = raw.replace("\r\n", "\n").replace('\r', "\n");
-    if !GATE.is_match(&text) {
+    if !raw.as_bytes().contains(&b'[') {
         return None;
     }
 
-    let offset = lrc_offset(&text);
+    let offset = lrc_offset(raw);
     let mut lines: Vec<ParsedLine> = Vec::new();
     let mut end_markers: Vec<i64> = Vec::new();
     let mut meta: BTreeMap<String, String> = BTreeMap::new();
+    let mut stamps: Vec<&str> = Vec::with_capacity(4);
+    let mut saw_any_stamp = false;
 
-    for raw_line in text.split('\n') {
+    for raw_line in raw.split(['\n', '\r']) {
         let line = raw_line.trim();
         if line.is_empty() {
             continue;
         }
 
-        // Consecutive timestamps at the head of the line.
-        let mut stamps: Vec<String> = Vec::new();
-        let mut rest = line.to_string();
-        while let Some(m) = STAMP.captures(&rest) {
-            stamps.push(m[1].to_string());
-            let Some(whole) = m.get(0) else { break; };
-            rest = rest[whole.end()..].to_string();
+        stamps.clear();
+        let mut rest_slice = line;
+        while let Some((stamp, tail)) = strip_leading_lrc_stamp(rest_slice) {
+            stamps.push(stamp);
+            rest_slice = tail;
         }
         if stamps.is_empty() {
-            if let Some(tag) = TAG.captures(line) {
-                meta.insert(tag[1].to_lowercase(), tag[2].trim().to_string());
+            if let Some((key, val)) = parse_lrc_meta_tag(line) {
+                meta.insert(key.to_ascii_lowercase(), val.trim().to_string());
             }
             continue;
         }
+        saw_any_stamp = true;
 
-        // Enhanced LRC per-word stamps.
         let mut words: Vec<Word> = Vec::new();
-        if WORD_MARK.is_match(&rest) {
-            let parts = split_keep(&rest, &WORD_SPLIT);
+        let body: String = if rest_slice.as_bytes().contains(&b'<') && WORD_MARK.is_match(rest_slice)
+        {
+            let parts = split_keep(rest_slice, &WORD_SPLIT);
             let mut pending: Option<Option<i64>> = None;
             let mut buf = String::new();
             for p in parts {
@@ -377,31 +475,33 @@ pub fn parse_lrc(raw: &str) -> Option<ParsedLyrics> {
                     text: std::mem::take(&mut buf),
                 });
             }
-            rest = words.iter().map(|w| w.text.as_str()).collect();
-        }
+            let joined: String = words.iter().map(|w| w.text.as_str()).collect();
+            joined.trim().to_string()
+        } else {
+            rest_slice.trim().to_string()
+        };
 
-        let body = rest.trim().to_string();
         if is_placeholder(&body) && words.is_empty() {
-            for s in &stamps {
+            for &s in &stamps {
                 if let Some(t) = parse_lrc_time(s) {
-                    end_markers.push(t + offset);
+                    end_markers.push(t.saturating_add(offset));
                 }
             }
             continue;
         }
 
-        for s in &stamps {
+        for &s in &stamps {
             let Some(t) = parse_lrc_time(s) else { continue };
             let shifted: Vec<Word> = words
                 .iter()
                 .map(|w| Word {
-                    start: w.start.map(|x| x + offset),
+                    start: w.start.map(|x| x.saturating_add(offset)),
                     end: w.end,
                     text: w.text.clone(),
                 })
                 .collect();
             lines.push(ParsedLine {
-                start: Some(t + offset),
+                start: Some(t.saturating_add(offset)),
                 end: None,
                 text: body.clone(),
                 words: shifted,
@@ -410,7 +510,7 @@ pub fn parse_lrc(raw: &str) -> Option<ParsedLyrics> {
         }
     }
 
-    if lines.is_empty() {
+    if !saw_any_stamp || lines.is_empty() {
         return None;
     }
     lines.sort_by_key(|l| l.start.unwrap_or(i64::MIN));
@@ -736,11 +836,11 @@ pub fn parse_plain(raw: &str) -> ParsedLyrics {
 // pinned by `tests/ttml_parity.rs`.
 
 /// A `<span>…</span>` block read out of a TTML body.
-struct SpanBlock {
-    inner: String,
+struct SpanBlock<'a> {
+    inner: &'a str,
     /// Byte offset just past the closing tag.
     end: usize,
-    attrs: String,
+    attrs: &'a str,
 }
 
 /// `MM:SS.mmm`, `HH:MM:SS.mmm`, a bare `SS.mmm`, or an offset-time with a
@@ -751,36 +851,113 @@ pub fn parse_ttml_time(value: &str) -> Option<i64> {
     if text.is_empty() {
         return None;
     }
-    static OFFSET: LazyLock<Regex> =
-        LazyLock::new(|| re(r"^(\d+(?:\.\d+)?)(ms|s|m|h)?$"));
-    if let Some(m) = OFFSET.captures(text) {
-        let value: f64 = m[1].parse().ok()?;
-        let factor = match m.get(2).map(|x| x.as_str()).unwrap_or("s") {
-            "ms" => 1.0,
-            "s" => 1000.0,
-            "m" => 60_000.0,
-            _ => 3_600_000.0,
+    let bytes = text.as_bytes();
+    if !bytes.contains(&b':') {
+        let (num_bytes, factor) = if let Some(b) = bytes.strip_suffix(b"ms") {
+            (b, 1.0)
+        } else if let Some(b) = bytes.strip_suffix(b"s") {
+            (b, 1000.0)
+        } else if let Some(b) = bytes.strip_suffix(b"m") {
+            (b, 60_000.0)
+        } else if let Some(b) = bytes.strip_suffix(b"h") {
+            (b, 3_600_000.0)
+        } else {
+            (bytes, 1000.0)
         };
-        return Some((value * factor).round() as i64);
-    }
-    let parts: Vec<&str> = text.split(':').collect();
-    if parts.len() < 2 || parts.len() > 3 {
-        return None;
+        let v = parse_nonneg_decimal(num_bytes)?;
+        return finite_nonneg_ms(v * factor);
     }
     let mut seconds = 0.0f64;
-    for part in parts {
-        let value: f64 = part.trim().parse().ok()?;
-        seconds = seconds * 60.0 + value;
+    let mut count = 0u8;
+    for part in text.split(':') {
+        count += 1;
+        if count > 3 {
+            return None;
+        }
+        let p = part.trim().as_bytes();
+        let v = parse_nonneg_decimal(p)?;
+        seconds = seconds * 60.0 + v;
     }
-    Some((seconds * 1000.0).round() as i64)
+    if count < 2 {
+        return None;
+    }
+    finite_nonneg_ms(seconds * 1000.0)
 }
 
-fn xml_unescape(text: &str) -> String {
-    text.replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
-        .replace("&amp;", "&")
+fn xml_unescape(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.as_bytes().contains(&b'&') {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        let tail = &rest[amp..];
+        if let Some(after) = tail.strip_prefix("&lt;") {
+            out.push('<');
+            rest = after;
+        } else if let Some(after) = tail.strip_prefix("&gt;") {
+            out.push('>');
+            rest = after;
+        } else if let Some(after) = tail.strip_prefix("&quot;") {
+            out.push('"');
+            rest = after;
+        } else if let Some(after) = tail.strip_prefix("&apos;") {
+            out.push('\'');
+            rest = after;
+        } else if let Some(after) = tail.strip_prefix("&amp;") {
+            out.push('&');
+            rest = after;
+        } else {
+            out.push('&');
+            rest = &tail[1..];
+        }
+    }
+    out.push_str(rest);
+    std::borrow::Cow::Owned(out)
+}
+
+#[inline]
+fn collapse_ws(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_ws = true;
+    for ch in text.chars() {
+        if ch.is_whitespace() {
+            if !in_ws {
+                out.push(' ');
+                in_ws = true;
+            }
+        } else {
+            out.push(ch);
+            in_ws = false;
+        }
+    }
+    if out.ends_with(' ') {
+        out.pop();
+    }
+    out
+}
+
+/// Zero-alloc XML attribute value lookup matching `\b<name>="([^"]*)"`.
+#[inline]
+fn find_xml_attr<'a>(attrs: &'a str, name: &str) -> Option<&'a str> {
+    let bytes = attrs.as_bytes();
+    let nb = name.as_bytes();
+    let mut pos = 0;
+    while pos < bytes.len() {
+        let rel = attrs[pos..].find(name)?;
+        let idx = pos + rel;
+        let boundary_ok =
+            idx == 0 || (!bytes[idx - 1].is_ascii_alphanumeric() && bytes[idx - 1] != b'_');
+        let after = idx + nb.len();
+        if boundary_ok && bytes.get(after..after + 2) == Some(b"=\"") {
+            let val_start = after + 2;
+            let end_rel = attrs[val_start..].find('"')?;
+            return Some(&attrs[val_start..val_start + end_rel]);
+        }
+        pos = idx + 1;
+    }
+    None
 }
 
 /// Earliest `<span` / `</span` at or after `from`, with whether it closes.
@@ -800,7 +977,7 @@ fn next_span_tag(html: &str, from: usize) -> Option<(usize, bool)> {
 /// Self-closing tags (`<span/>`) neither open nor close a level: treating one
 /// as an opening tag leaves the depth permanently unbalanced and swallows the
 /// rest of the line.
-fn read_span_block(html: &str, pos: usize) -> Option<SpanBlock> {
+fn read_span_block<'a>(html: &'a str, pos: usize) -> Option<SpanBlock<'a>> {
     if !html[pos..].starts_with("<span") {
         return None;
     }
@@ -808,9 +985,9 @@ fn read_span_block(html: &str, pos: usize) -> Option<SpanBlock> {
     let gt = pos + html[pos..].find('>')?;
     if gt > pos && bytes[gt - 1] == b'/' {
         return Some(SpanBlock {
-            inner: String::new(),
+            inner: "",
             end: gt + 1,
-            attrs: html[pos + 5..gt - 1].to_string(),
+            attrs: &html[pos + 5..gt - 1],
         });
     }
     let mut depth = 1i32;
@@ -822,9 +999,9 @@ fn read_span_block(html: &str, pos: usize) -> Option<SpanBlock> {
             depth += if closing { -1 } else { 1 };
             if depth == 0 {
                 return Some(SpanBlock {
-                    inner: html[gt + 1..at].to_string(),
+                    inner: &html[gt + 1..at],
                     end: tag_gt + 1,
-                    attrs: html[pos + 5..gt].to_string(),
+                    attrs: &html[pos + 5..gt],
                 });
             }
         }
@@ -833,56 +1010,55 @@ fn read_span_block(html: &str, pos: usize) -> Option<SpanBlock> {
     None
 }
 
+#[inline]
 fn ttml_attr_begin(attrs: &str) -> Option<i64> {
-    static BEGIN: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r#"\bbegin="\s*([^"]*)\s*""#).expect("begin attr"));
-    BEGIN.captures(attrs).and_then(|m| parse_ttml_time(&m[1]))
+    find_xml_attr(attrs, "begin").and_then(parse_ttml_time)
 }
 
+#[inline]
 fn ttml_attr_end(attrs: &str) -> Option<i64> {
-    static END: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r#"\bend="\s*([^"]*)\s*""#).expect("end attr"));
-    END.captures(attrs).and_then(|m| parse_ttml_time(&m[1]))
+    find_xml_attr(attrs, "end").and_then(parse_ttml_time)
 }
 
-fn ttml_role(attrs: &str) -> Option<String> {
-    static ROLE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r#"\bttm:role="([^"]*)""#).expect("role attr"));
-    ROLE.captures(attrs).map(|m| m[1].to_string())
+#[inline]
+fn ttml_role(attrs: &str) -> Option<&str> {
+    find_xml_attr(attrs, "ttm:role")
 }
 
 /// Parse AMLL-style TTML. Returns `None` when the text carries no timed `<p>`.
 pub fn parse_ttml(raw: &str) -> Option<ParsedLyrics> {
-    static P_BEGIN: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r#"<p\b[^>]*\bbegin\s*=\s*""#).expect("p begin"));
-    if !P_BEGIN.is_match(raw) {
+    if !raw.contains("<p") || !raw.contains("begin") {
         return None;
     }
 
-    // Agent declaration order is the only singer signal TTML carries (`v1`,
-    // `v2`, …); the renderer maps that order onto the artist list.
-    static AGENT: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r#"<ttm:agent\b[^>]*xml:id="([^"]+)""#).expect("agent"));
-    let _agent_ids: Vec<String> = AGENT
-        .captures_iter(raw)
-        .map(|m| m[1].to_string())
-        .collect();
-
-    static P_BLOCK: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"<p\b([^>]*)>([\s\S]*?)</p>").expect("p block"));
-    static AGENT_ATTR: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r#"\bttm:agent="([^"]*)""#).expect("agent attr"));
-    static WS: LazyLock<Regex> = LazyLock::new(|| re(r"\s+"));
-
     let mut lines: Vec<ParsedLine> = Vec::new();
-    for capture in P_BLOCK.captures_iter(raw) {
-        let attrs = &capture[1];
+    let bytes = raw.as_bytes();
+    let mut scan = 0usize;
+    while let Some(rel) = raw[scan..].find("<p") {
+        let p_start = scan + rel;
+        let next_b = bytes.get(p_start + 2).copied().unwrap_or(0);
+        if next_b.is_ascii_alphanumeric() || next_b == b'_' {
+            scan = p_start + 2;
+            continue;
+        }
+        let Some(gt_rel) = raw[p_start + 2..].find('>') else {
+            break;
+        };
+        let gt = p_start + 2 + gt_rel;
+        let attrs = &raw[p_start + 2..gt];
+        let body_start = gt + 1;
+        let Some(close_rel) = raw[body_start..].find("</p>") else {
+            break;
+        };
+        let body_end = body_start + close_rel;
+        scan = body_end + 4;
+
         let Some(start) = ttml_attr_begin(attrs) else {
             continue;
         };
         let end = ttml_attr_end(attrs);
-        let agent = AGENT_ATTR.captures(attrs).map(|m| m[1].to_string());
-        let body = &capture[2];
+        let agent = find_xml_attr(attrs, "ttm:agent").map(str::to_string);
+        let body = &raw[body_start..body_end];
 
         let mut words: Vec<Word> = Vec::new();
         let mut trans: Option<String> = None;
@@ -912,20 +1088,17 @@ pub fn parse_ttml(raw: &str) -> Option<ParsedLyrics> {
             let Some(block) = read_span_block(body, lt) else {
                 break;
             };
-            match ttml_role(&block.attrs).as_deref() {
+            match ttml_role(block.attrs) {
                 Some("x-translation") => {
-                    trans = Some(WS.replace_all(&xml_unescape(&block.inner), " ").trim().to_string());
+                    trans = Some(collapse_ws(&xml_unescape(block.inner)));
                 }
                 Some("x-roman") => {
-                    let r = WS.replace_all(&strip_tags(&xml_unescape(&block.inner)), " ").trim().to_string();
+                    let r = collapse_ws(&strip_tags(&xml_unescape(block.inner)));
                     if !r.is_empty() {
                         roma = Some(r);
                     }
                 }
                 Some("x-bg") => {
-                    // The harmony block gets its own timeline; it stays attached
-                    // to the main row rather than becoming a row of its own, so
-                    // translation-list line alignment keeps working.
                     let mut bg_text = String::new();
                     let mut bws: Vec<Word> = Vec::new();
                     let mut btr: Option<String> = None;
@@ -939,25 +1112,21 @@ pub fn parse_ttml(raw: &str) -> Option<ParsedLyrics> {
                         if lt2 > inner_pos {
                             bg_text.push_str(&xml_unescape(&block.inner[inner_pos..lt2]));
                         }
-                        let Some(inner_block) = read_span_block(&block.inner, lt2) else {
+                        let Some(inner_block) = read_span_block(block.inner, lt2) else {
                             inner_pos = lt2 + 1;
                             continue;
                         };
-                        match ttml_role(&inner_block.attrs).as_deref() {
+                        match ttml_role(inner_block.attrs) {
                             Some("x-translation") => {
-                                btr = Some(
-                                    WS.replace_all(&xml_unescape(&inner_block.inner), " ")
-                                        .trim()
-                                        .to_string(),
-                                );
+                                btr = Some(collapse_ws(&xml_unescape(inner_block.inner)));
                             }
                             Some("x-roman") => {}
                             _ => {
-                                let word_text = strip_tags(&xml_unescape(&inner_block.inner));
-                                if let Some(word_start) = ttml_attr_begin(&inner_block.attrs) {
+                                let word_text = strip_tags(&xml_unescape(inner_block.inner));
+                                if let Some(word_start) = ttml_attr_begin(inner_block.attrs) {
                                     bws.push(Word {
                                         start: Some(word_start),
-                                        end: ttml_attr_end(&inner_block.attrs),
+                                        end: ttml_attr_end(inner_block.attrs),
                                         text: word_text.clone(),
                                     });
                                 }
@@ -966,19 +1135,18 @@ pub fn parse_ttml(raw: &str) -> Option<ParsedLyrics> {
                         }
                         inner_pos = inner_block.end;
                     }
-                    bg = Some(WS.replace_all(&bg_text, " ").trim().to_string());
+                    bg = Some(collapse_ws(&bg_text));
                     if bws.len() > 1 {
                         bg_words = Some(bws);
                     }
                     bg_trans = btr;
                 }
                 _ => {
-                    // A bare word span: without a `begin` it is plain text.
-                    let word_text = strip_tags(&xml_unescape(&block.inner));
-                    if let Some(word_start) = ttml_attr_begin(&block.attrs) {
+                    let word_text = strip_tags(&xml_unescape(block.inner));
+                    if let Some(word_start) = ttml_attr_begin(block.attrs) {
                         words.push(Word {
                             start: Some(word_start),
-                            end: ttml_attr_end(&block.attrs),
+                            end: ttml_attr_end(block.attrs),
                             text: word_text.clone(),
                         });
                     }
@@ -988,7 +1156,7 @@ pub fn parse_ttml(raw: &str) -> Option<ParsedLyrics> {
             pos = block.end;
         }
 
-        let text = WS.replace_all(&text_buf, " ").trim().to_string();
+        let text = collapse_ws(&text_buf);
         if is_placeholder(&text) && bg.is_none() {
             continue;
         }
@@ -1031,7 +1199,7 @@ pub fn parse_ttml(raw: &str) -> Option<ParsedLyrics> {
                     bg_words[i].end = if i + 1 < bg_words.len() {
                         bg_words[i + 1].start
                     } else {
-                        bg_words[i].start.map(|s| s + 4000)
+                        bg_words[i].start.map(|s| s.saturating_add(4000))
                     };
                 }
             }
@@ -1070,8 +1238,27 @@ pub fn parse_ttml(raw: &str) -> Option<ParsedLyrics> {
 }
 
 fn strip_tags(text: &str) -> String {
-    static TAGS: LazyLock<Regex> = LazyLock::new(|| re(r"<[^>]*>"));
-    TAGS.replace_all(text, "").to_string()
+    if !text.as_bytes().contains(&b'<') {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut pos = 0usize;
+    while pos < text.len() {
+        let Some(lt_rel) = text[pos..].find('<') else {
+            out.push_str(&text[pos..]);
+            break;
+        };
+        let lt = pos + lt_rel;
+        out.push_str(&text[pos..lt]);
+        match text[lt + 1..].find('>') {
+            Some(gt_rel) => pos = lt + 1 + gt_rel + 1,
+            None => {
+                out.push_str(&text[lt..]);
+                break;
+            }
+        }
+    }
+    out
 }
 
 /// Parse NetEase YRC word-timed lyrics (`[line_start,line_dur](word_start,word_dur,0)text`).

@@ -128,7 +128,7 @@ pub fn pos_y_spring_policy(
     if is_end_of_song {
         return SpringParams::new(MEDIUM_STIFFNESS, MEDIUM_DAMPING);
     }
-    let Some(interval_ms) = interval_ms else {
+    let Some(interval_ms) = interval_ms.filter(|v| v.is_finite()) else {
         return SpringParams::new(SLOW_STIFFNESS, SLOW_DAMPING);
     };
     let clamped = interval_ms.clamp(MIN_INTERVAL_MS, MAX_INTERVAL_MS);
@@ -176,7 +176,8 @@ impl Solver {
                 if t < 0.0 {
                     return from;
                 }
-                to - (delta + t * leftover) * (t * angular_frequency).exp()
+                let res = to - (delta + t * leftover) * (t * angular_frequency).exp();
+                if res.is_finite() { res } else { to }
             }
             Solver::Underdamped {
                 from,
@@ -190,7 +191,8 @@ impl Solver {
                     return from;
                 }
                 let angle = t * damping_frequency;
-                to - (angle.cos() * delta + angle.sin() * leftover) * (t * decay).exp()
+                let res = to - (angle.cos() * delta + angle.sin() * leftover) * (t * decay).exp();
+                if res.is_finite() { res } else { to }
             }
         }
     }
@@ -214,7 +216,10 @@ impl Solver {
                 let p = delta + t * leftover;
                 let v = -(leftover + w * p) * e;
                 let a = -(2.0 * w * leftover + w * w * p) * e;
-                (v, a)
+                (
+                    if v.is_finite() { v } else { 0.0 },
+                    if a.is_finite() { a } else { 0.0 },
+                )
             }
             Solver::Underdamped {
                 delta,
@@ -232,26 +237,53 @@ impl Solver {
                 let damp = w * (-s * delta + c * leftover);
                 let v = -(damp + d * amp) * e;
                 let a = -((d * d - w * w) * amp + 2.0 * d * damp) * e;
-                (v, a)
+                (
+                    if v.is_finite() { v } else { 0.0 },
+                    if a.is_finite() { a } else { 0.0 },
+                )
             }
         }
     }
 }
 
 fn solve_spring(from: f64, velocity: f64, to: f64, params: SpringParams) -> Solver {
+    if !to.is_finite() {
+        return Solver::Constant(if from.is_finite() { from } else { 0.0 });
+    }
+    if !from.is_finite() {
+        return Solver::Constant(to);
+    }
+    let velocity = if velocity.is_finite() { velocity } else { 0.0 };
     let SpringParams {
         stiffness,
         damping,
         mass,
         soft,
     } = params;
+    if !stiffness.is_finite()
+        || stiffness <= 0.0
+        || !mass.is_finite()
+        || mass <= 0.0
+        || !damping.is_finite()
+        || damping < 0.0
+    {
+        return Solver::Constant(to);
+    }
     let delta = to - from;
-    // `1 <= damping / (2 * sqrt(stiffness * mass))` is the critical-damping
-    // threshold; above it the oscillating form would produce a negative
-    // discriminant.
-    if soft || 1.0 <= damping / (2.0 * (stiffness * mass).sqrt()) {
+    let stiffness_mass = stiffness * mass;
+    let disc = 4.0 * stiffness_mass - damping * damping;
+    if !delta.is_finite() || !stiffness_mass.is_finite() || !disc.is_finite() {
+        return Solver::Constant(to);
+    }
+    // `1 <= damping / (2 * sqrt(stiffness * mass))` (equivalently `disc <= 0`)
+    // is the critical-damping threshold; above it the oscillating form would
+    // produce a negative discriminant or divide by zero.
+    if soft || disc <= 0.0 || 1.0 <= damping / (2.0 * stiffness_mass.sqrt()) {
         let angular_frequency = -(stiffness / mass).sqrt();
         let leftover = -angular_frequency * delta - velocity;
+        if !angular_frequency.is_finite() || !leftover.is_finite() {
+            return Solver::Constant(to);
+        }
         Solver::Soft {
             from,
             to,
@@ -260,15 +292,20 @@ fn solve_spring(from: f64, velocity: f64, to: f64, params: SpringParams) -> Solv
             angular_frequency,
         }
     } else {
-        let damping_frequency = (4.0 * mass * stiffness - damping * damping).sqrt();
-        let leftover = (damping * delta - 2.0 * mass * velocity) / damping_frequency;
+        let damping_frequency_raw = disc.sqrt();
+        let leftover = (damping * delta - 2.0 * mass * velocity) / damping_frequency_raw;
+        let damping_frequency = 0.5 * damping_frequency_raw / mass;
+        let decay = -(0.5 * damping) / mass;
+        if !damping_frequency.is_finite() || !decay.is_finite() || !leftover.is_finite() {
+            return Solver::Constant(to);
+        }
         Solver::Underdamped {
             from,
             to,
             delta,
             leftover,
-            damping_frequency: 0.5 * damping_frequency / mass,
-            decay: -(0.5 * damping) / mass,
+            damping_frequency,
+            decay,
         }
     }
 }
@@ -292,6 +329,7 @@ pub struct Spring {
 
 impl Spring {
     pub fn new(initial: f64) -> Self {
+        let initial = if initial.is_finite() { initial } else { 0.0 };
         Self {
             current_position: initial,
             target_position: initial,
@@ -348,12 +386,18 @@ impl Spring {
     }
 
     pub fn set_position(&mut self, target: f64) {
+        if !target.is_finite() {
+            return;
+        }
         self.target_position = target;
         self.current_position = target;
         self.solver = Solver::Constant(target);
     }
 
     pub fn update(&mut self, delta_secs: f64) {
+        if !delta_secs.is_finite() || delta_secs < 0.0 {
+            return;
+        }
         if matches!(self.solver, Solver::Constant(_))
             && self.queued_params.is_none()
             && self.queued_position.is_none()
@@ -399,6 +443,9 @@ impl Spring {
     }
 
     pub fn set_target_position(&mut self, target: f64) {
+        if !target.is_finite() {
+            return;
+        }
         if (self.target_position - target).abs() < 0.001 {
             self.queued_position = None;
             return;
@@ -409,7 +456,10 @@ impl Spring {
     }
 
     pub fn set_target_after(&mut self, target: f64, delay_secs: f64) {
-        if delay_secs > 0.0 {
+        if !target.is_finite() {
+            return;
+        }
+        if delay_secs.is_finite() && delay_secs > 0.0 {
             self.queued_position = Some((target, delay_secs));
         } else {
             self.set_target_position(target);

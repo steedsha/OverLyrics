@@ -73,30 +73,33 @@ pub fn decrypt_krc(b64: &str) -> Option<String> {
     Some(text.strip_prefix('\u{feff}').unwrap_or(&text).to_string())
 }
 
-/// Pull the per-line translation array out of a decrypted KRC chart.
-/// Extract the Chinese translation rows from a decoded KRC `[language:...]`
-/// header (`type == 1`), returning `None` when no translation track exists.
-pub fn krc_translations(krc: &str) -> Option<Vec<String>> {
+fn krc_language_rows(krc: &str, kind: i64) -> Option<Vec<serde_json::Value>> {
     let start = krc.find("[language:")? + "[language:".len();
     let end_rel = krc[start..].find(']')?;
     let payload = &krc[start..start + end_rel];
-
     let json_bytes = BASE64.decode(payload).ok()?;
     let json: serde_json::Value = serde_json::from_slice(&json_bytes).ok()?;
-    let content = json.get("content")?.as_array()?;
-    let item = content
+    let item = json
+        .get("content")?
+        .as_array()?
         .iter()
-        .find(|c| c.get("type").and_then(|t| t.as_i64()) == Some(1))?;
-    let rows = item.get("lyricContent")?.as_array()?;
+        .find(|c| c.get("type").and_then(|t| t.as_i64()) == Some(kind))?;
+    item.get("lyricContent")?.as_array().cloned()
+}
+
+/// Extract the Chinese translation rows from a decoded KRC `[language:...]`
+/// header (`type == 1`), returning `None` when no translation track exists.
+pub fn krc_translations(krc: &str) -> Option<Vec<String>> {
     Some(
-        rows.iter()
+        krc_language_rows(krc, 1)?
+            .into_iter()
             .map(|row| match row {
                 serde_json::Value::Array(cells) => cells
                     .first()
                     .and_then(|c| c.as_str())
                     .unwrap_or("")
                     .to_string(),
-                serde_json::Value::String(s) => s.clone(),
+                serde_json::Value::String(s) => s,
                 serde_json::Value::Null => String::new(),
                 other => other.to_string(),
             })
@@ -107,19 +110,9 @@ pub fn krc_translations(krc: &str) -> Option<Vec<String>> {
 /// Extract per-line romanization / Jyutping rows from a decoded KRC
 /// `[language:...]` header (`type == 0`), joining syllable cells with spaces.
 pub fn krc_romanizations(krc: &str) -> Option<Vec<String>> {
-    let start = krc.find("[language:")? + "[language:".len();
-    let end_rel = krc[start..].find(']')?;
-    let payload = &krc[start..start + end_rel];
-
-    let json_bytes = BASE64.decode(payload).ok()?;
-    let json: serde_json::Value = serde_json::from_slice(&json_bytes).ok()?;
-    let content = json.get("content")?.as_array()?;
-    let item = content
-        .iter()
-        .find(|c| c.get("type").and_then(|t| t.as_i64()) == Some(0))?;
-    let rows = item.get("lyricContent")?.as_array()?;
     Some(
-        rows.iter()
+        krc_language_rows(krc, 0)?
+            .into_iter()
             .map(|row| match row {
                 serde_json::Value::Array(cells) => cells
                     .iter()

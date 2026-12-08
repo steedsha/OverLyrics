@@ -13,7 +13,7 @@
 //! downsamples a cover, and a missed `free` there is exactly the kind of
 //! "accumulated temporary bitmap" the acceptance plan forbids.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// Legacy cover-cache limits, kept identical to the shipped application.
 pub const COVER_CACHE_ITEMS: usize = 64;
@@ -58,13 +58,15 @@ pub struct CacheStats {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Entry {
+struct Node {
+    key: u64,
     bytes: u64,
-    last_used: u64,
     pins: u32,
+    prev: Option<usize>,
+    next: Option<usize>,
 }
 
-/// A byte- and item-bounded LRU cache.
+/// A byte- and item-bounded O(1) LRU cache backed by an arena-linked list.
 ///
 /// Pinning keeps an entry resident across a frame even when it is the least
 /// recently used one: a glyph tile or a video frame that the current frame is
@@ -74,8 +76,13 @@ pub struct TextureCache {
     max_items: usize,
     max_bytes: u64,
     used_bytes: u64,
-    clock: u64,
-    entries: BTreeMap<u64, Entry>,
+    index: HashMap<u64, usize>,
+    nodes: Vec<Option<Node>>,
+    free: Vec<usize>,
+    /// Most recently used node index.
+    head: Option<usize>,
+    /// Least recently used node index.
+    tail: Option<usize>,
     stats: CacheStats,
 }
 
@@ -93,17 +100,17 @@ impl TextureCache {
 
     pub fn stats(&self) -> CacheStats {
         let mut stats = self.stats;
-        stats.items = self.entries.len();
+        stats.items = self.index.len();
         stats.bytes = self.used_bytes;
         stats
     }
 
     pub fn len(&self) -> usize {
-        self.entries.len()
+        self.index.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.index.is_empty()
     }
 
     pub fn used_bytes(&self) -> u64 {
@@ -111,17 +118,76 @@ impl TextureCache {
     }
 
     pub fn contains(&self, key: u64) -> bool {
-        self.entries.contains_key(&key)
+        self.index.contains_key(&key)
+    }
+
+    /// True when pinned entries currently hold the cache above its configured
+    /// item or byte limit.
+    pub fn is_over_budget(&self) -> bool {
+        (self.max_items > 0 && self.index.len() > self.max_items)
+            || (self.max_bytes > 0 && self.used_bytes > self.max_bytes)
+    }
+
+    #[inline]
+    fn unlink(&mut self, idx: usize) {
+        let (prev, next) = {
+            let n = self.nodes[idx].as_mut().expect("live LRU node");
+            let p = n.prev.take();
+            let nx = n.next.take();
+            (p, nx)
+        };
+        if let Some(p) = prev {
+            self.nodes[p].as_mut().expect("live prev node").next = next;
+        } else {
+            self.head = next;
+        }
+        if let Some(nx) = next {
+            self.nodes[nx].as_mut().expect("live next node").prev = prev;
+        } else {
+            self.tail = prev;
+        }
+    }
+
+    #[inline]
+    fn push_head(&mut self, idx: usize) {
+        let old_head = self.head;
+        {
+            let n = self.nodes[idx].as_mut().expect("live LRU node");
+            n.prev = None;
+            n.next = old_head;
+        }
+        if let Some(h) = old_head {
+            self.nodes[h].as_mut().expect("live head node").prev = Some(idx);
+        } else {
+            self.tail = Some(idx);
+        }
+        self.head = Some(idx);
+    }
+
+    #[inline]
+    fn move_to_head(&mut self, idx: usize) {
+        if self.head == Some(idx) {
+            return;
+        }
+        self.unlink(idx);
+        self.push_head(idx);
+    }
+
+    fn remove_idx(&mut self, idx: usize) -> Node {
+        self.unlink(idx);
+        let node = self.nodes[idx].take().expect("live LRU node");
+        self.free.push(idx);
+        node
     }
 
     /// Records a hit and marks the entry as most recently used. Returns the
     /// stored size so the caller can rebuild its own bookkeeping.
     pub fn touch(&mut self, key: u64) -> Option<u64> {
-        self.clock += 1;
-        if let Some(entry) = self.entries.get_mut(&key) {
-            entry.last_used = self.clock;
+        if let Some(&idx) = self.index.get(&key) {
+            self.move_to_head(idx);
+            let bytes = self.nodes[idx].as_ref().expect("live LRU node").bytes;
             self.stats.hits += 1;
-            Some(entry.bytes)
+            Some(bytes)
         } else {
             self.stats.misses += 1;
             None
@@ -129,101 +195,103 @@ impl TextureCache {
     }
 
     pub fn pin(&mut self, key: u64) -> bool {
-        match self.entries.get_mut(&key) {
-            Some(entry) => {
-                entry.pins += 1;
-                true
+        if let Some(&idx) = self.index.get(&key) {
+            if let Some(node) = self.nodes[idx].as_mut() {
+                node.pins += 1;
+                return true;
             }
-            None => false,
         }
+        false
     }
 
     pub fn unpin(&mut self, key: u64) -> bool {
-        match self.entries.get_mut(&key) {
-            Some(entry) => {
-                entry.pins = entry.pins.saturating_sub(1);
-                true
+        if let Some(&idx) = self.index.get(&key) {
+            if let Some(node) = self.nodes[idx].as_mut() {
+                node.pins = node.pins.saturating_sub(1);
+                return true;
             }
-            None => false,
         }
+        false
     }
 
     /// Inserts `bytes` under `key`, evicting unpinned LRU entries until the
     /// budget fits. An existing key is replaced in place.
     pub fn insert(&mut self, key: u64, bytes: u64) -> bool {
-        self.clock += 1;
-        if let Some(previous) = self.entries.remove(&key) {
-            self.used_bytes -= previous.bytes;
+        if let Some(old_idx) = self.index.remove(&key) {
+            let old = self.remove_idx(old_idx);
+            self.used_bytes -= old.bytes;
         }
         if self.max_bytes > 0 && bytes > self.max_bytes {
             self.stats.refusals += 1;
             return false;
         }
         self.used_bytes += bytes;
-        self.entries.insert(
+        let node = Node {
             key,
-            Entry {
-                bytes,
-                last_used: self.clock,
-                pins: 0,
-            },
-        );
+            bytes,
+            pins: 1, // protect newcomer during its own eviction pass
+            prev: None,
+            next: None,
+        };
+        let idx = if let Some(slot) = self.free.pop() {
+            self.nodes[slot] = Some(node);
+            slot
+        } else {
+            self.nodes.push(Some(node));
+            self.nodes.len() - 1
+        };
+        self.push_head(idx);
+        self.index.insert(key, idx);
         self.stats.insertions += 1;
-        // The newcomer must not be a victim of its own eviction pass: when
-        // every other entry is pinned, the only unpinned candidate would be
-        // the entry we just inserted, and the caller could never observe the
-        // overflow. Pin it across the pass, then release. An all-pinned cache
-        // therefore stays over budget *with* the newcomer present — visible
-        // in `stats()` rather than silently dropped.
-        if let Some(entry) = self.entries.get_mut(&key) {
-            entry.pins += 1;
-        }
+
         self.evict_to_budget();
-        if let Some(entry) = self.entries.get_mut(&key) {
-            entry.pins = entry.pins.saturating_sub(1);
+        if let Some(n) = self.nodes[idx].as_mut() {
+            n.pins = n.pins.saturating_sub(1);
         }
-        self.entries.contains_key(&key)
+        self.index.contains_key(&key)
     }
 
     /// Drops unpinned entries, least recently used first, until both limits
     /// hold. Pinned entries are never touched, so an over-budget cache with
     /// pinned entries stays over budget until they are unpinned.
     pub fn evict_to_budget(&mut self) {
-        loop {
-            let over_items = self.max_items > 0 && self.entries.len() > self.max_items;
+        let mut cursor = self.tail;
+        while let Some(idx) = cursor {
+            let over_items = self.max_items > 0 && self.index.len() > self.max_items;
             let over_bytes = self.max_bytes > 0 && self.used_bytes > self.max_bytes;
             if !over_items && !over_bytes {
                 return;
             }
-            let victim = self
-                .entries
-                .iter()
-                .filter(|(_, entry)| entry.pins == 0)
-                .min_by_key(|(key, entry)| (entry.last_used, **key))
-                .map(|(key, _)| *key);
-            match victim {
-                Some(key) => {
-                    if let Some(entry) = self.entries.remove(&key) {
-                        self.used_bytes -= entry.bytes;
-                        self.stats.evictions += 1;
-                    }
-                }
-                None => return,
+            let (prev, pins, key) = {
+                let n = self.nodes[idx].as_ref().expect("live LRU node");
+                (n.prev, n.pins, n.key)
+            };
+            cursor = prev;
+            if pins == 0 {
+                self.index.remove(&key);
+                let evicted = self.remove_idx(idx);
+                self.used_bytes -= evicted.bytes;
+                self.stats.evictions += 1;
             }
         }
     }
 
     pub fn remove(&mut self, key: u64) -> Option<u64> {
-        let entry = self.entries.remove(&key)?;
-        self.used_bytes -= entry.bytes;
-        Some(entry.bytes)
+        let idx = self.index.remove(&key)?;
+        let node = self.remove_idx(idx);
+        self.used_bytes -= node.bytes;
+        Some(node.bytes)
     }
 
     /// Drops every entry, pinned or not. Used at teardown; the returned byte
     /// count is what the caller had outstanding.
     pub fn clear(&mut self) -> u64 {
         let bytes = self.used_bytes;
-        self.entries.clear();
+        self.index.clear();
+        self.nodes.clear();
+        self.free.clear();
+        self.head = None;
+        self.tail = None;
         self.used_bytes = 0;
         bytes
     }

@@ -5061,6 +5061,7 @@ name = "oly-core"
 version = "1.2.2"
 dependencies = [
  "oly-contracts",
+ "proptest",
  "serde",
  "serde_json",
 ]
@@ -5074,6 +5075,7 @@ dependencies = [
  "flate2",
  "log",
  "oly-contracts",
+ "proptest",
  "regex",
  "serde",
  "serde_json",
@@ -5096,6 +5098,7 @@ dependencies = [
  "oly-platform-win",
  "oly-render",
  "oly-ui",
+ "proptest",
  "raw-window-handle",
  "serde",
  "serde_json",
