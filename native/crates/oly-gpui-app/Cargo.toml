@@ -53,5 +53,8 @@ features = [
 [features]
 qa-capture = ["gpui-kit/test-support", "oly-render/qa-capture"]
 
+[dev-dependencies]
+proptest.workspace = true
+
 [target.'cfg(target_os = "windows")'.build-dependencies]
 embed-resource = "3"

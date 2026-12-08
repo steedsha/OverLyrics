@@ -28,8 +28,7 @@ pub(in crate::player::desktop_lyrics) enum PaletteDrag {
 /// Level 1 independent Liquid Glass menu for Desktop Lyrics.
 pub(in crate::player::desktop_lyrics) struct DesktopMorePopover {
     bridge: Arc<SharedDesktopBridge>,
-    focus: gpui_kit::FocusHandle,
-    motion: PanelMotion,
+    host: crate::player::ui_v2::SidecarPopoverHost,
     feedback: HashMap<MoreHit, Feedback>,
     elastics: HashMap<MoreHit, Elastic>,
     press_gesture: PressGesture,
@@ -40,15 +39,8 @@ pub(in crate::player::desktop_lyrics) struct DesktopMorePopover {
     orient_row_center_y: f32,
     display_row_center_y: f32,
     hover_submenu: Option<(MoreHit, f64)>,
-    was_active: bool,
-    configured: bool,
     cursor: Option<(f32, f32)>,
     hits: Vec<(MoreHit, Box4)>,
-    dda_window: bool,
-    clear_transparent: bool,
-    dda_glass: crate::player::ui_v2::SidecarDdaGlass,
-    started: Instant,
-    last_ms: f64,
 }
 
 impl DesktopMorePopover {
@@ -57,12 +49,14 @@ impl DesktopMorePopover {
         cx: &mut Context<Self>,
     ) -> Self {
         let snap = bridge.read_snapshot();
-        let dda_window = snap.display.desktop_refraction;
-        let clear_transparent = !dda_window && snap.display.theme_mode == ThemeMode::LiquidGlass;
+        let host = crate::player::ui_v2::SidecarPopoverHost::new(
+            snap.display.desktop_refraction,
+            snap.display.theme_mode == ThemeMode::LiquidGlass,
+            cx.focus_handle(),
+        );
         Self {
             bridge,
-            focus: cx.focus_handle(),
-            motion: PanelMotion::default(),
+            host,
             feedback: HashMap::new(),
             elastics: HashMap::new(),
             press_gesture: PressGesture::default(),
@@ -73,45 +67,23 @@ impl DesktopMorePopover {
             orient_row_center_y: 0.0,
             display_row_center_y: 0.0,
             hover_submenu: None,
-            was_active: false,
-            configured: false,
             cursor: None,
             hits: Vec::new(),
-            dda_window,
-            clear_transparent,
-            dda_glass: crate::player::ui_v2::SidecarDdaGlass::default(),
-            started: Instant::now(),
-            last_ms: 0.0,
         }
     }
 }
 
 impl Render for DesktopMorePopover {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let just_configured = !self.configured;
-        if let Some(hwnd) = win32_window::hwnd_from_window(window) {
-            if !self.configured {
-                self.configured = true;
-                window.focus(&self.focus, cx);
-                let transparent = self.dda_window || self.clear_transparent;
-                window.defer(cx, move |_, _| {
-                    if transparent {
-                        win32_window::configure_desktop_overlay(hwnd);
-                    } else {
-                        win32_window::configure_blurred_popover(hwnd);
-                    }
-                });
-            }
-        }
         let orient_open = self.bridge.orient_popover_open.load(Ordering::SeqCst);
         let child_open = orient_open
             || self.bridge.display_popover_open.load(Ordering::SeqCst)
             || self.bridge.color_popover_open.load(Ordering::SeqCst)
             || self.bridge.lines_popover_open.load(Ordering::SeqCst);
         let display_open = self.bridge.display_popover_open.load(Ordering::SeqCst);
-        if window.is_window_active() {
-            self.was_active = true;
-        } else if self.was_active && !self.panel_dragging && !child_open {
+        let (just_configured, should_close) =
+            self.host.step_window(window, cx, self.panel_dragging || child_open);
+        if should_close {
             self.bridge.mark_more_closed();
             window.remove_window();
             return div().into_any_element();
@@ -124,20 +96,13 @@ impl Render for DesktopMorePopover {
                 self.press_gesture.cancel();
             }
         } else if self.panel_dragging || self.pressed_hit.is_some() {
-            if let Some((cx_p, cy_p)) = win32_window::cursor_screen_pos() {
-                let sf = window.scale_factor().max(0.5);
-                let wb = window.bounds();
-                let lx = (cx_p as f32 / sf) - f32::from(wb.origin.x);
-                let ly = (cy_p as f32 / sf) - f32::from(wb.origin.y);
+            if let Some((lx, ly)) = win32_window::cursor_in_window_logical(window) {
                 self.cursor = Some((lx, ly));
                 self.press_gesture.update(lx, ly);
             }
         }
 
-        let now = self.started.elapsed().as_secs_f64() * 1000.0;
-        let dt = (now - self.last_ms).clamp(1.0, 80.0);
-        self.last_ms = now;
-        self.motion.step(true, dt);
+        let (now, dt) = self.host.step_motion(80.0);
 
         if self.sync_repeat.is_active() {
             if matches!(self.pressed_hit, Some(MoreHit::SyncMinus | MoreHit::SyncPlus))
@@ -160,7 +125,7 @@ impl Render for DesktopMorePopover {
         let win_h = f32::from(vp.height).max(1.0);
 
         let raw_delta = self.press_gesture.delta();
-        let (pad_x, pad_top, pad_bot) = if self.dda_window {
+        let (pad_x, pad_top, pad_bot) = if self.host.dda_window {
             (
                 crate::player::ui_v2::OVERLAY_PAD_X,
                 crate::player::ui_v2::OVERLAY_PAD_TOP,
@@ -204,13 +169,10 @@ impl Render for DesktopMorePopover {
         ];
         self.hits = hits.clone();
 
-        // Hover-triggered cascading submenu for 显示方向; 显示样式 requires manual click.
-        let hovered_sub = self.cursor.and_then(|(mx, my)| {
-            if orient_row.contains(mx, my) {
-                Some(MoreHit::OrientRow)
-            } else {
-                None
-            }
+        // Hover-triggered cascading submenu for 显示方向; use live OS cursor so
+        // clicking inside the child popover never re-opens it from a stale cursor.
+        let hovered_sub = win32_window::cursor_in_window_logical(window).and_then(|(mx, my)| {
+            orient_row.contains(mx, my).then_some(MoreHit::OrientRow)
         });
         match hovered_sub {
             Some(target) => {
@@ -263,12 +225,12 @@ impl Render for DesktopMorePopover {
         }
 
         let fb_map = self.feedback.clone();
-        let surf_a = self.motion.surface_alpha();
-        let cont_a = self.motion.content_alpha();
+        let surf_a = self.host.motion.surface_alpha();
+        let cont_a = self.host.motion.content_alpha();
         let theme_mode = snap.display.theme_mode;
         let light_panel = theme_mode == ThemeMode::Light;
         let panel_radius = snap.display.corner_radius.clamp(12.0, 22.0);
-        let clear_transparent = self.clear_transparent;
+        let clear_transparent = self.host.clear_transparent;
         let accent_hex = snap.display.accent_hex;
         let sync_label = if snap.sync_offset_ms == 0 {
             "0ms".into()
@@ -277,38 +239,30 @@ impl Render for DesktopMorePopover {
         } else {
             format!("{}ms", snap.sync_offset_ms)
         };
-        let dda_enabled = self.dda_window && snap.display.desktop_refraction;
-        let dda_frame = self.dda_glass.prepare_popover(
-            window,
-            dda_enabled,
-            card_rect,
-            16.0,
-            snap.display.panel_glass_preset,
-            theme_mode.to_ui(),
-            surf_a,
-        );
+        let dda_enabled = self.host.dda_window && snap.display.desktop_refraction;
         let animating = just_configured
-            || self.motion.pending()
+            || self.host.motion.pending()
             || fb_pending
             || el_pending
             || self.pressed_hit.is_some()
             || self.panel_dragging
             || self.sync_repeat.is_active()
             || self.hover_submenu.is_some_and(|(_, since)| now - since < 110.0);
-        crate::player::ui_v2::SidecarDdaGlass::schedule_popover_refresh(
+        let dda_frame = self.host.prepare_and_schedule(
             window,
             cx,
-            animating,
+            card_rect,
+            16.0,
             dda_enabled,
-            dda_frame.as_ref(),
-            Some(std::time::Duration::from_millis(120)),
-            |v| &mut v.dda_glass,
-            &mut self.dda_glass,
+            snap.display.panel_glass_preset,
+            theme_mode.to_ui(),
+            animating,
+            |v| &mut v.host.dda_glass,
         );
 
         div()
             .size_full()
-            .track_focus(&self.focus)
+            .track_focus(&self.host.focus)
             .bg(gpui_kit::transparent_black())
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key.as_str() == "escape" {
@@ -357,7 +311,7 @@ impl Render for DesktopMorePopover {
                         this.panel_dragging = false;
                         if matches!(h, MoreHit::SyncMinus | MoreHit::SyncPlus) {
                             let dir = if h == MoreHit::SyncPlus { 1 } else { -1 };
-                            let now_ms = this.started.elapsed().as_secs_f64() * 1000.0;
+                            let now_ms = this.host.elapsed_ms();
                             this.sync_repeat.begin(dir, now_ms, win32_window::is_shift_down());
                         }
                     } else if this.card_rect.contains(x, y) {
@@ -450,19 +404,16 @@ impl Render for DesktopMorePopover {
                         let fb = |h: MoreHit| fb_map.get(&h).copied().unwrap_or_default();
                         let text = |a: f32| chrome::text(a * cont_a);
 
-                        if let Some(frame) = dda_frame {
-                            crate::player::ui_v2::paint_sidecar_dda_glass(window, frame);
-                        } else {
-                            crate::player::ui_v2::paint_popover_fallback(
-                                window,
-                                card_rect,
-                                8.0,
-                                panel_radius,
-                                theme_mode.to_ui(),
-                                surf_a,
-                                clear_transparent,
-                            );
-                        }
+                        crate::player::ui_v2::paint_sidecar_popover_backdrop(
+                            window,
+                            dda_frame,
+                            card_rect,
+                            8.0,
+                            panel_radius,
+                            theme_mode.to_ui(),
+                            surf_a,
+                            clear_transparent,
+                        );
 
                         // Row 0: 显示方向 › (hover/click opens side DesktopOrientPopover)
                         let of = fb(MoreHit::OrientRow);
@@ -638,8 +589,7 @@ impl Render for DesktopMorePopover {
 /// Level 2 side Liquid Glass submenu: 字号大小 / 文字颜色 / 显示行数 / 长句滚动.
 pub(in crate::player::desktop_lyrics) struct DesktopDisplayPopover {
     bridge: Arc<SharedDesktopBridge>,
-    focus: gpui_kit::FocusHandle,
-    motion: PanelMotion,
+    host: crate::player::ui_v2::SidecarPopoverHost,
     auto_scroll_spring: oly_ui::spring::Spring,
     feedback: HashMap<DisplayHit, Feedback>,
     elastics: HashMap<DisplayHit, Elastic>,
@@ -651,15 +601,8 @@ pub(in crate::player::desktop_lyrics) struct DesktopDisplayPopover {
     color_row_center_y: f32,
     lines_row_center_y: f32,
     hover_submenu: Option<(DisplayHit, f64)>,
-    was_active: bool,
-    configured: bool,
     cursor: Option<(f32, f32)>,
     hits: Vec<(DisplayHit, Box4)>,
-    dda_window: bool,
-    clear_transparent: bool,
-    dda_glass: crate::player::ui_v2::SidecarDdaGlass,
-    started: Instant,
-    last_ms: f64,
 }
 
 impl DesktopDisplayPopover {
@@ -669,12 +612,14 @@ impl DesktopDisplayPopover {
     ) -> Self {
         let cfg = bridge.read_cfg();
         let snap = bridge.read_snapshot();
-        let dda_window = snap.display.desktop_refraction;
-        let clear_transparent = !dda_window && snap.display.theme_mode == ThemeMode::LiquidGlass;
+        let host = crate::player::ui_v2::SidecarPopoverHost::new(
+            snap.display.desktop_refraction,
+            snap.display.theme_mode == ThemeMode::LiquidGlass,
+            cx.focus_handle(),
+        );
         Self {
             bridge,
-            focus: cx.focus_handle(),
-            motion: PanelMotion::default(),
+            host,
             auto_scroll_spring: state_icon_spring(if cfg.auto_scroll { 1.0 } else { 0.0 }),
             feedback: HashMap::new(),
             elastics: HashMap::new(),
@@ -690,43 +635,22 @@ impl DesktopDisplayPopover {
             color_row_center_y: 0.0,
             lines_row_center_y: 0.0,
             hover_submenu: None,
-            was_active: false,
-            configured: false,
             cursor: None,
             hits: Vec::new(),
-            dda_window,
-            clear_transparent,
-            dda_glass: crate::player::ui_v2::SidecarDdaGlass::default(),
-            started: Instant::now(),
-            last_ms: 0.0,
         }
     }
 }
 
 impl Render for DesktopDisplayPopover {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let just_configured = !self.configured;
-        if let Some(hwnd) = win32_window::hwnd_from_window(window) {
-            if !self.configured {
-                self.configured = true;
-                window.focus(&self.focus, cx);
-                let transparent = self.dda_window || self.clear_transparent;
-                window.defer(cx, move |_, _| {
-                    if transparent {
-                        win32_window::configure_desktop_overlay(hwnd);
-                    } else {
-                        win32_window::configure_blurred_popover(hwnd);
-                    }
-                });
-            }
-        }
         let color_side = self.bridge.color_popover_side.load(Ordering::SeqCst);
         let color_open = color_side != 0 || self.bridge.color_popover_open.load(Ordering::SeqCst);
         let lines_side = self.bridge.lines_popover_side.load(Ordering::SeqCst);
         let lines_open = lines_side != 0 || self.bridge.lines_popover_open.load(Ordering::SeqCst);
-        if window.is_window_active() {
-            self.was_active = true;
-        } else if self.was_active && !self.panel_dragging && !color_open && !lines_open {
+        let (just_configured, should_close) = self
+            .host
+            .step_window(window, cx, self.panel_dragging || color_open || lines_open);
+        if should_close {
             self.bridge.mark_display_closed();
             self.bridge.push_popover(PopoverAction::DismissCascadeIfInactive);
             window.remove_window();
@@ -740,20 +664,13 @@ impl Render for DesktopDisplayPopover {
                 self.press_gesture.cancel();
             }
         } else if self.panel_dragging || self.pressed_hit.is_some() {
-            if let Some((cx_p, cy_p)) = win32_window::cursor_screen_pos() {
-                let sf = window.scale_factor().max(0.5);
-                let wb = window.bounds();
-                let lx = (cx_p as f32 / sf) - f32::from(wb.origin.x);
-                let ly = (cy_p as f32 / sf) - f32::from(wb.origin.y);
+            if let Some((lx, ly)) = win32_window::cursor_in_window_logical(window) {
                 self.cursor = Some((lx, ly));
                 self.press_gesture.update(lx, ly);
             }
         }
 
-        let now = self.started.elapsed().as_secs_f64() * 1000.0;
-        let dt = (now - self.last_ms).clamp(1.0, 80.0);
-        self.last_ms = now;
-        self.motion.step(true, dt);
+        let (now, dt) = self.host.step_motion(80.0);
 
         if self.font_repeat.is_active() {
             if matches!(self.pressed_hit, Some(DisplayHit::FontMinus | DisplayHit::FontPlus))
@@ -776,7 +693,7 @@ impl Render for DesktopDisplayPopover {
         let win_h = f32::from(vp.height).max(1.0);
 
         let raw_delta = self.press_gesture.delta();
-        let (pad_x, pad_top, pad_bot) = if self.dda_window {
+        let (pad_x, pad_top, pad_bot) = if self.host.dda_window {
             (
                 crate::player::ui_v2::OVERLAY_PAD_X,
                 crate::player::ui_v2::OVERLAY_PAD_TOP,
@@ -821,7 +738,7 @@ impl Render for DesktopDisplayPopover {
         self.hits = hits.clone();
 
         // Hover-triggered cascading L3 submenus for 文字颜色 and 显示行数.
-        let hovered_sub = self.cursor.and_then(|(mx, my)| {
+        let hovered_sub = win32_window::cursor_in_window_logical(window).and_then(|(mx, my)| {
             if color_row.contains(mx, my) {
                 Some(DisplayHit::ColorPill)
             } else if lines_row.contains(mx, my) {
@@ -883,28 +800,19 @@ impl Render for DesktopDisplayPopover {
         }
 
         let fb_map = self.feedback.clone();
-        let surf_a = self.motion.surface_alpha();
-        let cont_a = self.motion.content_alpha();
+        let surf_a = self.host.motion.surface_alpha();
+        let cont_a = self.host.motion.content_alpha();
         let theme_mode = snap.display.theme_mode;
         let light_panel = theme_mode == ThemeMode::Light;
         let panel_radius = snap.display.corner_radius.clamp(12.0, 22.0);
-        let clear_transparent = self.clear_transparent;
+        let clear_transparent = self.host.clear_transparent;
         let accent_hex = snap.display.accent_hex;
         let font_label = format!("{}px", cfg.font_size.round() as i32);
         let color_name = color_preset_label(cfg.text_color);
         let lines_label = format!("{} 行", cfg.display_lines.clamp(1, 3));
-        let dda_enabled = self.dda_window && snap.display.desktop_refraction;
-        let dda_frame = self.dda_glass.prepare_popover(
-            window,
-            dda_enabled,
-            card_rect,
-            16.0,
-            snap.display.panel_glass_preset,
-            theme_mode.to_ui(),
-            surf_a,
-        );
+        let dda_enabled = self.host.dda_window && snap.display.desktop_refraction;
         let animating = just_configured
-            || self.motion.pending()
+            || self.host.motion.pending()
             || fb_pending
             || el_pending
             || !self.auto_scroll_spring.arrived()
@@ -912,20 +820,21 @@ impl Render for DesktopDisplayPopover {
             || self.panel_dragging
             || self.font_repeat.is_active()
             || self.hover_submenu.is_some_and(|(_, since)| now - since < 110.0);
-        crate::player::ui_v2::SidecarDdaGlass::schedule_popover_refresh(
+        let dda_frame = self.host.prepare_and_schedule(
             window,
             cx,
-            animating,
+            card_rect,
+            16.0,
             dda_enabled,
-            dda_frame.as_ref(),
-            Some(std::time::Duration::from_millis(120)),
-            |v| &mut v.dda_glass,
-            &mut self.dda_glass,
+            snap.display.panel_glass_preset,
+            theme_mode.to_ui(),
+            animating,
+            |v| &mut v.host.dda_glass,
         );
 
         div()
             .size_full()
-            .track_focus(&self.focus)
+            .track_focus(&self.host.focus)
             .bg(gpui_kit::transparent_black())
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key.as_str() == "escape" {
@@ -973,7 +882,7 @@ impl Render for DesktopDisplayPopover {
                         this.panel_dragging = false;
                         if matches!(h, DisplayHit::FontMinus | DisplayHit::FontPlus) {
                             let dir = if h == DisplayHit::FontPlus { 1 } else { -1 };
-                            let now_ms = this.started.elapsed().as_secs_f64() * 1000.0;
+                            let now_ms = this.host.elapsed_ms();
                             this.font_repeat.begin(dir, now_ms, win32_window::is_shift_down());
                         }
                     } else if this.card_rect.contains(x, y) {
@@ -1043,19 +952,16 @@ impl Render for DesktopDisplayPopover {
                         chrome::with_theme_mode(theme_mode.to_ui(), || {
                         let fb = |h: DisplayHit| fb_map.get(&h).copied().unwrap_or_default();
                         let text = |a: f32| chrome::text(a * cont_a);
-                        if let Some(frame) = dda_frame {
-                            crate::player::ui_v2::paint_sidecar_dda_glass(window, frame);
-                        } else {
-                            crate::player::ui_v2::paint_popover_fallback(
-                                window,
-                                card_rect,
-                                8.0,
-                                panel_radius,
-                                theme_mode.to_ui(),
-                                surf_a,
-                                clear_transparent,
-                            );
-                        }
+                        crate::player::ui_v2::paint_sidecar_popover_backdrop(
+                            window,
+                            dda_frame,
+                            card_rect,
+                            8.0,
+                            panel_radius,
+                            theme_mode.to_ui(),
+                            surf_a,
+                            clear_transparent,
+                        );
 
                         // 1. 字号大小
                         icons::paint(
@@ -1219,115 +1125,93 @@ impl Render for DesktopDisplayPopover {
     }
 }
 
-/// Level 3 side Liquid Glass list for Display Lines (`1 行` / `2 行` / `3 行`).
-/// Level 2 side popover for selecting Desktop Lyrics orientation (横排 / 竖排).
-pub(in crate::player::desktop_lyrics) struct DesktopOrientPopover {
+/// Shared single-choice sidecar Liquid Glass popover (used by Orientation & Display Lines).
+pub(in crate::player::desktop_lyrics) struct DesktopChoicePopover<T: Copy + PartialEq + 'static, const N: usize> {
     bridge: Arc<SharedDesktopBridge>,
-    focus: gpui_kit::FocusHandle,
-    motion: PanelMotion,
-    feedback: [Feedback; 2],
+    host: crate::player::ui_v2::SidecarPopoverHost,
+    feedback: [Feedback; N],
     press_gesture: PressGesture,
-    pressed_orient: Option<DesktopOrientation>,
+    pressed: Option<T>,
     panel_dragging: bool,
     card_rect: Box4,
-    was_active: bool,
-    configured: bool,
     cursor: Option<(f32, f32)>,
-    hits: [(DesktopOrientation, Box4); 2],
-    dda_window: bool,
-    clear_transparent: bool,
-    dda_glass: crate::player::ui_v2::SidecarDdaGlass,
-    started: Instant,
-    last_ms: f64,
+    items: [(T, &'static str); N],
+    hits: [(T, Box4); N],
+    min_card_h: f32,
+    current_value: fn(&DesktopLyricsConfig) -> T,
+    select_action: fn(T) -> PopoverAction,
+    close_action: PopoverAction,
+    mark_closed: fn(&SharedDesktopBridge),
 }
 
-impl DesktopOrientPopover {
-    pub(in crate::player::desktop_lyrics) fn new(
+impl<T: Copy + PartialEq + 'static, const N: usize> DesktopChoicePopover<T, N> {
+    fn create(
         bridge: Arc<SharedDesktopBridge>,
         cx: &mut Context<Self>,
+        items: [(T, &'static str); N],
+        min_card_h: f32,
+        current_value: fn(&DesktopLyricsConfig) -> T,
+        select_action: fn(T) -> PopoverAction,
+        close_action: PopoverAction,
+        mark_closed: fn(&SharedDesktopBridge),
     ) -> Self {
         let snap = bridge.read_snapshot();
-        let dda_window = snap.display.desktop_refraction;
-        let clear_transparent = !dda_window && snap.display.theme_mode == ThemeMode::LiquidGlass;
+        let host = crate::player::ui_v2::SidecarPopoverHost::new(
+            snap.display.desktop_refraction,
+            snap.display.theme_mode == ThemeMode::LiquidGlass,
+            cx.focus_handle(),
+        );
+        let hits = std::array::from_fn(|i| (items[i].0, Box4::default()));
         Self {
             bridge,
-            focus: cx.focus_handle(),
-            motion: PanelMotion::default(),
-            feedback: [Feedback::default(); 2],
+            host,
+            feedback: [Feedback::default(); N],
             press_gesture: PressGesture::default(),
-            pressed_orient: None,
+            pressed: None,
             panel_dragging: false,
             card_rect: Box4::default(),
-            was_active: false,
-            configured: false,
             cursor: None,
-            hits: [
-                (DesktopOrientation::Horizontal, Box4::default()),
-                (DesktopOrientation::Vertical, Box4::default()),
-            ],
-            dda_window,
-            clear_transparent,
-            dda_glass: crate::player::ui_v2::SidecarDdaGlass::default(),
-            started: Instant::now(),
-            last_ms: 0.0,
+            items,
+            hits,
+            min_card_h,
+            current_value,
+            select_action,
+            close_action,
+            mark_closed,
         }
     }
 }
 
-impl Render for DesktopOrientPopover {
+impl<T: Copy + PartialEq + 'static, const N: usize> Render for DesktopChoicePopover<T, N> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let just_configured = !self.configured;
-        if let Some(hwnd) = win32_window::hwnd_from_window(window) {
-            if !self.configured {
-                self.configured = true;
-                window.focus(&self.focus, cx);
-                let transparent = self.dda_window || self.clear_transparent;
-                window.defer(cx, move |_, _| {
-                    if transparent {
-                        win32_window::configure_desktop_overlay(hwnd);
-                    } else {
-                        win32_window::configure_blurred_popover(hwnd);
-                    }
-                });
-            }
-        }
-        if window.is_window_active() {
-            self.was_active = true;
-        } else if self.was_active && !self.panel_dragging {
-            self.bridge.mark_orient_closed();
+        let (just_configured, should_close) = self.host.step_window(window, cx, self.panel_dragging);
+        if should_close {
+            (self.mark_closed)(&self.bridge);
             self.bridge.push_popover(PopoverAction::DismissCascadeIfInactive);
             window.remove_window();
             return div().into_any_element();
         }
         if !win32_window::is_left_mouse_down() {
-            if self.pressed_orient.is_some() || self.panel_dragging {
-                self.pressed_orient = None;
+            if self.pressed.is_some() || self.panel_dragging {
+                self.pressed = None;
                 self.panel_dragging = false;
                 self.press_gesture.cancel();
             }
-        } else if self.panel_dragging || self.pressed_orient.is_some() {
-            if let Some((cx_p, cy_p)) = win32_window::cursor_screen_pos() {
-                let sf = window.scale_factor().max(0.5);
-                let wb = window.bounds();
-                let lx = (cx_p as f32 / sf) - f32::from(wb.origin.x);
-                let ly = (cy_p as f32 / sf) - f32::from(wb.origin.y);
+        } else if self.panel_dragging || self.pressed.is_some() {
+            if let Some((lx, ly)) = win32_window::cursor_in_window_logical(window) {
                 self.cursor = Some((lx, ly));
                 self.press_gesture.update(lx, ly);
             }
         }
 
-        let now = self.started.elapsed().as_secs_f64() * 1000.0;
-        let dt = (now - self.last_ms).clamp(1.0, 80.0);
-        self.last_ms = now;
-        self.motion.step(true, dt);
-
+        let (_, dt) = self.host.step_motion(80.0);
         let cfg = self.bridge.read_cfg();
         let snap = self.bridge.read_snapshot();
         let vp = window.viewport_size();
         let win_w = f32::from(vp.width).max(1.0);
         let win_h = f32::from(vp.height).max(1.0);
 
-        let (pad_x, pad_top, pad_bot) = if self.dda_window {
+        let (pad_x, pad_top, pad_bot) = if self.host.dda_window {
             (
                 crate::player::ui_v2::OVERLAY_PAD_X,
                 crate::player::ui_v2::OVERLAY_PAD_TOP,
@@ -1337,74 +1221,64 @@ impl Render for DesktopOrientPopover {
             (POPOVER_ELASTIC_PAD, POPOVER_ELASTIC_PAD, POPOVER_ELASTIC_PAD)
         };
         let card_w = (win_w - pad_x * 2.0).max(80.0);
-        let card_h = (win_h - pad_top - pad_bot).max(64.0);
-        let cx0 = pad_x;
-        let cy0 = pad_top;
-        let card_rect = Box4::new(cx0, cy0, card_w, card_h);
+        let card_h = (win_h - pad_top - pad_bot).max(self.min_card_h);
+        let card_rect = Box4::new(pad_x, pad_top, card_w, card_h);
         self.card_rect = card_rect;
 
-        let hits = [
+        let hits: [(T, Box4); N] = std::array::from_fn(|idx| {
             (
-                DesktopOrientation::Horizontal,
-                Box4::new(cx0 + 6.0, cy0 + 8.0, (card_w - 12.0).max(40.0), 30.0),
-            ),
-            (
-                DesktopOrientation::Vertical,
-                Box4::new(cx0 + 6.0, cy0 + 40.0, (card_w - 12.0).max(40.0), 30.0),
-            ),
-        ];
+                self.items[idx].0,
+                Box4::new(
+                    pad_x + 6.0,
+                    pad_top + 8.0 + idx as f32 * 32.0,
+                    (card_w - 12.0).max(40.0),
+                    30.0,
+                ),
+            )
+        });
         self.hits = hits;
 
         let mut fb_pending = false;
-        for (idx, &(orient, rect)) in hits.iter().enumerate() {
+        for (idx, &(val, rect)) in hits.iter().enumerate() {
             let hot = self.cursor.is_some_and(|(mx, my)| rect.contains(mx, my));
-            let held = self.pressed_orient == Some(orient);
-            fb_pending |= self.feedback[idx].step(hot, held, dt);
+            fb_pending |= self.feedback[idx].step(hot, self.pressed == Some(val), dt);
         }
 
         let fb_arr = self.feedback;
-        let surf_a = self.motion.surface_alpha();
-        let cont_a = self.motion.content_alpha();
+        let items = self.items;
+        let surf_a = self.host.motion.surface_alpha();
+        let cont_a = self.host.motion.content_alpha();
         let theme_mode = snap.display.theme_mode;
-        let light_panel = theme_mode == ThemeMode::Light;
         let panel_radius = snap.display.corner_radius.clamp(12.0, 22.0);
-        let clear_transparent = self.clear_transparent;
+        let clear_transparent = self.host.clear_transparent;
         let accent_hex = snap.display.accent_hex;
-        let cur_orient = cfg.orientation;
-        let dda_enabled = self.dda_window && snap.display.desktop_refraction;
-        let dda_frame = self.dda_glass.prepare_popover(
-            window,
-            dda_enabled,
-            card_rect,
-            16.0,
-            snap.display.panel_glass_preset,
-            theme_mode.to_ui(),
-            surf_a,
-        );
+        let cur_val = (self.current_value)(&cfg);
+        let dda_enabled = self.host.dda_window && snap.display.desktop_refraction;
         let animating = just_configured
-            || self.motion.pending()
+            || self.host.motion.pending()
             || fb_pending
-            || self.pressed_orient.is_some()
+            || self.pressed.is_some()
             || self.panel_dragging;
-        crate::player::ui_v2::SidecarDdaGlass::schedule_popover_refresh(
+        let dda_frame = self.host.prepare_and_schedule(
             window,
             cx,
-            animating,
+            card_rect,
+            16.0,
             dda_enabled,
-            dda_frame.as_ref(),
-            Some(std::time::Duration::from_millis(120)),
-            |v| &mut v.dda_glass,
-            &mut self.dda_glass,
+            snap.display.panel_glass_preset,
+            theme_mode.to_ui(),
+            animating,
+            |v| &mut v.host.dda_glass,
         );
 
         div()
             .size_full()
-            .track_focus(&self.focus)
+            .track_focus(&self.host.focus)
             .bg(gpui_kit::transparent_black())
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key.as_str() == "escape" {
-                    this.bridge.mark_orient_closed();
-                    this.bridge.push_popover(PopoverAction::CloseOrientPopover);
+                    (this.mark_closed)(&this.bridge);
+                    this.bridge.push_popover(this.close_action.clone());
                     window.remove_window();
                     cx.stop_propagation();
                 }
@@ -1412,7 +1286,7 @@ impl Render for DesktopOrientPopover {
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
                 this.cursor = Some((x, y));
-                if this.pressed_orient.is_some() || this.panel_dragging {
+                if this.pressed.is_some() || this.panel_dragging {
                     this.press_gesture.update(x, y);
                 }
                 cx.notify();
@@ -1421,13 +1295,13 @@ impl Render for DesktopOrientPopover {
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseDownEvent, _, cx| {
                     let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
-                    let hit = this.hits.iter().find(|(_, r)| r.contains(x, y)).map(|(o, _)| *o);
+                    let hit = this.hits.iter().find(|(_, r)| r.contains(x, y)).map(|(v, _)| *v);
                     this.press_gesture.begin(x, y);
-                    if let Some(o) = hit {
-                        this.pressed_orient = Some(o);
+                    if let Some(v) = hit {
+                        this.pressed = Some(v);
                         this.panel_dragging = false;
                     } else if this.card_rect.contains(x, y) {
-                        this.pressed_orient = None;
+                        this.pressed = None;
                         this.panel_dragging = true;
                     }
                     cx.notify();
@@ -1439,13 +1313,12 @@ impl Render for DesktopOrientPopover {
                     let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
                     this.press_gesture.update(x, y);
                     this.panel_dragging = false;
-                    let pressed = this.pressed_orient.take();
-                    let cur = this.hits.iter().find(|(_, r)| r.contains(x, y)).map(|(o, _)| *o);
-                    let same = pressed.is_some() && cur == pressed;
-                    if this.press_gesture.release(same) {
-                        if let Some(o) = pressed {
-                            this.bridge.push_popover(PopoverAction::SetOrientation(o));
-                            this.bridge.mark_orient_closed();
+                    let pressed = this.pressed.take();
+                    let cur = this.hits.iter().find(|(_, r)| r.contains(x, y)).map(|(v, _)| *v);
+                    if this.press_gesture.release(pressed.is_some() && cur == pressed) {
+                        if let Some(v) = pressed {
+                            this.bridge.push_popover((this.select_action)(v));
+                            (this.mark_closed)(&this.bridge);
                             window.remove_window();
                         }
                     }
@@ -1456,31 +1329,22 @@ impl Render for DesktopOrientPopover {
                 canvas(
                     |_, _, _| (),
                     move |_, _, window, _| {
-                        let _ = (light_panel, surf_a);
                         chrome::with_theme_mode(theme_mode.to_ui(), || {
-                            if let Some(frame) = dda_frame {
-                                crate::player::ui_v2::paint_sidecar_dda_glass(window, frame);
-                            } else {
-                                crate::player::ui_v2::paint_popover_fallback(
-                                    window,
-                                    card_rect,
-                                    8.0,
-                                    panel_radius,
-                                    theme_mode.to_ui(),
-                                    surf_a,
-                                    clear_transparent,
-                                );
-                            }
-                            for (idx, &(orient, r)) in hits.iter().enumerate() {
-                                let selected = orient == cur_orient;
-                                let label = match orient {
-                                    DesktopOrientation::Horizontal => "横排",
-                                    DesktopOrientation::Vertical => "竖排",
-                                };
+                            crate::player::ui_v2::paint_sidecar_popover_backdrop(
+                                window,
+                                dda_frame,
+                                card_rect,
+                                8.0,
+                                panel_radius,
+                                theme_mode.to_ui(),
+                                surf_a,
+                                clear_transparent,
+                            );
+                            for (idx, &(val, r)) in hits.iter().enumerate() {
                                 chrome::paint_menu_row(
                                     window,
                                     r,
-                                    label,
+                                    items[idx].1,
                                     fb_arr[idx],
                                     accent_hex,
                                     cont_a,
@@ -1489,7 +1353,7 @@ impl Render for DesktopOrientPopover {
                                         icon_size: 0.0,
                                         label_inset: 12.0,
                                         selected: false,
-                                        trailing: if selected {
+                                        trailing: if val == cur_val {
                                             chrome::MenuRowTrailing::Checkmark
                                         } else {
                                             chrome::MenuRowTrailing::None
@@ -1508,24 +1372,29 @@ impl Render for DesktopOrientPopover {
     }
 }
 
-pub(in crate::player::desktop_lyrics) struct DesktopLinesPopover {
-    bridge: Arc<SharedDesktopBridge>,
-    focus: gpui_kit::FocusHandle,
-    motion: PanelMotion,
-    feedback: [Feedback; 3],
-    press_gesture: PressGesture,
-    pressed_line: Option<u8>,
-    panel_dragging: bool,
-    card_rect: Box4,
-    was_active: bool,
-    configured: bool,
-    cursor: Option<(f32, f32)>,
-    hits: [(u8, Box4); 3],
-    dda_window: bool,
-    clear_transparent: bool,
-    dda_glass: crate::player::ui_v2::SidecarDdaGlass,
-    started: Instant,
-    last_ms: f64,
+pub(in crate::player::desktop_lyrics) type DesktopOrientPopover =
+    DesktopChoicePopover<DesktopOrientation, 2>;
+pub(in crate::player::desktop_lyrics) type DesktopLinesPopover = DesktopChoicePopover<u8, 3>;
+
+impl DesktopOrientPopover {
+    pub(in crate::player::desktop_lyrics) fn new(
+        bridge: Arc<SharedDesktopBridge>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::create(
+            bridge,
+            cx,
+            [
+                (DesktopOrientation::Horizontal, "横排"),
+                (DesktopOrientation::Vertical, "竖排"),
+            ],
+            64.0,
+            |cfg| cfg.orientation,
+            PopoverAction::SetOrientation,
+            PopoverAction::CloseOrientPopover,
+            SharedDesktopBridge::mark_orient_closed,
+        )
+    }
 }
 
 impl DesktopLinesPopover {
@@ -1533,253 +1402,16 @@ impl DesktopLinesPopover {
         bridge: Arc<SharedDesktopBridge>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let snap = bridge.read_snapshot();
-        let dda_window = snap.display.desktop_refraction;
-        let clear_transparent = !dda_window && snap.display.theme_mode == ThemeMode::LiquidGlass;
-        Self {
+        Self::create(
             bridge,
-            focus: cx.focus_handle(),
-            motion: PanelMotion::default(),
-            feedback: [Feedback::default(); 3],
-            press_gesture: PressGesture::default(),
-            pressed_line: None,
-            panel_dragging: false,
-            card_rect: Box4::default(),
-            was_active: false,
-            configured: false,
-            cursor: None,
-            hits: [(1, Box4::default()), (2, Box4::default()), (3, Box4::default())],
-            dda_window,
-            clear_transparent,
-            dda_glass: crate::player::ui_v2::SidecarDdaGlass::default(),
-            started: Instant::now(),
-            last_ms: 0.0,
-        }
-    }
-}
-
-impl Render for DesktopLinesPopover {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let just_configured = !self.configured;
-        if let Some(hwnd) = win32_window::hwnd_from_window(window) {
-            if !self.configured {
-                self.configured = true;
-                window.focus(&self.focus, cx);
-                let transparent = self.dda_window || self.clear_transparent;
-                window.defer(cx, move |_, _| {
-                    if transparent {
-                        win32_window::configure_desktop_overlay(hwnd);
-                    } else {
-                        win32_window::configure_blurred_popover(hwnd);
-                    }
-                });
-            }
-        }
-        if window.is_window_active() {
-            self.was_active = true;
-        } else if self.was_active && !self.panel_dragging {
-            self.bridge.mark_lines_closed();
-            self.bridge.push_popover(PopoverAction::DismissCascadeIfInactive);
-            window.remove_window();
-            return div().into_any_element();
-        }
-        if !win32_window::is_left_mouse_down() {
-            if self.pressed_line.is_some() || self.panel_dragging {
-                self.pressed_line = None;
-                self.panel_dragging = false;
-                self.press_gesture.cancel();
-            }
-        } else if self.panel_dragging || self.pressed_line.is_some() {
-            if let Some((cx_p, cy_p)) = win32_window::cursor_screen_pos() {
-                let sf = window.scale_factor().max(0.5);
-                let wb = window.bounds();
-                let lx = (cx_p as f32 / sf) - f32::from(wb.origin.x);
-                let ly = (cy_p as f32 / sf) - f32::from(wb.origin.y);
-                self.cursor = Some((lx, ly));
-                self.press_gesture.update(lx, ly);
-            }
-        }
-
-        let now = self.started.elapsed().as_secs_f64() * 1000.0;
-        let dt = (now - self.last_ms).clamp(1.0, 80.0);
-        self.last_ms = now;
-        self.motion.step(true, dt);
-
-        let cfg = self.bridge.read_cfg();
-        let snap = self.bridge.read_snapshot();
-        let vp = window.viewport_size();
-        let win_w = f32::from(vp.width).max(1.0);
-        let win_h = f32::from(vp.height).max(1.0);
-
-        let (pad_x, pad_top, pad_bot) = if self.dda_window {
-            (
-                crate::player::ui_v2::OVERLAY_PAD_X,
-                crate::player::ui_v2::OVERLAY_PAD_TOP,
-                crate::player::ui_v2::OVERLAY_PAD_BOT,
-            )
-        } else {
-            (POPOVER_ELASTIC_PAD, POPOVER_ELASTIC_PAD, POPOVER_ELASTIC_PAD)
-        };
-        let card_w = (win_w - pad_x * 2.0).max(80.0);
-        let card_h = (win_h - pad_top - pad_bot).max(80.0);
-        let cx0 = pad_x;
-        let cy0 = pad_top;
-        let card_rect = Box4::new(cx0, cy0, card_w, card_h);
-        self.card_rect = card_rect;
-
-        let hits: [(u8, Box4); 3] = std::array::from_fn(|idx| {
-            let n = (idx + 1) as u8;
-            (n, Box4::new(cx0 + 6.0, cy0 + 8.0 + idx as f32 * 32.0, (card_w - 12.0).max(40.0), 30.0))
-        });
-        self.hits = hits;
-
-        let mut fb_pending = false;
-        for (idx, &(n, rect)) in hits.iter().enumerate() {
-            let hot = self.cursor.is_some_and(|(mx, my)| rect.contains(mx, my));
-            let held = self.pressed_line == Some(n);
-            fb_pending |= self.feedback[idx].step(hot, held, dt);
-        }
-
-        let fb_arr = self.feedback;
-        let surf_a = self.motion.surface_alpha();
-        let cont_a = self.motion.content_alpha();
-        let theme_mode = snap.display.theme_mode;
-        let light_panel = theme_mode == ThemeMode::Light;
-        let panel_radius = snap.display.corner_radius.clamp(12.0, 22.0);
-        let clear_transparent = self.clear_transparent;
-        let accent_hex = snap.display.accent_hex;
-        let cur_lines = cfg.display_lines.clamp(1, 3);
-        let dda_enabled = self.dda_window && snap.display.desktop_refraction;
-        let dda_frame = self.dda_glass.prepare_popover(
-            window,
-            dda_enabled,
-            card_rect,
-            16.0,
-            snap.display.panel_glass_preset,
-            theme_mode.to_ui(),
-            surf_a,
-        );
-        let animating = just_configured
-            || self.motion.pending()
-            || fb_pending
-            || self.pressed_line.is_some()
-            || self.panel_dragging;
-        crate::player::ui_v2::SidecarDdaGlass::schedule_popover_refresh(
-            window,
             cx,
-            animating,
-            dda_enabled,
-            dda_frame.as_ref(),
-            Some(std::time::Duration::from_millis(120)),
-            |v| &mut v.dda_glass,
-            &mut self.dda_glass,
-        );
-
-        div()
-            .size_full()
-            .track_focus(&self.focus)
-            .bg(gpui_kit::transparent_black())
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                if ev.keystroke.key.as_str() == "escape" {
-                    this.bridge.mark_lines_closed();
-                    this.bridge.push_popover(PopoverAction::CloseLinesPopover);
-                    window.remove_window();
-                    cx.stop_propagation();
-                }
-            }))
-            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
-                let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
-                this.cursor = Some((x, y));
-                if this.pressed_line.is_some() || this.panel_dragging {
-                    this.press_gesture.update(x, y);
-                }
-                cx.notify();
-            }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
-                    let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
-                    let hit = this.hits.iter().find(|(_, r)| r.contains(x, y)).map(|(n, _)| *n);
-                    this.press_gesture.begin(x, y);
-                    if let Some(n) = hit {
-                        this.pressed_line = Some(n);
-                        this.panel_dragging = false;
-                    } else if this.card_rect.contains(x, y) {
-                        this.pressed_line = None;
-                        this.panel_dragging = true;
-                    }
-                    cx.notify();
-                }),
-            )
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, ev: &MouseUpEvent, window, cx| {
-                    let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
-                    this.press_gesture.update(x, y);
-                    this.panel_dragging = false;
-                    let pressed = this.pressed_line.take();
-                    let cur = this.hits.iter().find(|(_, r)| r.contains(x, y)).map(|(n, _)| *n);
-                    let same = pressed.is_some() && cur == pressed;
-                    if this.press_gesture.release(same) {
-                        if let Some(n) = pressed {
-                            this.bridge.push_popover(PopoverAction::SetDisplayLines(n));
-                            this.bridge.mark_lines_closed();
-                            window.remove_window();
-                        }
-                    }
-                    cx.notify();
-                }),
-            )
-            .child(
-                canvas(
-                    |_, _, _| (),
-                    move |_, _, window, _| {
-                        let _ = (light_panel, surf_a);
-                        chrome::with_theme_mode(theme_mode.to_ui(), || {
-                            if let Some(frame) = dda_frame {
-                                crate::player::ui_v2::paint_sidecar_dda_glass(window, frame);
-                            } else {
-                                crate::player::ui_v2::paint_popover_fallback(
-                                    window,
-                                    card_rect,
-                                    8.0,
-                                    panel_radius,
-                                    theme_mode.to_ui(),
-                                    surf_a,
-                                    clear_transparent,
-                                );
-                            }
-                            for (idx, &(n, r)) in hits.iter().enumerate() {
-                                let selected = n == cur_lines;
-                                let label = format!("{n} 行");
-                                chrome::paint_menu_row(
-                                    window,
-                                    r,
-                                    &label,
-                                    fb_arr[idx],
-                                    accent_hex,
-                                    cont_a,
-                                    chrome::MenuRowStyle {
-                                        radius: 10.0,
-                                        icon_size: 0.0,
-                                        label_inset: 12.0,
-                                        selected: false,
-                                        trailing: if selected {
-                                            chrome::MenuRowTrailing::Checkmark
-                                        } else {
-                                            chrome::MenuRowTrailing::None
-                                        },
-                                        ..Default::default()
-                                    },
-                                    |_, _, _| {},
-                                );
-                            }
-                        });
-                    },
-                )
-                .size_full(),
-            )
-            .into_any_element()
+            [(1, "1 行"), (2, "2 行"), (3, "3 行")],
+            80.0,
+            |cfg| cfg.display_lines.clamp(1, 3),
+            PopoverAction::SetDisplayLines,
+            PopoverAction::CloseLinesPopover,
+            SharedDesktopBridge::mark_lines_closed,
+        )
     }
 }
 

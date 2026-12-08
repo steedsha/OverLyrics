@@ -18,8 +18,7 @@ enum ColorHit {
 /// Independent right-side secondary popover for Desktop Lyrics text color presets + GPU HSV custom palette.
 pub(in crate::player::desktop_lyrics) struct DesktopColorPopover {
     bridge: Arc<SharedDesktopBridge>,
-    focus: gpui_kit::FocusHandle,
-    motion: PanelMotion,
+    host: crate::player::ui_v2::SidecarPopoverHost,
     view: ColorView,
     hsv: (f32, f32, f32),
     palette_drag: Option<PaletteDrag>,
@@ -33,12 +32,6 @@ pub(in crate::player::desktop_lyrics) struct DesktopColorPopover {
     card_rect: Box4,
     hits: Vec<(ColorHit, Box4)>,
     cursor: Option<(f32, f32)>,
-    window_guard: crate::player::ui_v2::SidecarWindowGuard,
-    dda_window: bool,
-    clear_transparent: bool,
-    dda_glass: crate::player::ui_v2::SidecarDdaGlass,
-    started: Instant,
-    last_ms: f64,
 }
 
 impl DesktopColorPopover {
@@ -48,12 +41,14 @@ impl DesktopColorPopover {
     ) -> Self {
         let cfg = bridge.read_cfg();
         let snap = bridge.read_snapshot();
-        let dda_window = snap.display.desktop_refraction;
-        let clear_transparent = !dda_window && snap.display.theme_mode == ThemeMode::LiquidGlass;
+        let host = crate::player::ui_v2::SidecarPopoverHost::new(
+            snap.display.desktop_refraction,
+            snap.display.theme_mode == ThemeMode::LiquidGlass,
+            cx.focus_handle(),
+        );
         Self {
             bridge,
-            focus: cx.focus_handle(),
-            motion: PanelMotion::default(),
+            host,
             view: ColorView::Presets,
             hsv: rgb_to_hsv(cfg.text_color),
             palette_drag: None,
@@ -67,12 +62,6 @@ impl DesktopColorPopover {
             card_rect: Box4::default(),
             hits: Vec::new(),
             cursor: None,
-            window_guard: Default::default(),
-            dda_window,
-            clear_transparent,
-            dda_glass: crate::player::ui_v2::SidecarDdaGlass::default(),
-            started: Instant::now(),
-            last_ms: 0.0,
         }
     }
 
@@ -96,14 +85,10 @@ impl DesktopColorPopover {
 
 impl Render for DesktopColorPopover {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let just_configured = !self.window_guard.configured;
-        if self.window_guard.step(
-            window,
-            cx,
-            &self.focus,
-            self.dda_window || self.clear_transparent,
-            self.palette_drag.is_some() || self.panel_dragging,
-        ) {
+        let (just_configured, should_close) = self
+            .host
+            .step_window(window, cx, self.palette_drag.is_some() || self.panel_dragging);
+        if should_close {
             self.bridge.mark_color_closed();
             self.bridge.push_popover(PopoverAction::DismissCascadeIfInactive);
             window.remove_window();
@@ -119,11 +104,7 @@ impl Render for DesktopColorPopover {
                 self.press_gesture.cancel();
             }
         } else if self.palette_drag.is_some() || self.panel_dragging || self.pressed_hit.is_some() {
-            if let Some((cx_p, cy_p)) = win32_window::cursor_screen_pos() {
-                let sf = window.scale_factor().max(0.5);
-                let wb = window.bounds();
-                let lx = (cx_p as f32 / sf) - f32::from(wb.origin.x);
-                let ly = (cy_p as f32 / sf) - f32::from(wb.origin.y);
+            if let Some((lx, ly)) = win32_window::cursor_in_window_logical(window) {
                 self.cursor = Some((lx, ly));
                 if let Some(drag) = self.palette_drag {
                     self.apply_palette_pointer(drag, lx, ly);
@@ -133,10 +114,7 @@ impl Render for DesktopColorPopover {
             }
         }
 
-        let now = self.started.elapsed().as_secs_f64() * 1000.0;
-        let dt = (now - self.last_ms).clamp(1.0, 80.0);
-        self.last_ms = now;
-        self.motion.step(true, dt);
+        let (_, dt) = self.host.step_motion(80.0);
 
         let cfg = self.bridge.read_cfg();
         let snap = self.bridge.read_snapshot();
@@ -145,7 +123,7 @@ impl Render for DesktopColorPopover {
         let win_h = f32::from(vp.height).max(1.0);
 
         let raw_delta = self.press_gesture.delta();
-        let (pad_x, pad_top, pad_bot) = if self.dda_window {
+        let (pad_x, pad_top, pad_bot) = if self.host.dda_window {
             (
                 crate::player::ui_v2::OVERLAY_PAD_X,
                 crate::player::ui_v2::OVERLAY_PAD_TOP,
@@ -227,44 +205,36 @@ impl Render for DesktopColorPopover {
         let fb_map = self.feedback.clone();
         let view_mode = self.view;
         let hsv = self.hsv;
-        let surf_a = self.motion.surface_alpha();
-        let cont_a = self.motion.content_alpha();
+        let surf_a = self.host.motion.surface_alpha();
+        let cont_a = self.host.motion.content_alpha();
         let theme_mode = snap.display.theme_mode;
         let light_panel = theme_mode == ThemeMode::Light;
         let panel_radius = snap.display.corner_radius.clamp(12.0, 22.0);
-        let dda_enabled = self.dda_window && snap.display.desktop_refraction;
-        let dda_frame = self.dda_glass.prepare_popover(
-            window,
-            dda_enabled,
-            card_rect,
-            16.0,
-            snap.display.panel_glass_preset,
-            theme_mode.to_ui(),
-            surf_a,
-        );
+        let dda_enabled = self.host.dda_window && snap.display.desktop_refraction;
         let animating = just_configured
-            || self.motion.pending()
+            || self.host.motion.pending()
             || fb_pending
             || el_pending
             || self.pressed_hit.is_some()
             || self.palette_drag.is_some()
             || self.panel_dragging;
-        crate::player::ui_v2::SidecarDdaGlass::schedule_popover_refresh(
+        let dda_frame = self.host.prepare_and_schedule(
             window,
             cx,
-            animating,
+            card_rect,
+            16.0,
             dda_enabled,
-            dda_frame.as_ref(),
-            Some(std::time::Duration::from_millis(120)),
-            |v| &mut v.dda_glass,
-            &mut self.dda_glass,
+            snap.display.panel_glass_preset,
+            theme_mode.to_ui(),
+            animating,
+            |v| &mut v.host.dda_glass,
         );
-        let clear_transparent = self.clear_transparent;
+        let clear_transparent = self.host.clear_transparent;
         let accent_hex = snap.display.accent_hex;
 
         div()
             .size_full()
-            .track_focus(&self.focus)
+            .track_focus(&self.host.focus)
             .bg(gpui_kit::transparent_black())
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key.as_str() == "escape" {
@@ -377,19 +347,16 @@ impl Render for DesktopColorPopover {
                         let fb = |h: ColorHit| fb_map.get(&h).copied().unwrap_or_default();
                         let text = |a: f32| chrome::text(a * cont_a);
 
-                        if let Some(frame) = dda_frame {
-                            crate::player::ui_v2::paint_sidecar_dda_glass(window, frame);
-                        } else {
-                            crate::player::ui_v2::paint_popover_fallback(
-                                window,
-                                card_rect,
-                                8.0,
-                                panel_radius,
-                                theme_mode.to_ui(),
-                                surf_a,
-                                clear_transparent,
-                            );
-                        }
+                        crate::player::ui_v2::paint_sidecar_popover_backdrop(
+                            window,
+                            dda_frame,
+                            card_rect,
+                            8.0,
+                            panel_radius,
+                            theme_mode.to_ui(),
+                            surf_a,
+                            clear_transparent,
+                        );
 
                         if view_mode == ColorView::CustomPalette {
                             let back_fb = fb(ColorHit::PaletteBack);

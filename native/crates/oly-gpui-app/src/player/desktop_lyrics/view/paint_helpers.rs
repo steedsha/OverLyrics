@@ -62,6 +62,9 @@ impl DesktopLyricsView {
 }
 
 pub(super) fn word_progress(pos_ms: f64, start_ms: f64, end_ms: f64) -> f32 {
+    if !pos_ms.is_finite() || !start_ms.is_finite() || !end_ms.is_finite() {
+        return 0.0;
+    }
     if end_ms <= start_ms {
         return if pos_ms >= start_ms { 1.0 } else { 0.0 };
     }
@@ -84,13 +87,7 @@ pub(super) fn measure_vertical_steps(
             VerticalToken::Space => fs * 0.42,
             VerticalToken::UprightChar { .. } => fs * 1.06,
             VerticalToken::RotatedRun { text, .. } => {
-                let run = chrome::text_run(text.len(), weight, Hsla::white());
-                let layout = window.text_system().layout_line(
-                    &SharedString::from(text.clone()),
-                    px(run_fs),
-                    &[run],
-                    None,
-                );
+                let layout = cached_vertical_shape(window, text, run_fs, weight);
                 let gw = f32::from(layout.width);
                 // Adjacent RotatedRuns without Space belong to the same multi-syllable English word:
                 // keep exact glyph width with zero extra gap so long words never split apart.
@@ -168,19 +165,25 @@ fn cached_vertical_shape(
     font_size: f32,
     weight: f32,
 ) -> Arc<gpui_kit::LineLayout> {
+    use std::hash::{Hash, Hasher};
     thread_local! {
-        static CACHE: std::cell::RefCell<HashMap<(String, u32, u32), Arc<gpui_kit::LineLayout>>> =
+        static CACHE: std::cell::RefCell<HashMap<(u64, u32, u32), Vec<(String, Arc<gpui_kit::LineLayout>)>>> =
             std::cell::RefCell::new(HashMap::with_capacity(256));
     }
-    let key = (text.to_string(), font_size.to_bits(), weight.to_bits());
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut hasher);
+    let bucket_key = (hasher.finish(), font_size.to_bits(), weight.to_bits());
     CACHE.with(|cell| {
         let mut map = cell.borrow_mut();
-        if let Some(hit) = map.get(&key) {
-            return Arc::clone(hit);
+        if let Some(bucket) = map.get(&bucket_key) {
+            if let Some((_, hit)) = bucket.iter().find(|(s, _)| s == text) {
+                return Arc::clone(hit);
+            }
         }
-        let run = chrome::text_run(text.len(), weight, Hsla::white());
+        let owned = text.to_string();
+        let run = chrome::text_run(owned.len(), weight, Hsla::white());
         let shaped = window.text_system().layout_line(
-            &SharedString::from(key.0.clone()),
+            &SharedString::from(owned.clone()),
             px(font_size),
             &[run],
             None,
@@ -188,7 +191,9 @@ fn cached_vertical_shape(
         if map.len() >= 512 {
             map.clear();
         }
-        map.insert(key, Arc::clone(&shaped));
+        map.entry(bucket_key)
+            .or_default()
+            .push((owned, Arc::clone(&shaped)));
         shaped
     })
 }

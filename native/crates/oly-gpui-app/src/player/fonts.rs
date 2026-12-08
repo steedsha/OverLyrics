@@ -139,13 +139,24 @@ pub fn register(
     const EMBEDDED_QINFENG_GZ: &[u8] =
         include_bytes!("../../../../assets/fonts/QynFlavorGroteskCHS-Medium.ttf.gz");
 
-    let before: BTreeSet<String> = text_system.all_font_names().into_iter().collect();
     let faces = collect();
-    let payload: Vec<std::borrow::Cow<'static, [u8]>> = if faces.is_empty() {
+    let using_embedded = faces.is_empty();
+    let before: Option<BTreeSet<String>> = if using_embedded {
+        None
+    } else {
+        Some(text_system.all_font_names().into_iter().collect())
+    };
+    let payload: Vec<std::borrow::Cow<'static, [u8]>> = if using_embedded {
         log::info!("no on-disk fonts beside the executable; using embedded Pretendard + Qinfeng Hei CHS faces");
-        [EMBEDDED_PRETENDARD_GZ, EMBEDDED_QINFENG_GZ]
+        // Decompress both embedded gzip faces in parallel to cut cold-start latency.
+        let (pretendard, qinfeng) = std::thread::scope(|s| {
+            let h1 = s.spawn(|| decompress_gz_static(EMBEDDED_PRETENDARD_GZ));
+            let h2 = s.spawn(|| decompress_gz_static(EMBEDDED_QINFENG_GZ));
+            (h1.join().ok().flatten(), h2.join().ok().flatten())
+        });
+        [pretendard, qinfeng]
             .into_iter()
-            .filter_map(decompress_gz_static)
+            .flatten()
             .map(std::borrow::Cow::Owned)
             .collect()
     } else {
@@ -161,11 +172,23 @@ pub fn register(
         text_system.add_fonts(payload)?;
     }
     let all = text_system.all_font_names();
-    let bundled = all
-        .iter()
-        .filter(|name| !before.contains(*name))
-        .cloned()
-        .collect();
+    let bundled = if let Some(before) = before {
+        all.iter()
+            .filter(|name| !before.contains(*name))
+            .cloned()
+            .collect()
+    } else {
+        let (latin, cjk) = requested_families();
+        all.iter()
+            .filter(|name| {
+                name.eq_ignore_ascii_case(latin)
+                    || name.contains(latin)
+                    || name.eq_ignore_ascii_case(cjk)
+                    || name.contains(cjk)
+            })
+            .cloned()
+            .collect()
+    };
     Ok(Registration { all, bundled })
 }
 

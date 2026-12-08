@@ -31,7 +31,6 @@ use super::icons::{self, Icon};
 use super::interaction::{Feedback, state_icon_spring};
 use super::model::{Box4, Display, Row, ThemeMode};
 use super::paint::{self, LineAlign, WrapperTransform};
-use oly_ui::panel_motion::PanelMotion;
 use super::rows::{RowLines, Shaper};
 use super::view::{
     PickerEntry, VERSION_HEADER, VERSION_ROW, paint_lyrics_picker_contents,

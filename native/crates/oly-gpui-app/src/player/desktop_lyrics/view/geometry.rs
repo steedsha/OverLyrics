@@ -341,6 +341,9 @@ pub(in crate::player::desktop_lyrics) fn snap_axis(
     }
     let min_v = disp_origin - win_len + 64.0;
     let max_v = disp_origin + disp_len - 64.0;
+    if min_v > max_v {
+        return (disp_origin, false);
+    }
     (raw.clamp(min_v, max_v), false)
 }
 

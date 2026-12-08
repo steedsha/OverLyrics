@@ -81,6 +81,21 @@ pub struct BottomLines {
     pub height: f32,
 }
 
+/// Collision-safe cache key for a shaped row: primary 64-bit hash plus exact
+/// text/display guard fields so two distinct rows can never silently collide.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct RowMemoKey {
+    hash: u64,
+    text: String,
+    trans: String,
+    roman: String,
+    wrap_width_bits: u32,
+    font_bits: u32,
+    is_bg: bool,
+    word_count: usize,
+    key_extra: u64,
+}
+
 /// Shaped-row cache keyed on everything that changes the glyphs.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Key(u64);
@@ -88,9 +103,9 @@ struct Key(u64);
 /// Shapes rows and remembers them.
 pub struct Shaper {
     text_system: Arc<TextSystem>,
-    memo: HashMap<Key, Arc<RowLines>>,
-    bottom_memo: HashMap<Key, Arc<BottomLines>>,
-    order: VecDeque<Key>,
+    memo: HashMap<RowMemoKey, Arc<RowLines>>,
+    bottom_memo: HashMap<(Key, String), Arc<BottomLines>>,
+    order: VecDeque<RowMemoKey>,
     capacity: usize,
     index_key: Option<(u64, u64)>,
     by_index: Vec<Option<Arc<RowLines>>>,
@@ -218,7 +233,7 @@ impl Shaper {
         d.font_family.hash(&mut hasher);
         d.weight.to_bits().hash(&mut hasher);
         d.line_gap.to_bits().hash(&mut hasher);
-        let key = Key(hasher.finish());
+        let key = (Key(hasher.finish()), text.to_string());
         if let Some(hit) = self.bottom_memo.get(&key) {
             return Ok(Some(hit.clone()));
         }
@@ -262,7 +277,17 @@ impl Shaper {
         wrap_width: f32,
         key_extra: u64,
     ) -> Result<Arc<RowLines>> {
-        let key = Key(hash_row(row, m, d, wrap_width, key_extra));
+        let key = RowMemoKey {
+            hash: hash_row(row, m, d, wrap_width, key_extra),
+            text: row.text.clone(),
+            trans: row.translation.clone(),
+            roman: row.romanization.clone(),
+            wrap_width_bits: wrap_width.to_bits(),
+            font_bits: m.font.to_bits(),
+            is_bg: row.is_bg,
+            word_count: row.words.len(),
+            key_extra,
+        };
         if let Some(hit) = self.memo.get(&key) {
             self.hits += 1;
             return Ok(hit.clone());
@@ -275,7 +300,7 @@ impl Shaper {
                 self.memo.remove(&oldest);
             }
         }
-        self.memo.insert(key, shaped.clone());
+        self.memo.insert(key.clone(), shaped.clone());
         self.order.push_back(key);
         Ok(shaped)
     }

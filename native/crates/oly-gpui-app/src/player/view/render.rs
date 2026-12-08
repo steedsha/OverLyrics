@@ -78,7 +78,9 @@ impl Render for PlayerView {
         {
             window.focus(&self.focus, cx);
         }
-        if self.settings_host.is_none() {
+        if self.settings_host.is_none()
+            && (self.settings.open || self.children.settings_child.is_some())
+        {
             self.settings.current_track_artist = self
                 .live
                 .as_ref()

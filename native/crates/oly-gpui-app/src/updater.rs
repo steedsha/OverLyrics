@@ -239,7 +239,8 @@ pub fn cleanup_old_binary() {
 }
 
 pub fn normalize_version(raw: &str) -> &str {
-    raw.trim().trim_start_matches(['v', 'V'])
+    raw.trim()
+        .trim_start_matches(|c: char| matches!(c, 'v' | 'V') || c.is_whitespace())
 }
 
 /// Parses `MAJOR.MINOR.PATCH` (ignoring leading `v` and any `-prerelease`/`+build`).

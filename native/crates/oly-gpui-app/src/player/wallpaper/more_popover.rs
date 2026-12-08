@@ -2,16 +2,14 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
-use std::time::Instant;
 
 use gpui_kit::{
-    Context, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render, ScrollDelta, ScrollEvent,
-    Styled, Window, canvas, div,
+    Context, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Render, ScrollDelta, ScrollEvent, Styled, Window,
+    canvas, div,
 };
 use oly_ui::chrome;
 use oly_ui::interaction::Feedback;
-use oly_ui::panel_motion::PanelMotion;
 use oly_ui::win32_window;
 
 use super::{SharedWallpaperBridge, WallpaperCommand};
@@ -37,11 +35,10 @@ pub(super) const MORE_WIN_H: f32 = MORE_CARD_H + MORE_PAD * 2.0;
 pub(super) struct WallpaperMorePopover {
     wp_bridge: Arc<SharedWallpaperBridge>,
     dl_bridge: Arc<SharedDesktopBridge>,
-    focus: FocusHandle,
+    host: ui_v2::SidecarPopoverHost,
     open_picker_flag: Arc<AtomicBool>,
     open_cover_flag: Arc<AtomicBool>,
     closed_flag: Arc<AtomicBool>,
-    motion: PanelMotion,
     pressed_row: Option<usize>,
     pressed_stepper: Option<i32>,
     sync_repeat: oly_ui::interaction::StepperRepeat,
@@ -50,13 +47,6 @@ pub(super) struct WallpaperMorePopover {
     minus_fb: Feedback,
     plus_fb: Feedback,
     card_rect: Box4,
-    dda_window: bool,
-    clear_transparent: bool,
-    dda_glass: ui_v2::SidecarDdaGlass,
-    was_active: bool,
-    configured: bool,
-    started: Instant,
-    last_ms: f64,
 }
 
 impl WallpaperMorePopover {
@@ -69,16 +59,18 @@ impl WallpaperMorePopover {
         cx: &mut Context<Self>,
     ) -> Self {
         let snap = dl_bridge.read_snapshot();
-        let dda_window = snap.display.desktop_refraction;
-        let clear_transparent = !dda_window && snap.display.theme_mode == ThemeMode::LiquidGlass;
+        let host = ui_v2::SidecarPopoverHost::new(
+            snap.display.desktop_refraction,
+            snap.display.theme_mode == ThemeMode::LiquidGlass,
+            cx.focus_handle(),
+        );
         Self {
             wp_bridge,
             dl_bridge,
-            focus: cx.focus_handle(),
+            host,
             open_picker_flag,
             open_cover_flag,
             closed_flag,
-            motion: PanelMotion::default(),
             pressed_row: None,
             pressed_stepper: None,
             sync_repeat: oly_ui::interaction::StepperRepeat::default(),
@@ -87,13 +79,6 @@ impl WallpaperMorePopover {
             minus_fb: Feedback::default(),
             plus_fb: Feedback::default(),
             card_rect: Box4::new(MORE_PAD, MORE_PAD, MORE_CARD_W, MORE_CARD_H),
-            dda_window,
-            clear_transparent,
-            dda_glass: ui_v2::SidecarDdaGlass::default(),
-            was_active: false,
-            configured: false,
-            started: Instant::now(),
-            last_ms: 0.0,
         }
     }
 
@@ -117,24 +102,8 @@ impl WallpaperMorePopover {
 
 impl Render for WallpaperMorePopover {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let just_configured = !self.configured;
-        if let Some(hwnd) = win32_window::hwnd_from_window(window) {
-            if !self.configured {
-                self.configured = true;
-                window.focus(&self.focus, cx);
-                let transparent = self.dda_window || self.clear_transparent;
-                window.defer(cx, move |_, _| {
-                    if transparent {
-                        win32_window::configure_desktop_overlay(hwnd);
-                    } else {
-                        win32_window::configure_blurred_popover(hwnd);
-                    }
-                });
-            }
-        }
-        if window.is_window_active() {
-            self.was_active = true;
-        } else if self.was_active {
+        let (just_configured, should_close) = self.host.step_window(window, cx, false);
+        if should_close {
             self.closed_flag.store(true, Ordering::SeqCst);
             window.remove_window();
             return div().into_any_element();
@@ -149,10 +118,7 @@ impl Render for WallpaperMorePopover {
             }
         }
 
-        let now = self.started.elapsed().as_secs_f64() * 1000.0;
-        let dt = (now - self.last_ms).clamp(1.0, 80.0);
-        self.last_ms = now;
-        self.motion.step(true, dt);
+        let (now, dt) = self.host.step_motion(80.0);
 
         if self.sync_repeat.is_active() {
             if self.pressed_stepper.is_some() && win32_window::is_left_mouse_down() {
@@ -166,7 +132,7 @@ impl Render for WallpaperMorePopover {
             }
         }
 
-        let (pad_x, pad_top) = if self.dda_window {
+        let (pad_x, pad_top) = if self.host.dda_window {
             (ui_v2::OVERLAY_PAD_X, ui_v2::OVERLAY_PAD_TOP)
         } else {
             (MORE_PAD, MORE_PAD)
@@ -194,46 +160,38 @@ impl Render for WallpaperMorePopover {
             fb_pending |= self.row_fb[i].step(hot, self.pressed_row == Some(i), dt);
         }
 
-        let surf_a = self.motion.surface_alpha();
-        let cont_a = self.motion.content_alpha();
+        let surf_a = self.host.motion.surface_alpha();
+        let cont_a = self.host.motion.content_alpha();
         let theme_mode = snap.display.theme_mode;
         let panel_radius = 8.0_f32;
         let transparent_radius = snap.display.corner_radius.clamp(12.0, 22.0);
-        let clear_transparent = self.clear_transparent;
+        let clear_transparent = self.host.clear_transparent;
         let sync_text = offset_label(snap.sync_offset_ms);
         let row_fb = self.row_fb;
         let minus_fb = self.minus_fb;
         let plus_fb = self.plus_fb;
-        let dda_enabled = self.dda_window && snap.display.desktop_refraction;
-        let dda_frame = self.dda_glass.prepare_popover(
-            window,
-            dda_enabled,
-            card,
-            16.0,
-            snap.display.panel_glass_preset,
-            theme_mode.to_ui(),
-            surf_a,
-        );
+        let dda_enabled = self.host.dda_window && snap.display.desktop_refraction;
         let animating = just_configured
-            || self.motion.pending()
+            || self.host.motion.pending()
             || fb_pending
             || self.pressed_row.is_some()
             || self.pressed_stepper.is_some()
             || self.sync_repeat.is_active();
-        ui_v2::SidecarDdaGlass::schedule_popover_refresh(
+        let dda_frame = self.host.prepare_and_schedule(
             window,
             cx,
-            animating,
+            card,
+            16.0,
             dda_enabled,
-            dda_frame.as_ref(),
-            Some(std::time::Duration::from_millis(120)),
-            |v| &mut v.dda_glass,
-            &mut self.dda_glass,
+            snap.display.panel_glass_preset,
+            theme_mode.to_ui(),
+            animating,
+            |v| &mut v.host.dda_glass,
         );
 
         div()
             .size_full()
-            .track_focus(&self.focus)
+            .track_focus(&self.host.focus)
             .bg(gpui_kit::transparent_black())
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key.as_str() == "escape" {
@@ -274,14 +232,14 @@ impl Render for WallpaperMorePopover {
                     let (m_r, p_r) = Self::stepper_rects(r0);
                     if m_r.contains(mx, my) {
                         this.pressed_stepper = Some(-1);
-                        let now_ms = this.started.elapsed().as_secs_f64() * 1000.0;
+                        let now_ms = this.host.elapsed_ms();
                         this.sync_repeat.begin(-1, now_ms, win32_window::is_shift_down());
                         cx.notify();
                         return;
                     }
                     if p_r.contains(mx, my) {
                         this.pressed_stepper = Some(1);
-                        let now_ms = this.started.elapsed().as_secs_f64() * 1000.0;
+                        let now_ms = this.host.elapsed_ms();
                         this.sync_repeat.begin(1, now_ms, win32_window::is_shift_down());
                         cx.notify();
                         return;
@@ -344,19 +302,16 @@ impl Render for WallpaperMorePopover {
                     |_, _, _| (),
                     move |_, _, window, cx| {
                         chrome::with_theme_mode(theme_mode.to_ui(), || {
-                            if let Some(frame) = dda_frame {
-                                ui_v2::paint_sidecar_dda_glass(window, frame);
-                            } else {
-                                ui_v2::paint_popover_fallback(
-                                    window,
-                                    card,
-                                    panel_radius,
-                                    transparent_radius,
-                                    theme_mode.to_ui(),
-                                    surf_a,
-                                    clear_transparent,
-                                );
-                            }
+                            ui_v2::paint_sidecar_popover_backdrop(
+                                window,
+                                dda_frame,
+                                card,
+                                panel_radius,
+                                transparent_radius,
+                                theme_mode.to_ui(),
+                                surf_a,
+                                clear_transparent,
+                            );
                             let rows: [(&str, Icon, bool); 5] = [
                                 ("歌词同步", Icon::Sync, false),
                                 ("歌词版本", Icon::List, true),

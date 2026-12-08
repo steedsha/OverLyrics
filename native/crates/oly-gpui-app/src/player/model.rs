@@ -173,32 +173,14 @@ impl Display {
     /// Parse `Display` for an explicit profile key (`cover` / `nocover` / `mini`), keeping
     /// that profile's `typeProfiles[profile]` values separate from other modes.
     pub fn from_config_for(config: &serde_json::Value, profile: &str) -> Self {
-        let mut resolved = Self::effective_json_for(config, Some(profile));
-        if let Some(obj) = resolved.as_object_mut() {
-            let cover = obj.get("showCover").and_then(serde_json::Value::as_bool).unwrap_or(true);
-            let target_key = if cover { "cover" } else { "nocover" };
-            let top = obj
-                .get("playingLineTopOffset")
-                .cloned()
-                .unwrap_or_else(|| serde_json::json!(if profile == "cover" { 42.0 } else { 50.0 }));
-            obj.insert(
-                "typeProfiles".into(),
-                serde_json::json!({ target_key: { "playingLineTopOffset": top } }),
-            );
-        }
-        let mut scoped = config.clone();
-        if scoped.get("display").is_some() {
-            if let Some(root) = scoped.as_object_mut() {
-                root.insert("display".into(), resolved);
-            }
-        } else {
-            scoped = resolved;
-        }
-        Self::from_config(&scoped)
+        Self::from_resolved(&Self::effective_json_for(config, Some(profile)))
     }
 
     pub fn from_config(config: &serde_json::Value) -> Self {
-        let v = Self::effective_json(config);
+        Self::from_resolved(&Self::effective_json(config))
+    }
+
+    fn from_resolved(v: &serde_json::Value) -> Self {
         let num = |key: &str, fallback: f64| v.get(key).and_then(serde_json::Value::as_f64).filter(|x| x.is_finite()).unwrap_or(fallback);
         let boolean = |key: &str, fallback| v.get(key).and_then(serde_json::Value::as_bool).unwrap_or(fallback);
         let string = |key: &str| v.get(key).and_then(serde_json::Value::as_str).unwrap_or("");

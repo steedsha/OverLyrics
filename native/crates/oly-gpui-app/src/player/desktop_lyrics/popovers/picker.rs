@@ -14,8 +14,7 @@ enum PickerDown {
 /// Independent Liquid Glass Lyrics Version Picker popover — reuses `paint_lyrics_picker_contents`!
 pub(crate) struct DesktopLyricsPickerPopover {
     bridge: Arc<SharedDesktopBridge>,
-    focus: gpui_kit::FocusHandle,
-    motion: PanelMotion,
+    host: crate::player::ui_v2::SidecarPopoverHost,
     cursor: Option<(f32, f32)>,
     scroll_spring: Spring,
     refresh_angle: f32,
@@ -28,13 +27,7 @@ pub(crate) struct DesktopLyricsPickerPopover {
     panel_dragging: bool,
     pressed_down: Option<PickerDown>,
     card_rect: Box4,
-    window_guard: crate::player::ui_v2::SidecarWindowGuard,
     keep_open_for_dialog: bool,
-    dda_window: bool,
-    clear_transparent: bool,
-    dda_glass: crate::player::ui_v2::SidecarDdaGlass,
-    started: Instant,
-    last_ms: f64,
 }
 
 impl DesktopLyricsPickerPopover {
@@ -42,12 +35,14 @@ impl DesktopLyricsPickerPopover {
         let mut scroll_spring = Spring::new(0.0);
         scroll_spring.update_params(SpringParams::new(220.0, 26.0));
         let snap = bridge.read_snapshot();
-        let dda_window = snap.display.desktop_refraction;
-        let clear_transparent = !dda_window && snap.display.theme_mode == ThemeMode::LiquidGlass;
+        let host = crate::player::ui_v2::SidecarPopoverHost::new(
+            snap.display.desktop_refraction,
+            snap.display.theme_mode == ThemeMode::LiquidGlass,
+            cx.focus_handle(),
+        );
         Self {
             bridge,
-            focus: cx.focus_handle(),
-            motion: PanelMotion::default(),
+            host,
             cursor: None,
             scroll_spring,
             refresh_angle: 0.0,
@@ -60,30 +55,20 @@ impl DesktopLyricsPickerPopover {
             panel_dragging: false,
             pressed_down: None,
             card_rect: Box4::new(PICKER_PAD, PICKER_PAD, 420.0, 240.0),
-            window_guard: Default::default(),
             keep_open_for_dialog: false,
-            dda_window,
-            clear_transparent,
-            dda_glass: crate::player::ui_v2::SidecarDdaGlass::default(),
-            started: Instant::now(),
-            last_ms: 0.0,
         }
     }
 }
 
 impl Render for DesktopLyricsPickerPopover {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let just_configured = !self.window_guard.configured;
         if window.is_window_active() {
             self.keep_open_for_dialog = false;
         }
-        if self.window_guard.step(
-            window,
-            cx,
-            &self.focus,
-            self.dda_window || self.clear_transparent,
-            self.keep_open_for_dialog || self.panel_dragging,
-        ) {
+        let (just_configured, should_close) = self
+            .host
+            .step_window(window, cx, self.keep_open_for_dialog || self.panel_dragging);
+        if should_close {
             window.remove_window();
             return div().into_any_element();
         }
@@ -100,16 +85,13 @@ impl Render for DesktopLyricsPickerPopover {
             }
         }
 
-        let now = self.started.elapsed().as_secs_f64() * 1000.0;
-        let dt = (now - self.last_ms).clamp(1.0, 80.0);
-        self.last_ms = now;
-        self.motion.step(true, dt);
+        let (_, dt) = self.host.step_motion(80.0);
 
         let snap = self.bridge.read_snapshot();
         let vp = window.viewport_size();
         let w = f32::from(vp.width).max(1.0);
         let h = f32::from(vp.height).max(1.0);
-        let (pad_x, pad_top, pad_bot) = if self.dda_window {
+        let (pad_x, pad_top, pad_bot) = if self.host.dda_window {
             (
                 crate::player::ui_v2::OVERLAY_PAD_X,
                 crate::player::ui_v2::OVERLAY_PAD_TOP,
@@ -202,45 +184,37 @@ impl Render for DesktopLyricsPickerPopover {
         self.smart_springs
             .retain(|k, _| snap.candidates.iter().any(|c| c.smart_translation_key == *k));
 
-        let surf_a = self.motion.surface_alpha();
-        let cont_a = self.motion.content_alpha();
+        let surf_a = self.host.motion.surface_alpha();
+        let cont_a = self.host.motion.content_alpha();
         let theme_mode = snap.display.theme_mode;
         let light_panel = theme_mode == ThemeMode::Light;
         let panel_radius = snap.display.corner_radius.clamp(12.0, 22.0);
-        let dda_enabled = self.dda_window && snap.display.desktop_refraction;
-        let dda_frame = self.dda_glass.prepare_popover(
-            window,
-            dda_enabled,
-            card,
-            16.0,
-            snap.display.panel_glass_preset,
-            theme_mode.to_ui(),
-            surf_a,
-        );
+        let dda_enabled = self.host.dda_window && snap.display.desktop_refraction;
         let animating = just_configured
-            || self.motion.pending()
+            || self.host.motion.pending()
             || fb_pending
             || smart_pending
             || !self.scroll_spring.arrived()
             || self.refresh_angle > 0.0
             || self.pressed_down.is_some()
             || self.panel_dragging;
-        crate::player::ui_v2::SidecarDdaGlass::schedule_popover_refresh(
+        let dda_frame = self.host.prepare_and_schedule(
             window,
             cx,
-            animating,
+            card,
+            16.0,
             dda_enabled,
-            dda_frame.as_ref(),
-            Some(std::time::Duration::from_millis(120)),
-            |v| &mut v.dda_glass,
-            &mut self.dda_glass,
+            snap.display.panel_glass_preset,
+            theme_mode.to_ui(),
+            animating,
+            |v| &mut v.host.dda_glass,
         );
         let refresh_angle = self.refresh_angle;
         let import_fb = self.import_fb;
         let refresh_fb = self.refresh_fb;
         let cand_fb = self.cand_fb.clone();
         let smart_fb = self.smart_fb.clone();
-        let clear_transparent = self.clear_transparent;
+        let clear_transparent = self.host.clear_transparent;
         let candidates_for_click = snap.candidates.clone();
         let candidates_for_rclick = snap.candidates.clone();
         let can_pick_folder = snap.candidates.is_empty()
@@ -249,7 +223,7 @@ impl Render for DesktopLyricsPickerPopover {
 
         div()
             .size_full()
-            .track_focus(&self.focus)
+            .track_focus(&self.host.focus)
             .bg(gpui_kit::transparent_black())
             .on_key_down(cx.listener(|_this, ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key.as_str() == "escape" {
@@ -402,19 +376,16 @@ impl Render for DesktopLyricsPickerPopover {
                     |_, _, _| (),
                     move |_, _, window, cx| {
                         chrome::with_theme_mode(theme_mode.to_ui(), || {
-                            if let Some(frame) = dda_frame {
-                                crate::player::ui_v2::paint_sidecar_dda_glass(window, frame);
-                            } else {
-                                crate::player::ui_v2::paint_popover_fallback(
-                                    window,
-                                    card,
-                                    8.0,
-                                    panel_radius,
-                                    theme_mode.to_ui(),
-                                    surf_a,
-                                    clear_transparent,
-                                );
-                            }
+                            crate::player::ui_v2::paint_sidecar_popover_backdrop(
+                                window,
+                                dda_frame,
+                                card,
+                                8.0,
+                                panel_radius,
+                                theme_mode.to_ui(),
+                                surf_a,
+                                clear_transparent,
+                            );
                             paint_lyrics_picker_contents(
                                 window,
                                 cx,

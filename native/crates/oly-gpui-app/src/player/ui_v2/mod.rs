@@ -578,6 +578,124 @@ impl SidecarWindowGuard {
     }
 }
 
+/// Shared lifecycle, animation clock, and DDA/fallback glass state for
+/// standalone sidecar popover windows.
+pub struct SidecarPopoverHost {
+    pub focus: gpui_kit::FocusHandle,
+    pub guard: SidecarWindowGuard,
+    pub motion: oly_ui::panel_motion::PanelMotion,
+    pub dda_window: bool,
+    pub clear_transparent: bool,
+    pub dda_glass: SidecarDdaGlass,
+    started: std::time::Instant,
+    last_ms: f64,
+}
+
+impl SidecarPopoverHost {
+    pub fn new(dda_window: bool, liquid_glass_theme: bool, focus: gpui_kit::FocusHandle) -> Self {
+        Self {
+            focus,
+            guard: SidecarWindowGuard::default(),
+            motion: oly_ui::panel_motion::PanelMotion::default(),
+            dda_window,
+            clear_transparent: !dda_window && liquid_glass_theme,
+            dda_glass: SidecarDdaGlass::default(),
+            started: std::time::Instant::now(),
+            last_ms: 0.0,
+        }
+    }
+
+    /// Configures Win32 window chrome once and checks blur-dismissal.
+    /// Returns `(just_configured, should_close)`.
+    pub fn step_window<V: 'static>(
+        &mut self,
+        window: &mut Window,
+        cx: &mut gpui_kit::Context<V>,
+        keep_open: bool,
+    ) -> (bool, bool) {
+        let just_configured = !self.guard.configured;
+        let transparent = self.dda_window || self.clear_transparent;
+        let should_close = self
+            .guard
+            .step(window, cx, &self.focus, transparent, keep_open);
+        (just_configured, should_close)
+    }
+
+    pub fn elapsed_ms(&self) -> f64 {
+        self.started.elapsed().as_secs_f64() * 1000.0
+    }
+
+    /// Advances the popover animation clock and [`PanelMotion`], returning `(now_ms, dt_ms)`.
+    pub fn step_motion(&mut self, max_dt_ms: f64) -> (f64, f64) {
+        let now = self.elapsed_ms();
+        let dt = (now - self.last_ms).clamp(1.0, max_dt_ms);
+        self.last_ms = now;
+        self.motion.step(true, dt);
+        (now, dt)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_and_schedule<V: 'static>(
+        &mut self,
+        window: &mut Window,
+        cx: &mut gpui_kit::Context<V>,
+        card: Box4,
+        radius: f32,
+        dda_enabled: bool,
+        preset: FigmaGlassPreset,
+        theme_mode: UiThemeMode,
+        animating: bool,
+        get_glass: impl Fn(&mut V) -> &mut SidecarDdaGlass + 'static,
+    ) -> Option<SidecarDdaFrame> {
+        let dda_frame = self.dda_glass.prepare_popover(
+            window,
+            dda_enabled,
+            card,
+            radius,
+            preset,
+            theme_mode,
+            self.motion.surface_alpha(),
+        );
+        SidecarDdaGlass::schedule_popover_refresh(
+            window,
+            cx,
+            animating,
+            dda_enabled,
+            dda_frame.as_ref(),
+            Some(std::time::Duration::from_millis(120)),
+            get_glass,
+            &mut self.dda_glass,
+        );
+        dda_frame
+    }
+}
+
+/// Paints either the DDA glass frame or the DWM/clear fallback rim for a sidecar popover.
+pub fn paint_sidecar_popover_backdrop(
+    window: &mut Window,
+    dda_frame: Option<SidecarDdaFrame>,
+    card: Box4,
+    dwm_radius: f32,
+    transparent_radius: f32,
+    theme_mode: UiThemeMode,
+    surface_alpha: f32,
+    clear_transparent: bool,
+) {
+    if let Some(frame) = dda_frame {
+        paint_sidecar_dda_glass(window, frame);
+    } else {
+        paint_popover_fallback(
+            window,
+            card,
+            dwm_radius,
+            transparent_radius,
+            theme_mode,
+            surface_alpha,
+            clear_transparent,
+        );
+    }
+}
+
 /// Composites a [`SidecarDdaFrame`] onto a standalone sidecar/popover window:
 /// pixel-aligned rounded desktop crop first, followed by the Figma Liquid Glass shader pass.
 pub fn paint_sidecar_dda_glass(window: &mut Window, frame: SidecarDdaFrame) {

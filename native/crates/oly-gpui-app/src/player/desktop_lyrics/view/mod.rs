@@ -334,3 +334,43 @@ impl DesktopLyricsView {
         }
     }
 }
+
+#[cfg(test)]
+mod property_tests {
+    // Explicit imports only: never `use super::*;` here because `gpui_kit::*` shadows `#[test]`.
+    use super::geometry::snap_axis;
+    use super::paint_helpers::word_progress;
+    use proptest::prelude::*;
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(128))]
+
+        #[test]
+        fn snap_axis_handles_negative_secondary_monitors_and_tiny_displays_without_panic(
+            raw in -6000.0f32..6000.0,
+            win_len in 10.0f32..2400.0,
+            disp_origin in -4000.0f32..4000.0,
+            disp_len in 16.0f32..4000.0,
+            was_snapped in any::<bool>(),
+        ) {
+            let (out, _snapped) = snap_axis(raw, win_len, disp_origin, disp_len, was_snapped);
+            prop_assert!(out.is_finite());
+        }
+
+        #[test]
+        fn word_progress_is_monotonic_and_clamped_in_unit_interval(
+            start in -10_000.0f64..300_000.0,
+            dur in -500.0f64..20_000.0,
+            t1 in -10_000.0f64..320_000.0,
+            dt in 0.0f64..20_000.0,
+        ) {
+            let end = start + dur;
+            let p1 = word_progress(t1, start, end);
+            let p2 = word_progress(t1 + dt, start, end);
+            prop_assert!(p1.is_finite() && (0.0..=1.0).contains(&p1));
+            prop_assert!(p2.is_finite() && (0.0..=1.0).contains(&p2));
+            prop_assert!(p2 >= p1, "word_progress decreased: {p1} -> {p2}");
+            prop_assert_eq!(word_progress(f64::NAN, start, end), 0.0);
+        }
+    }
+}

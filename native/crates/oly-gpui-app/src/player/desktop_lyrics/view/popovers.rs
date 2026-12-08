@@ -38,9 +38,11 @@ impl DesktopLyricsView {
     pub(crate) fn close_popovers(&mut self, cx: &mut App) {
         self.close_orient_popover(cx);
         self.close_display_popover(cx);
+        self.bridge.mark_volume_closed();
         if let Some(h) = self.volume_popover.take() {
             let _ = h.update(cx, |_, w, _| w.remove_window());
         }
+        self.bridge.mark_more_closed();
         if let Some(h) = self.more_popover.take() {
             let _ = h.update(cx, |_, w, _| w.remove_window());
         }
@@ -631,6 +633,7 @@ impl DesktopLyricsView {
                 PopoverAction::SetOrientation(orient) => {
                     self.close_popovers(cx);
                     self.set_orientation(orient, window, cx);
+                    break;
                 }
                 PopoverAction::FontDelta(delta) => {
                     self.cfg.font_size = (self.cfg.font_size + delta).clamp(MIN_FONT, MAX_FONT);
