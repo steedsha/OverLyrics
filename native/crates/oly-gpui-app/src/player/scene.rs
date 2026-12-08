@@ -11,6 +11,7 @@
 //! per track rather than once per frame.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use oly_contracts::MediaMs;
@@ -19,7 +20,7 @@ use oly_platform_win::audio::{
     DEFAULT_WOBBLE_THRESHOLD,
 };
 use oly_platform_win::media::VideoDecoder;
-use oly_render::background::artwork::{RgbaImage, prepare_artwork};
+use oly_render::background::artwork::{PreparedArtwork, RgbaImage, prepare_artwork};
 use oly_render::background::gpu::{BackgroundRenderer, Sampling};
 use oly_render::background::lifecycle::BackgroundClock;
 use oly_render::background::presentation::{WindowMode, immersion_scrim};
@@ -33,21 +34,24 @@ use oly_render::video_gpu::{VideoContext, VideoDevice, VideoRenderer, VideoTextu
 /// the same frames as the plate did.
 pub const MOTION_LEAD_MS: f64 = 10_000.0;
 
-/// One decoded still cover, already prepared for the background pass.
+/// One decoded still cover, with artwork field, accent colour, and signature
+/// precomputed off the UI thread inside `decode_cover`.
+#[derive(Clone)]
 pub struct Cover {
     pub width: u32,
     pub height: u32,
-    pub rgba: RgbaImage,
+    pub rgba: Arc<RgbaImage>,
+    pub prepared: Arc<PreparedArtwork>,
+    pub accent_hex: Option<u32>,
+    pub sig: (usize, u64),
 }
 
-/// Decode a PNG/JPEG cover from memory.
-///
-/// `image` is only pulled in for this; the frame path never touches it. A
-/// failure is not fatal: the reference draws the generated placeholder and
-/// keeps playing, so the caller falls back to the field colour.
+/// Decode a PNG/JPEG cover from memory and precompute its background field &
+/// accent colour on the caller's background thread.
 const MAX_COVER_EDGE: u32 = 1024;
 
 pub fn decode_cover(bytes: &[u8]) -> Result<Cover> {
+    use std::hash::{Hash, Hasher};
     let decoded = image::load_from_memory(bytes).context("decoding the cover image")?;
     let (raw_w, raw_h) = (decoded.width(), decoded.height());
     let decoded = if raw_w > MAX_COVER_EDGE || raw_h > MAX_COVER_EDGE {
@@ -59,12 +63,24 @@ pub fn decode_cover(bytes: &[u8]) -> Result<Cover> {
     } else {
         decoded
     };
-    let rgba = decoded.to_rgba8();
-    let (width, height) = rgba.dimensions();
+    let rgba_img = decoded.to_rgba8();
+    let (width, height) = rgba_img.dimensions();
+    let raw_pixels = rgba_img.into_raw();
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    width.hash(&mut h);
+    height.hash(&mut h);
+    raw_pixels.hash(&mut h);
+    let sig = (raw_pixels.len(), h.finish());
+    let accent_hex = super::model::extract_cover_accent(&raw_pixels, width, height);
+    let rgba = Arc::new(RgbaImage::new(width, height, raw_pixels));
+    let prepared = Arc::new(prepare_artwork(&rgba));
     Ok(Cover {
         width,
         height,
-        rgba: RgbaImage::new(width, height, rgba.into_raw()),
+        rgba,
+        prepared,
+        accent_hex,
+        sig,
     })
 }
 
@@ -127,6 +143,7 @@ struct MotionCover {
     looped: bool,
     last_now_ms: Option<f64>,
     frame_rendered: bool,
+    last_rendered_pts_ms: Option<i64>,
 }
 
 impl PlayerScene {
@@ -191,12 +208,18 @@ impl PlayerScene {
         self.background.as_ref().is_some_and(BackgroundRenderer::has_work)
     }
 
+    /// True while the immersion background is still animating (playing,
+    /// decelerating smoothly after pause, warming up, or cross-fading).
+    /// Returns `false` once paused and settled so idle GPU usage drops to ~0%.
+    pub fn is_background_moving(&self) -> bool {
+        self.has_background_work() || self.sim_speed > 0.004 || (self.breath_smooth - 0.92).abs() > 0.004
+    }
+
     /// Install a decoded cover as the immersion background's artwork.
     pub fn set_cover(&mut self, cover: &Cover) -> Result<()> {
         self.cover_size = (cover.width, cover.height);
         if let Some(background) = self.background.as_mut() {
-            let prepared = prepare_artwork(&cover.rgba);
-            background.set_artwork(&prepared)?;
+            background.set_artwork(&cover.prepared)?;
         }
         Ok(())
     }
@@ -250,6 +273,7 @@ impl PlayerScene {
             looped,
             last_now_ms: None,
             frame_rendered: false,
+            last_rendered_pts_ms: None,
         });
         Ok(())
     }
@@ -322,7 +346,7 @@ impl PlayerScene {
                         _ => (0.0, 0.0, 0.0),
                     };
                 let target_speed = if is_paused {
-                    0.18
+                    0.0
                 } else {
                     1.0 + (bass as f64) * 0.45
                 };
@@ -333,7 +357,13 @@ impl PlayerScene {
                 };
                 let ease = (dt_ms / 240.0).clamp(0.02, 0.25);
                 self.sim_speed += (target_speed - self.sim_speed) * ease;
+                if is_paused && self.sim_speed < 0.004 {
+                    self.sim_speed = 0.0;
+                }
                 self.breath_smooth += (target_breath - self.breath_smooth) * (ease as f32);
+                if is_paused && (self.breath_smooth - target_breath).abs() < 0.004 {
+                    self.breath_smooth = target_breath;
+                }
                 *sim_clock += dt_ms * self.sim_speed;
 
                 let sampling = Sampling {
@@ -342,12 +372,19 @@ impl PlayerScene {
                     beat_wobble,
                     ..self.sampling
                 };
-                let times = self.background_clock.advance(*sim_clock);
+                let times = if self.sim_speed > 0.0 {
+                    self.background_clock.advance(*sim_clock)
+                } else {
+                    Vec::new()
+                };
                 background.tick(&times, now_ms, sampling)?;
-                // Flush initial warm-up bursts on the first cover so cover and
-                // immersion background appear on the same frame.
-                while !background.is_ready() && background.has_work() {
+                // Spread initial warm-up over a few frames (up to 4 extra bursts
+                // = 450 steps/frame) instead of blocking one UI frame for all
+                // 2,700 steps (18,900 draw calls).
+                let mut extra_bursts = 0u32;
+                while !background.is_ready() && background.has_work() && extra_bursts < 4 {
                     background.tick(&[], now_ms, sampling)?;
+                    extra_bursts += 1;
                 }
             }
         } else {
@@ -384,10 +421,14 @@ impl PlayerScene {
                     video.decoder.pump(MediaMs::from_millis(0))?;
                 }
                 if let Some(sample) = video.decoder.front() {
-                    video
-                        .renderer
-                        .render_nv12_texture(&self.context, &sample.texture)?;
-                    video.frame_rendered = true;
+                    let pts = sample.pts_ms.millis();
+                    if video.last_rendered_pts_ms != Some(pts) || !video.frame_rendered {
+                        video
+                            .renderer
+                            .render_nv12_texture(&self.context, &sample.texture)?;
+                        video.last_rendered_pts_ms = Some(pts);
+                        video.frame_rendered = true;
+                    }
                 }
                 if !video.looped {
                     video.playhead_ms = target;

@@ -92,6 +92,8 @@ pub struct Shaper {
     bottom_memo: HashMap<Key, Arc<BottomLines>>,
     order: VecDeque<Key>,
     capacity: usize,
+    index_key: Option<(u64, u64)>,
+    by_index: Vec<Option<Arc<RowLines>>>,
     pub shaped_rows: u64,
     pub hits: u64,
     pub misses: u64,
@@ -105,6 +107,8 @@ impl Shaper {
             bottom_memo: HashMap::new(),
             order: VecDeque::new(),
             capacity: capacity.max(8),
+            index_key: None,
+            by_index: Vec::new(),
             shaped_rows: 0,
             hits: 0,
             misses: 0,
@@ -128,6 +132,69 @@ impl Shaper {
         self.memo.clear();
         self.bottom_memo.clear();
         self.order.clear();
+        self.index_key = None;
+        self.by_index.clear();
+    }
+
+    /// Ensure the FIFO cache can hold at least `min_capacity` rows so long
+    /// songs (>128 rows) never hit 100% per-frame eviction thrashing.
+    pub fn ensure_capacity(&mut self, min_capacity: usize) {
+        if min_capacity > self.capacity {
+            self.capacity = min_capacity;
+        }
+    }
+
+    /// O(1) per-frame lookup by `(rows_rev, row_idx)` for the active track,
+    /// avoiding per-frame full-song SipHashing and FIFO thrashing.
+    #[allow(clippy::too_many_arguments)]
+    pub fn row_indexed(
+        &mut self,
+        rows_rev: u64,
+        row_idx: usize,
+        row_count: usize,
+        row: &Row,
+        m: &Metrics,
+        d: &Display,
+        wrap_width: f32,
+    ) -> Result<Arc<RowLines>> {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        m.font.to_bits().hash(&mut h);
+        m.line_height.to_bits().hash(&mut h);
+        m.trans_font.to_bits().hash(&mut h);
+        m.trans_height.to_bits().hash(&mut h);
+        wrap_width.to_bits().hash(&mut h);
+        d.font_family.hash(&mut h);
+        d.trans_font_family.hash(&mut h);
+        d.weight.to_bits().hash(&mut h);
+        d.trans_weight.to_bits().hash(&mut h);
+        d.letter_spacing_em.to_bits().hash(&mut h);
+        d.bg_scale.to_bits().hash(&mut h);
+        d.show_translation.hash(&mut h);
+        d.show_romanization.hash(&mut h);
+        d.roman_font_scale.to_bits().hash(&mut h);
+        d.long_syllable.hash(&mut h);
+        d.balanced.hash(&mut h);
+        d.line_gap.to_bits().hash(&mut h);
+        d.inner_gap.to_bits().hash(&mut h);
+        d.line_width_aspect.to_bits().hash(&mut h);
+        d.line_padding_x.map(f32::to_bits).hash(&mut h);
+        d.word_fade.to_bits().hash(&mut h);
+        let key = (rows_rev, h.finish());
+        if self.index_key != Some(key) || self.by_index.len() != row_count {
+            self.index_key = Some(key);
+            self.by_index.clear();
+            self.by_index.resize(row_count, None);
+            self.ensure_capacity(row_count.saturating_mul(2).max(256));
+        }
+        if let Some(hit) = self.by_index.get(row_idx).and_then(|slot| slot.as_ref()) {
+            self.hits += 1;
+            return Ok(Arc::clone(hit));
+        }
+        let shaped = self.row(row, m, d, wrap_width, 0)?;
+        if let Some(slot) = self.by_index.get_mut(row_idx) {
+            *slot = Some(Arc::clone(&shaped));
+        }
+        Ok(shaped)
     }
 
     pub fn bottom_line(

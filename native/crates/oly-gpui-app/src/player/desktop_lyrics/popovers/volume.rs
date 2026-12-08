@@ -15,8 +15,7 @@ pub(crate) struct DesktopVolumePopover {
     drag_pct: Option<f64>,
     panel_dragging: bool,
     press_gesture: PressGesture,
-    was_active: bool,
-    configured: bool,
+    window_guard: crate::player::ui_v2::SidecarWindowGuard,
     started: Instant,
     last_ms: f64,
     card: Box4,
@@ -41,8 +40,7 @@ impl DesktopVolumePopover {
             drag_pct: None,
             panel_dragging: false,
             press_gesture: PressGesture::default(),
-            was_active: false,
-            configured: false,
+            window_guard: Default::default(),
             started: Instant::now(),
             last_ms: 0.0,
             card: Box4::new(POPOVER_ELASTIC_PAD, POPOVER_ELASTIC_PAD, 240.0, 96.0),
@@ -63,24 +61,14 @@ impl DesktopVolumePopover {
 
 impl Render for DesktopVolumePopover {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let just_configured = !self.configured;
-        if let Some(hwnd) = win32_window::hwnd_from_window(window) {
-            if !self.configured {
-                self.configured = true;
-                window.focus(&self.focus, cx);
-                let transparent = self.dda_window || self.clear_transparent;
-                window.defer(cx, move |_, _| {
-                    if transparent {
-                        win32_window::configure_desktop_overlay(hwnd);
-                    } else {
-                        win32_window::configure_blurred_popover(hwnd);
-                    }
-                });
-            }
-        }
-        if window.is_window_active() {
-            self.was_active = true;
-        } else if self.was_active && !self.dragging && !self.panel_dragging {
+        let just_configured = !self.window_guard.configured;
+        if self.window_guard.step(
+            window,
+            cx,
+            &self.focus,
+            self.dda_window || self.clear_transparent,
+            self.dragging || self.panel_dragging,
+        ) {
             self.bridge.mark_volume_closed();
             window.remove_window();
             return div().into_any_element();

@@ -11,6 +11,8 @@ use std::sync::{
 };
 
 pub mod control_bar;
+mod cover_popover;
+mod more_popover;
 pub mod win32_workerw;
 
 #[derive(Clone, Debug)]

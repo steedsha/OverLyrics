@@ -238,10 +238,27 @@ pub fn paint_row_with_shadow(
             })
         });
     let allow_emphasis = light.mask.is_some() || emphasis_alive;
+    let text_rgb = custom_rgb.unwrap_or_else(super::chrome::lyric_text_rgb);
+    let r_c = ((text_rgb >> 16) & 0xFF) as f32 / 255.0;
+    let g_c = ((text_rgb >> 8) & 0xFF) as f32 / 255.0;
+    let b_c = (text_rgb & 0xFF) as f32 / 255.0;
+    let dark_text = (0.2126 * r_c + 0.7152 * g_c + 0.0722 * b_c) < 0.35;
+    let is_light_theme = super::chrome::is_light_theme();
+    let quantized_row_blur = quantize_scroll_blur(row_blur * scale_factor * 1.5);
     // Shadows first so their coverage never washes out the sharp glyph cores.
     for shadow in [true, false] {
         if shadow && (!allow_emphasis || !shaped.word_timed || shaped.emphasis.iter().all(Option::is_none)) { continue; }
+        let mut line_word_start = 0usize;
         for (li, raw) in row_lines.iter().enumerate() {
+            while line_word_start < words.len() && words[line_word_start].line < li {
+                line_word_start += 1;
+            }
+            let mut line_word_end = line_word_start;
+            while line_word_end < words.len() && words[line_word_end].line == li {
+                line_word_end += 1;
+            }
+            let line_words = &words[line_word_start..line_word_end];
+            let mut word_cursor = 0usize;
             let line_width=f32::from(raw.layout.width)+tracking_at(&shaped.tracking,raw.end)-tracking_at(&shaped.tracking,raw.start);
             let origin_x = origin_x + align.offset(wrap_width, line_width);
             let line_top = origin_y + li as f32 * line_height;
@@ -251,7 +268,21 @@ pub fn paint_row_with_shadow(
                     let byte = raw.start + glyph.index;
                     let local_x = f32::from(glyph.position.x)
                         + tracking_at(&shaped.tracking, byte) - tracking_at(&shaped.tracking, raw.start);
-                    let owner = words.iter().enumerate().find(|(_, w)| w.line == li && w.start <= byte && byte < w.end);
+                    // Monotonic cursor lookup (O(1) amortized) with fallback for non-monotonic RTL/ligatures.
+                    let owner = if !line_words.is_empty() {
+                        if word_cursor < line_words.len() && byte < line_words[word_cursor].start {
+                            word_cursor = 0;
+                        }
+                        while word_cursor < line_words.len() && line_words[word_cursor].end <= byte {
+                            word_cursor += 1;
+                        }
+                        line_words
+                            .get(word_cursor)
+                            .filter(|w| w.start <= byte && byte < w.end)
+                            .map(|w| (line_word_start + word_cursor, w))
+                    } else {
+                        None
+                    };
                     let mut scale = 1.0f32;
                     let (mut dx, mut dy, mut glow, mut blur) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
                     let active = light.mask.is_some();
@@ -328,13 +359,7 @@ pub fn paint_row_with_shadow(
                         rotation_scale: [[total_scale, 0.0], [0.0, total_scale]],
                         translation: [tx*scale_factor, ty*scale_factor],
                     };
-                    let text_rgb = custom_rgb.unwrap_or_else(super::chrome::lyric_text_rgb);
-                    let r_c = ((text_rgb >> 16) & 0xFF) as f32 / 255.0;
-                    let g_c = ((text_rgb >> 8) & 0xFF) as f32 / 255.0;
-                    let b_c = (text_rgb & 0xFF) as f32 / 255.0;
-                    let text_luma = 0.2126 * r_c + 0.7152 * g_c + 0.0722 * b_c;
-                    let dark_text = text_luma < 0.35;
-                    let (dark_out, bright_out) = if super::chrome::is_light_theme() {
+                    let (dark_out, bright_out) = if is_light_theme {
                         (
                             if dark > 0.01 { (dark * 1.45).clamp(0.32, 1.0) } else { dark },
                             if bright > 0.01 { (bright * 1.45).clamp(0.32, 1.0) } else { bright },
@@ -371,7 +396,7 @@ pub fn paint_row_with_shadow(
                         if let Err(error) = window.paint_lyric_glyph(
                             point(px(x), px(y)), run.font_id, glyph.id, px(font_size),
                             Hsla::from(gpui_kit::rgb(text_rgb)), transform, mask, feather,
-                            if shadow { (blur*scale_factor*1.5).ceil().clamp(1.0,64.0) as u16 } else { (row_blur*scale_factor*1.5).ceil().clamp(0.0,32.0) as u16 },
+                            if shadow { quantize_glow_blur(blur * scale_factor * 1.5) } else { quantized_row_blur },
                         ) { log::warn!("lyric glyph: {error:#}"); }
                     }
                     #[cfg(not(target_os = "windows"))]
@@ -380,6 +405,25 @@ pub fn paint_row_with_shadow(
             }
         }
     }
+}
+
+/// Quantize scroll blur radius (0..=32) into 9 discrete buckets so
+/// `DirectXAtlas` reuses blurred glyph tiles across scroll frames instead of
+/// running synchronous CPU Gaussian blur for every integer radius.
+pub(crate) fn quantize_scroll_blur(raw: f32) -> u16 {
+    if raw <= 0.5 {
+        return 0;
+    }
+    const BUCKETS: [u16; 8] = [2, 4, 6, 8, 12, 16, 24, 32];
+    let v = raw.ceil().clamp(1.0, 32.0) as u16;
+    BUCKETS.iter().copied().find(|&b| v <= b).unwrap_or(32)
+}
+
+/// Quantize emphasis glow blur radius (1..=64) into 9 discrete buckets.
+pub(crate) fn quantize_glow_blur(raw: f32) -> u16 {
+    const BUCKETS: [u16; 9] = [2, 4, 8, 12, 18, 26, 36, 48, 64];
+    let v = raw.ceil().clamp(1.0, 64.0) as u16;
+    BUCKETS.iter().copied().find(|&b| v <= b).unwrap_or(64)
 }
 
 /// Builds per-frame `RowLight` (base/dark/bright + word-sweep mask + scaled glow)

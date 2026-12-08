@@ -39,104 +39,153 @@ impl PlayerView {
             }
         }
         self.children.desktop_rows_cache = std::sync::Arc::new(self.rows.clone());
+        self.trans.rows_rev = self.trans.rows_rev.wrapping_add(1);
         self.shaper.clear();
     }
 
     pub(super) fn sync_smart_translation(&mut self) {
-        // Search workers read this same persisted snapshot. A settled change
-        // invalidates old results without discarding the currently installed doc.
-        let search_config = if let Some(live) = self.live.as_ref() {
-            let cfg = live.config.get();
-            json!({
-                "enabledSources": cfg.pointer("/lyrics/enabledSources"),
-                "matchThreshold": cfg.pointer("/lyrics/matchThreshold"),
-            })
-        } else {
-            json!({
-                "enabledSources": self.settings.config.pointer("/lyrics/enabledSources"),
-                "matchThreshold": self.settings.config.pointer("/lyrics/matchThreshold"),
-            })
-        };
-        let search_changed = self.search_config.as_ref().is_some_and(|old| old != &search_config);
-        self.search_config = Some(search_config);
-        if search_changed {
-            if let Some(live) = self.live.as_mut() {
-                live.search.clear_cache();
-                live.candidates.clear();
-                self.picked = usize::MAX;
-                self.picker_scroll_spring.set_position(0.0);
-                self.picker_scroll_spring.set_target_position(0.0);
-                if let Some(track) = live.track.clone() {
-                    live.search.request(live.model.generation(), track, None);
-                    live.status = "搜索歌词中".into();
-                } else {
-                    live.search.cancel();
-                }
-            }
-        }
-        // Defer automatic re-selection for sourceOrder / tierPreference until the
-        // user closes settings or leaves the Sources page, so dragging rows never
-        // thrashes playback; manual selections always retain highest priority.
-        let priority_config = if let Some(live) = self.live.as_ref() {
-            let cfg = live.config.get();
-            json!({
-                "sourceOrder": cfg.pointer("/lyrics/sourceOrder"),
-                "tierPreference": cfg.pointer("/lyrics/tierPreference"),
-            })
-        } else {
-            json!({
-                "sourceOrder": self.settings.config.pointer("/lyrics/sourceOrder"),
-                "tierPreference": self.settings.config.pointer("/lyrics/tierPreference"),
-            })
-        };
+        let live_cfg_rev = self.live.as_ref().map(|live| live.config.revision());
         let on_sources_page = self.settings.open
             && self.settings.kind == super::settings::SettingsKind::Application
             && self.settings.page == 3;
-        if self.priority_config.is_none() {
-            self.priority_config = Some(priority_config);
-        } else if !on_sources_page && self.priority_config.as_ref() != Some(&priority_config) {
-            self.priority_config = Some(priority_config);
-            if !search_changed && self.doc_auto_picked && self.doc_provider != "custom" {
+        let check_search = live_cfg_rev.is_none() || self.trans.last_search_cfg_rev != live_cfg_rev;
+        let check_priority =
+            live_cfg_rev.is_none() || (!on_sources_page && self.trans.last_priority_cfg_rev != live_cfg_rev);
+
+        let mut search_changed = false;
+        if check_search {
+            // Search workers read this same persisted snapshot. A settled change
+            // invalidates old results without discarding the currently installed doc.
+            let search_config = if let Some(live) = self.live.as_ref() {
+                let cfg = live.config.get_arc();
+                json!({
+                    "enabledSources": cfg.pointer("/lyrics/enabledSources"),
+                    "matchThreshold": cfg.pointer("/lyrics/matchThreshold"),
+                })
+            } else {
+                json!({
+                    "enabledSources": self.settings.config.pointer("/lyrics/enabledSources"),
+                    "matchThreshold": self.settings.config.pointer("/lyrics/matchThreshold"),
+                })
+            };
+            self.trans.last_search_cfg_rev = live_cfg_rev;
+            search_changed = self.trans.search_config.as_ref().is_some_and(|old| old != &search_config);
+            self.trans.search_config = Some(search_config);
+            if search_changed {
                 if let Some(live) = self.live.as_mut() {
+                    live.search.clear_cache();
+                    live.candidates.clear();
+                    self.picked = usize::MAX;
+                    self.picker_scroll_spring.set_position(0.0);
+                    self.picker_scroll_spring.set_target_position(0.0);
                     if let Some(track) = live.track.clone() {
                         live.search.request(live.model.generation(), track, None);
+                        live.status = "搜索歌词中".into();
+                    } else {
+                        live.search.cancel();
+                    }
+                }
+            }
+        }
+        if check_priority {
+            // Defer automatic re-selection for sourceOrder / tierPreference until the
+            // user closes settings or leaves the Sources page, so dragging rows never
+            // thrashes playback; manual selections always retain highest priority.
+            let priority_config = if let Some(live) = self.live.as_ref() {
+                let cfg = live.config.get_arc();
+                json!({
+                    "sourceOrder": cfg.pointer("/lyrics/sourceOrder"),
+                    "tierPreference": cfg.pointer("/lyrics/tierPreference"),
+                })
+            } else {
+                json!({
+                    "sourceOrder": self.settings.config.pointer("/lyrics/sourceOrder"),
+                    "tierPreference": self.settings.config.pointer("/lyrics/tierPreference"),
+                })
+            };
+            self.trans.last_priority_cfg_rev = live_cfg_rev;
+            if self.trans.priority_config.is_none() {
+                self.trans.priority_config = Some(priority_config);
+            } else if !on_sources_page && self.trans.priority_config.as_ref() != Some(&priority_config) {
+                self.trans.priority_config = Some(priority_config);
+                if !search_changed && self.doc_auto_picked && self.doc_provider != "custom" {
+                    if let Some(live) = self.live.as_mut() {
+                        if let Some(track) = live.track.clone() {
+                            live.search.request(live.model.generation(), track, None);
+                        }
                     }
                 }
             }
         }
         let Some(_) = self.doc.as_ref() else {
-            self.translation_signature = None;
-            if let Some(worker) = self.smart_translation_worker.as_ref() { worker.cancel(); }
-            self.translated_rows.clear();
+            self.trans.signature = None;
+            self.trans.last_fast_key = None;
+            if let Some(worker) = self.trans.worker.as_ref() { worker.cancel(); }
+            self.trans.translated_rows.clear();
             return;
         };
         let generation = self.live.as_ref().map(|live| live.model.generation()).unwrap_or(0);
+        // Fast path: during steady playback with Settings and Picker closed,
+        // `settings.config["lyrics"]` cannot change without bumping `ConfigStore::revision()`.
+        let fast_key = live_cfg_rev.map(|rev| (rev, generation, self.trans.rows_rev));
+        if fast_key.is_some_and(|k| self.trans.fast_path_matches(k))
+            && !self.settings.open
+            && !self.panel_motion[2].visible()
+        {
+            let result = self.trans.worker.as_ref().and_then(TranslationWorker::take);
+            if let Some(result) = result {
+                let expected_id = self
+                    .trans
+                    .signature
+                    .as_ref()
+                    .map(|(_, id, _)| id.as_str())
+                    .unwrap_or("");
+                if result.generation == generation && result.identity == expected_id {
+                    let preference_key = self.translation_preference_key();
+                    if translation::translation_enabled(&self.settings.config, &preference_key) {
+                        if let Some(doc) = self.doc.as_mut() {
+                            let applied: Vec<_> = result.patches.into_iter().filter(|patch| {
+                                doc.lines.get(patch.line_index).is_some_and(|line| line.text == patch.original_text
+                                    && line.trans.trim().is_empty() && !patch.translation.trim().is_empty())
+                            }).collect();
+                            if translation::apply_patches(doc, &applied) > 0 {
+                                self.trans.translated_rows.extend(applied);
+                                self.refresh_translated_rows();
+                                self.trans.last_fast_key = live_cfg_rev.map(|rev| (rev, generation, self.trans.rows_rev));
+                            }
+                        }
+                    }
+                }
+            }
+            return;
+        }
         let identity = serde_json::to_string(&(&self.doc_identity, &self.doc_provider)).unwrap_or_default();
         let lyrics = self.settings.config.get("lyrics").cloned().unwrap_or(Value::Null);
         let signature = (generation, identity.clone(), lyrics);
         let preference_key = self.translation_preference_key();
         let enabled = translation::translation_enabled(&self.settings.config, &preference_key);
-        if self.translation_signature.as_ref() != Some(&signature) {
+        if self.trans.signature.as_ref() != Some(&signature) {
             // Only text that this view actually generated may be removed. A new
             // target/engine must see the original missing rows when requesting.
-            let patches = std::mem::take(&mut self.translated_rows);
+            let patches = std::mem::take(&mut self.trans.translated_rows);
             if let Some(doc) = self.doc.as_mut() {
                 if remove_generated(doc, &patches) {
                     self.refresh_translated_rows();
                 }
             }
-            if enabled || self.smart_translation_worker.is_some() {
+            if enabled || self.trans.worker.is_some() {
                 if let Some(doc) = self.doc.as_ref() {
                     let config = self.settings.config.clone();
-                    let worker = self.smart_translation_worker.get_or_insert_with(TranslationWorker::new);
+                    let worker = self.trans.worker.get_or_insert_with(TranslationWorker::new);
                     worker.request(generation, identity.clone(), preference_key, doc.clone(), config);
                 }
             }
-            self.translation_signature = Some(signature);
+            self.trans.signature = Some(signature);
         }
+        self.trans.last_fast_key = live_cfg_rev.map(|rev| (rev, generation, self.trans.rows_rev));
         // Request first: an edited setting fences an old completed result before
         // take can return it, including disable/re-enable and version changes.
-        let result = self.smart_translation_worker.as_ref().and_then(TranslationWorker::take);
+        let result = self.trans.worker.as_ref().and_then(TranslationWorker::take);
         let Some(result) = result.filter(|result| enabled && result.generation == generation && result.identity == identity) else { return; };
         let Some(doc) = self.doc.as_mut() else { return; };
         let applied: Vec<_> = result.patches.into_iter().filter(|patch| {
@@ -144,8 +193,9 @@ impl PlayerView {
                 && line.trans.trim().is_empty() && !patch.translation.trim().is_empty())
         }).collect();
         if translation::apply_patches(doc, &applied) > 0 {
-            self.translated_rows.extend(applied);
+            self.trans.translated_rows.extend(applied);
             self.refresh_translated_rows();
+            self.trans.last_fast_key = live_cfg_rev.map(|rev| (rev, generation, self.trans.rows_rev));
         }
     }
 }

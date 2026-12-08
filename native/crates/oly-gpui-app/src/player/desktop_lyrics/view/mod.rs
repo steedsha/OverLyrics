@@ -1,0 +1,336 @@
+use super::*;
+
+mod geometry;
+mod paint_helpers;
+mod popovers;
+mod render;
+
+pub(crate) use geometry::snap_and_clamp_drag;
+pub use geometry::{clamp_origin, default_origin_for, resolve_restored_origin};
+pub use paint_helpers::compute_vertical_scroll_target;
+
+use geometry::{DragState, ResizeEdges, ResizeState};
+use paint_helpers::{
+    VertMeasureCache, desktop_spring_params, measure_vertical_steps, paint_horiz_translation,
+    paint_vertical_text_column, select_interlude_multi_indices,
+};
+pub(super) use paint_helpers::select_amll_multi_indices;
+#[cfg(test)]
+pub(super) use geometry::snap_axis;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Btn {
+    Lock,
+    Volume,
+    Prev,
+    Play,
+    Next,
+    Translate,
+    More,
+}
+
+impl Btn {
+    const COUNT: usize = 7;
+
+    fn index(self) -> usize {
+        match self {
+            Btn::Lock => 0,
+            Btn::Volume => 1,
+            Btn::Prev => 2,
+            Btn::Play => 3,
+            Btn::Next => 4,
+            Btn::Translate => 5,
+            Btn::More => 6,
+        }
+    }
+}
+
+pub struct DesktopLyricsView {
+    bridge: Arc<SharedDesktopBridge>,
+    parent: WeakEntity<crate::player::view::PlayerView>,
+    cfg: DesktopLyricsConfig,
+    shaper: Shaper,
+    interlude_dots: InterludeDots,
+    last_interlude: Option<(f64, f64)>,
+    hotkey: LockHotkeyListener,
+    last_hotkey_count: u64,
+    configured_hwnd: bool,
+    applied_click_through: Option<bool>,
+    cursor: Option<(f32, f32)>,
+    pressed_btn: Option<Btn>,
+    btn_feedback: [Feedback; Btn::COUNT],
+    btn_elastic: [Elastic; Btn::COUNT],
+    press_gesture: PressGesture,
+    play_morph: oly_ui::spring::Spring,
+    drag: Option<DragState>,
+    resize: Option<ResizeState>,
+    hover_alpha: f32,
+    bar_side_blend: f32,
+    bar_side_inited: bool,
+    trans_right_blend: f32,
+    trans_side_inited: bool,
+    vert_main_scroll: f32,
+    vert_trans_scroll: f32,
+    horiz_main_scroll: f32,
+    horiz_trans_scroll: f32,
+    vert_main_cache: Option<VertMeasureCache>,
+    vert_trans_cache: Option<VertMeasureCache>,
+    pending_rect_phys: Arc<Mutex<Option<(isize, i32, i32, Option<(i32, i32)>)>>>,
+    rect_apply_scheduled: Arc<AtomicBool>,
+    leave_at_ms: Option<f64>,
+    toast: Option<(String, f64)>,
+    last_row_idx: Option<usize>,
+    last_live_pos_ms: Option<f64>,
+    last_track_title: String,
+    last_track_artist: String,
+    amll_row_springs: HashMap<usize, crate::player::model::RowMotion>,
+    amll_bg_alpha: HashMap<usize, f32>,
+    amll_row_scales: HashMap<usize, crate::player::model::RowMotion>,
+    amll_prev_rows: Vec<(usize, Arc<RowLines>, f32, f32)>,
+    amll_exiting: Vec<(usize, Row, Arc<RowLines>, f32, f32, f32)>,
+    vert_col_springs: HashMap<usize, crate::player::model::RowMotion>,
+    vert_col_alpha: HashMap<usize, f32>,
+    vert_col_scrolls: HashMap<usize, f32>,
+    vert_multi_cache: HashMap<
+        usize,
+        (
+            u32,
+            u32,
+            Arc<(Vec<VerticalToken>, Vec<f32>, f32)>,
+            Option<(u32, Arc<(Vec<VerticalToken>, Vec<f32>, f32)>)>,
+        ),
+    >,
+    vert_prev_cols: Vec<(usize, f32, f32, f32, f32, f32, Arc<(Vec<VerticalToken>, Vec<f32>, f32)>)>,
+    vert_exiting_cols: Vec<(
+        usize,
+        Row,
+        f32,
+        f32,
+        f32,
+        f32,
+        f32,
+        f32,
+        Arc<(Vec<VerticalToken>, Vec<f32>, f32)>,
+    )>,
+    last_parent_tick_ms: f64,
+    line_fade_start_ms: f64,
+    last_origin: Option<(f32, f32)>,
+    last_size: Option<(f32, f32)>,
+    started: Instant,
+    last_ms: f64,
+    buttons: Vec<(Btn, Box4)>,
+    volume_popover: Option<AnyWindowHandle>,
+    more_popover: Option<AnyWindowHandle>,
+    orient_popover: Option<AnyWindowHandle>,
+    display_popover: Option<AnyWindowHandle>,
+    color_popover: Option<AnyWindowHandle>,
+    lines_popover: Option<AnyWindowHandle>,
+    picker_popover: Option<AnyWindowHandle>,
+    last_more_anchor: Box4,
+    bar_rect: Box4,
+    tooltip_hover: Option<(Btn, f64)>,
+    tooltip_alpha: f32,
+    idle_poll_pending: bool,
+}
+
+impl DesktopLyricsView {
+    pub fn new(
+        bridge: Arc<SharedDesktopBridge>,
+        parent: WeakEntity<crate::player::view::PlayerView>,
+        cfg: DesktopLyricsConfig,
+        text_system: Arc<TextSystem>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        bridge.set_cfg(cfg.clone());
+        let hotkey = LockHotkeyListener::start();
+        let last_hotkey_count = hotkey.counter.load(Ordering::SeqCst);
+        let owner = cx.weak_entity();
+        window.on_window_should_close(cx, move |w, cx| {
+            if let Some(view) = owner.upgrade() {
+                view.update(cx, |dl, cx| {
+                    let wb = w.bounds();
+                    dl.cfg
+                        .set_pos(f32::from(wb.origin.x), f32::from(wb.origin.y));
+                    dl.cfg
+                        .set_size(f32::from(wb.size.width), f32::from(wb.size.height));
+                    dl.bridge.set_cfg(dl.cfg.clone());
+                    let saved_cfg = dl.cfg.clone();
+                    dl.close_popovers(cx);
+                    if let Some(parent) = dl.parent.upgrade() {
+                        parent.update(cx, |pv, cx| {
+                            pv.save_desktop_lyrics_cfg(&saved_cfg);
+                            pv.restore_from_desktop_lyrics();
+                            cx.notify();
+                        });
+                    }
+                });
+            }
+            true
+        });
+        Self {
+            bridge,
+            parent,
+            cfg,
+            shaper: Shaper::new(text_system, 32),
+            interlude_dots: InterludeDots::new(),
+            last_interlude: None,
+            hotkey,
+            last_hotkey_count,
+            configured_hwnd: false,
+            applied_click_through: None,
+            cursor: None,
+            pressed_btn: None,
+            btn_feedback: [Feedback::default(); Btn::COUNT],
+            btn_elastic: std::array::from_fn(|_| Elastic::default()),
+            press_gesture: PressGesture::default(),
+            play_morph: state_icon_spring(0.0),
+            drag: None,
+            resize: None,
+            hover_alpha: 0.0,
+            bar_side_blend: 0.0,
+            bar_side_inited: false,
+            trans_right_blend: 0.0,
+            trans_side_inited: false,
+            vert_main_scroll: 0.0,
+            vert_trans_scroll: 0.0,
+            horiz_main_scroll: 0.0,
+            horiz_trans_scroll: 0.0,
+            vert_main_cache: None,
+            vert_trans_cache: None,
+            pending_rect_phys: Arc::new(Mutex::new(None)),
+            rect_apply_scheduled: Arc::new(AtomicBool::new(false)),
+            leave_at_ms: None,
+            toast: None,
+            last_row_idx: None,
+            last_live_pos_ms: None,
+            last_track_title: String::new(),
+            last_track_artist: String::new(),
+            amll_row_springs: HashMap::new(),
+            amll_bg_alpha: HashMap::new(),
+            amll_row_scales: HashMap::new(),
+            amll_prev_rows: Vec::new(),
+            amll_exiting: Vec::new(),
+            vert_col_springs: HashMap::new(),
+            vert_col_alpha: HashMap::new(),
+            vert_col_scrolls: HashMap::new(),
+            vert_multi_cache: HashMap::new(),
+            vert_prev_cols: Vec::new(),
+            vert_exiting_cols: Vec::new(),
+            last_parent_tick_ms: -1000.0,
+            line_fade_start_ms: 0.0,
+            last_origin: None,
+            last_size: None,
+            started: Instant::now(),
+            last_ms: 0.0,
+            buttons: Vec::new(),
+            volume_popover: None,
+            more_popover: None,
+            orient_popover: None,
+            display_popover: None,
+            color_popover: None,
+            lines_popover: None,
+            picker_popover: None,
+            last_more_anchor: Box4::default(),
+            bar_rect: Box4::default(),
+            tooltip_hover: None,
+            tooltip_alpha: 0.0,
+            idle_poll_pending: false,
+        }
+    }
+
+    fn now_ms(&self) -> f64 {
+        self.started.elapsed().as_secs_f64() * 1000.0
+    }
+
+
+    fn set_locked(&mut self, locked: bool, now: f64, cx: &mut App) {
+        if locked {
+            self.close_popovers(cx);
+        }
+        self.cfg.locked = locked;
+        self.bridge.set_cfg(self.cfg.clone());
+        self.toast = Some((
+            if locked {
+                "已锁定穿透 · Ctrl+L 解锁".into()
+            } else {
+                "已解锁桌面歌词".into()
+            },
+            now + 2000.0,
+        ));
+        self.bridge
+            .push(DesktopCommand::SaveConfig(self.cfg.clone()));
+    }
+
+    fn set_orientation(
+        &mut self,
+        orient: DesktopOrientation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.cfg.orientation == orient {
+            return;
+        }
+        let b = window.bounds();
+        self.cfg
+            .set_pos(f32::from(b.origin.x), f32::from(b.origin.y));
+        self.cfg
+            .set_size(f32::from(b.size.width), f32::from(b.size.height));
+        self.cfg.orientation = orient;
+        self.bridge.set_cfg(self.cfg.clone());
+        let (raw_w, raw_h) = self.cfg.window_size();
+        let (disp_w, disp_h) = window
+            .display(cx)
+            .map(|d| {
+                let b = d.visible_bounds();
+                (f32::from(b.size.width), f32::from(b.size.height))
+            })
+            .unwrap_or((1920.0, 1080.0));
+        let (min_w, min_h) = orient.min_window_size();
+        let (max_w, max_h) = orient.max_window_size_for_display(disp_w, disp_h);
+        let (w, h) = (raw_w.clamp(min_w, max_w), raw_h.clamp(min_h, max_h));
+        let (clamped, _) = resolve_restored_origin(self.cfg.saved_pos(), w, h, orient, window, cx);
+        window.set_bounds(gpui_kit::bounds(
+            point(px(clamped.0), px(clamped.1)),
+            size(px(w), px(h)),
+        ));
+        self.last_origin = Some(clamped);
+        self.last_size = Some((w, h));
+        self.trans_side_inited = false;
+        self.bar_side_inited = false;
+        self.cfg.set_pos(clamped.0, clamped.1);
+        self.cfg.set_size(w, h);
+        self.bridge.set_cfg(self.cfg.clone());
+        self.bridge
+            .push(DesktopCommand::SaveConfig(self.cfg.clone()));
+    }
+
+
+    fn hit_button(&self, x: f32, y: f32) -> Option<(Btn, Box4)> {
+        self.buttons
+            .iter()
+            .find(|(_, r)| r.contains(x, y))
+            .copied()
+    }
+
+    fn handle_button(&mut self, btn: Btn, rect: Box4, window: &mut Window, cx: &mut Context<Self>) {
+        self.btn_feedback[btn.index()].trigger_hop(1.5);
+        match btn {
+            Btn::Volume => self.toggle_volume_popover(rect, window, cx),
+            Btn::Prev => self.bridge.push(DesktopCommand::Prev),
+            Btn::Play => self.bridge.push(DesktopCommand::PlayPause),
+            Btn::Next => self.bridge.push(DesktopCommand::Next),
+            Btn::Translate => {
+                self.cfg.show_translation = !self.cfg.show_translation;
+                self.bridge.set_cfg(self.cfg.clone());
+                self.bridge
+                    .push(DesktopCommand::SaveConfig(self.cfg.clone()));
+            }
+            Btn::Lock => {
+                let now = self.now_ms();
+                self.set_locked(true, now, cx);
+            }
+            Btn::More => self.toggle_more_popover(rect, window, cx),
+        }
+    }
+}

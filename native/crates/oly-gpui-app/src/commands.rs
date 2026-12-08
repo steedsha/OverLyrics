@@ -234,6 +234,18 @@ pub struct ShellHost {
     current_app: Arc<Mutex<String>>,
     volume: Option<VolumeHandle>,
     guard: WorkerGuard,
+    owns_claim: bool,
+}
+
+static SHELL_WORKERS_CLAIMED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+impl Drop for ShellHost {
+    fn drop(&mut self) {
+        if self.owns_claim {
+            SHELL_WORKERS_CLAIMED.store(false, std::sync::atomic::Ordering::Release);
+        }
+    }
 }
 
 impl ShellHost {
@@ -243,10 +255,19 @@ impl ShellHost {
     /// on one machine double the polling cost and race each other's
     /// subscriptions, so refusing is the honest answer.
     pub fn start(sink: Arc<dyn EventSink>) -> Option<Self> {
-        let guard = WorkerGuard::new();
-        if !guard.claim() {
+        if SHELL_WORKERS_CLAIMED
+            .compare_exchange(
+                false,
+                true,
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+            )
+            .is_err()
+        {
             return None;
         }
+        let guard = WorkerGuard::new();
+        let _ = guard.claim();
         let current_app = Arc::new(Mutex::new(String::new()));
         #[cfg(windows)]
         let smtc = Some(oly_platform_win::smtc::winrt::SmtcHandle::spawn(sink.clone()));
@@ -259,6 +280,7 @@ impl ShellHost {
             current_app,
             volume,
             guard,
+            owns_claim: true,
         })
     }
 
@@ -270,6 +292,7 @@ impl ShellHost {
             current_app: Arc::new(Mutex::new(String::new())),
             volume: None,
             guard: WorkerGuard::new(),
+            owns_claim: false,
         }
     }
 

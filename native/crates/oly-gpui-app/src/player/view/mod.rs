@@ -49,14 +49,20 @@ fn lyric_source_rank(config: &serde_json::Value, provider: &str) -> usize {
 }
 
 
+mod bridges;
+mod events;
 mod frame_paint;
 mod handlers;
+mod ime;
 mod render;
+mod render_sync;
+mod state;
 #[cfg(test)]
 mod tests;
 mod types;
 
 pub(super) use frame_paint::*;
+use state::{MotionSurfaceState, TranslationSyncState, VolumeSyncState, WallpaperRuntimeState};
 pub use types::*;
 
 /// Handles, bridges, and pending-launch flags for standalone sidecar/child windows.
@@ -91,19 +97,7 @@ pub struct PlayerView {
     settings_host: Option<SettingsHost>,
     children: ChildWindows,
     main_hwnd: Option<isize>,
-    wallpaper_mode: bool,
-    wallpaper_taskbar_listener: Option<super::wallpaper::win32_workerw::TaskbarCreatedListener>,
-    wallpaper_saved_win: Option<super::wallpaper::win32_workerw::SavedWindowState>,
-    wallpaper_target_phys: (i32, i32, i32, i32),
-    wallpaper_attached_gen: u64,
-    wallpaper_paused_since_ms: Option<f64>,
-    wallpaper_last_occlusion_ms: f64,
-    wallpaper_occluded: bool,
-    wallpaper_sleeping: bool,
-    pending_wallpaper_enter: bool,
-    pending_wallpaper_exit: bool,
-    pending_wallpaper_reattach: bool,
-    last_wallpaper_display: String,
+    wp: WallpaperRuntimeState,
     last_local_scan_version: u64,
     pending_import_rx: Option<std::sync::mpsc::Receiver<Option<PathBuf>>>,
     pending_folder_rx: Option<std::sync::mpsc::Receiver<Option<PathBuf>>>,
@@ -111,11 +105,8 @@ pub struct PlayerView {
     doc_auto_picked: bool,
     auto_pick_persisted: bool,
     qa_frame_sample: Option<(u64,f64)>,
-    smart_translation_worker: Option<super::translation::TranslationWorker>,
-    translation_signature: Option<(u64,String,serde_json::Value)>,
-    translated_rows: Vec<super::translation::TranslationPatch>,
-    search_config: Option<serde_json::Value>,
-    priority_config: Option<serde_json::Value>,
+    trans: TranslationSyncState,
+    pending_desktop_cfg_save: Option<(super::desktop_lyrics::DesktopLyricsConfig, f64)>,
     pressed_candidate: Option<(String,String,usize)>,
     focus: FocusHandle,
     scene: Option<PlayerScene>,
@@ -169,18 +160,8 @@ pub struct PlayerView {
     last_window_bounds:Option<WindowBounds>,
     mode_transition:Option<super::transition::ModeTransition>,
     geometry_memory:super::transition::WindowGeometryMemory,
-    volume_req_id:i64,
-    volume_read_id:Option<i64>,
-    volume_read_deadline_ms:Option<f64>,
-    volume_cached:Option<(String,f64)>,
-    pending_motion_path:Option<(u64,PathBuf)>,
-    motion_debounce_deadline_ms:Option<(u64,f64)>,
-    motion_dispatched:Option<(u64,String,String)>,
-    motion_needs_clear:bool,
-    motion_last_enabled:bool,
-    motion_fade: f32,
-    bg_cover_hash: Option<(usize, u64)>,
-    cover_fade: f32,
+    vol_sync: VolumeSyncState,
+    motion_art: MotionSurfaceState,
     cover_accent_hex: Option<u32>,
     island_wake_ms: f64,
     island_drop: f32,
@@ -292,10 +273,9 @@ pub struct PlayerView {
 
 impl PlayerView {
     pub fn new(cfg: ViewConfig, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        if cx.has_global::<gpui_kit::component::Theme>() {
-            let theme = gpui_kit::component::Theme::global_mut(cx);
-            theme.colors.background = gpui_kit::transparent_black();
-            theme.tokens.background = gpui_kit::transparent_black().into();
+        if cx.has_global::<gpui_kit::base::Theme>() {
+            let theme = gpui_kit::base::Theme::global_mut(cx);
+            theme.tokens.colors.background = gpui_kit::transparent_black();
         }
         let registration = if cfg.settings_only {
             fonts::Registration {
@@ -366,7 +346,7 @@ impl PlayerView {
             wallpaper_control_bar_view: None,
             wallpaper_bridge: super::wallpaper::SharedWallpaperBridge::new(),
         };
-        let mut this = Self {settings_host:None,children,main_hwnd:None,wallpaper_mode:false,wallpaper_taskbar_listener:None,wallpaper_saved_win:None,wallpaper_target_phys:(0,0,1,1),wallpaper_attached_gen:u64::MAX,wallpaper_paused_since_ms:None,wallpaper_last_occlusion_ms:-1000.0,wallpaper_occluded:false,wallpaper_sleeping:false,pending_wallpaper_enter:false,pending_wallpaper_exit:false,pending_wallpaper_reattach:false,last_wallpaper_display:String::new(),last_local_scan_version:0,pending_import_rx:None,pending_folder_rx:None,native_background:None,doc_auto_picked:false,auto_pick_persisted:false,qa_frame_sample:None,smart_translation_worker:None,translation_signature:None,translated_rows:Vec::new(),search_config:None,priority_config:None,pressed_candidate:None,
+        let mut this = Self {settings_host:None,children,main_hwnd:None,wp:WallpaperRuntimeState::default(),last_local_scan_version:0,pending_import_rx:None,pending_folder_rx:None,native_background:None,doc_auto_picked:false,auto_pick_persisted:false,qa_frame_sample:None,trans:TranslationSyncState::default(),pending_desktop_cfg_save:None,pressed_candidate:None,
             cfg,
             focus: cx.focus_handle(),
             scene: None,
@@ -383,8 +363,8 @@ impl PlayerView {
             settings:Settings::default(),
             sync,pending_mode:None,active_switch_rubber:None,switch_rubbers:Vec::new(),segmented_drag:None,source_reorder_drag:None,pre_fullscreen_mode:2,last_fullscreen:false,always_on_top:false,applied_always_on_top:None,window_controls_alpha:0.0,pending_minimize:false,pending_quit:false,quitting:false,picker_scroll_spring:{let mut s=oly_core::scroll::Spring::new(0.0);s.update_params(oly_core::scroll::SpringParams::new(220.0,26.0));s},picker_capacity:4,picker_kind:PickerKind::Lyrics,chrome_wake_ms:0.,cursor_idle_ms:0.,cursor_hide_pending:false,slider_last_click:None,slider_fine_anchor:None,toast:None,toast_alpha:0.0,tooltip_hover:None,tooltip_alpha:0.0,tooltip_wake_pending:false,browse_idle_ms:0.,lyrics_user_hidden:false,lyrics_auto_hidden:start_idle,lyrics_user_force_shown:false,lyrics_center:{let mut s=oly_core::scroll::Spring::new(if start_idle {1.0} else {0.0});s.update_params(oly_core::scroll::SpringParams::new(140.0,22.0));s},lyrics_reveal_alpha:if start_idle {0.0} else {1.0},staged_mode:None,wide_size:None,last_window_bounds:None,
             mode_transition:None,geometry_memory:Default::default(),
-            volume_req_id:0,volume_read_id:None,volume_read_deadline_ms:None,volume_cached:None,
-            pending_motion_path:None,motion_debounce_deadline_ms:None,motion_dispatched:None,motion_needs_clear:false,motion_last_enabled:true,motion_fade:0.0,bg_cover_hash:None,cover_fade:1.0,cover_accent_hex:None,island_wake_ms:-10_000.0,island_drop:0.0,cover_gone_at_ms:None,compact_chrome_alpha:1.0,album_meta_alpha:1.0,
+            vol_sync:VolumeSyncState::default(),
+            motion_art:MotionSurfaceState::default(),cover_accent_hex:None,island_wake_ms:-10_000.0,island_drop:0.0,cover_gone_at_ms:None,compact_chrome_alpha:1.0,album_meta_alpha:1.0,
             cover_scale_spring: {
                 let mut s = oly_core::scroll::Spring::new(1.0);
                 s.update_params(oly_core::scroll::SpringParams::new(260.0, 24.0));
@@ -568,16 +548,16 @@ impl PlayerView {
                                 }
                                 changed = true;
                             }
-                            if pv.wallpaper_mode || pv.pending_wallpaper_exit {
+                            if pv.wp.active || pv.wp.pending_exit {
                                 let now_ms = pv.now_ms();
                                 let live_now_ms = Self::live_now_ms();
                                 pv.poll_live(now_ms, live_now_ms);
                                 pv.tick_wallpaper(cx);
-                                if pv.pending_wallpaper_exit {
-                                    pv.pending_wallpaper_exit = false;
+                                if pv.wp.pending_exit {
+                                    pv.wp.pending_exit = false;
                                     pv.exit_wallpaper_mode(cx, true);
                                     changed = true;
-                                } else if pv.wallpaper_sleeping {
+                                } else if pv.wp.sleeping {
                                     // Periodically wake PlayerView::render so it can detect un-occlusion or resumed playback.
                                     changed = true;
                                 }
@@ -678,8 +658,8 @@ impl PlayerView {
     }
 
     fn install_document(&mut self, doc: LyricDoc, replay: bool) {
-        if let Some(w)=&self.smart_translation_worker{w.cancel();}
-        self.translation_signature=None;self.translated_rows.clear();
+        if let Some(w)=&self.trans.worker{w.cancel();}
+        self.trans.signature=None;self.trans.translated_rows.clear();
         self.lines = super::playback::prepare_lines(&doc);
         self.rows = model::rows_from(&self.lines);
         for row in &mut self.rows {
@@ -689,6 +669,7 @@ impl PlayerView {
             });
         }
         self.children.desktop_rows_cache = Arc::new(self.rows.clone());
+        self.trans.bump_rows_rev();
         self.bottom_text = oly_contracts::credit_names(&doc);
         self.lyric_timeline = super::playback::LyricTimeline::new(&self.rows);
         self.follow = model::FollowMotion::default();
@@ -726,8 +707,7 @@ impl PlayerView {
     }
 
     fn next_volume_req_id(&mut self) -> i64 {
-        self.volume_req_id = self.volume_req_id.wrapping_add(1).max(1);
-        self.volume_req_id
+        self.vol_sync.next_req_id()
     }
 
     fn send_volume_write(&mut self, write: VolumeWrite) {
@@ -735,7 +715,7 @@ impl PlayerView {
             return;
         }
         let app_key = write.app.clone();
-        self.volume_cached = Some((app_key, write.value));
+        self.vol_sync.cached = Some((app_key, write.value));
         if self.source != Source::Live {
             return;
         }
@@ -756,10 +736,9 @@ impl PlayerView {
     }
 
     fn close_volume_panel(&mut self) {
-        self.volume_read_id = None;
-        self.volume_read_deadline_ms = None;
+        self.vol_sync.clear_read();
         if self.volume.status().is_editable() && !self.volume.app().trim().is_empty() {
-            self.volume_cached = Some((self.volume.app().to_string(), self.volume.value()));
+            self.vol_sync.cached = Some((self.volume.app().to_string(), self.volume.value()));
         }
         if let Some(write) = self.volume.flush_on_close() {
             self.send_volume_write(write);
@@ -776,21 +755,21 @@ impl PlayerView {
             .map(|p| p.app.clone())
             .unwrap_or_default();
         if app.is_empty() {
-            self.volume_read_id = None;
-            self.volume_read_deadline_ms = None;
+            self.vol_sync.clear_read();
             self.volume = VolumePanel::open("", None, VolumeSource::Internal);
             self.volume.on_error();
             return;
         }
         let cached = self
-            .volume_cached
+            .vol_sync
+            .cached
             .as_ref()
             .filter(|(a, _)| a == &app)
             .map(|(_, v)| *v);
         self.volume = VolumePanel::open(&app, cached, VolumeSource::Internal);
         let req_id = self.next_volume_req_id();
-        self.volume_read_id = Some(req_id);
-        self.volume_read_deadline_ms = Some(mono_now + 4000.0);
+        self.vol_sync.read_id = Some(req_id);
+        self.vol_sync.read_deadline_ms = Some(mono_now + 4000.0);
         if let Some(live) = self.live.as_ref() {
             let _ = live.host.dispatch(crate::commands::HostCommand::VolumeGet {
                 app,
@@ -808,7 +787,7 @@ impl PlayerView {
             window.destroy_custom_surface(old);
         }
         self.motion_size = (0, 0);
-        self.pending_motion_path = None;
+        self.motion_art.pending_path = None;
     }
 
     fn poll_live(&mut self, mono_now: f64, live_now: f64) {
@@ -826,13 +805,19 @@ impl PlayerView {
                         if live.model.packet.as_ref().map(|p|p.is_playing()) != Some(packet.is_playing()) { log::info!("[ui-state] playing={}",packet.is_playing()); }
                         live.host.follow(&packet.app);
                         let idle = packet.is_idle_state();
+                        let same_song = !idle
+                            && live.model.packet.as_ref().is_some_and(|old| {
+                                !old.is_idle_state() && old.track_key() == packet.track_key()
+                            });
                         if let Some(track) = live.model.feed(packet, live_now) {
                             live.search.request(live.model.generation(), track.clone(), None);
                             live.track = Some(track);
-                            live.candidates.clear();
-                            live.status = "正在搜索歌词…".into();
-                            reset = true;
-                            idle_reset = false;
+                            if !same_song {
+                                live.candidates.clear();
+                                live.status = "正在搜索歌词…".into();
+                                reset = true;
+                                idle_reset = false;
+                            }
                         } else if idle {
                             live.search.cancel(); live.track = None; live.candidates.clear();
                             live.status = "等待播放器…".into(); reset = true; idle_reset = true;
@@ -911,7 +896,7 @@ impl PlayerView {
         if reset {
             self.picker_refresh_active = false;
             self.picker_locked_rows = None;
-            self.doc = None; self.doc_provider.clear();self.doc_identity=None; self.doc_auto_picked=false; self.auto_pick_persisted=false; self.lines.clear(); self.rows.clear(); self.children.desktop_rows_cache = Arc::new(Vec::new());
+            self.doc = None; self.doc_provider.clear();self.doc_identity=None; self.doc_auto_picked=false; self.auto_pick_persisted=false; self.lines.clear(); self.rows.clear(); self.trans.rows_rev = self.trans.rows_rev.wrapping_add(1); self.children.desktop_rows_cache = Arc::new(Vec::new());
             self.lyrics_auto_hidden = idle_reset;
             self.lyrics_user_force_shown = false;
             self.bottom_text.clear(); self.focus_controller.reset();
@@ -1117,11 +1102,11 @@ impl PlayerView {
         if let Some((_, Some(cover))) = artwork {
             self.install_cover(&cover);
         }
-        if track_meta.is_none() && (self.cover.is_some() || self.bg_cover_hash.is_some()) {
+        if track_meta.is_none() && (self.cover.is_some() || self.motion_art.bg_cover_hash.is_some()) {
             self.cover = None;
             self.cover_accent_hex = None;
-            self.bg_cover_hash = None;
-            self.cover_fade = 1.0;
+            self.motion_art.bg_cover_hash = None;
+            self.motion_art.cover_fade = 1.0;
             self.cover_dirty = true;
             if let Some(scene) = self.scene.as_mut() {
                 scene.clear_cover();
@@ -1134,29 +1119,29 @@ impl PlayerView {
             if let Some(live) = self.live.as_ref() {
                 live.motion.cancel();
             }
-            self.pending_motion_path = None;
-            self.motion_debounce_deadline_ms = None;
-            self.motion_dispatched = None;
-            self.motion_fade = 0.0;
-            self.motion_needs_clear = true;
-        } else if !self.display.motion_cover && self.motion_last_enabled {
+            self.motion_art.pending_path = None;
+            self.motion_art.debounce_deadline_ms = None;
+            self.motion_art.dispatched = None;
+            self.motion_art.fade = 0.0;
+            self.motion_art.needs_clear = true;
+        } else if !self.display.motion_cover && self.motion_art.last_enabled {
             if let Some(live) = self.live.as_ref() {
                 live.motion.cancel();
             }
-            self.pending_motion_path = None;
-            self.motion_debounce_deadline_ms = None;
-            self.motion_dispatched = None;
+            self.motion_art.pending_path = None;
+            self.motion_art.debounce_deadline_ms = None;
+            self.motion_art.dispatched = None;
         }
-        self.motion_last_enabled = self.display.motion_cover;
+        self.motion_art.last_enabled = self.display.motion_cover;
         if self.display.motion_cover {
             if let Some((generation, tk, title, artist, album)) = track_meta {
                 let target_key = (generation, tk.clone(), album.clone());
-                if self.motion_dispatched.as_ref() != Some(&target_key) {
-                    match self.motion_debounce_deadline_ms {
+                if self.motion_art.dispatched.as_ref() != Some(&target_key) {
+                    match self.motion_art.debounce_deadline_ms {
                         Some((g, deadline)) if g == generation => {
                             if mono_now >= deadline {
-                                self.motion_debounce_deadline_ms = None;
-                                self.motion_dispatched = Some(target_key);
+                                self.motion_art.debounce_deadline_ms = None;
+                                self.motion_art.dispatched = Some(target_key);
                                 if let Some(live) = self.live.as_ref() {
                                     live.motion.request(
                                         generation,
@@ -1171,13 +1156,13 @@ impl PlayerView {
                             }
                         }
                         _ => {
-                            self.motion_debounce_deadline_ms = Some((generation, mono_now + 700.0));
+                            self.motion_art.debounce_deadline_ms = Some((generation, mono_now + 700.0));
                         }
                     }
                 }
                 if let Some(ans) = motion_answer {
                     if let Some(path) = ans.file {
-                        self.pending_motion_path = Some((ans.generation, path));
+                        self.motion_art.pending_path = Some((ans.generation, path));
                     }
                 }
             }
@@ -1198,7 +1183,7 @@ impl PlayerView {
             match rx.try_recv() {
                 Ok(Some(dir)) => {
                     let dir_str = dir.to_string_lossy().to_string();
-                    self.change_setting("lyrics.customLyricsDir", serde_json::json!(dir_str));
+                    self.change_setting(oly_core::config::keys::LYRICS_CUSTOM_DIR, serde_json::json!(dir_str));
                     if let Some(live) = self.live.as_ref() {
                         live.local_folder.set_dir(Some(dir));
                     }
@@ -1211,7 +1196,7 @@ impl PlayerView {
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
             }
         }
-        let desktop_vol_active = self.children.desktop_child.is_some() || self.wallpaper_mode;
+        let desktop_vol_active = self.children.desktop_child.is_some() || self.wp.active;
         if self.tool.panels().volume_open || desktop_vol_active {
             if !self.volume.app().is_empty() && active_app != self.volume.app() {
                 if self.tool.panels().volume_open {
@@ -1219,16 +1204,16 @@ impl PlayerView {
                 } else if !active_app.is_empty() {
                     self.open_live_volume(mono_now);
                 } else {
-                    self.volume_read_id = None;
-                    self.volume_read_deadline_ms = None;
+                    self.vol_sync.read_id = None;
+                    self.vol_sync.read_deadline_ms = None;
                     self.volume = VolumePanel::open("", None, VolumeSource::Internal);
                     self.volume.on_error();
                 }
             } else {
                 for ev in vol_events {
-                    if self.volume_read_id == Some(ev.request_id) {
-                        self.volume_read_id = None;
-                        self.volume_read_deadline_ms = None;
+                    if self.vol_sync.read_id == Some(ev.request_id) {
+                        self.vol_sync.read_id = None;
+                        self.vol_sync.read_deadline_ms = None;
                         let src = if ev.mode == "player" {
                             VolumeSource::Internal
                         } else {
@@ -1239,7 +1224,7 @@ impl PlayerView {
                                 let pct = (f64::from(frac) * 100.0).clamp(0.0, 100.0);
                                 self.volume.on_read(Some(pct), src);
                                 if !ev.app.trim().is_empty() {
-                                    self.volume_cached = Some((ev.app, pct));
+                                    self.vol_sync.cached = Some((ev.app, pct));
                                 }
                             } else {
                                 self.volume.on_error();
@@ -1249,12 +1234,9 @@ impl PlayerView {
                         }
                     }
                 }
-                if let Some(deadline) = self.volume_read_deadline_ms {
-                    if mono_now >= deadline {
-                        self.volume_read_id = None;
-                        self.volume_read_deadline_ms = None;
-                        self.volume.on_timeout();
-                    }
+                if self.vol_sync.is_read_timed_out(mono_now) {
+                    self.vol_sync.clear_read();
+                    self.volume.on_timeout();
                 }
                 if let Some(write) = self.volume.tick(mono_now) {
                     self.send_volume_write(write);
@@ -1263,22 +1245,12 @@ impl PlayerView {
         }
     }
 
-    fn cover_signature(cover: &Cover) -> (usize, u64) {
-        use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        cover.width.hash(&mut h);
-        cover.height.hash(&mut h);
-        cover.rgba.pixels.hash(&mut h);
-        (cover.rgba.pixels.len(), h.finish())
-    }
-
     fn install_cover(&mut self, cover: &Cover) {
-        let sig = Self::cover_signature(cover);
-        if self.bg_cover_hash == Some(sig) {
+        if self.motion_art.bg_cover_hash == Some(cover.sig) {
             return;
         }
-        self.cover_fade = if self.cover_surface.is_some() { 0.0 } else { 1.0 };
-        self.bg_cover_hash = Some(sig);
+        self.motion_art.cover_fade = if self.cover_surface.is_some() { 0.0 } else { 1.0 };
+        self.motion_art.bg_cover_hash = Some(cover.sig);
         let Some(scene) = self.scene.as_mut() else {
             return;
         };
@@ -1286,13 +1258,8 @@ impl PlayerView {
             log::warn!("background artwork: {error:#}");
         }
         self.cover_dirty = true;
-        self.cover_accent_hex = model::extract_cover_accent(&cover.rgba.pixels, cover.width, cover.height);
-        let cloned = Cover {
-            width: cover.width,
-            height: cover.height,
-            rgba: cover.rgba.clone(),
-        };
-        self.cover = Some(cloned);
+        self.cover_accent_hex = cover.accent_hex;
+        self.cover = Some(cover.clone());
     }
 
     /// Re-registers the background surface when the renderer rebuilt its
@@ -1368,7 +1335,7 @@ impl PlayerView {
                     window.destroy_custom_surface(old);
                 }
                 self.cover_size = (0, 0);
-                self.cover_fade = 1.0;
+                self.motion_art.cover_fade = 1.0;
                 self.cover_dirty = false;
             }
             return;
@@ -1376,7 +1343,7 @@ impl PlayerView {
         if self.cover_dirty {
             self.cover_dirty = false;
             let bytes = cover.rgba.pixels.as_slice();
-            if self.cover_fade < 1.0 {
+            if self.motion_art.cover_fade < 1.0 {
                 if let Some(old_prev) = self.prev_cover_surface.take() {
                     window.destroy_custom_surface(old_prev);
                 }
@@ -1398,14 +1365,14 @@ impl PlayerView {
                 }
                 Err(error) => {
                     log::warn!("cover surface: {error:#}");
-                    self.cover_fade = 1.0;
+                    self.motion_art.cover_fade = 1.0;
                 }
             }
         }
-        if self.cover_fade < 1.0 {
-            self.cover_fade = (self.cover_fade + (dt_ms.clamp(0.0, 100.0) as f32 / 550.0)).min(1.0);
+        if self.motion_art.cover_fade < 1.0 {
+            self.motion_art.cover_fade = (self.motion_art.cover_fade + (dt_ms.clamp(0.0, 100.0) as f32 / 550.0)).min(1.0);
         }
-        if self.cover_fade >= 1.0 {
+        if self.motion_art.cover_fade >= 1.0 {
             if let Some(old_prev) = self.prev_cover_surface.take() {
                 window.destroy_custom_surface(old_prev);
             }
@@ -1747,18 +1714,35 @@ impl PlayerView {
             .flatten();
         let has_bottom_content = bottom_shaped.is_some();
 
+        let row_count = self.rows.len();
         let mut main_shaped: Vec<Option<Arc<RowLines>>> = Vec::with_capacity(group_count);
         let mut bg_shaped: Vec<Option<Arc<RowLines>>> = Vec::with_capacity(group_count);
         for g in &groups {
             main_shaped.push(
                 self.shaper
-                    .row(&self.rows[g.main_row], m, &self.display, wrap_width, 0)
+                    .row_indexed(
+                        self.trans.rows_rev,
+                        g.main_row,
+                        row_count,
+                        &self.rows[g.main_row],
+                        m,
+                        &self.display,
+                        wrap_width,
+                    )
                     .ok(),
             );
             bg_shaped.push(
                 g.bg_row.and_then(|ri| {
                     self.shaper
-                        .row(&self.rows[ri], m, &self.display, wrap_width, 0)
+                        .row_indexed(
+                            self.trans.rows_rev,
+                            ri,
+                            row_count,
+                            &self.rows[ri],
+                            m,
+                            &self.display,
+                            wrap_width,
+                        )
                         .ok()
                 }),
             );
@@ -2483,7 +2467,7 @@ impl PlayerView {
                     }).expect("sidecar drag");
                     if let Some(dir)=&self.cfg.evidence_dir{let _=std::fs::write(dir.join("switch.txt"),format!("key={key} before={before} after={after} preview_did_not_commit=true\n"));}
                 }
-                Act::DetailsClose=>{assert_eq!(self.settings.value("showTranslation").as_bool(),Some(false),"sidecar drafts must reach player");let _=self.children.settings_child_view.clone().unwrap().update(cx,|child,cx|{child.activate(Some(Hot::SettingsClose),0.,0.);cx.notify();});}
+                Act::DetailsClose=>{assert_eq!(self.settings.value(oly_core::config::keys::SHOW_TRANSLATION).as_bool(),Some(false),"sidecar drafts must reach player");let _=self.children.settings_child_view.clone().unwrap().update(cx,|child,cx|{child.activate(Some(Hot::SettingsClose),0.,0.);cx.notify();});}
                 Act::DetailsClosed=>{
                     assert!(self.children.settings_child.unwrap().update(cx,|_,_,_|()).is_err(),"settings close must remove only the sidecar");
                     assert_eq!(self.tool.mode(),Some(Mode::Lyrics));
@@ -2736,886 +2720,6 @@ impl PlayerView {
         }
     }
 
-    pub fn save_desktop_lyrics_cfg(&mut self, cfg: &super::desktop_lyrics::DesktopLyricsConfig) {
-        let patch = cfg.to_patch();
-        if let Some(live) = self.live.as_ref() {
-            let _ = live.config.patch(patch.clone());
-        }
-        if let Some(obj) = self.settings.config.as_object_mut() {
-            if let Some(dl) = patch.get("desktopLyrics") {
-                obj.insert("desktopLyrics".into(), dl.clone());
-            }
-        }
-    }
-
-    pub(super) fn persist_desktop_child_bounds(&mut self, child: AnyWindowHandle, cx: &mut App) {
-        let mut cfg = self.children.desktop_bridge.read_cfg();
-        let _ = child.update(cx, |_, w, _| {
-            let b = w.bounds();
-            cfg.set_pos(f32::from(b.origin.x), f32::from(b.origin.y));
-            cfg.set_size(f32::from(b.size.width), f32::from(b.size.height));
-        });
-        self.children.desktop_bridge.set_cfg(cfg.clone());
-        self.save_desktop_lyrics_cfg(&cfg);
-    }
-
-    pub(super) fn close_desktop_child(&mut self, cx: &mut App) -> bool {
-        let Some(child) = self.children.desktop_child.take() else {
-            self.children.desktop_child_view = None;
-            return false;
-        };
-        if let Some(view) = self.children.desktop_child_view.take().and_then(|v| v.upgrade()) {
-            view.update(cx, |dl, cx| dl.close_popovers(cx));
-        }
-        self.persist_desktop_child_bounds(child, cx);
-        let _ = child.update(cx, |_, w, _| w.remove_window());
-        true
-    }
-
-    pub(super) fn quit_app(&mut self, cx: &mut App) {
-        if self.quitting {
-            return;
-        }
-        self.quitting = true;
-        self.settings.finish_edit(self.now_ms(), true);
-        self.exit_wallpaper_mode(cx, false);
-        if let Some(child) = self.children.settings_child.take() {
-            let _ = child.update(cx, |_, w, _| w.remove_window());
-        }
-        self.close_desktop_child(cx);
-        if let Some(child) = self.children.tray_menu.take() {
-            let _ = child.update(cx, |_, w, _| w.remove_window());
-        }
-        if let Some(child) = self.children.close_dialog.take() {
-            let _ = child.update(cx, |_, w, _| w.remove_window());
-        }
-        // Close any stray popover windows (currently leased windows return Err and are skipped).
-        for win in cx.windows() {
-            let _ = win.update(cx, |_, w, _| w.remove_window());
-        }
-        self.children.tray = None;
-        cx.quit();
-    }
-
-    pub(super) fn minimize_to_tray(&mut self, cx: &mut App) {
-        if let Some(child) = self.children.settings_child.take() {
-            let _ = child.update(cx, |_, w, _| w.remove_window());
-        }
-        if let Some(child) = self.children.close_dialog.take() {
-            let _ = child.update(cx, |_, w, _| w.remove_window());
-        }
-        self.settings.open = false;
-        self.picker_open = false;
-        self.tool.set_more_open(false);
-        if let Some(scene) = self.scene.as_mut() {
-            scene.pause_audio();
-        }
-        self.prepare_main_window_dda_reset();
-        if let Some(h) = self.main_hwnd {
-            oly_ui::win32_window::set_window_visible(h, false);
-        }
-    }
-
-    pub(super) fn resolve_wallpaper_display(
-        &self,
-        window: &Window,
-        cx: &App,
-    ) -> Option<std::rc::Rc<dyn gpui_kit::PlatformDisplay>> {
-        let displays = cx.displays();
-        let pref_val = self.settings.value("window.wallpaperDisplay");
-        let pref = pref_val.as_str().unwrap_or("primary");
-        if let Some(idx_str) = pref.strip_prefix("display:") {
-            if let Ok(idx) = idx_str.parse::<usize>() {
-                if let Some(d) = displays.get(idx) {
-                    return Some(d.clone());
-                }
-            }
-        }
-        cx.primary_display()
-            .or_else(|| window.display(cx))
-            .or_else(|| displays.first().cloned())
-    }
-
-    pub(super) fn tick_wallpaper(&mut self, cx: &mut Context<Self>) {
-        if !self.wallpaper_mode && self.children.wallpaper_control_bar.is_none() {
-            return;
-        }
-        let cmds = self.children.wallpaper_bridge.drain_commands();
-        for cmd in cmds {
-            match cmd {
-                super::wallpaper::WallpaperCommand::OpenSettings => {
-                    self.open_standalone_settings_window(0, cx);
-                }
-                super::wallpaper::WallpaperCommand::SwitchToDesktopLyrics => {
-                    if !self.close_desktop_child(cx) {
-                        self.children.pending_desktop_lyrics = true;
-                    }
-                }
-                super::wallpaper::WallpaperCommand::ToggleShowCover => {
-                    self.change_setting(
-                        "display.showCover",
-                        serde_json::json!(!self.display.show_cover),
-                    );
-                }
-                super::wallpaper::WallpaperCommand::ToggleMotionCover => {
-                    self.change_setting(
-                        "display.motionCover",
-                        serde_json::json!(!self.display.motion_cover),
-                    );
-                }
-                super::wallpaper::WallpaperCommand::SaveBarPos(bx, by) => {
-                    if bx.is_finite() && by.is_finite() {
-                        let patch = serde_json::json!({
-                            "window": {
-                                "wallpaperBarPos": { "x": bx.round(), "y": by.round() }
-                            }
-                        });
-                        if let Some(live) = self.live.as_ref() {
-                            let _ = live.config.patch(patch.clone());
-                        }
-                        if let Some(win_obj) = self
-                            .settings
-                            .config
-                            .as_object_mut()
-                            .and_then(|o| o.get_mut("window"))
-                            .and_then(|w| w.as_object_mut())
-                        {
-                            win_obj.insert(
-                                "wallpaperBarPos".into(),
-                                serde_json::json!({ "x": bx.round(), "y": by.round() }),
-                            );
-                        }
-                    }
-                }
-                super::wallpaper::WallpaperCommand::ExitWallpaper => {
-                    self.pending_wallpaper_exit = true;
-                }
-            }
-        }
-        if self.wallpaper_mode {
-            self.sync_desktop_bridge();
-        }
-    }
-
-    pub(super) fn enter_wallpaper_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.wallpaper_mode {
-            return;
-        }
-        let Some(hwnd) = self
-            .main_hwnd
-            .or_else(|| oly_ui::win32_window::hwnd_from_window(window))
-        else {
-            return;
-        };
-        self.main_hwnd = Some(hwnd);
-
-        if let Some(child) = self.children.settings_child.take() {
-            let _ = child.update(cx, |_, w, _| w.remove_window());
-        }
-        self.settings.open = false;
-        self.picker_open = false;
-        self.tool.set_more_open(false);
-
-        let Some(target) = self.resolve_wallpaper_display(window, cx) else {
-            return;
-        };
-        let b = target.bounds();
-        let sf = window.scale_factor().max(1.0);
-        let lx = f32::from(b.origin.x);
-        let ly = f32::from(b.origin.y);
-        let lw = f32::from(b.size.width).max(1.0);
-        let lh = f32::from(b.size.height).max(1.0);
-        let phys_rect = (
-            (lx * sf).round() as i32,
-            (ly * sf).round() as i32,
-            (lw * sf).round().max(1.0) as i32,
-            (lh * sf).round().max(1.0) as i32,
-        );
-
-        self.wallpaper_saved_win = super::wallpaper::win32_workerw::capture_window_state(hwnd);
-        self.wallpaper_mode = true;
-        self.wallpaper_target_phys = phys_rect;
-        self.wallpaper_attached_gen = self
-            .children.wallpaper_bridge
-            .taskbar_recreated_gen
-            .load(std::sync::atomic::Ordering::SeqCst);
-        self.wallpaper_paused_since_ms = None;
-        self.wallpaper_last_occlusion_ms = -1000.0;
-        self.wallpaper_occluded = false;
-        self.wallpaper_sleeping = false;
-        self.children.wallpaper_bridge.register_hwnd(hwnd);
-
-        self.wallpaper_taskbar_listener = Some(
-            super::wallpaper::win32_workerw::TaskbarCreatedListener::start(
-                self.children.wallpaper_bridge.clone(),
-            ),
-        );
-        self.sync_desktop_bridge();
-
-        let (px_x, px_y, px_w, px_h) = phys_rect;
-        // Hide briefly before re-parenting into WorkerW so the old window size never flashes.
-        oly_ui::win32_window::set_window_visible(hwnd, false);
-        window.defer(cx, move |_, _| {
-            super::wallpaper::win32_workerw::attach_to_workerw(hwnd, px_x, px_y, px_w, px_h);
-        });
-
-        // Spawn minimalist draggable 7-button glass control bar (restoring saved pos or top-center).
-        let vb = target.visible_bounds();
-        let bar_w = super::wallpaper::control_bar::CONTROL_BAR_W;
-        let bar_h = super::wallpaper::control_bar::CONTROL_BAR_H;
-        let default_bx = f32::from(vb.origin.x) + (f32::from(vb.size.width) - bar_w) * 0.5;
-        let default_by = f32::from(vb.origin.y) + 14.0;
-        let saved_bar = self
-            .settings
-            .config
-            .get("window")
-            .and_then(|w| w.get("wallpaperBarPos"))
-            .and_then(|p| Some((p.get("x")?.as_f64()? as f32, p.get("y")?.as_f64()? as f32)))
-            .filter(|(x, y)| x.is_finite() && y.is_finite());
-        let (bx, by, bar_display_id) = if let Some((sx, sy)) = saved_bar {
-            let hit_disp = cx.displays().into_iter().find(|d| {
-                let db = d.visible_bounds();
-                let dl = f32::from(db.origin.x);
-                let dt = f32::from(db.origin.y);
-                let dr = dl + f32::from(db.size.width);
-                let db_b = dt + f32::from(db.size.height);
-                sx + bar_w > dl + 40.0 && sx < dr - 40.0 && sy + bar_h > dt + 16.0 && sy < db_b - 16.0
-            });
-            if let Some(d) = hit_disp {
-                (sx, sy, Some(d.id()))
-            } else {
-                (default_bx, default_by, Some(target.id()))
-            }
-        } else {
-            (default_bx, default_by, Some(target.id()))
-        };
-        let options = WindowOptions {
-            inactive_frame_interval: None,
-            window_bounds: Some(WindowBounds::Windowed(gpui_kit::bounds(
-                point(px(bx), px(by)),
-                size(px(bar_w), px(bar_h)),
-            ))),
-            titlebar: Some(TitlebarOptions {
-                title: Some("OverLyrics Wallpaper Control".into()),
-                appears_transparent: true,
-                traffic_light_position: None,
-            }),
-            window_background: WindowBackgroundAppearance::Transparent,
-            is_resizable: false,
-            is_minimizable: false,
-            focus: false,
-            display_id: bar_display_id,
-            ..Default::default()
-        };
-        let wp_bridge = self.children.wallpaper_bridge.clone();
-        let dl_bridge = self.children.desktop_bridge.clone();
-        if let Ok((bar, bar_view)) = gpui_kit::open_window(options, cx, move |_, cx| {
-            cx.new(|_| {
-                super::wallpaper::control_bar::WallpaperControlBar::new(wp_bridge, dl_bridge)
-            })
-        }) {
-            if let Some(root) = bar.downcast::<gpui_kit::base::Root>() {
-                let _ = root.update(cx, |r, _, cx| {
-                    r.style().background = Some(gpui_kit::transparent_black().into());
-                    cx.notify();
-                });
-            }
-            self.children.wallpaper_control_bar = Some(bar);
-            self.children.wallpaper_control_bar_view = Some(bar_view.downgrade());
-        }
-    }
-
-    pub(super) fn exit_wallpaper_mode(&mut self, cx: &mut App, restore_main: bool) {
-        if !self.wallpaper_mode && self.children.wallpaper_control_bar.is_none() {
-            return;
-        }
-        if let Some(view) = self
-            .children.wallpaper_control_bar_view
-            .take()
-            .and_then(|v| v.upgrade())
-        {
-            view.update(cx, |bar, cx| bar.close_popovers(cx));
-        }
-        if let Some(bar) = self.children.wallpaper_control_bar.take() {
-            let _ = bar.update(cx, |_, w, _| w.remove_window());
-        }
-        self.wallpaper_taskbar_listener = None;
-        self.wallpaper_mode = false;
-        self.wallpaper_sleeping = false;
-        self.wallpaper_occluded = false;
-        self.wallpaper_paused_since_ms = None;
-        let saved_win = self.wallpaper_saved_win.take();
-        let show = restore_main && self.children.desktop_child.is_none();
-        if let Some(h) = self.main_hwnd {
-            self.children.wallpaper_bridge.unregister_hwnd(h);
-            if show {
-                self.prepare_main_window_dda_reset();
-            }
-            super::wallpaper::win32_workerw::detach_from_workerw_and_refresh(h, saved_win, show);
-            if show {
-                super::tray::focus_main_hwnd(h);
-            }
-        } else {
-            super::wallpaper::win32_workerw::detach_from_workerw_and_refresh(0, None, false);
-        }
-    }
-
-    pub(super) fn open_close_confirm_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(old) = self.children.close_dialog.take() {
-            let _ = old.update(cx, |_, w, _| w.remove_window());
-        }
-        self.cursor = None;
-        self.cursor_idle_ms = self.now_ms();
-        let dda = self.display.desktop_refraction;
-        let origin = super::close_dialog::dialog_origin_for(window, cx, dda);
-        let bounds = super::close_dialog::dialog_bounds(origin, dda);
-        let options = WindowOptions {
-            inactive_frame_interval: None,
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions {
-                title: Some("关闭窗口".into()),
-                appears_transparent: true,
-                traffic_light_position: None,
-            }),
-            window_background: if dda {
-                WindowBackgroundAppearance::Transparent
-            } else {
-                WindowBackgroundAppearance::Blurred
-            },
-            is_resizable: false,
-            is_minimizable: false,
-            focus: true,
-            display_id: window.display(cx).map(|d| d.id()),
-            ..Default::default()
-        };
-        let bridge = self.children.close_dialog_bridge.clone();
-        let theme_mode = self.display.theme_mode;
-        let accent_hex = self.display.accent_hex;
-        let panel_glass_preset = self.display.panel_glass_preset;
-        if let Ok((child, _)) = gpui_kit::open_window(options, cx, move |_, cx| {
-            cx.new(|cx| {
-                super::close_dialog::CloseConfirmDialog::new(
-                    bridge,
-                    theme_mode,
-                    accent_hex,
-                    dda,
-                    panel_glass_preset,
-                    cx,
-                )
-            })
-        }) {
-            if let Some(root) = child.downcast::<gpui_kit::base::Root>() {
-                let _ = root.update(cx, |r, w, cx| {
-                    r.style().background = Some(gpui_kit::transparent_black().into());
-                    if let Some(h) = oly_ui::win32_window::hwnd_from_window(w) {
-                        if dda {
-                            oly_ui::win32_window::configure_desktop_overlay(h);
-                        } else {
-                            oly_ui::win32_window::configure_blurred_popover(h);
-                        }
-                    }
-                    cx.notify();
-                });
-            }
-            self.children.close_dialog = Some(child);
-        }
-    }
-
-    /// Clears WDA capture affinity and schedules a clean DDA/DWM surface teardown + 2-frame
-    /// warmup across `SW_HIDE -> SW_SHOW` transitions so Win11 DirectComposition never blanks.
-    fn prepare_main_window_dda_reset(&mut self) {
-        self.native_background = None;
-        self.glass.dda_exclude_applied = false;
-        self.glass.dda_reset_pending = true;
-        self.glass.dda_visible_frames = 0;
-        if let Some(h) = self.main_hwnd {
-            oly_ui::win32_window::set_exclude_from_capture(h, false);
-        }
-    }
-
-    pub fn restore_from_desktop_lyrics(&mut self) {
-        self.children.desktop_child = None;
-        self.children.desktop_child_view = None;
-        if self.wallpaper_mode || self.quitting {
-            return;
-        }
-        self.prepare_main_window_dda_reset();
-        if let Some(h) = self.main_hwnd {
-            oly_ui::win32_window::set_window_visible(h, true);
-            super::tray::focus_main_hwnd(h);
-        }
-    }
-
-    pub(super) fn handle_tray_pending(&mut self, scale_factor: f32, cx: &mut Context<Self>) {
-        for ev in self.children.tray_bridge.drain_events() {
-            match ev {
-                super::tray::TrayEvent::ShowMain => {
-                    if self.wallpaper_mode {
-                        self.exit_wallpaper_mode(cx, true);
-                    } else if let Some(h) = self.main_hwnd {
-                        self.prepare_main_window_dda_reset();
-                        super::tray::focus_main_hwnd(h);
-                        cx.notify();
-                    }
-                }
-                super::tray::TrayEvent::ContextMenu(sx, sy) => {
-                    self.open_tray_menu(sx, sy, scale_factor, cx);
-                }
-                super::tray::TrayEvent::BalloonClicked => {
-                    self.open_settings_at_page(6, cx);
-                }
-            }
-        }
-        for act in self.children.tray_bridge.drain_actions() {
-            match act {
-                super::tray::TrayAction::ShowMain => {
-                    if self.wallpaper_mode {
-                        self.exit_wallpaper_mode(cx, true);
-                    } else if let Some(h) = self.main_hwnd {
-                        self.prepare_main_window_dda_reset();
-                        super::tray::focus_main_hwnd(h);
-                        cx.notify();
-                    }
-                }
-                super::tray::TrayAction::ToggleDesktopLyrics => {
-                    if self.close_desktop_child(cx) {
-                        self.restore_from_desktop_lyrics();
-                        cx.notify();
-                    } else {
-                        self.children.pending_desktop_lyrics = true;
-                        if !self.wallpaper_mode {
-                            if let Some(h) = self.main_hwnd {
-                                super::tray::focus_main_hwnd(h);
-                            }
-                        }
-                    }
-                }
-                super::tray::TrayAction::ToggleDesktopLock => {
-                    let mut cfg = self.children.desktop_bridge.read_cfg();
-                    cfg.locked = !cfg.locked;
-                    self.children.desktop_bridge.set_cfg(cfg.clone());
-                    let patch = cfg.to_patch();
-                    if let Some(live) = self.live.as_ref() {
-                        let _ = live.config.patch(patch.clone());
-                    }
-                    if let Some(obj) = self.settings.config.as_object_mut() {
-                        if let Some(dl) = patch.get("desktopLyrics") {
-                            obj.insert("desktopLyrics".into(), dl.clone());
-                        }
-                    }
-                    self.children.tray_bridge.update_snapshot(super::tray::TrayMenuSnapshot {
-                        theme_mode: self.display.theme_mode,
-                        corner_radius: self.display.corner_radius,
-                        accent_hex: self.display.accent_hex,
-                        desktop_refraction: self.display.desktop_refraction,
-                        panel_glass_preset: self.display.panel_glass_preset,
-                        desktop_open: self.children.desktop_child.is_some(),
-                        desktop_locked: cfg.locked,
-                        wallpaper_open: self.wallpaper_mode,
-                    });
-                }
-                super::tray::TrayAction::ToggleWallpaper => {
-                    if self.wallpaper_mode {
-                        self.pending_wallpaper_exit = true;
-                    } else {
-                        self.pending_wallpaper_enter = true;
-                        if let Some(h) = self.main_hwnd {
-                            super::tray::focus_main_hwnd(h);
-                        }
-                    }
-                }
-                super::tray::TrayAction::OpenSettings => {
-                    self.open_settings_at_page(0, cx);
-                }
-                super::tray::TrayAction::Quit => {
-                    self.quit_app(cx);
-                    return;
-                }
-            }
-        }
-    }
-
-    fn open_settings_at_page(&mut self, page: usize, cx: &mut Context<Self>) {
-        let main_visible = !self.wallpaper_mode
-            && self.children.desktop_child.is_none()
-            && self.main_hwnd.is_some_and(super::tray::is_hwnd_visible);
-        if !main_visible {
-            self.open_standalone_settings_window(page, cx);
-            return;
-        }
-        if let Some(h) = self.main_hwnd {
-            super::tray::focus_main_hwnd(h);
-        }
-        self.settings.set_kind(settings::SettingsKind::Application);
-        self.settings.set_page_immediate(page);
-        self.settings.set_scroll_immediate(0.0);
-        self.settings.close_choice();
-        self.tool.set_more_open(false);
-        self.picker_open = false;
-        match self.tool.mode() {
-            Some(Mode::Mini) => {
-                self.settings.open = false;
-                self.pending_mode = Some(1);
-                self.children.pending_settings_after_mode = Some(page);
-            }
-            Some(Mode::Lyrics | Mode::Album) if self.settings_host.is_none() => {
-                self.settings.open = false;
-                self.children.pending_settings_window = Some(page);
-            }
-            _ => {
-                self.settings_sheet_offset = [0.0, 0.0];
-                self.settings_sheet_drag = None;
-                self.settings.open = true;
-            }
-        }
-    }
-
-    fn open_standalone_settings_window(&mut self, page: usize, cx: &mut Context<Self>) {
-        let (sw, sh) = (632.0_f32, 496.0_f32);
-        let (dx, dy, dw, dh, display_id) = cx
-            .displays()
-            .into_iter()
-            .next()
-            .map(|d| {
-                let vb = d.visible_bounds();
-                (
-                    f32::from(vb.origin.x),
-                    f32::from(vb.origin.y),
-                    f32::from(vb.size.width),
-                    f32::from(vb.size.height),
-                    Some(d.id()),
-                )
-            })
-            .unwrap_or((0.0, 0.0, 1920.0, 1040.0, None));
-        let rect = Box4::new(dx + (dw - sw) * 0.5, dy + (dh - sh) * 0.5, sw, sh);
-        self.open_settings_window_at(rect, None, display_id, page, true, cx);
-    }
-
-    pub(super) fn trigger_picker_folder(&mut self) {
-        if self.pending_folder_rx.is_none() {
-            let (tx, rx) = std::sync::mpsc::channel();
-            self.pending_folder_rx = Some(rx);
-            std::thread::Builder::new()
-                .name("lyric-folder-dialog".into())
-                .spawn(move || {
-                    let _ = tx.send(oly_platform_win::file_dialog::pick_lyrics_folder());
-                })
-                .ok();
-        }
-    }
-
-    pub(super) fn show_toast(&mut self, msg: impl Into<String>) {
-        let now = self.now_ms();
-        self.toast = Some((msg.into(), now + 1800.0));
-    }
-
-    fn open_tray_menu(&mut self, screen_x: i32, screen_y: i32, scale_factor: f32, cx: &mut Context<Self>) {
-        if let Some(old) = self.children.tray_menu.take() {
-            let _ = old.update(cx, |_, w, _| w.remove_window());
-        }
-        let dcfg = self.children.desktop_bridge.read_cfg();
-        let desktop_open = self.children.desktop_child.is_some();
-        self.children.tray_bridge.update_snapshot(super::tray::TrayMenuSnapshot {
-            theme_mode: self.display.theme_mode,
-            corner_radius: self.display.corner_radius,
-            accent_hex: self.display.accent_hex,
-            desktop_refraction: self.display.desktop_refraction,
-            panel_glass_preset: self.display.panel_glass_preset,
-            desktop_open,
-            desktop_locked: dcfg.locked,
-            wallpaper_open: self.wallpaper_mode,
-        });
-        let (pw, ph) = super::tray::TrayMenuPopover::window_size(desktop_open);
-        let lx = screen_x as f32 / scale_factor.max(0.5);
-        let ly = screen_y as f32 / scale_factor.max(0.5);
-        let mut chosen_display = None;
-        let mut work = (0.0_f32, 0.0_f32, 1920.0_f32, 1040.0_f32);
-        for d in cx.displays() {
-            let vb = d.visible_bounds();
-            let b = d.bounds();
-            let (bx, by, bw, bh) = (
-                f32::from(b.origin.x),
-                f32::from(b.origin.y),
-                f32::from(b.size.width),
-                f32::from(b.size.height),
-            );
-            let (vx, vy, vw, vh) = (
-                f32::from(vb.origin.x),
-                f32::from(vb.origin.y),
-                f32::from(vb.size.width),
-                f32::from(vb.size.height),
-            );
-            if chosen_display.is_none() {
-                chosen_display = Some(d.id());
-                work = (vx, vy, vw, vh);
-            }
-            if lx >= bx && lx <= bx + bw && ly >= by && ly <= by + bh {
-                chosen_display = Some(d.id());
-                work = (vx, vy, vw, vh);
-                break;
-            }
-        }
-        let (dx, dy, dw, dh) = work;
-        let px_pos = (lx - pw * 0.5).clamp(dx + 6.0, (dx + dw - pw - 6.0).max(dx + 6.0));
-        let py_pos = if ly - ph - 6.0 >= dy + 6.0 {
-            ly - ph - 6.0
-        } else {
-            (ly + 6.0).clamp(dy + 6.0, (dy + dh - ph - 6.0).max(dy + 6.0))
-        };
-        let options = WindowOptions {
-            inactive_frame_interval: None,
-            window_bounds: Some(WindowBounds::Windowed(gpui_kit::bounds(
-                point(px(px_pos), px(py_pos)),
-                size(px(pw), px(ph)),
-            ))),
-            titlebar: Some(TitlebarOptions {
-                title: Some("OverLyrics Tray Menu".into()),
-                appears_transparent: true,
-                traffic_light_position: None,
-            }),
-            window_background: WindowBackgroundAppearance::Transparent,
-            is_resizable: false,
-            is_minimizable: false,
-            focus: true,
-            display_id: chosen_display,
-            ..Default::default()
-        };
-        let bridge = self.children.tray_bridge.clone();
-        if let Ok((child, _)) =
-            gpui_kit::open_window(options, cx, move |_, cx| cx.new(|cx| super::tray::TrayMenuPopover::new(bridge, cx)))
-        {
-            if let Some(root) = child.downcast::<gpui_kit::base::Root>() {
-                let _ = root.update(cx, |r, w, cx| {
-                    r.style().background = Some(gpui_kit::transparent_black().into());
-                    if let Some(h) = oly_ui::win32_window::hwnd_from_window(w) {
-                        oly_ui::win32_window::configure_desktop_overlay(h);
-                    }
-                    cx.notify();
-                });
-            }
-            self.children.tray_menu = Some(child);
-        }
-    }
-
-    pub fn tick_live_for_desktop(&mut self) {
-        if !self.wallpaper_mode {
-            let now_ms = self.now_ms();
-            let live_now_ms = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs_f64() * 1000.0)
-                .unwrap_or(now_ms);
-            self.advance(now_ms, live_now_ms);
-        }
-        self.sync_desktop_bridge();
-    }
-
-    /// Drains desktop/wallpaper control commands and publishes the latest snapshot
-    /// without touching `self.last_ms` (so the main window's frame `dt` stays intact).
-    pub fn sync_desktop_bridge(&mut self) {
-        let now_ms = self.now_ms();
-
-        let mut candidates_dirty = false;
-        for cmd in self.children.desktop_bridge.drain_commands() {
-            match cmd {
-                super::desktop_lyrics::DesktopCommand::Prev => {
-                    self.live_action(oly_platform_win::smtc::control::Action::Prev);
-                    candidates_dirty = true;
-                }
-                super::desktop_lyrics::DesktopCommand::PlayPause => {
-                    self.live_toggle();
-                }
-                super::desktop_lyrics::DesktopCommand::Next => {
-                    self.live_action(oly_platform_win::smtc::control::Action::Next);
-                    candidates_dirty = true;
-                }
-                super::desktop_lyrics::DesktopCommand::SeekMs(ms) => {
-                    self.live_seek(ms);
-                }
-                super::desktop_lyrics::DesktopCommand::SyncNudge(delta) => {
-                    self.nudge_sync(delta);
-                }
-                super::desktop_lyrics::DesktopCommand::OpenVolume => {
-                    self.open_live_volume(now_ms);
-                }
-                super::desktop_lyrics::DesktopCommand::SetVolumePct(pct) => {
-                    if self.volume.app().trim().is_empty() {
-                        self.open_live_volume(now_ms);
-                    }
-                    let clamped = pct.clamp(0.0, 100.0);
-                    if self.volume.status().is_editable() {
-                        if let Some(write) = self.volume.on_slide(clamped, now_ms) {
-                            self.send_volume_write(write);
-                        }
-                    } else if let Some(app) = self
-                        .live
-                        .as_ref()
-                        .and_then(|l| l.model.packet.as_ref())
-                        .map(|p| p.app.clone())
-                        .filter(|a| !a.trim().is_empty())
-                    {
-                        self.send_volume_write(VolumeWrite {
-                            app,
-                            value: clamped,
-                            source: VolumeSource::AppMixer,
-                            generation: 0,
-                        });
-                    }
-                }
-                super::desktop_lyrics::DesktopCommand::PickCandidate(i) => {
-                    self.picker_kind = PickerKind::Lyrics;
-                    self.pick_lyric_candidate_at(i);
-                    candidates_dirty = true;
-                }
-                super::desktop_lyrics::DesktopCommand::ToggleSmartTranslation(i) => {
-                    self.picker_kind = PickerKind::Lyrics;
-                    self.toggle_smart_translation_at(i);
-                    candidates_dirty = true;
-                }
-                super::desktop_lyrics::DesktopCommand::RefreshLyrics => {
-                    self.picker_kind = PickerKind::Lyrics;
-                    self.trigger_picker_refresh();
-                    candidates_dirty = true;
-                }
-                super::desktop_lyrics::DesktopCommand::ImportLyrics => {
-                    self.trigger_picker_import();
-                    candidates_dirty = true;
-                }
-                super::desktop_lyrics::DesktopCommand::PickLyricsFolder => {
-                    self.trigger_picker_folder();
-                    candidates_dirty = true;
-                }
-                super::desktop_lyrics::DesktopCommand::DeleteCustomLyric(id) => {
-                    if self.delete_custom_lyric_by_id(&id) {
-                        candidates_dirty = true;
-                    }
-                }
-                super::desktop_lyrics::DesktopCommand::ReturnToMain
-                | super::desktop_lyrics::DesktopCommand::Close => {
-                    self.restore_from_desktop_lyrics();
-                }
-                super::desktop_lyrics::DesktopCommand::SaveConfig(cfg) => {
-                    let patch = cfg.to_patch();
-                    if let Some(live) = self.live.as_ref() {
-                        let _ = live.config.patch(patch.clone());
-                    }
-                    if let Some(obj) = self.settings.config.as_object_mut() {
-                        if let Some(dl) = patch.get("desktopLyrics") {
-                            obj.insert("desktopLyrics".into(), dl.clone());
-                        }
-                    }
-                }
-            }
-        }
-
-        let pos = self.lyric_time();
-        // Zero-allocation single pass over main lyric rows.
-        let mut active_pair: Option<(usize, &Row)> = None;
-        let mut first_main: Option<(usize, &Row)> = None;
-        let mut last_main: Option<(usize, &Row)> = None;
-        let mut prev_before_next: Option<(usize, &Row)> = None;
-        let mut next_after_pos: Option<(usize, &Row)> = None;
-        for (idx, r) in self.rows.iter().enumerate() {
-            if r.is_bg || r.text.trim().is_empty() {
-                continue;
-            }
-            if first_main.is_none() {
-                first_main = Some((idx, r));
-            }
-            if pos >= r.start_ms && pos <= r.end_ms + 350.0 {
-                active_pair = Some((idx, r));
-            }
-            if next_after_pos.is_none() {
-                if r.start_ms > pos {
-                    prev_before_next = last_main;
-                    next_after_pos = Some((idx, r));
-                }
-            }
-            last_main = Some((idx, r));
-        }
-
-        let mut interlude_range = None;
-        if active_pair.is_none() && first_main.is_some() {
-            if let Some((_, next_row)) = next_after_pos {
-                let next_start = next_row.start_ms;
-                let prev_end = prev_before_next.map(|(_, r)| r.end_ms).unwrap_or(0.0);
-                if next_start - prev_end >= 3000.0 && pos >= prev_end && pos < next_start {
-                    interlude_range = Some((prev_end, next_start));
-                } else if let Some(prev) = prev_before_next {
-                    active_pair = Some(prev);
-                } else {
-                    active_pair = first_main;
-                }
-            } else {
-                active_pair = last_main;
-            }
-        }
-
-        let (active_row_index, active_row) = match active_pair {
-            Some((idx, r)) => (Some(idx), Some(r.clone())),
-            None => (None, None),
-        };
-        let (track_title, track_artist) = self
-            .live
-            .as_ref()
-            .and_then(|l| l.track.as_ref())
-            .map(|t| {
-                let raw_a = t.artist.as_deref().unwrap_or("");
-                let (clean_a, _) = oly_engine::motion_cover::split_smtc_artist_album(raw_a, "");
-                (t.title.clone(), clean_a)
-            })
-            .or_else(|| {
-                self.doc
-                    .as_ref()
-                    .map(|d| (d.title.clone(), d.artist.clone()))
-            })
-            .unwrap_or_default();
-        let volume_enabled = self.volume.status().is_editable();
-        let volume_pct = if volume_enabled {
-            self.volume.value()
-        } else {
-            self.volume_cached
-                .as_ref()
-                .map(|(_, v)| *v)
-                .unwrap_or_else(|| self.volume.value())
-        };
-        let volume_status = if volume_enabled {
-            format!("{}%", volume_pct.round() as i32)
-        } else {
-            "—".into()
-        };
-        let volume_label = self.volume.status().label().to_string();
-        if candidates_dirty || now_ms >= self.children.desktop_candidates_next_ms {
-            let saved_kind = self.picker_kind;
-            self.picker_kind = PickerKind::Lyrics;
-            self.children.desktop_candidates_cache = Arc::new(self.candidates());
-            self.picker_kind = saved_kind;
-            self.children.desktop_candidates_next_ms = now_ms + 350.0;
-        }
-        let candidates = Arc::clone(&self.children.desktop_candidates_cache);
-        let refresh_searching = self.picker_refresh_active
-            || self.live.as_ref().is_some_and(|l| l.status == "正在搜索歌词…");
-        self.children.desktop_bridge
-            .update_snapshot(super::desktop_lyrics::DesktopSnapshot {
-                playing: self.playing,
-                track_title,
-                track_artist,
-                display: self.display,
-                position_ms: pos,
-                duration_ms: self.duration_ms,
-                sampled_at: std::time::Instant::now(),
-                active_row,
-                active_row_index,
-                rows: Arc::clone(&self.children.desktop_rows_cache),
-                interlude_range,
-                sync_offset_ms: self.sync.offset_ms(),
-                volume_pct,
-                volume_enabled,
-                volume_status,
-                volume_label,
-                candidates,
-                refresh_searching,
-            });
-    }
 
     fn toggle_smart_translation_at(&mut self, i: usize) {
         if let Some(entry) = self.candidates().get(i) {
@@ -3739,7 +2843,7 @@ impl PlayerView {
 
     fn open_desktop_lyrics_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.children.desktop_child.is_some() {
-            if !self.wallpaper_mode {
+            if !self.wp.active {
                 if let Some(scene) = self.scene.as_mut() {
                     scene.pause_audio();
                 }
@@ -3800,7 +2904,7 @@ impl PlayerView {
                 }
                 self.children.desktop_child = Some(child);
                 self.children.desktop_child_view = Some(view.downgrade());
-                if !self.wallpaper_mode {
+                if !self.wp.active {
                     if let Some(scene) = self.scene.as_mut() {
                         scene.pause_audio();
                     }

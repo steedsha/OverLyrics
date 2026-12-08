@@ -1,4 +1,5 @@
 use super::*;
+use super::render_sync::DdaStepResult;
 
 #[cfg(feature="qa-capture")]
 struct CornerBackdrop;
@@ -18,462 +19,26 @@ impl Render for CornerBackdrop {
 
 impl Render for PlayerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.pending_minimize {
-            self.pending_minimize = false;
-            window.minimize_window();
+        if self.process_pending_window_actions(window, cx) {
+            return div().into_any_element();
         }
-        if let Some(msg) = crate::updater::global().take_notice() {
-            self.settings.status = msg;
-        }
-        if crate::updater::global().take_restart_ready() {
-            self.pending_quit = true;
-        }
-        if let Some(res) = self.children.close_dialog_bridge.take_result() {
-            self.children.close_dialog = None;
-            if res.remember {
-                self.change_setting(
-                    "window.closeAction",
-                    serde_json::json!(res.choice.as_config_str()),
-                );
-            }
-            match res.choice {
-                crate::player::close_dialog::CloseChoice::MinimizeToTray => {
-                    self.minimize_to_tray(cx);
-                }
-                crate::player::close_dialog::CloseChoice::Quit => {
-                    self.pending_quit = true;
-                }
-            }
-        }
-        if self.children.pending_minimize_to_tray {
-            self.children.pending_minimize_to_tray = false;
-            self.minimize_to_tray(cx);
-        }
-        if self.pending_quit {
-            self.pending_quit = false;
-            self.quit_app(cx);
-        }
-        if self.settings_host.is_none() {
-            if self.main_hwnd.is_none() {
-                self.main_hwnd = oly_ui::win32_window::hwnd_from_window(window);
-            }
-            if self.pending_wallpaper_exit {
-                self.pending_wallpaper_exit = false;
-                self.exit_wallpaper_mode(cx, true);
-            }
-            if self.pending_wallpaper_enter {
-                self.pending_wallpaper_enter = false;
-                let this = cx.entity().downgrade();
-                window.defer(cx, move |w, cx| {
-                    let _ = this.update(cx, |pv, cx| {
-                        pv.enter_wallpaper_mode(w, cx);
-                    });
-                });
-            }
-            self.tick_wallpaper(cx);
-            if self.children.pending_close_dialog {
-                self.children.pending_close_dialog = false;
-                let this = cx.entity().downgrade();
-                window.defer(cx, move |w, cx| {
-                    let _ = this.update(cx, |pv, cx| {
-                        pv.open_close_confirm_dialog(w, cx);
-                    });
-                });
-            }
-            if self.children.pending_desktop_lyrics {
-                self.children.pending_desktop_lyrics = false;
-                let this = cx.entity().downgrade();
-                window.defer(cx, move |w, cx| {
-                    let _ = this.update(cx, |pv, cx| {
-                        pv.open_desktop_lyrics_window(w, cx);
-                    });
-                });
-            }
-        }
-        if self.children.pending_settings_after_mode.is_some()
-            && self.pending_mode.is_none()
-            && self.mode_transition.is_none()
-            && self.tool.mode() == Some(Mode::Lyrics)
-        {
-            self.children.pending_settings_window = self.children.pending_settings_after_mode.take();
-        }
-        if let Some(page) = self.children.pending_settings_window.take() {
-            let this = cx.entity().downgrade();
-            window.defer(cx, move |w, cx| {
-                let _ = this.update(cx, |pv, cx| {
-                    pv.open_settings_window(page, w, cx);
-                });
-            });
-        }
-        if self.settings_host.is_some() && !self.settings.open && !self.panel_motion[3].visible(){window.remove_window();return div().into_any_element();}
-        if self.settings_host.is_none() {
-            let effective_top = self.always_on_top && !window.is_fullscreen();
-            if self.applied_always_on_top != Some(effective_top) {
-                if let Some(hwnd) = oly_ui::win32_window::hwnd_from_window(window) {
-                    oly_ui::win32_window::set_always_on_top(hwnd, effective_top);
-                    self.applied_always_on_top = Some(effective_top);
-                }
-            }
-            if let Some(mode) = self.pending_mode.take() {
-                if let Some(child) = self.children.settings_child.take() {
-                    let _ = child.update(cx, |_, w, _| w.remove_window());
-                }
-                let target_shape = crate::player::transition::WindowShape::from_u8(mode);
-                let cur_logical = crate::player::transition::WindowShape::from_mode(
-                    self.tool.mode().unwrap_or(Mode::Window),
-                    window.is_fullscreen(),
-                );
-                let same_target = cur_logical == target_shape && self.mode_transition.is_none();
-                let already_going = self
-                    .mode_transition
-                    .as_ref()
-                    .is_some_and(|t| t.to_shape == target_shape);
-                if !same_target && !already_going {
-                    let wb = window.bounds();
-                    let cur_rect = crate::player::transition::RectF::new(
-                        f32::from(wb.origin.x),
-                        f32::from(wb.origin.y),
-                        f32::from(wb.size.width),
-                        f32::from(wb.size.height),
-                    );
-                    if self.mode_transition.is_none() {
-                        self.geometry_memory.record_leaving(cur_logical, cur_rect);
-                        if cur_logical == crate::player::transition::WindowShape::Window
-                            && !window.is_fullscreen()
-                        {
-                            self.wide_size = Some((cur_rect.w, cur_rect.h));
-                        }
-                    }
-                    if target_shape == crate::player::transition::WindowShape::Fullscreen
-                        && !window.is_fullscreen()
-                    {
-                        self.pre_fullscreen_mode = match cur_logical {
-                            crate::player::transition::WindowShape::Mini => 0,
-                            crate::player::transition::WindowShape::Lyrics => 1,
-                            _ => 2,
-                        };
-                    }
-                    let screen_area = window.display(cx).map(|d| {
-                        let b = d.bounds();
-                        crate::player::transition::RectF::new(
-                            f32::from(b.origin.x),
-                            f32::from(b.origin.y),
-                            f32::from(b.size.width),
-                            f32::from(b.size.height),
-                        )
-                    });
-                    let work_area = window.display(cx).map(|d| {
-                        let b = d.visible_bounds();
-                        crate::player::transition::RectF::new(
-                            f32::from(b.origin.x),
-                            f32::from(b.origin.y),
-                            f32::from(b.size.width),
-                            f32::from(b.size.height),
-                        )
-                    });
-                    self.close_volume_panel();
-                    self.tool.set_more_open(false);
-                    self.picker_open = false;
-                    self.settings.open = false;
-                    self.settings.close_choice();
-                    self.chrome_wake_ms = if target_shape == crate::player::transition::WindowShape::Lyrics {
-                        -10_000.0
-                    } else {
-                        self.now_ms()
-                    };
-                    self.cursor_idle_ms = self.now_ms();
-                    self.tool.on_mode_changed(target_shape.to_mode());
-                    self.sync_profile_display();
-                    let from_shape = self
-                        .mode_transition
-                        .as_ref()
-                        .filter(|t| {
-                            t.to_shape != crate::player::transition::WindowShape::Fullscreen
-                                || window.is_fullscreen()
-                        })
-                        .map(|t| t.to_shape)
-                        .unwrap_or(cur_logical);
-                    let target_area = if target_shape == crate::player::transition::WindowShape::Fullscreen {
-                        screen_area.or(work_area)
-                    } else {
-                        work_area
-                    };
-                    let target_rect = crate::player::transition::transition_target(
-                        cur_rect,
-                        from_shape,
-                        target_shape,
-                        self.wide_size.unwrap_or((1280.0, 840.0)),
-                        target_area,
-                        self.geometry_memory.wide_bounds,
-                        self.geometry_memory.compact_origin,
-                    );
-                    self.mode_transition = Some(crate::player::transition::ModeTransition::new(
-                        from_shape,
-                        target_shape,
-                        cur_rect,
-                        target_rect,
-                    ));
-                }
-            }
-        }
-        let mut render_mode = if self.wallpaper_mode {
-            Mode::Window
-        } else {
-            self.tool.mode().unwrap_or(Mode::Window)
-        };
-        let mut content_alpha = 1.0_f32;
-        let mut chrome_alpha = 1.0_f32;
-        let step_now = self.now_ms();
-        let mut render_fullscreen = window.is_fullscreen();
-        if let Some(tr) = self.mode_transition.as_mut() {
-            let step = tr.step(step_now, window.is_fullscreen());
-            render_mode = step.render_mode;
-            content_alpha = step.content_alpha;
-            chrome_alpha = step.chrome_alpha;
-            render_fullscreen = if step.finished {
-                tr.to_shape == crate::player::transition::WindowShape::Fullscreen
-            } else {
-                tr.render_fullscreen(window.is_fullscreen(), step_now)
-            };
-            if let Some(b) = step.bounds {
-                window.set_bounds(gpui_kit::Bounds {
-                    origin: point(px(b.x), px(b.y)),
-                    size: gpui_kit::size(px(b.w), px(b.h)),
-                });
-            }
-            if step.trigger_fullscreen_toggle {
-                window.toggle_fullscreen();
-            }
-            if step.finished {
-                let landed_lyrics = tr.to_shape == crate::player::transition::WindowShape::Lyrics;
-                self.mode_transition = None;
-                if landed_lyrics {
-                    self.chrome_wake_ms = -10_000.0;
-                }
-            }
-        }
-        if self.tool.mode() == Some(Mode::Mini)
-            && self.pending_mode.is_none()
-            && self.mode_transition.is_none()
-        {
-            let h = if self.settings.open || self.panel_motion[3].visible() {
-                650.0
-            } else {
-                176.0
-            };
-            if (f32::from(window.viewport_size().height) - h).abs() > 0.5 {
-                window.resize(gpui_kit::size(px(380.0), px(h)));
-            }
-        }
-        if self.settings_host.is_none()
-            && !window.is_fullscreen()
-            && self
-                .mode_transition
-                .as_ref()
-                .is_none_or(|t| !t.involves_fullscreen())
-        {
-            let allow_resize = !matches!(self.tool.mode(), Some(Mode::Mini | Mode::Lyrics));
-            if window.is_resizable() != allow_resize {
-                window.set_resizable(allow_resize);
-            }
-            if self.tool.mode() == Some(Mode::Window)
-                && self.cfg.capture_rgba.is_none()
-                && self.cfg.scenario.is_none()
-            {
-                let vp = window.viewport_size();
-                let vw = f32::from(vp.width);
-                let vh = f32::from(vp.height);
-                if vw < 760.0 || vh < 500.0 {
-                    window.resize(gpui_kit::size(px(vw.max(760.0)), px(vh.max(500.0))));
-                }
-            }
-        }
-        let bounds=window.window_bounds();
-        if Some(bounds)!=self.last_window_bounds {log::info!("[window-input] bounds={bounds:?}");self.last_window_bounds=Some(bounds);}
-        if let Some(at) = self.cfg.freeze_ms {
-            self.playing = false;
-            self.position_ms = at;
-        }
-        let now = self.now_ms();
-        let dt = if self.last_ms <= 0.0 {
-            0.0
-        } else {
-            (now - self.last_ms).clamp(0.0, 250.0)
-        };
-        if self.settings_host.is_none() {
-            self.settings.has_local_lyrics = self
-                .live
-                .as_ref()
-                .is_some_and(|l| l.custom_lyrics.has_any() || l.local_folder.has_any());
-            self.settings.display_count = cx.displays().len().max(1);
-            let cur_wp_disp = self
-                .settings
-                .value("window.wallpaperDisplay")
-                .as_str()
-                .unwrap_or("primary")
-                .to_string();
-            if !self.last_wallpaper_display.is_empty()
-                && cur_wp_disp != self.last_wallpaper_display
-                && self.wallpaper_mode
-            {
-                self.pending_wallpaper_reattach = true;
-            }
-            self.last_wallpaper_display = cur_wp_disp;
-            if self.wallpaper_mode {
-                let taskbar_gen = self
-                    .children.wallpaper_bridge
-                    .taskbar_recreated_gen
-                    .load(std::sync::atomic::Ordering::SeqCst);
-                if self.pending_wallpaper_reattach || taskbar_gen != self.wallpaper_attached_gen {
-                    self.pending_wallpaper_reattach = false;
-                    self.wallpaper_attached_gen = taskbar_gen;
-                    if let (Some(hwnd), Some(target)) =
-                        (self.main_hwnd, self.resolve_wallpaper_display(window, cx))
-                    {
-                        let b = target.bounds();
-                        let sf = window.scale_factor().max(1.0);
-                        let phys_rect = (
-                            (f32::from(b.origin.x) * sf).round() as i32,
-                            (f32::from(b.origin.y) * sf).round() as i32,
-                            (f32::from(b.size.width).max(1.0) * sf).round().max(1.0) as i32,
-                            (f32::from(b.size.height).max(1.0) * sf).round().max(1.0) as i32,
-                        );
-                        self.wallpaper_target_phys = phys_rect;
-                        let (x, y, w_px, h_px) = phys_rect;
-                        window.defer(cx, move |_, _| {
-                            crate::player::wallpaper::win32_workerw::attach_to_workerw(
-                                hwnd, x, y, w_px, h_px,
-                            );
-                        });
-                    }
-                }
-                if self.playing {
-                    self.wallpaper_paused_since_ms = None;
-                } else if self.wallpaper_paused_since_ms.is_none() {
-                    self.wallpaper_paused_since_ms = Some(now);
-                }
-                if now - self.wallpaper_last_occlusion_ms >= 260.0 {
-                    self.wallpaper_last_occlusion_ms = now;
-                    let own = self.children.wallpaper_bridge.own_hwnds();
-                    let pause_on_occlude = self
-                        .settings
-                        .value("window.wallpaperPauseOnOcclude")
-                        .as_bool()
-                        .unwrap_or(true);
-                    let extra_ignore: Vec<String> = self
-                        .settings
-                        .value("window.wallpaperOcclusionIgnoreProcesses")
-                        .as_array()
-                        .map(|arr| {
-                            arr.iter()
-                                .filter_map(|v| v.as_str().map(str::to_string))
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    self.wallpaper_occluded =
-                        crate::player::wallpaper::win32_workerw::is_desktop_occluded_or_locked(
-                            self.wallpaper_target_phys,
-                            &own,
-                            pause_on_occlude,
-                            &extra_ignore,
-                        );
-                }
-                let pause_slept = self
-                    .wallpaper_paused_since_ms
-                    .is_some_and(|t| now - t >= 30_000.0);
-                self.wallpaper_sleeping = self.wallpaper_occluded || pause_slept;
-            } else {
-                self.wallpaper_sleeping = false;
-            }
-        }
-        self.settings.tick(now);
-        if let Some(host)=self.settings_host.as_mut(){
-            if host.last_config!=self.settings.config{
-                let config=self.settings.config.clone();host.last_config=config.clone();
-                let _=host.parent.update(cx,|parent,cx|{parent.settings.config=config;parent.sync_profile_display();parent.sync_desktop_bridge();cx.notify();});
-            }
-            if host.parent.upgrade().is_none(){self.settings.open=false;}
-        }
-        let live_now = if self.source == Source::Live { Self::live_now_ms() } else { now };
-        self.advance(now, live_now);
-        if self.settings_host.is_none() {
-            if let Some(child_view) = self.children.settings_child_view.clone() {
-                let push_config = self.children.sync_settings_child_config;
-                self.children.sync_settings_child_config = false;
-                let config = self.settings.config.clone();
-                let active_player = self.settings.active_player.clone();
-                let profile = self.settings.profile;
-                let display_mode_label = self.settings.display_mode_label;
-                let track_artist = self
-                    .live
-                    .as_ref()
-                    .and_then(|l| l.track.as_ref())
-                    .map(oly_engine::strings::primary_artist)
-                    .unwrap_or_default();
-                let differs = push_config
-                    || child_view.upgrade().is_some_and(|v| {
-                        let r = v.read(cx);
-                        r.settings.active_player != active_player
-                            || r.settings.current_track_artist != track_artist
-                            || r.settings.profile != profile
-                            || r.settings.display_mode_label != display_mode_label
-                    });
-                if differs {
-                    let _ = child_view.update(cx, |v, cx| {
-                        if push_config {
-                            v.settings.config = config.clone();
-                            if let Some(host) = v.settings_host.as_mut() {
-                                host.last_config = config.clone();
-                            }
-                        }
-                        v.settings.profile = profile;
-                        v.settings.display_mode_label = display_mode_label;
-                        v.sync_profile_display();
-                        v.settings.active_player = active_player;
-                        v.settings.current_track_artist = track_artist;
-                        cx.notify();
-                    });
-                }
-            } else {
-                self.children.sync_settings_child_config = false;
-            }
-        }
-        self.update_sync();
-        self.frames += 1;
+        self.step_pending_mode_transition(window, cx);
+        let (render_mode, content_alpha, chrome_alpha, render_fullscreen) =
+            self.resolve_frame_mode_and_bounds(window);
+        let (now, dt, live_now) = self.sync_frame_runtime_and_children(window, cx);
 
         // The scripted pass drives the very same entry points the pointer and
         // keyboard listeners call, so the recording shows the wiring rather
         // than a set of fields being assigned.
         self.apply_scenario(now, window, cx);
 
-        self.cadence.observe(window, now);
+        if self.cfg.evidence_dir.is_some() {
+            self.cadence.observe(window, now);
+        }
 
         // An offscreen capture pins the clock for one painted frame, then
-        // reads that frame's scene back on the next pass. The two passes are
-        // what make the PNG the frame at `capture_at_ms` rather than whatever
-        // the wall clock had reached by the time the copy ran.
-        if self.cfg.capture_rgba.is_some() && !self.captured {
-            if self.capture_ready {
-                self.captured = true;
-                self.take_offscreen_capture(window);
-                cx.quit();
-            } else {
-                // Pin the clock before the warm-up so every frame the capture
-                // could read shows the same media time.
-                self.playing = false;
-                if let Some(at) = self.cfg.capture_at_ms {
-                    self.position_ms = at;
-                }
-                // The background pass needs a few frames before its first
-                // present texture has content, and the glyph atlas fills on
-                // first use. Capturing frame 1 would copy a cleared target.
-                if self.frames >= 30 {
-                    self.capture_ready = true;
-                }
-                window.request_animation_frame();
-                cx.notify();
-            }
-        }
+        // reads that frame's scene back on the next pass.
+        self.step_offscreen_capture(window, cx);
         let target_morph = if self.playing { 1.0 } else { 0.0 };
         let target_cover_scale = if self.playing { 1.0 } else { 0.74 };
         let target_cover_vis = if self.display.show_cover { 1.0 } else { 0.0 };
@@ -503,8 +68,8 @@ impl Render for PlayerView {
             }
         }
 
-        if self.motion_needs_clear {
-            self.motion_needs_clear = false;
+        if self.motion_art.needs_clear {
+            self.motion_art.needs_clear = false;
             self.clear_motion_surface(window);
         }
         if self.settings.open
@@ -646,7 +211,7 @@ impl Render for PlayerView {
             (m.win_h * scale).round().max(1.0) as u32,
         );
 
-        let motion_path = self.pending_motion_path.take().and_then(|(generation, path)| {
+        let motion_path = self.motion_art.pending_path.take().and_then(|(generation, path)| {
             (self.display.motion_cover
                 && self
                     .live
@@ -661,7 +226,7 @@ impl Render for PlayerView {
         } else {
             self.playing
         };
-        let immersion = self.wallpaper_mode
+        let immersion = self.wp.active
             || (self.display.immersion_background
                 && (matches!(render_mode, Mode::Window) || self.display.immersion_compact));
         let render_bg = immersion && self.settings_host.is_none();
@@ -672,14 +237,14 @@ impl Render for PlayerView {
                 }
             }
             scene.set_beat(crate::player::scene::BeatConfig {
-                active: render_bg && window.is_visible() && !self.wallpaper_sleeping,
+                active: render_bg && window.is_visible() && !self.wp.sleeping && tick_playing,
                 enabled: self.display.beat_follow,
                 flash_threshold: self.display.beat_flash_threshold,
                 flash_strength: self.display.beat_flash_strength,
                 wobble_threshold: self.display.beat_wobble_threshold,
                 wobble_strength: self.display.beat_wobble_strength,
             });
-            if render_bg && !self.wallpaper_sleeping {
+            if render_bg && !self.wp.sleeping {
                 // Cap blurred immersion background target to 1280px longest edge
                 // to save up to 9x VRAM & fragment work on 2K/4K displays.
                 let max_edge = phys.0.max(phys.1);
@@ -694,7 +259,7 @@ impl Render for PlayerView {
                 };
                 scene.resize(bg_w, bg_h);
             }
-            if window.is_visible() && !self.wallpaper_sleeping {
+            if window.is_visible() && !self.wp.sleeping {
                 if let Err(error) = scene.tick(now, self.position_ms, tick_playing, render_bg) {log::warn!("scene tick: {error:#}");}
             }
         }
@@ -830,7 +395,7 @@ impl Render for PlayerView {
         let nocover_island = render_mode == Mode::Window
             && !self.display.show_cover
             && self.settings_host.is_none()
-            && !self.wallpaper_mode;
+            && !self.wp.active;
         if nocover_island && cover_vis <= 0.01 {
             if self.cover_gone_at_ms.is_none() {
                 self.cover_gone_at_ms = Some(now);
@@ -1095,81 +660,14 @@ impl Render for PlayerView {
             self.glass.picker.is_some()
         );
 
-        // Experimental real-time desktop refraction (DXGI DDA): active only when
-        // enabled in settings, after the first swapchain present (`self.frames >= 2`) and
-        // after any `SW_HIDE -> SW_SHOW` restore completes a clean teardown + 2-frame warmup.
-        if !window.is_visible() {
-            self.glass.dda_visible_frames = 0;
-        }
-        if self.glass.dda_reset_pending {
-            self.glass.dda_reset_pending = false;
-            self.glass.dda_visible_frames = 0;
-            self.glass.dda_backdrop.destroy(window);
-            if let Some(mut old) = self.glass.dda_window.take() {
-                old.destroy(window);
-            }
-            if let Some(hwnd) = oly_ui::win32_window::hwnd_from_window(window) {
-                oly_ui::win32_window::set_exclude_from_capture(hwnd, false);
-            }
-            self.glass.dda_exclude_applied = false;
-        } else if window.is_visible() {
-            self.glass.dda_visible_frames = self.glass.dda_visible_frames.saturating_add(1);
-        }
-        let want_dda = self.display.desktop_refraction
-            && self.frames >= 2
-            && self.glass.dda_visible_frames >= 2
-            && window.is_visible()
-            && (!immersion || self.settings_host.is_some());
-        if want_dda != self.glass.dda_exclude_applied {
-            if let Some(hwnd) = oly_ui::win32_window::hwnd_from_window(window) {
-                oly_ui::win32_window::set_exclude_from_capture(hwnd, want_dda);
-                self.glass.dda_exclude_applied = want_dda;
-            }
-        }
-        let dda_frame = if want_dda {
-            let dda_pw = (m.win_w * scale).round().max(1.0) as u32;
-            let dda_ph = (m.win_h * scale).round().max(1.0) as u32;
-            oly_ui::win32_window::hwnd_from_window(window)
-                .and_then(|hwnd| self.glass.dda_backdrop.update(window, hwnd, dda_pw, dda_ph))
-        } else {
-            self.glass.dda_backdrop.destroy(window);
-            if let Some(mut old) = self.glass.dda_window.take() {
-                old.destroy(window);
-            }
-            None
-        };
-        let dda_backdrop_surface = dda_frame.map(|f| f.surface);
-        let dda_changed = dda_frame.is_some_and(|f| f.changed);
-        let dda_origin_changed = dda_frame.is_some_and(|f| f.origin_changed);
-        let dda_window_glass = if !self.settings_host.is_some() {
-            if dda_backdrop_surface.is_some() {
-                let win_r = if render_fullscreen || self.wallpaper_mode {
-                    0.0
-                } else {
-                    8.0
-                };
-                crate::player::ui_v2::ensure_window_glass(
-                    &mut self.glass.dda_window,
-                    window,
-                    m.win_w,
-                    m.win_h,
-                    win_r,
-                    scale,
-                    self.display.glass_preset,
-                    oly_ui::theme::ThemeMode::Clear,
-                    self.mode_transition.is_some(),
-                    false,
-                    1.0,
-                )
-            } else {
-                if let Some(mut old) = self.glass.dda_window.take() {
-                    old.destroy(window);
-                }
-                None
-            }
-        } else {
-            None
-        };
+        let DdaStepResult {
+            want_dda,
+            dda_frame,
+            dda_backdrop_surface,
+            dda_changed,
+            dda_origin_changed,
+            dda_window_glass,
+        } = self.step_dda_refraction(&m, scale, immersion, render_fullscreen, window);
         let overlay_transparent_window = !immersion && dda_backdrop_surface.is_none();
 
         // Panels are glass surfaces over the frame that is already painted.
@@ -1356,9 +854,15 @@ impl Render for PlayerView {
                 }
             }
         }
+        let picker_candidates =
+            if self.panel_motion[2].visible() && self.picker_kind != PickerKind::Cover {
+                self.candidates()
+            } else {
+                Vec::new()
+            };
         if self.panel_motion[2].visible() {
             let is_cover = self.picker_kind == PickerKind::Cover;
-            let list = if is_cover { Vec::new() } else { self.candidates() };
+            let list = &picker_candidates;
             let visible_rows = self
                 .picker_locked_rows
                 .filter(|_| self.picker_refresh_active)
@@ -1742,7 +1246,7 @@ impl Render for PlayerView {
                 }
             }
         }
-        let chrome_visible = !self.wallpaper_mode
+        let chrome_visible = !self.wp.active
             && (!matches!(render_mode, Mode::Lyrics | Mode::Album)
                 || self.compact_chrome_alpha > 0.005);
         let hover_viewport = Box4::new(m.lyric_viewport.x, m.lyric_viewport.y,
@@ -2151,22 +1655,22 @@ impl Render for PlayerView {
                 .is_some_and(PlayerScene::has_motion_frame);
         if self.display.motion_cover {
             if motion_frame_ready {
-                self.motion_fade = (self.motion_fade + (dt_s as f32) / 0.45).min(1.0);
+                self.motion_art.fade = (self.motion_art.fade + (dt_s as f32) / 0.45).min(1.0);
             }
-        } else if self.motion_surface.is_some() && self.motion_fade > 0.0 {
-            self.motion_fade = (self.motion_fade - (dt_s as f32) / 0.36).max(0.0);
-            if self.motion_fade <= 0.001 {
-                self.motion_fade = 0.0;
+        } else if self.motion_surface.is_some() && self.motion_art.fade > 0.0 {
+            self.motion_art.fade = (self.motion_art.fade - (dt_s as f32) / 0.36).max(0.0);
+            if self.motion_art.fade <= 0.001 {
+                self.motion_art.fade = 0.0;
                 self.clear_motion_surface(window);
             }
         } else {
-            self.motion_fade = 0.0;
+            self.motion_art.fade = 0.0;
             if self.motion_surface.is_some() {
                 self.clear_motion_surface(window);
             }
         }
         let motion_alpha = {
-            let s = self.motion_fade.clamp(0.0, 1.0);
+            let s = self.motion_art.fade.clamp(0.0, 1.0);
             s * s * (3.0 - 2.0 * s)
         };
         let empty_notice = if render_mode == Mode::Window
@@ -2190,16 +1694,12 @@ impl Render for PlayerView {
         } else {
             None
         };
-        let candidates = if self.panel_motion[2].visible() && self.picker_kind != PickerKind::Cover {
-            self.candidates()
-        } else {
-            Vec::new()
-        };
+        let candidates = picker_candidates;
         let mut smart_switch_pending = false;
         let mut smart_switch_fractions = Vec::new();
         let mut cover_switch_fractions = [
-            if self.settings.value("showCover").as_bool().unwrap_or(true) { 1.0 } else { 0.0 },
-            if self.settings.value("motionCover").as_bool().unwrap_or(true) { 1.0 } else { 0.0 },
+            if self.settings.value(oly_core::config::keys::SHOW_COVER).as_bool().unwrap_or(true) { 1.0 } else { 0.0 },
+            if self.settings.value(oly_core::config::keys::MOTION_COVER).as_bool().unwrap_or(true) { 1.0 } else { 0.0 },
         ];
         if self.panel_motion[2].visible() {
             let sw_rate = 1.0 - (-dt as f32 / 55.0).exp();
@@ -2322,7 +1822,7 @@ impl Render for PlayerView {
         }
         self.last_fullscreen = window.is_fullscreen();
         // Progress bar hover/drag time preview bubble
-        let seek_preview_tip = if !self.wallpaper_mode
+        let seek_preview_tip = if !self.wp.active
             && self.settings_host.is_none()
             && !self.settings.open
             && !self.tool.panels().any_open()
@@ -2365,7 +1865,7 @@ impl Render for PlayerView {
         };
 
         // Main-window icon-only button hover tooltip (450ms delay, smooth fade)
-        let tip_hit = if !self.wallpaper_mode
+        let tip_hit = if !self.wp.active
             && self.settings_host.is_none()
             && !self.settings.open
             && !self.tool.panels().any_open()
@@ -2449,7 +1949,7 @@ impl Render for PlayerView {
         let toast = self
             .toast
             .as_ref()
-            .filter(|_| self.toast_alpha > 0.008 && !self.wallpaper_mode && self.settings_host.is_none())
+            .filter(|_| self.toast_alpha > 0.008 && !self.wp.active && self.settings_host.is_none())
             .map(|(msg, _)| (msg.clone(), self.toast_alpha));
 
         let plan = Plan {settings_only:self.settings_host.is_some(),
@@ -2461,11 +1961,11 @@ impl Render for PlayerView {
             dda_window_glass,
             cover: self.cover_surface,
             prev_cover: self.prev_cover_surface,
-            cover_fade: self.cover_fade,
+            cover_fade: self.motion_art.cover_fade,
             motion: if motion_alpha > 0.001 { self.motion_surface } else { None },
             motion_alpha,
             rows: plan_rows,
-            lyric_hover: if self.wallpaper_mode { None } else { lyric_hover },
+            lyric_hover: if self.wp.active { None } else { lyric_hover },
             interlude: plan_interlude,
             bottom: plan_bottom,
             panels,
@@ -2518,28 +2018,28 @@ impl Render for PlayerView {
             show_cover_row,
             show_media_row: show_media,
             show_wallpaper_row: show_wallpaper,
-            wallpaper_mode: self.wallpaper_mode,
+            wallpaper_mode: self.wp.active,
             picker_refresh_angle: self.picker_refresh_angle,
             mode: render_mode,
-            fullscreen: render_fullscreen || self.wallpaper_mode,
+            fullscreen: render_fullscreen || self.wp.active,
             control_pending: self.live.as_ref().is_some_and(|l| l.model.control_pending()),
             lyrics_visible: !self.lyrics_hidden(),
             lyrics_alpha,
             smart_switch_fractions,
             cover_switch_fractions,
             empty_notice,
-            island: if self.wallpaper_mode { None } else { island_plan },
-            island_glass_panel: if self.wallpaper_mode { None } else { island_glass_panel },
+            island: if self.wp.active { None } else { island_plan },
+            island_glass_panel: if self.wp.active { None } else { island_glass_panel },
             display: display_for_plan,
             settings_paint,
             seek_preview_tip,
             tooltip,
             toast,
-            scroll_glass: if self.wallpaper_mode { None } else { scroll_glass },
-            scroll_line: if self.wallpaper_mode { None } else { scroll_line },
-            slider_lens: if self.wallpaper_mode { None } else { slider_lens },
-            button_lens: if self.wallpaper_mode { None } else { button_lens },
-            window_controls_alpha: if self.wallpaper_mode { 0.0 } else { self.window_controls_alpha },
+            scroll_glass: if self.wp.active { None } else { scroll_glass },
+            scroll_line: if self.wp.active { None } else { scroll_line },
+            slider_lens: if self.wp.active { None } else { slider_lens },
+            button_lens: if self.wp.active { None } else { button_lens },
+            window_controls_alpha: if self.wp.active { 0.0 } else { self.window_controls_alpha },
             mode_well_rect,
             mode_lens_rect,
             mode_swell,
@@ -2590,14 +2090,14 @@ impl Render for PlayerView {
             || self.pending_mode.is_some()
             || self.mode_transition.is_some()
             || self.volume.has_pending_write()
-            || self.cover_fade < 1.0
-            || (self.motion_fade > 0.001 && self.motion_fade < 0.999)
+            || self.motion_art.cover_fade < 1.0
+            || (self.motion_art.fade > 0.001 && self.motion_art.fade < 0.999)
             || (self.island_drop > 0.001 && self.island_drop < 0.999)
             || (nocover_island && (now - self.island_wake_ms) < 3800.0)
             || self.cover_gone_at_ms.is_some_and(|t| now - t < 240.0)
             || (self.compact_chrome_alpha > 0.001 && self.compact_chrome_alpha < 0.999)
             || (self.album_meta_alpha > 0.001 && self.album_meta_alpha < 0.999)
-            || (!self.display.motion_cover && self.motion_fade > 0.001)
+            || (!self.display.motion_cover && self.motion_art.fade > 0.001)
             || self.scene.as_ref().is_some_and(|s| s.has_motion() && !s.has_motion_frame())
             || smart_switch_pending
             || self.children.pending_settings_window.is_some()
@@ -2620,7 +2120,7 @@ impl Render for PlayerView {
             || (self.bottom_alpha - self.bottom_target_alpha).abs() > 0.001
             || (!self.rows.is_empty() && self.interlude_dots.pending())
             || self.scene.as_ref().is_some_and(PlayerScene::has_background_work)
-            || (immersion && (self.cover.is_some() || self.scene.as_ref().is_some_and(|s|s.has_background())))
+            || (immersion && self.scene.as_ref().is_some_and(PlayerScene::is_background_moving))
             || self.playing
             || self.scenario.is_some()
             || self.cfg.seconds.is_some()
@@ -2639,7 +2139,7 @@ impl Render for PlayerView {
             self.children.settings_child_view = None;
         }
         let cursor_can_hide = self.settings_host.is_none()
-            && !self.wallpaper_mode
+            && !self.wp.active
             && !sidecar_open
             && self.children.close_dialog.is_none()
             && window.is_window_active()
@@ -2678,11 +2178,11 @@ impl Render for PlayerView {
             Some(oly_ui::dda::DdaCadence::PollAfter(_)) => false,
             None => animating,
         };
-        if drive_immediate && window.is_visible() && !self.wallpaper_sleeping {
+        if drive_immediate && window.is_visible() && !self.wp.sleeping {
             window.request_animation_frame();
         } else {
             if let Some(oly_ui::dda::DdaCadence::PollAfter(delay)) = dda_cadence {
-                if window.is_visible() && !self.wallpaper_sleeping && !self.glass.dda_poll_pending {
+                if window.is_visible() && !self.wp.sleeping && !self.glass.dda_poll_pending {
                     self.glass.dda_poll_pending = true;
                     let timer = cx.background_executor().timer(delay);
                     cx.spawn(async move |view, cx| {
@@ -2693,7 +2193,8 @@ impl Render for PlayerView {
             }
             if self.source == Source::Live && !self.live_poll_pending {
                 self.live_poll_pending = true;
-                let timer = cx.background_executor().timer(std::time::Duration::from_millis(120));
+                let poll_ms = if window.is_visible() && !self.wp.sleeping { 120 } else { 250 };
+                let timer = cx.background_executor().timer(std::time::Duration::from_millis(poll_ms));
                 cx.spawn(async move |view, cx| {
                     timer.await;
                     let _ = view.update(cx, |view, cx| { view.live_poll_pending = false; cx.notify(); });
@@ -2805,399 +2306,6 @@ impl Render for PlayerView {
         )
         .size_full();
 
-        let mut root = div()
-            .id("player-root")
-            .track_focus(&self.focus)
-            .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
-                if !*hovered && !this.has_active_press() { this.cursor = None; cx.notify(); }
-            }))
-            .size_full()
-            .relative()
-            .on_scroll(cx.listener(|this, ev: &ScrollEvent, _window, cx| {
-                let now = this.now_ms();
-                this.record_cursor_activity(now);
-                let p=ev.position;
-                let px_f: f32 = p.x.into();
-                let py_f: f32 = p.y.into();
-                if this.tool.panels().volume_open
-                    && this.panel_bounds.iter().any(|r| r.contains(px_f, py_f))
-                {
-                    let dy = match ev.delta {
-                        ScrollDelta::Lines(d) => d.y,
-                        ScrollDelta::Pixels(d) => f32::from(d.y) / 24.0,
-                    };
-                    if dy.abs() >= 0.01 && this.volume.status().is_editable() {
-                        let step = if oly_ui::win32_window::is_shift_down() { 1.0 } else { 5.0 };
-                        let dir = if dy > 0.0 { 1.0 } else { -1.0 };
-                        this.nudge_volume(dir * step, false);
-                        cx.notify();
-                    }
-                    return;
-                }
-                if this.tool.panels().more_open && !this.picker_open && this.sync.enabled() {
-                    if let Some(more_r) = this.panel_bounds.first().copied().filter(|r| r.contains(px_f, py_f)) {
-                        let sync_hit = this
-                            .hot
-                            .iter()
-                            .find(|(h, _)| *h == Hot::SyncMinus)
-                            .is_some_and(|(_, sr)| py_f >= sr.y - 6.0 && py_f <= sr.bottom() + 6.0 && px_f >= more_r.x && px_f <= more_r.right());
-                        if sync_hit {
-                            let dy = match ev.delta {
-                                ScrollDelta::Lines(d) => d.y,
-                                ScrollDelta::Pixels(d) => f32::from(d.y) / 24.0,
-                            };
-                            if dy.abs() >= 0.01 {
-                                let mult = if oly_ui::win32_window::is_shift_down() { 10 } else { 1 };
-                                let dir = if dy > 0.0 { 1 } else { -1 };
-                                this.nudge_sync(dir * mult * 200);
-                                cx.notify();
-                            }
-                            return;
-                        }
-                    }
-                }
-                if this.picker_open && this.panel_bounds.iter().any(|r|r.contains(p.x.into(),p.y.into())) {
-                    let delta=match ev.delta{ScrollDelta::Pixels(d)=>f32::from(d.y),ScrollDelta::Lines(d)=>d.y*VERSION_ROW*0.85};
-                    let max_px=this.candidates().len().saturating_sub(this.picker_capacity) as f32 * VERSION_ROW;
-                    let next=((this.picker_scroll_spring.target() as f32) - delta).clamp(0.0, max_px);
-                    this.picker_scroll_spring.set_target_position(next as f64);
-                    cx.notify();return;
-                }
-                if this.settings.open {
-                    if this.settings.modal.is_some() {
-                        return;
-                    }
-                    let delta=match ev.delta {ScrollDelta::Pixels(d)=>f32::from(d.y),ScrollDelta::Lines(d)=>d.y*48.0};
-                    if let Some(panel_r) = this.panel_bounds.last().copied() {
-                        if let Some(d) = this.settings.dropdown_layout(panel_r) {
-                            if d.rect.contains(p.x.into(), p.y.into()) {
-                                this.settings.wheel_choice_scroll(delta, d.max_scroll);
-                                cx.notify();
-                                return;
-                            }
-                        }
-                    }
-                    if let Some(panel_r) = this.panel_bounds.last().copied().filter(|r| r.contains(p.x.into(), p.y.into())) {
-                        this.settings.close_choice();
-                        let max_s = this.settings.max_scroll(panel_r);
-                        this.settings.wheel_scroll(delta, max_s);
-                        cx.notify();return;
-                    }
-                }
-                let x=f32::from(p.x);let y=f32::from(p.y);
-                let viewport=this.metrics(_window,cx).lyric_viewport;
-                if this.tool.mode()==Some(Mode::Mini)
-                    || (this.tool.mode()==Some(Mode::Window) && this.lyrics_hidden())
-                    || !viewport.contains(x,y)
-                    || this.panel_bounds.iter().any(|r|r.contains(x,y))
-                {return;}
-                if this.scroll.on_scroll(ev, now) {
-                    this.browse_idle_ms = now;
-                    cx.notify();
-                }
-            }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
-                    let now = this.now_ms();
-                    this.record_cursor_activity(now);
-                    window.focus(&this.focus, cx);
-                    let mx: f32 = ev.position.x.into();
-                    let my: f32 = ev.position.y.into();
-                    this.on_down(mx, my, window.is_window_active());
-                    if this.settings.open {
-                        let panel_r = this
-                            .panel_bounds
-                            .last()
-                            .copied()
-                            .unwrap_or(Box4::new(0.0, 0.0, 540.0, 440.0));
-                        if let Some((rect, secret)) = this.settings.active_text_rect(panel_r) {
-                            if rect.contains(mx, my) {
-                                if let Some(field) = this.settings.active_text_field_mut() {
-                                    let idx = field.hit_char_index(
-                                        window, rect.x, rect.w, 10.0, 12.0, 12.0, secret, mx,
-                                    );
-                                    if ev.modifiers.shift {
-                                        field.extend_selection(idx);
-                                    } else {
-                                        field.set_cursor(idx);
-                                    }
-                                    this.text_drag = Some((rect, secret));
-                                }
-                            }
-                        }
-                    }
-                    cx.notify();
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
-                    let now = this.now_ms();
-                    this.record_cursor_activity(now);
-                    window.focus(&this.focus, cx);
-                    this.on_right_down(ev.position.x.into(), ev.position.y.into());
-                    cx.notify();
-                }),
-            )
-            .on_drop::<gpui_kit::ExternalPaths>(cx.listener(|this, paths: &gpui_kit::ExternalPaths, _window, cx| {
-                if let Some(dir) = paths.0.iter().find(|p| p.is_dir()) {
-                    let dir_str = dir.to_string_lossy().to_string();
-                    this.change_setting("lyrics.customLyricsDir", serde_json::json!(dir_str));
-                    if let Some(live) = this.live.as_mut() {
-                        live.local_folder.set_dir(Some(dir.clone()));
-                        live.status = "已添加本地歌词目录，正在后台扫描匹配…".into();
-                    }
-                    this.settings.status = "已设置本地歌词扫描目录，正在后台建立索引…".into();
-                    cx.notify();
-                } else if let Some(path) = paths
-                    .0
-                    .iter()
-                    .find(|p| oly_engine::custom_lyrics::is_supported_lyric_file(p))
-                {
-                    this.import_lyric_file(path, true);
-                    cx.notify();
-                }
-            }))
-            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
-                let next_pos = (f32::from(ev.position.x), f32::from(ev.position.y));
-                let moved = this.cursor.is_none_or(|(px, py)| {
-                    (px - next_pos.0).abs() > 0.5 || (py - next_pos.1).abs() > 0.5
-                });
-                this.cursor = Some(next_pos);
-                let now = this.now_ms();
-                if moved {
-                    this.record_cursor_activity(now);
-                    if this.browse_state.is_some() {
-                        this.browse_idle_ms = now;
-                    }
-                }
-                if moved
-                    && this.mode_transition.is_none()
-                    && next_pos.1 > f32::from(window.viewport_size().height) - 190.
-                {
-                    this.chrome_wake_ms = now;
-                }
-                if ev.dragging() {
-                    if let Some((rect, secret)) = this.text_drag {
-                        if let Some(field) = this.settings.active_text_field_mut() {
-                            let idx = field.hit_char_index(
-                                window, rect.x, rect.w, 10.0, 12.0, 12.0, secret, next_pos.0,
-                            );
-                            field.extend_selection(idx);
-                        }
-                    } else {
-                        this.on_drag(next_pos.0, next_pos.1);
-                    }
-                }
-                cx.notify();
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, ev: &MouseUpEvent, _window, cx| {
-                    let now = this.now_ms();
-                    this.record_cursor_activity(now);
-                    this.on_up(ev.position.x.into(),ev.position.y.into());
-                    cx.notify();
-                }),
-            )
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, ev: &MouseUpEvent, _window, cx| {
-                let now = this.now_ms();
-                this.record_cursor_activity(now);
-                this.on_up(ev.position.x.into(), ev.position.y.into());
-                cx.notify();
-            }))
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _window, cx| {
-                let now = this.now_ms();
-                this.record_cursor_activity(now);
-                let key = ev.keystroke.key.as_str();
-                let ctrl = ev.keystroke.modifiers.control;
-                let shift = ev.keystroke.modifiers.shift;
-                if this.settings.open && matches!(this.settings.modal, Some(settings::SettingsModal::PrivacyPolicy)) {
-                    if matches!(key, "escape" | "enter" | "return") {
-                        this.settings.handle_modal_key(key, now);
-                    }
-                    cx.stop_propagation();
-                    cx.notify();
-                    return;
-                }
-                if this.settings.open && this.settings.active_text_field().is_some() {
-                    let is_modal = this.settings.modal.is_some();
-                    if ctrl && key == "a" {
-                        if let Some(field) = this.settings.active_text_field_mut() {
-                            field.select_all();
-                        }
-                        cx.stop_propagation();
-                        cx.notify();
-                    } else if ctrl && key == "c" {
-                        if !this.settings.active_text_is_secret() {
-                            if let Some(sel) = this.settings.selected_text() {
-                                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(sel));
-                            }
-                        }
-                        cx.stop_propagation();
-                    } else if ctrl && key == "x" {
-                        if !this.settings.active_text_is_secret() {
-                            if let Some(sel) = this.settings.selected_text() {
-                                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(sel));
-                                if let Some(field) = this.settings.active_text_field_mut() {
-                                    field.backspace();
-                                }
-                                cx.notify();
-                            }
-                        }
-                        cx.stop_propagation();
-                    } else if ctrl && key == "v" {
-                        if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
-                            if let Some(field) = this.settings.active_text_field_mut() {
-                                field.insert_text(&text);
-                            }
-                            cx.notify();
-                        }
-                        cx.stop_propagation();
-                    } else if matches!(
-                        key,
-                        "enter" | "return" | "escape" | "backspace" | "delete" | "tab"
-                            | "left" | "right" | "home" | "end"
-                    ) {
-                        if is_modal {
-                            this.settings.handle_modal_key_with_shift(key, shift, now);
-                        } else {
-                            this.settings.edit_key_with_shift(key, shift, now);
-                        }
-                        cx.stop_propagation();
-                        cx.notify();
-                    }
-                    // Printable characters fall through to TranslateMessage -> WM_CHAR / IME
-                    // so EntityInputHandler handles both direct typing and CJK composition cleanly.
-                    return;
-                }
-                this.on_key_with_mods(key, ctrl, shift);
-                cx.notify();
-            }))
-            .child(canvas)
-            .children(drag_regions.into_iter().map(|r|div().absolute().left(px(r.x)).top(px(r.y)).w(px(r.w)).h(px(r.h)).window_control_area(WindowControlArea::Drag)))
-            .children(fold_obstacle.then(|| {
-                div()
-                    .id("fold-hit")
-                    .absolute()
-                    .left(px(fold_box.x))
-                    .top(px(fold_box.y))
-                    .w(px(fold_box.w))
-                    .h(px(fold_box.h))
-                    .cursor_pointer()
-            }));
-
-        // Leaving the window drops hover feedback.
-        root = root.on_mouse_down_out(cx.listener(|this, _ev, _window, cx| {
-            this.cursor = None;
-            this.cancel_press();
-            cx.notify();
-        }));
-        root.into_any_element()
-    }
-}
-
-impl gpui_kit::EntityInputHandler for PlayerView {
-    fn accepts_text_input(&self, _window: &mut Window, _cx: &mut Context<Self>) -> bool {
-        self.settings.open && self.settings.active_text_field().is_some()
-    }
-
-    fn text_for_range(
-        &mut self,
-        range: std::ops::Range<usize>,
-        adjusted_range: &mut Option<std::ops::Range<usize>>,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<String> {
-        let field = self.settings.active_text_field()?;
-        let (text, adj) = field.text_for_utf16_range(range);
-        *adjusted_range = Some(adj);
-        Some(text)
-    }
-
-    fn selected_text_range(
-        &mut self,
-        _ignore_disabled_input: bool,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<gpui_kit::UTF16Selection> {
-        let field = self.settings.active_text_field()?;
-        Some(gpui_kit::UTF16Selection {
-            range: field.selected_utf16_range(),
-            reversed: field.head < field.anchor,
-        })
-    }
-
-    fn marked_text_range(
-        &self,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<std::ops::Range<usize>> {
-        self.settings.active_text_field()?.marked_utf16_range()
-    }
-
-    fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(field) = self.settings.active_text_field_mut() {
-            field.unmark();
-            cx.notify();
-        }
-    }
-
-    fn replace_text_in_range(
-        &mut self,
-        range: Option<std::ops::Range<usize>>,
-        text: &str,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(field) = self.settings.active_text_field_mut() {
-            field.replace_text_in_utf16_range(range, text);
-            cx.notify();
-        }
-    }
-
-    fn replace_and_mark_text_in_range(
-        &mut self,
-        range: Option<std::ops::Range<usize>>,
-        new_text: &str,
-        new_selected_range: Option<std::ops::Range<usize>>,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(field) = self.settings.active_text_field_mut() {
-            field.replace_and_mark_text_in_utf16_range(range, new_text, new_selected_range);
-            cx.notify();
-        }
-    }
-
-    fn bounds_for_range(
-        &mut self,
-        _range_utf16: std::ops::Range<usize>,
-        element_bounds: gpui_kit::Bounds<gpui_kit::Pixels>,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<gpui_kit::Bounds<gpui_kit::Pixels>> {
-        let panel_r = self
-            .panel_bounds
-            .last()
-            .copied()
-            .unwrap_or(Box4::new(0.0, 0.0, 540.0, 440.0));
-        if let Some((r, _)) = self.settings.active_text_rect(panel_r) {
-            return Some(gpui_kit::Bounds {
-                origin: point(px(r.x + 12.0), px(r.y + 4.0)),
-                size: gpui_kit::size(px(2.0), px((r.h - 8.0).max(4.0))),
-            });
-        }
-        Some(element_bounds)
-    }
-
-    fn character_index_for_point(
-        &mut self,
-        _point: gpui_kit::Point<gpui_kit::Pixels>,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<usize> {
-        None
+        self.build_root_element(canvas, drag_regions, fold_obstacle, fold_box, cx)
     }
 }

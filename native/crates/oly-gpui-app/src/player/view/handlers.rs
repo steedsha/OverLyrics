@@ -53,11 +53,11 @@ impl PlayerView {
             return ("已在浏览器中打开开源仓库".into(), None);
         }
         if action == "action.toggleWallpaperMode" {
-            if self.wallpaper_mode {
-                self.pending_wallpaper_exit = true;
+            if self.wp.active {
+                self.wp.pending_exit = true;
                 return ("正在退出桌面壁纸模式…".into(), None);
             } else {
-                self.pending_wallpaper_enter = true;
+                self.wp.pending_enter = true;
                 return ("正在进入桌面壁纸模式…".into(), None);
             }
         }
@@ -82,7 +82,7 @@ impl PlayerView {
                 if let Some(live) = self.live.as_ref() {
                     live.local_folder.set_dir(None);
                 }
-                self.change_setting("lyrics.customLyricsDir", serde_json::json!(""));
+                self.change_setting(oly_core::config::keys::LYRICS_CUSTOM_DIR, serde_json::json!(""));
                 ("已清除本地歌词扫描目录".into(), None)
             }
             "action.openCustomLyricsDir" => {
@@ -558,6 +558,7 @@ impl PlayerView {
                     self.doc_provider.clear();
                     self.lines.clear();
                     self.rows.clear();
+                    self.trans.rows_rev = self.trans.rows_rev.wrapping_add(1);
                 }
             }
         }
@@ -1093,10 +1094,10 @@ impl PlayerView {
                     self.tool.set_more_open(false);
                     self.picker_open = false;
                 } else if Some(i) == wallpaper_idx {
-                    if self.wallpaper_mode {
-                        self.pending_wallpaper_exit = true;
+                    if self.wp.active {
+                        self.wp.pending_exit = true;
                     } else {
-                        self.pending_wallpaper_enter = true;
+                        self.wp.pending_enter = true;
                     }
                     self.tool.set_more_open(false);
                     self.picker_open = false;

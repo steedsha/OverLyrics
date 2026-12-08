@@ -407,42 +407,12 @@ impl Drop for TrayService {
 
 /// Bring a Win32 window to the foreground, restoring it if minimized or hidden.
 pub fn focus_main_hwnd(raw_hwnd: isize) {
-    #[cfg(target_os = "windows")]
-    unsafe {
-        if raw_hwnd == 0 {
-            return;
-        }
-        let hwnd = windows::Win32::Foundation::HWND(raw_hwnd as *mut std::ffi::c_void);
-        let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
-            hwnd,
-            windows::Win32::UI::WindowsAndMessaging::SW_RESTORE,
-        );
-        let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
-            hwnd,
-            windows::Win32::UI::WindowsAndMessaging::SW_SHOW,
-        );
-        let _ = windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow(hwnd);
-    }
-    #[cfg(not(target_os = "windows"))]
-    let _ = raw_hwnd;
+    oly_ui::win32_window::set_window_visible(raw_hwnd, true);
 }
 
 /// Returns true when the given Win32 window is currently visible and not minimized.
 pub fn is_hwnd_visible(raw_hwnd: isize) -> bool {
-    #[cfg(target_os = "windows")]
-    unsafe {
-        if raw_hwnd == 0 {
-            return false;
-        }
-        let hwnd = windows::Win32::Foundation::HWND(raw_hwnd as *mut std::ffi::c_void);
-        windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd).as_bool()
-            && !windows::Win32::UI::WindowsAndMessaging::IsIconic(hwnd).as_bool()
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = raw_hwnd;
-        false
-    }
+    oly_ui::win32_window::is_hwnd_visible(raw_hwnd)
 }
 
 /// Compact Liquid Glass tray context menu aligned with `oly-ui` and experimental DDA glass.

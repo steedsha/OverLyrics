@@ -28,9 +28,8 @@ pub(crate) struct DesktopLyricsPickerPopover {
     panel_dragging: bool,
     pressed_down: Option<PickerDown>,
     card_rect: Box4,
-    was_active: bool,
+    window_guard: crate::player::ui_v2::SidecarWindowGuard,
     keep_open_for_dialog: bool,
-    configured: bool,
     dda_window: bool,
     clear_transparent: bool,
     dda_glass: crate::player::ui_v2::SidecarDdaGlass,
@@ -61,9 +60,8 @@ impl DesktopLyricsPickerPopover {
             panel_dragging: false,
             pressed_down: None,
             card_rect: Box4::new(PICKER_PAD, PICKER_PAD, 420.0, 240.0),
-            was_active: false,
+            window_guard: Default::default(),
             keep_open_for_dialog: false,
-            configured: false,
             dda_window,
             clear_transparent,
             dda_glass: crate::player::ui_v2::SidecarDdaGlass::default(),
@@ -75,25 +73,17 @@ impl DesktopLyricsPickerPopover {
 
 impl Render for DesktopLyricsPickerPopover {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let just_configured = !self.configured;
-        if let Some(hwnd) = win32_window::hwnd_from_window(window) {
-            if !self.configured {
-                self.configured = true;
-                window.focus(&self.focus, cx);
-                let transparent = self.dda_window || self.clear_transparent;
-                window.defer(cx, move |_, _| {
-                    if transparent {
-                        win32_window::configure_desktop_overlay(hwnd);
-                    } else {
-                        win32_window::configure_blurred_popover(hwnd);
-                    }
-                });
-            }
-        }
+        let just_configured = !self.window_guard.configured;
         if window.is_window_active() {
-            self.was_active = true;
             self.keep_open_for_dialog = false;
-        } else if self.was_active && !self.keep_open_for_dialog && !self.panel_dragging {
+        }
+        if self.window_guard.step(
+            window,
+            cx,
+            &self.focus,
+            self.dda_window || self.clear_transparent,
+            self.keep_open_for_dialog || self.panel_dragging,
+        ) {
             window.remove_window();
             return div().into_any_element();
         }

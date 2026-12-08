@@ -537,6 +537,47 @@ impl SidecarDdaGlass {
     }
 }
 
+/// Shared HWND configuration + focus-dismiss lifecycle for standalone sidecar
+/// popovers (desktop lyrics popovers, wallpaper popovers, tray menu).
+#[derive(Default)]
+pub struct SidecarWindowGuard {
+    pub configured: bool,
+    pub was_active: bool,
+}
+
+impl SidecarWindowGuard {
+    /// Configures the native Win32 popover window once on first render and
+    /// returns `true` when focus was lost (caller should close the window).
+    pub fn step<V: 'static>(
+        &mut self,
+        window: &mut Window,
+        cx: &mut gpui_kit::Context<V>,
+        focus: &gpui_kit::FocusHandle,
+        transparent: bool,
+        keep_open: bool,
+    ) -> bool {
+        if !self.configured {
+            if let Some(hwnd) = oly_ui::win32_window::hwnd_from_window(window) {
+                self.configured = true;
+                window.focus(focus, cx);
+                window.defer(cx, move |_, _| {
+                    if transparent {
+                        oly_ui::win32_window::configure_desktop_overlay(hwnd);
+                    } else {
+                        oly_ui::win32_window::configure_blurred_popover(hwnd);
+                    }
+                });
+            }
+        }
+        if window.is_window_active() {
+            self.was_active = true;
+            false
+        } else {
+            self.was_active && !keep_open
+        }
+    }
+}
+
 /// Composites a [`SidecarDdaFrame`] onto a standalone sidecar/popover window:
 /// pixel-aligned rounded desktop crop first, followed by the Figma Liquid Glass shader pass.
 pub fn paint_sidecar_dda_glass(window: &mut Window, frame: SidecarDdaFrame) {

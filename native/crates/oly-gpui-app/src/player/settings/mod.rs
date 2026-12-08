@@ -1325,22 +1325,24 @@ impl Settings {
             self.status_at_ms = None;
         }
         let sw_rate = 1.0 - (-dt_ms as f32 / 55.0).exp();
-        self.switches_moving = false;
-        for page_idx in 0..self.pages().len() {
-            for item in self.items_on(page_idx) {
-                if matches!(item.control, Control::Switch) {
-                    let on = self.value(item.key).as_bool().unwrap_or(false);
-                    let target = self
-                        .switch_preview
-                        .filter(|(key, _)| *key == item.key)
-                        .map(|(_, f)| f)
-                        .unwrap_or(if on { 1.0 } else { 0.0 });
-                    let frac = self.switch_fracs.entry(item.key).or_insert(target);
-                    *frac += (target - *frac) * sw_rate;
-                    if (target - *frac).abs() < 0.002 {
-                        *frac = target;
-                    } else {
-                        self.switches_moving = true;
+        if self.open || self.switches_moving {
+            self.switches_moving = false;
+            for page_idx in 0..self.pages().len() {
+                for item in self.items_on(page_idx) {
+                    if matches!(item.control, Control::Switch) {
+                        let on = self.value(item.key).as_bool().unwrap_or(false);
+                        let target = self
+                            .switch_preview
+                            .filter(|(key, _)| *key == item.key)
+                            .map(|(_, f)| f)
+                            .unwrap_or(if on { 1.0 } else { 0.0 });
+                        let frac = self.switch_fracs.entry(item.key).or_insert(target);
+                        *frac += (target - *frac) * sw_rate;
+                        if (target - *frac).abs() < 0.002 {
+                            *frac = target;
+                        } else {
+                            self.switches_moving = true;
+                        }
                     }
                 }
             }

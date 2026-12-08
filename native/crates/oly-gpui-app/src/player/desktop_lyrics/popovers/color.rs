@@ -33,8 +33,7 @@ pub(in crate::player::desktop_lyrics) struct DesktopColorPopover {
     card_rect: Box4,
     hits: Vec<(ColorHit, Box4)>,
     cursor: Option<(f32, f32)>,
-    was_active: bool,
-    configured: bool,
+    window_guard: crate::player::ui_v2::SidecarWindowGuard,
     dda_window: bool,
     clear_transparent: bool,
     dda_glass: crate::player::ui_v2::SidecarDdaGlass,
@@ -68,8 +67,7 @@ impl DesktopColorPopover {
             card_rect: Box4::default(),
             hits: Vec::new(),
             cursor: None,
-            was_active: false,
-            configured: false,
+            window_guard: Default::default(),
             dda_window,
             clear_transparent,
             dda_glass: crate::player::ui_v2::SidecarDdaGlass::default(),
@@ -98,24 +96,14 @@ impl DesktopColorPopover {
 
 impl Render for DesktopColorPopover {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let just_configured = !self.configured;
-        if let Some(hwnd) = win32_window::hwnd_from_window(window) {
-            if !self.configured {
-                self.configured = true;
-                window.focus(&self.focus, cx);
-                let transparent = self.dda_window || self.clear_transparent;
-                window.defer(cx, move |_, _| {
-                    if transparent {
-                        win32_window::configure_desktop_overlay(hwnd);
-                    } else {
-                        win32_window::configure_blurred_popover(hwnd);
-                    }
-                });
-            }
-        }
-        if window.is_window_active() {
-            self.was_active = true;
-        } else if self.was_active && self.palette_drag.is_none() && !self.panel_dragging {
+        let just_configured = !self.window_guard.configured;
+        if self.window_guard.step(
+            window,
+            cx,
+            &self.focus,
+            self.dda_window || self.clear_transparent,
+            self.palette_drag.is_some() || self.panel_dragging,
+        ) {
             self.bridge.mark_color_closed();
             self.bridge.push_popover(PopoverAction::DismissCascadeIfInactive);
             window.remove_window();

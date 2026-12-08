@@ -637,3 +637,40 @@ fn apple_music_vernier_edge_calibrates_subsecond_quantization_and_stays_locked()
         "Vernier slew should converge to ~{expected_settled} ms, got {settled}"
     );
 }
+
+#[test]
+fn apple_music_with_normalized_timeline_uses_zero_offset_standard_path() {
+    let fixed_apple = |pos: f64, upd: f64| PlayerPacket {
+        title: "Rolling In the Deep".into(),
+        artist: "Adele".into(),
+        album: "21".into(),
+        app: "AppleInc.AppleMusicWin_nzyj5cx40ttqa!App".into(),
+        position_ms: pos,
+        duration_ms: 228_093.0,
+        last_updated_unix_ms: upd,
+        position_available: Some(true),
+        rate: 1.0,
+        status: Some(PlaybackStatus::Code(4)),
+        timeline_source: "smtc".into(),
+        timeline_normalized: true,
+        ..Default::default()
+    };
+
+    let mut m = LiveModel::default();
+    let t0 = 1_796_633_154_900.0;
+    m.feed(fixed_apple(22_450.0, t0), t0);
+    // Zero-lag profile: position == raw SMTC position (no +1600 ms APPLE_PROFILE offset).
+    assert!(
+        (m.position(t0) - 22_450.0).abs() < 1e-3,
+        "normalized Apple Music should use 0ms offset, got {}",
+        m.position(t0)
+    );
+    // Small 100 ms correction applies immediately instead of being held by Apple's 1000 ms tolerance.
+    let t1 = t0 + 1_000.0;
+    m.feed(fixed_apple(23_550.0, t1), t1);
+    assert!(
+        (m.position(t1) - 23_550.0).abs() < 1e-3,
+        "normalized Apple Music should apply sub-1000ms updates, got {}",
+        m.position(t1)
+    );
+}

@@ -549,6 +549,7 @@ impl SoakState {
             artist: artist.to_string(),
             can_seek: true,
             cover: None,
+            cover_bytes: None,
             cover_updated: true,
             ctrl: Default::default(),
             duration_ms: 180_000.0,
@@ -561,6 +562,7 @@ impl SoakState {
             start_ms: 0.0,
             status: Some(oly_contracts::PlaybackStatus::Code(4)),
             timeline_source: "smtc".to_string(),
+            timeline_normalized: false,
             title: title.to_string(),
             track_changed: true,
             track_number: index as i64 + 1,
@@ -972,8 +974,7 @@ fn install_panic_hook() {
 }
 
 struct AppLogger {
-    file: std::sync::Mutex<Option<std::fs::File>>,
-    log_path: Option<PathBuf>,
+    tx: Option<std::sync::mpsc::SyncSender<String>>,
     max_level: log::LevelFilter,
     mirror_stderr: bool,
 }
@@ -991,21 +992,45 @@ impl AppLogger {
             _ => log::LevelFilter::Info,
         };
         let log_path = logs_dir().map(|d| d.join("overlyrics.log"));
-        let file = log_path.as_ref().and_then(|path| {
-            if std::fs::metadata(path).map(|m| m.len()).unwrap_or(0) > MAX_LOG_BYTES {
-                let old = path.with_extension("log.old");
-                let _ = std::fs::remove_file(&old);
-                let _ = std::fs::rename(path, &old);
-            }
-            std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(path)
-                .ok()
+        let tx = log_path.map(|path| {
+            let (tx, rx) = std::sync::mpsc::sync_channel::<String>(1024);
+            let _ = std::thread::Builder::new()
+                .name("oly-logger".into())
+                .spawn(move || {
+                    use std::io::Write;
+                    if std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0) > MAX_LOG_BYTES {
+                        let old = path.with_extension("log.old");
+                        let _ = std::fs::remove_file(&old);
+                        let _ = std::fs::rename(&path, &old);
+                    }
+                    let mut writer = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(&path)
+                        .ok()
+                        .map(|f| std::io::BufWriter::with_capacity(16 * 1024, f));
+                    while let Ok(first) = rx.recv() {
+                        if writer.is_none() {
+                            writer = std::fs::OpenOptions::new()
+                                .create(true)
+                                .append(true)
+                                .open(&path)
+                                .ok()
+                                .map(|f| std::io::BufWriter::with_capacity(16 * 1024, f));
+                        }
+                        if let Some(w) = writer.as_mut() {
+                            let _ = w.write_all(first.as_bytes());
+                            while let Ok(more) = rx.try_recv() {
+                                let _ = w.write_all(more.as_bytes());
+                            }
+                            let _ = w.flush();
+                        }
+                    }
+                });
+            tx
         });
         let logger = Box::new(Self {
-            file: std::sync::Mutex::new(file),
-            log_path,
+            tx,
             max_level,
             mirror_stderr: cfg!(debug_assertions) || rust_log.is_some(),
         });
@@ -1046,24 +1071,13 @@ impl log::Log for AppLogger {
         if self.mirror_stderr {
             let _ = std::io::stderr().write_all(line.as_bytes());
         }
-        let mut guard = self.file.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(f) = guard.as_mut() {
-            let _ = f.write_all(line.as_bytes());
-        } else if let Some(path) = self.log_path.as_ref() {
-            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-                let _ = f.write_all(line.as_bytes());
-                *guard = Some(f);
-            }
+        if let Some(tx) = self.tx.as_ref() {
+            // Non-blocking: never stall the UI or worker threads on disk I/O.
+            let _ = tx.try_send(line);
         }
     }
 
-    fn flush(&self) {
-        use std::io::Write;
-        let mut guard = self.file.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(f) = guard.as_mut() {
-            let _ = f.flush();
-        }
-    }
+    fn flush(&self) {}
 }
 
 fn main() {
@@ -1073,10 +1087,9 @@ fn main() {
 
     gpui_kit::application().run(move |cx| {
         gpui_kit::init(cx);
-        if cx.has_global::<gpui_kit::component::Theme>() {
-            let theme = gpui_kit::component::Theme::global_mut(cx);
-            theme.colors.background = gpui_kit::transparent_black();
-            theme.tokens.background = gpui_kit::transparent_black().into();
+        if cx.has_global::<gpui_kit::base::Theme>() {
+            let theme = gpui_kit::base::Theme::global_mut(cx);
+            theme.tokens.colors.background = gpui_kit::transparent_black();
         }
 
         // The worker pair lives for the process, not for a window: two SMTC
