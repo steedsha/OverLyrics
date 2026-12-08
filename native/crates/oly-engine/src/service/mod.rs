@@ -170,6 +170,12 @@ struct MemoryEntry {
     /// Automatic picks live in memory only: after a restart the app picks again
     /// so a mediocre first pick cannot stick across sessions.
     auto_pick: bool,
+    /// True when persisted via 50%-playback promotion rather than an explicit
+    /// manual click in the picker.
+    promoted: bool,
+    /// Track duration observed when the pick was recorded, so a pick saved for
+    /// one cut (e.g. 3:17 radio edit) never locks onto another cut (e.g. 3:55).
+    track_duration_ms: Option<f64>,
 }
 
 #[derive(Debug, Default)]
@@ -521,7 +527,14 @@ impl LyricsService {
                 let mut memory = Self::lock(&self.source_memory);
                 memory.insert(
                     key.clone(),
-                    MemoryEntry { source: source_id.to_string(), cand: Some(remembered_cand), at_ms: now_ms(), auto_pick },
+                    MemoryEntry {
+                        source: source_id.to_string(),
+                        cand: Some(remembered_cand),
+                        at_ms: now_ms(),
+                        auto_pick,
+                        promoted: false,
+                        track_duration_ms: track.duration_ms.filter(|d| d.is_finite() && *d > 0.0),
+                    },
                 );
                 evict_memory(&mut memory);
             }

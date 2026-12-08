@@ -569,3 +569,117 @@ fn verified_fast_source_is_delivered_before_slow_search_finishes() {
    started.elapsed()
   );
  }
+
+ #[test]
+ fn duration_mismatched_source_memory_is_ignored_and_unqualified_auto_pick_never_promotes() {
+  let dir = temp_dir("memory-duration-guard");
+  let counters = Arc::new(Counters::default());
+  let short_cut = Candidate {
+   source: "kugou".into(),
+   id: "short-317".into(),
+   title: "Young and Beautiful".into(),
+   artists: Some(vec!["Lana Del Rey".into()]),
+   duration_ms: Some(197_000.0),
+   percent: Some(30.0),
+   ..Default::default()
+  };
+  let full_track = Track {
+   title: "Young and Beautiful".into(),
+   artist: Some("Lana Del Rey".into()),
+   duration_ms: Some(235_000.0),
+   ..Default::default()
+  };
+  let short_track = Track {
+   duration_ms: Some(197_000.0),
+   ..full_track.clone()
+  };
+
+  // Legacy source-memory.json without trackDurationMs (e.g. saved from a 3:17 cut
+  // or prior auto-promotion) must NOT stick to the 3:55 track.
+  let legacy = json!({
+   track_key(&full_track): {
+    "source": "kugou",
+    "cand": short_cut,
+    "at": 1_700_000_000_000i64,
+   }
+  });
+  std::fs::write(dir.join("source-memory.json"), legacy.to_string()).unwrap();
+  let svc = service(&dir, vec![Box::new(FakeSource::new("kugou", Vec::new(), &counters))], config(&[("kugou", true)]));
+  assert_eq!(svc.init(), 1);
+  assert!(svc.remembered_preference(&full_track).is_none(), "3:17 memory must not bind to 3:55 track");
+  assert!(svc.remembered_preference(&short_track).is_some(), "3:17 memory still matches 3:17 track");
+
+  // Unqualified 30% / wrong-duration auto-pick must refuse promotion to disk.
+  let chosen = svc.use_candidate(&NoTransport, &full_track, "kugou", &short_cut, svc.epoch(), true, false);
+  assert!(chosen.ok, "{}", chosen.error);
+  assert!(!svc.promote_source_memory(&full_track, "kugou", "short-317"));
+
+  // Qualified auto-pick promotes with explicit_manual = false, whereas an explicit
+  // manual pick persists with explicit_manual = true and is scoped by duration.
+  let full_cand = Candidate {
+   source: "kugou".into(),
+   id: "full-356".into(),
+   title: "Young and Beautiful".into(),
+   artists: Some(vec!["Lana Del Rey".into()]),
+   duration_ms: Some(236_000.0),
+   percent: Some(100.0),
+   ..Default::default()
+  };
+  let auto = svc.use_candidate(&NoTransport, &full_track, "kugou", &full_cand, svc.epoch(), true, false);
+  assert!(auto.ok);
+  assert!(svc.promote_source_memory(&full_track, "kugou", "full-356"));
+  let (_, _, explicit) = svc.remembered_preference(&full_track).expect("promoted");
+  assert!(!explicit, "promoted auto-pick must remain upgradeable");
+
+  let manual = svc.use_candidate(&NoTransport, &full_track, "kugou", &full_cand, svc.epoch(), false, true);
+  assert!(manual.ok);
+  let reloaded = service(&dir, Vec::new(), config(&[]));
+  reloaded.init();
+  let (_, _, explicit_reloaded) = reloaded.remembered_preference(&full_track).expect("manual");
+  assert!(explicit_reloaded);
+  assert!(reloaded.remembered_preference(&short_track).is_none());
+ }
+
+ #[test]
+ fn cached_search_reprobes_top_candidate_after_duration_arrives() {
+  let dir = temp_dir("cached-reprobe-duration");
+  let counters = Arc::new(Counters::default());
+  let short_cut = Candidate {
+   id: "short-317".into(),
+   title: "Young and Beautiful".into(),
+   artists: Some(vec!["Lana Del Rey".into()]),
+   duration_ms: Some(197_000.0),
+   ..Default::default()
+  };
+  let full_cut = Candidate {
+   id: "full-356".into(),
+   title: "Young and Beautiful".into(),
+   artists: Some(vec!["Lana Del Rey".into()]),
+   duration_ms: Some(236_000.0),
+   ..Default::default()
+  };
+  let src = FakeSource::new("kugou", vec![short_cut, full_cut], &counters);
+  let svc = service(&dir, vec![Box::new(src)], config(&[("kugou", true)]));
+
+  // First packet has duration_ms = 0: both tie and provider order probes short-317 first.
+  let t0 = Track {
+   title: "Young and Beautiful".into(),
+   artist: Some("Lana Del Rey".into()),
+   duration_ms: Some(0.0),
+   ..Default::default()
+  };
+  let first = svc.search_all(&NoTransport, &t0, SearchFlags::default());
+  assert_eq!(first.list.iter().filter(|c| c.verified.is_some()).count(), 1);
+  assert_eq!(first.list.iter().find(|c| c.verified.is_some()).unwrap().id, "short-317");
+
+  // Second packet supplies real duration 3:55: cached search rescores full-356 -> 100%,
+  // short-317 -> 30%, automatically re-probes full-356, and ranks full-356 first.
+  let t1 = Track { duration_ms: Some(235_000.0), ..t0 };
+  let second = svc.search_all(&NoTransport, &t1, SearchFlags::default());
+  assert!(second.cached);
+  assert_eq!(second.list[0].id, "full-356");
+  assert!(second.list[0].verified.is_some(), "full-356 must be probed after rescore");
+  assert!(second.list[0].percent.unwrap_or(0.0) >= 95.0);
+  let judged = oly_engine::arbiter::judge_with_threshold(&second.list, &t1, 70.0);
+  assert_eq!(judged.pick.as_ref().map(|c| c.id.as_str()), Some("full-356"));
+ }

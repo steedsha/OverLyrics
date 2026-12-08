@@ -40,6 +40,11 @@ impl LyricsService {
                     cand,
                     at_ms: entry.get("at").and_then(Value::as_i64).unwrap_or(0),
                     auto_pick: entry.get("auto").and_then(Value::as_bool).unwrap_or(false),
+                    promoted: entry.get("promoted").and_then(Value::as_bool).unwrap_or(false),
+                    track_duration_ms: entry
+                        .get("trackDurationMs")
+                        .and_then(Value::as_f64)
+                        .filter(|d| d.is_finite() && *d > 0.0),
                 },
             );
         }
@@ -55,14 +60,20 @@ impl LyricsService {
                 .iter()
                 .filter(|(_, entry)| !entry.auto_pick)
                 .map(|(key, entry)| {
-                    (
-                        key,
-                        serde_json::json!({
-                            "source": entry.source,
-                            "cand": entry.cand,
-                            "at": entry.at_ms,
-                        }),
-                    )
+                    let mut obj = serde_json::json!({
+                        "source": entry.source,
+                        "cand": entry.cand,
+                        "at": entry.at_ms,
+                    });
+                    if let Some(map) = obj.as_object_mut() {
+                        if entry.promoted {
+                            map.insert("promoted".to_string(), Value::Bool(true));
+                        }
+                        if let Some(dur) = entry.track_duration_ms.filter(|d| d.is_finite() && *d > 0.0) {
+                            map.insert("trackDurationMs".to_string(), serde_json::json!(dur));
+                        }
+                    }
+                    (key, obj)
                 })
                 .collect();
             let Ok(text) = serde_json::to_string(&manual) else {
@@ -87,8 +98,20 @@ impl LyricsService {
             .map(|entry| (entry.source.clone(), entry.cand.clone()))
     }
 
-    pub fn remembered_manual_source(&self,track:&Track)->Option<(String,Option<Candidate>)> {
-        Self::lock(&self.source_memory).get(&track_key(track)).filter(|entry|!entry.auto_pick).map(|entry|(entry.source.clone(),entry.cand.clone()))
+    pub fn remembered_manual_source(&self, track: &Track) -> Option<(String, Option<Candidate>)> {
+        self.remembered_preference(track)
+            .map(|(source, cand, _)| (source, cand))
+    }
+
+    /// Returns `(source, candidate, explicit_manual)` for a remembered entry that
+    /// is duration-compatible with `track`. `explicit_manual` is `false` for
+    /// auto-picks persisted via 50%-playback promotion so online arbitration can
+    /// still upgrade them when a better version becomes available.
+    pub fn remembered_preference(&self, track: &Track) -> Option<(String, Option<Candidate>, bool)> {
+        Self::lock(&self.source_memory)
+            .get(&track_key(track))
+            .filter(|entry| !entry.auto_pick && memory_matches_track(entry, track))
+            .map(|entry| (entry.source.clone(), entry.cand.clone(), !entry.promoted))
     }
 
     /// Promote a session-local automatic pick to a persisted preference once the
@@ -96,6 +119,31 @@ impl LyricsService {
     /// document into the bounded on-disk cache.
     pub fn promote_source_memory(&self, track: &Track, source_id: &str, id: &str) -> bool {
         let key = track_key(track);
+        let threshold = self.threshold();
+        let eligible = {
+            let memory = Self::lock(&self.source_memory);
+            memory.get(&key).is_none_or(|entry| {
+                entry.cand.as_ref().is_none_or(|c| {
+                    let dur_ok = match (
+                        track.duration_ms.filter(|d| d.is_finite() && *d > 0.0),
+                        c.resolved_duration_ms(),
+                    ) {
+                        (Some(song_ms), Some(cand_ms)) => (cand_ms - song_ms).abs() <= 8000.0,
+                        _ => true,
+                    };
+                    let pct_ok = c.rescue == Some(true)
+                        || c.match_info
+                            .map(|m| m.percent)
+                            .or(c.percent)
+                            .filter(|p| p.is_finite())
+                            .is_none_or(|p| p >= threshold);
+                    dur_ok && pct_ok
+                })
+            })
+        };
+        if !eligible {
+            return false;
+        }
         let doc_saved = self.save_cached_doc_for(&key, source_id, id);
         let promoted = {
             let mut memory = Self::lock(&self.source_memory);
@@ -109,6 +157,8 @@ impl LyricsService {
                 return doc_saved;
             }
             entry.auto_pick = false;
+            entry.promoted = true;
+            entry.track_duration_ms = track.duration_ms.filter(|d| d.is_finite() && *d > 0.0);
             entry.at_ms = now_ms();
             true
         };
@@ -236,6 +286,33 @@ impl LyricsService {
         self.lyric_bytes.store(0, Ordering::SeqCst);
         self.invalidate();
     }
+}
+
+fn memory_matches_track(entry: &MemoryEntry, track: &Track) -> bool {
+    let Some(song_ms) = track.duration_ms.filter(|d| d.is_finite() && *d > 0.0) else {
+        return true;
+    };
+    if let Some(saved_ms) = entry.track_duration_ms.filter(|d| d.is_finite() && *d > 0.0) {
+        if (saved_ms - song_ms).abs() > 8000.0 {
+            return false;
+        }
+        if entry.promoted {
+            if let Some(cand_ms) = entry.cand.as_ref().and_then(|c| c.resolved_duration_ms()) {
+                if (cand_ms - song_ms).abs() > 8000.0 {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+    // Legacy entries without `trackDurationMs` (including prior auto-promotions)
+    // must match the playing track's duration so a 3:17 edit never sticks to 3:55.
+    if let Some(cand_ms) = entry.cand.as_ref().and_then(|c| c.resolved_duration_ms()) {
+        if (cand_ms - song_ms).abs() > 8000.0 {
+            return false;
+        }
+    }
+    true
 }
 
 fn fnv1a64(parts: &[&[u8]]) -> u64 {

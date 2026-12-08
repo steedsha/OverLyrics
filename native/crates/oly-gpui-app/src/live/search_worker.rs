@@ -30,9 +30,16 @@ fn is_qualified_pick(c: &Candidate, track: &Track, threshold: f64) -> bool {
     true
 }
 
-/// Late collection upgrades when a candidate is strictly higher content tier,
-/// or when an unqualified early pick is superseded by a qualified / much
-/// higher-match candidate in the same tier.
+fn candidate_match_band(c: &Candidate) -> u8 {
+    match candidate_percent_value(c) {
+        Some(p) if p < 85.0 => 1,
+        _ => 0,
+    }
+}
+
+/// Late collection upgrades when a candidate is qualified over an unqualified
+/// pick, enters the high-match band, has a strictly higher content tier, or
+/// outranks the current pick within the same tier.
 fn prefer_progressive_pick_with(
     current: Option<Candidate>,
     incoming: Option<Candidate>,
@@ -42,32 +49,56 @@ fn prefer_progressive_pick_with(
 ) -> Option<Candidate> {
     match (current, incoming) {
         (Some(current), Some(incoming)) => {
+            let cur_ok = is_qualified_pick(&current, track, threshold);
+            let inc_ok = is_qualified_pick(&incoming, track, threshold);
+            if !cur_ok && inc_ok {
+                return Some(incoming);
+            }
+            if cur_ok && !inc_ok {
+                return Some(current);
+            }
+            let cur_band = candidate_match_band(&current);
+            let inc_band = candidate_match_band(&incoming);
+            if inc_band < cur_band {
+                return Some(incoming);
+            }
+            if inc_band > cur_band {
+                return Some(current);
+            }
             let cur_ord = oly_engine::picker::group_order_with(&current, policy.tier_preference);
             let inc_ord = oly_engine::picker::group_order_with(&incoming, policy.tier_preference);
             if inc_ord < cur_ord {
                 Some(incoming)
             } else if inc_ord > cur_ord {
                 Some(current)
+            } else if oly_engine::picker::cand_sort_with(&incoming, &current, policy)
+                == std::cmp::Ordering::Less
+                || candidate_percent_value(&incoming).unwrap_or(0.0)
+                    >= candidate_percent_value(&current).unwrap_or(0.0) + 15.0
+            {
+                Some(incoming)
             } else {
-                let cur_ok = is_qualified_pick(&current, track, threshold);
-                let inc_ok = is_qualified_pick(&incoming, track, threshold);
-                if !cur_ok && inc_ok {
-                    Some(incoming)
-                } else if cur_ok == inc_ok
-                    && (oly_engine::picker::cand_sort_with(&incoming, &current, policy)
-                        == std::cmp::Ordering::Less
-                        || candidate_percent_value(&incoming).unwrap_or(0.0)
-                            >= candidate_percent_value(&current).unwrap_or(0.0) + 15.0)
-                {
-                    Some(incoming)
-                } else {
-                    Some(current)
-                }
+                Some(current)
             }
         }
         (_, Some(incoming)) => Some(incoming),
         (current, None) => current,
     }
+}
+
+fn reconcile_candidate_metadata(cand: &Candidate, pool: &[Candidate]) -> Candidate {
+    let mut merged = cand.clone();
+    if let Some(fresh) = pool.iter().find(|r| r.source == cand.source && r.id == cand.id) {
+        merged.percent = fresh.percent;
+        merged.match_info = fresh.match_info;
+        if fresh.duration_ms.is_some() {
+            merged.duration_ms = fresh.duration_ms;
+        }
+        if fresh.duration_sec.is_some() {
+            merged.duration_sec = fresh.duration_sec;
+        }
+    }
+    merged
 }
 
 #[allow(dead_code)]
@@ -213,23 +244,38 @@ impl SearchWorker {
                     let pick = if let Some(c) = job.candidate {
                         Some(c)
                     } else {
-                        let remembered = engine.remembered_manual_source(&job.track);
-                        if let Some((ref source, Some(ref cached_cand))) = remembered {
+                        let remembered_pref = engine.remembered_preference(&job.track);
+                        let remembered = remembered_pref
+                            .as_ref()
+                            .filter(|(_, _, is_manual)| *is_manual)
+                            .map(|(s, c, _)| (s.clone(), c.clone()));
+                        if let Some((ref source, Some(ref cached_cand), is_manual)) = remembered_pref {
                             if let Some(value) = engine.load_cached_doc(&job.track, source, &cached_cand.id) {
                                 let provider = value.get("provider").and_then(|v| v.as_str()).unwrap_or(source).to_string();
                                 let id = value.get("id").and_then(|v| v.as_str()).unwrap_or(&cached_cand.id).to_string();
                                 if let Ok(doc) = serde_json::from_value::<oly_contracts::lyrics::LyricDoc>(value) {
                                     let mut actual_pick = cached_cand.clone();
                                     actual_pick.id = id.clone();
+                                    if actual_pick.verified.is_none() {
+                                        actual_pick.verified = Some(verified_from_lyric_doc(&doc));
+                                    }
+                                    if !is_manual {
+                                        let rescored = oly_engine::matching::score_candidate(&job.track, &actual_pick);
+                                        actual_pick.percent = Some(rescored.percent);
+                                        actual_pick.match_info = Some(oly_engine::types::MatchInfo {
+                                            score: rescored.score,
+                                            percent: rescored.percent,
+                                        });
+                                    }
                                     delivered_pick = Some(actual_pick.clone());
                                     cached_doc_on_screen = true;
                                     cached_doc_loaded = Some(doc.clone());
-                                    remembered_hit_locked = true;
+                                    remembered_hit_locked = is_manual;
                                     if engine.epoch() == job.epoch {
                                         *out.lock().unwrap_or_else(|e| e.into_inner()) = Some(SearchAnswer {
                                             generation: job.generation,
                                             epoch: job.epoch,
-                                            auto_picked: false,
+                                            auto_picked: !is_manual,
                                             manual: false,
                                             searching: true,
                                             provider,
@@ -250,34 +296,60 @@ impl SearchWorker {
                                     .and_then(|v| v.as_str())
                                     .unwrap_or(&source)
                                     .to_string();
+                                let doc_match_percent = value
+                                    .get("matchPercent")
+                                    .and_then(|v| v.as_f64())
+                                    .filter(|p| p.is_finite() && *p > 0.0);
                                 if let Ok(doc) = serde_json::from_value::<oly_contracts::lyrics::LyricDoc>(value) {
-                                    let verified = verified_from_lyric_doc(&doc);
-                                    let actual_pick = Candidate {
-                                        source: source.clone(),
-                                        id: id.clone(),
-                                        title: job.track.title.clone(),
-                                        artist: job.track.artist.clone(),
-                                        percent: Some(100.0),
-                                        verified: Some(verified),
-                                        ..Default::default()
+                                    let doc_dur_ms = (doc.duration_sec.is_finite() && doc.duration_sec > 0.0)
+                                        .then_some(doc.duration_sec * 1000.0);
+                                    let duration_ok = match (
+                                        job.track.duration_ms.filter(|d| d.is_finite() && *d > 0.0),
+                                        doc_dur_ms,
+                                    ) {
+                                        (Some(song_ms), Some(cand_ms)) => (cand_ms - song_ms).abs() <= 8000.0,
+                                        _ => true,
                                     };
-                                    delivered_pick = Some(actual_pick.clone());
-                                    cached_doc_on_screen = true;
-                                    cached_doc_loaded = Some(doc.clone());
-                                    if engine.epoch() == job.epoch {
-                                        *out.lock().unwrap_or_else(|e| e.into_inner()) = Some(SearchAnswer {
-                                            generation: job.generation,
-                                            epoch: job.epoch,
-                                            auto_picked: true,
-                                            manual: false,
-                                            searching: true,
-                                            provider,
-                                            selected: Some((source, id)),
-                                            failed_pick: None,
-                                            candidates: vec![actual_pick],
-                                            doc: Some(doc),
-                                            error: String::new(),
-                                        });
+                                    if duration_ok {
+                                        let verified = verified_from_lyric_doc(&doc);
+                                        let actual_pick = Candidate {
+                                            source: source.clone(),
+                                            id: id.clone(),
+                                            title: if doc.title.trim().is_empty() {
+                                                job.track.title.clone()
+                                            } else {
+                                                doc.title.clone()
+                                            },
+                                            artist: if doc.artist.trim().is_empty() {
+                                                job.track.artist.clone()
+                                            } else {
+                                                Some(doc.artist.clone())
+                                            },
+                                            duration_sec: (doc.duration_sec.is_finite() && doc.duration_sec > 0.0)
+                                                .then_some(doc.duration_sec),
+                                            duration_ms: doc_dur_ms,
+                                            percent: doc_match_percent,
+                                            verified: Some(verified),
+                                            ..Default::default()
+                                        };
+                                        delivered_pick = Some(actual_pick.clone());
+                                        cached_doc_on_screen = true;
+                                        cached_doc_loaded = Some(doc.clone());
+                                        if engine.epoch() == job.epoch {
+                                            *out.lock().unwrap_or_else(|e| e.into_inner()) = Some(SearchAnswer {
+                                                generation: job.generation,
+                                                epoch: job.epoch,
+                                                auto_picked: true,
+                                                manual: false,
+                                                searching: true,
+                                                provider,
+                                                selected: Some((source, id)),
+                                                failed_pick: None,
+                                                candidates: vec![actual_pick],
+                                                doc: Some(doc),
+                                                error: String::new(),
+                                            });
+                                        }
                                     }
                                 }
                             }
@@ -321,8 +393,9 @@ impl SearchWorker {
                             }
                             if !is_remembered_hit {
                                 if let Some(cur) = delivered_pick.as_ref() {
+                                    let reconciled = reconcile_candidate_metadata(cur, pool);
                                     let winner = prefer_progressive_pick_with(
-                                        Some(cur.clone()),
+                                        Some(reconciled),
                                         Some(candidate.clone()),
                                         &job.track,
                                         threshold,
@@ -427,7 +500,10 @@ impl SearchWorker {
                                 rows.sort_by(|a, b| oly_engine::picker::cand_sort_with(a, b, &policy));
                             }
                         }
-                        let remembered = engine.remembered_manual_source(&job.track);
+                        let remembered = engine
+                            .remembered_preference(&job.track)
+                            .filter(|(_, _, is_manual)| *is_manual)
+                            .map(|(s, c, _)| (s, c));
                         let rem = remembered.as_ref().and_then(|(source, old)| {
                             rows.iter()
                                 .find(|c| {
@@ -453,7 +529,10 @@ impl SearchWorker {
                     let pick = if manual || remembered_hit_locked {
                         pick
                     } else {
-                        match (&delivered_pick, &pick) {
+                        let delivered = delivered_pick
+                            .as_ref()
+                            .map(|d| reconcile_candidate_metadata(d, &rows));
+                        match (&delivered, &pick) {
                             (Some(d), Some(p)) if d.source == p.source && d.id == p.id => Some(d.clone()),
                             (Some(d), Some(p)) => prefer_progressive_pick_with(Some(d.clone()), Some(p.clone()), &job.track, threshold, &policy),
                             (None, Some(p)) => Some(p.clone()),
@@ -464,7 +543,10 @@ impl SearchWorker {
                     let mut provider = String::new();
                     let mut selected = None;
                     let mut failed_pick = None;
-                    let remembered_after = engine.remembered_manual_source(&job.track);
+                    let remembered_after = engine
+                        .remembered_preference(&job.track)
+                        .filter(|(_, _, is_manual)| *is_manual)
+                        .map(|(s, c, _)| (s, c));
                     let auto_picked = !manual
                         && match (&remembered_after, &pick) {
                             (Some((s, o)), Some(p)) => {
@@ -479,7 +561,14 @@ impl SearchWorker {
                                 .as_ref()
                                 .is_some_and(|d| d.source == c.source && d.id == c.id);
                         if same_cached_as_delivered {
-                            if !rows.iter().any(|r| r.source == c.source && r.id == c.id) {
+                            if let Some(existing) = rows.iter_mut().find(|r| r.source == c.source && r.id == c.id) {
+                                if existing.verified.is_none() && c.verified.is_some() {
+                                    existing.verified = c.verified.clone();
+                                    existing.probe_failed = None;
+                                    existing.probe_timed_out = None;
+                                    existing.probe_error = None;
+                                }
+                            } else {
                                 rows.push(c.clone());
                             }
                             selected = Some((c.source.clone(), c.id.clone()));

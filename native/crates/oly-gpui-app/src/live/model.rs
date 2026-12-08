@@ -739,5 +739,32 @@ mod control_preview_tests {
  assert_eq!(prefer_progressive_pick(Some(candidate("qq","both",true,true,false)),Some(candidate("amlldb","both_bg",true,true,true)),&track,0.72).unwrap().id,"both_bg");
  assert_eq!(prefer_progressive_pick(Some(candidate("netease","n",true,true,false)),Some(candidate("qq","q",true,true,false)),&track,0.72).unwrap().id,"q");
  assert_eq!(prefer_progressive_pick(Some(candidate("qq","first",true,true,false)),Some(candidate("qq","second",true,true,false)),&track,0.72).unwrap().id,"first");
+
+ let song = Track {
+  title: "Young and Beautiful".into(),
+  artist: Some("Lana Del Rey".into()),
+  duration_ms: Some(235_000.0),
+  ..Default::default()
+ };
+ let mut bad_word = candidate("kugou", "short-317", true, true, false);
+ bad_word.percent = Some(30.0);
+ bad_word.duration_ms = Some(197_000.0);
+ let mut good_line = candidate("lrclib", "full-358", false, false, false);
+ good_line.percent = Some(95.0);
+ good_line.duration_ms = Some(238_000.0);
+ assert_eq!(
+  prefer_progressive_pick(Some(bad_word.clone()), Some(good_line.clone()), &song, 70.0)
+   .unwrap()
+   .id,
+  "full-358",
+  "qualified match must always replace an unqualified 30%/wrong-duration pick even with lower badges"
+ );
+ assert_eq!(
+  prefer_progressive_pick(Some(good_line), Some(bad_word), &song, 70.0)
+   .unwrap()
+   .id,
+  "full-358",
+  "unqualified 30% pick must never replace a qualified pick"
+ );
  }
 }

@@ -131,13 +131,43 @@ impl LyricsService {
             return None;
         }
         self.rescore(track, &mut entry.list);
+        let threshold = self.threshold();
+        let needs_reprobe = {
+            let mut best_unprobed: BTreeMap<&str, (f64, f64)> = BTreeMap::new();
+            let mut best_verified: BTreeMap<&str, f64> = BTreeMap::new();
+            for c in &entry.list {
+                let score = c.match_info.map(|m| m.score).unwrap_or(0.0);
+                let pct = c.match_info.map(|m| m.percent).or(c.percent).unwrap_or(0.0);
+                if c.verified.is_some() && c.probe_failed != Some(true) {
+                    let e = best_verified.entry(c.source.as_str()).or_insert(f64::NEG_INFINITY);
+                    if score > *e {
+                        *e = score;
+                    }
+                } else if c.verified.is_none() && c.probe_failed != Some(true) {
+                    let e = best_unprobed.entry(c.source.as_str()).or_insert((f64::NEG_INFINITY, 0.0));
+                    if score > e.0 {
+                        *e = (score, pct);
+                    }
+                }
+            }
+            best_unprobed.into_iter().any(|(src, (u_score, u_pct))| {
+                u_pct >= threshold && best_verified.get(src).is_none_or(|&v_score| u_score > v_score)
+            })
+        };
         let mut probed = entry.probed;
-        if !probed {
+        if !probed || needs_reprobe {
+            entry.list.sort_by(|a, b| {
+                let left = b.match_info.map(|m| m.score).unwrap_or(0.0);
+                let right = a.match_info.map(|m| m.score).unwrap_or(0.0);
+                left.partial_cmp(&right).unwrap_or(std::cmp::Ordering::Equal)
+            });
             probed = self.probe_round(transport, track, &mut entry.list, epoch);
             if !self.current(epoch) {
                 return Some(SearchResult { cancelled: true, ..Default::default() });
             }
         }
+        let policy = self.sort_policy();
+        entry.list.sort_by(|a, b| crate::picker::cand_sort_with(a, b, &policy));
         let list = entry.list.clone();
         progress(&list);
         self.store(key, entry, probed);
@@ -771,6 +801,13 @@ impl LyricsService {
             let mut verified_rows: Vec<(String, Verified)> = Vec::new();
             for index in &try_indices {
                 let row = list[*index].clone();
+                if let Some(verified) = row.verified.clone().filter(|_| row.probe_failed != Some(true)) {
+                    verified_rows.push((row.id.clone(), verified));
+                    if row.resolved_duration_ms().is_some() {
+                        break;
+                    }
+                    continue;
+                }
                 let budget=BudgetTransport::new(transport,per_probe_ms,epoch,&self.cache_epoch);
                 match self.fetch_lyrics(&budget, source, &row) {
                     Ok(result) => {
