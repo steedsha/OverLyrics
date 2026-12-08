@@ -208,18 +208,20 @@ pub fn position_at(frames: &[MaskKeyframe], offset: f32) -> f32 {
         None => 0.0,
         Some(first) if offset <= first.offset => first.position,
         Some(_) => {
-            for pair in frames.windows(2) {
-                let (a, b) = (pair[0], pair[1]);
-                if offset <= b.offset {
-                    let span = b.offset - a.offset;
-                    if span <= f32::EPSILON {
-                        return b.position;
-                    }
-                    let t = (offset - a.offset) / span;
-                    return a.position + (b.position - a.position) * t;
-                }
+            let idx = frames.partition_point(|f| f.offset < offset);
+            if idx == 0 {
+                return frames[0].position;
             }
-            frames.last().map(|f| f.position).unwrap_or(0.0)
+            let Some(&b) = frames.get(idx) else {
+                return frames.last().map(|f| f.position).unwrap_or(0.0);
+            };
+            let a = frames[idx - 1];
+            let span = b.offset - a.offset;
+            if span <= f32::EPSILON {
+                return b.position;
+            }
+            let t = (offset - a.offset) / span;
+            a.position + (b.position - a.position) * t
         }
     }
 }

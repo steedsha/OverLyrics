@@ -1,3 +1,5 @@
+use std::collections::VecDeque;
+
 use etagere::BucketedAtlasAllocator;
 use parking_lot::Mutex;
 use windows::Win32::Graphics::{
@@ -13,7 +15,9 @@ use gpui::{
     AtlasTile, Bounds, DevicePixels, PlatformAtlas, Point, Size,
 };
 
-pub(crate) struct DirectXAtlas(Mutex<AtlasState<DirectXAtlasTextures>>);
+const MAX_BLURRED_GLYPH_TILES: usize = 2048;
+
+pub(crate) struct DirectXAtlas(Mutex<(AtlasState<DirectXAtlasTextures>, VecDeque<AtlasKey>)>);
 
 struct DirectXAtlasTextures {
     device: ID3D11Device,
@@ -34,13 +38,16 @@ struct DirectXAtlasTexture {
 
 impl DirectXAtlas {
     pub(crate) fn new(device: &ID3D11Device, device_context: &ID3D11DeviceContext) -> Self {
-        DirectXAtlas(Mutex::new(AtlasState::new(DirectXAtlasTextures {
-            device: device.clone(),
-            device_context: device_context.clone(),
-            monochrome_textures: Default::default(),
-            polychrome_textures: Default::default(),
-            subpixel_textures: Default::default(),
-        })))
+        DirectXAtlas(Mutex::new((
+            AtlasState::new(DirectXAtlasTextures {
+                device: device.clone(),
+                device_context: device_context.clone(),
+                monochrome_textures: Default::default(),
+                polychrome_textures: Default::default(),
+                subpixel_textures: Default::default(),
+            }),
+            VecDeque::new(),
+        )))
     }
 
     /// Returns the view backing `id`, or `None` once every tile in it has been
@@ -52,7 +59,7 @@ impl DirectXAtlas {
         id: AtlasTextureId,
     ) -> Option<[Option<ID3D11ShaderResourceView>; 1]> {
         let lock = self.0.lock();
-        let texture = lock.backend.texture(id)?;
+        let texture = lock.0.backend.texture(id)?;
         Some(texture.view.clone())
     }
 
@@ -62,7 +69,8 @@ impl DirectXAtlas {
         device_context: &ID3D11DeviceContext,
     ) {
         let mut lock = self.0.lock();
-        lock.clear(|textures| {
+        lock.1.clear();
+        lock.0.clear(|textures| {
             textures.device = device.clone();
             textures.device_context = device_context.clone();
             textures.monochrome_textures = AtlasTextureList::default();
@@ -80,11 +88,26 @@ impl PlatformAtlas for DirectXAtlas {
             Option<(Size<DevicePixels>, std::borrow::Cow<'a, [u8]>)>,
         >,
     ) -> anyhow::Result<Option<AtlasTile>> {
-        self.0.lock().get_or_insert_with(key, build)
+        let is_blurred = matches!(key, AtlasKey::BlurredGlyph(..));
+        let mut lock = self.0.lock();
+        let mut built = false;
+        let result = lock.0.get_or_insert_with(key.clone(), &mut || {
+            built = true;
+            build()
+        });
+        if is_blurred && built && result.as_ref().is_ok_and(Option::is_some) {
+            lock.1.push_back(key);
+            while lock.1.len() > MAX_BLURRED_GLYPH_TILES {
+                if let Some(oldest) = lock.1.pop_front() {
+                    lock.0.remove(&oldest);
+                }
+            }
+        }
+        result
     }
 
     fn remove(&self, key: &AtlasKey) {
-        self.0.lock().remove(key);
+        self.0.lock().0.remove(key);
     }
 }
 

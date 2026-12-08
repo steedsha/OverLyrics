@@ -144,25 +144,49 @@ float4 glass_fragment(QuadOutput input) : SV_Target
 
   if (p_pass.z < 1.5)
   {
-    // A blur pass: rebuild the kernel so any sigma works, direction p_pass.xy.
-    // Preserves premultiplied RGB and coverage alpha so transparent desktop glass
-    // areas stay translucent instead of darkening to opaque black.
+    // Separable Gaussian using symmetric recurrence (1 exp() per pixel instead
+    // of 2*R+1) and hardware bilinear tap-pairing when step_px == 1.0 (halves
+    // texture fetches). Preserves premultiplied RGB and coverage alpha.
     float sigma = max(p_tuning.z, 0.01);
-    float4 acc = 0.0;
-    float ws = 0.0;
-    // Keep 3 sigma support at every DPI; stride linearly for very wide blurs (e.g. lens radius 74).
+    float2 inv_region = 1.0 / p_region.xy;
+    float2 uv_min = 0.5 * inv_region;
+    float2 uv_max = 1.0 - uv_min;
+    float4 acc = t_source.Sample(s_source, clamp(px * inv_region, uv_min, uv_max));
+    float ws = 1.0;
     float span = ceil(3.0 * sigma);
     float step_px = (span > 48.0) ? (span / 48.0) : 1.0;
     int radius = min(48, (int)ceil(span / step_px));
-    [loop]
-    for (int i = -radius; i <= radius; ++i)
+    float a = 0.5 * (step_px * step_px) / (sigma * sigma);
+    float r = exp(-a);
+    float q = r * r;
+    float g = 1.0;
+    if (step_px <= 1.0001)
     {
-      float dist = float(i) * step_px;
-      float w = exp(-0.5 * dist * dist / (sigma * sigma));
-      float2 offset = p_pass.xy * dist;
-      float2 sample_uv = clamp((px + offset) / p_region.xy, 0.5 / p_region.xy, 1.0 - 0.5 / p_region.xy);
-      acc += t_source.Sample(s_source, sample_uv) * w;
-      ws += w;
+      [loop]
+      for (int i = 1; i <= radius; i += 2)
+      {
+        float w1 = g * r; r *= q; g = w1;
+        float w2 = (i + 1 <= radius) ? (g * r) : 0.0;
+        if (i + 1 <= radius) { r *= q; g = w2; }
+        float w = w1 + w2;
+        float dist = (w > 1e-7) ? ((float(i) * w1 + float(i + 1) * w2) / w) : float(i);
+        float2 off = p_pass.xy * dist;
+        acc += t_source.Sample(s_source, clamp((px + off) * inv_region, uv_min, uv_max)) * w;
+        acc += t_source.Sample(s_source, clamp((px - off) * inv_region, uv_min, uv_max)) * w;
+        ws += 2.0 * w;
+      }
+    }
+    else
+    {
+      [loop]
+      for (int i = 1; i <= radius; ++i)
+      {
+        float w = g * r; r *= q; g = w;
+        float2 off = p_pass.xy * (float(i) * step_px);
+        acc += t_source.Sample(s_source, clamp((px + off) * inv_region, uv_min, uv_max)) * w;
+        acc += t_source.Sample(s_source, clamp((px - off) * inv_region, uv_min, uv_max)) * w;
+        ws += 2.0 * w;
+      }
     }
     result = acc / ws;
   }

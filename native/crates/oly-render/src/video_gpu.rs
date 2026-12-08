@@ -12,6 +12,8 @@
 
 #![allow(unsafe_code)]
 
+use std::sync::{Mutex, OnceLock};
+
 use anyhow::{Context, Result};
 use windows::Win32::Graphics::Direct3D::Fxc::{
     D3DCompile, D3DCOMPILE_ENABLE_STRICTNESS, D3DCOMPILE_OPTIMIZATION_LEVEL3,
@@ -48,10 +50,12 @@ pub struct VideoRenderer {
     width: u32,
     height: u32,
 
-    luma: ID3D11Texture2D,
-    luma_srv: ID3D11ShaderResourceView,
-    chroma: ID3D11Texture2D,
-    chroma_srv: ID3D11ShaderResourceView,
+    /// Lazily allocated only if the CPU `upload_nv12` path is invoked; zero-copy
+    /// `render_nv12_texture` keeps this `None` and saves two textures + SRVs.
+    planes: Mutex<Option<(ID3D11Texture2D, ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11ShaderResourceView)>>,
+    /// Cached `(raw_tex_ptr, luma_srv, chroma_srv)` for pooled NV12 textures so
+    /// steady playback performs zero `CreateShaderResourceView` COM calls/sec.
+    nv12_srv_cache: Mutex<Vec<(usize, ID3D11ShaderResourceView, ID3D11ShaderResourceView)>>,
 
     output: ID3D11Texture2D,
     output_rtv: ID3D11RenderTargetView,
@@ -99,12 +103,6 @@ impl VideoRenderer {
                 MiscFlags: 0,
             }
         };
-        let luma = create_texture(device, &plane_desc(DXGI_FORMAT_R8_UNORM, width, height))?;
-        let chroma = create_texture(
-            device,
-            &plane_desc(DXGI_FORMAT_R8G8_UNORM, width / 2, height / 2),
-        )?;
-
         // The composite target the fork's surface pipeline samples: BGRA8
         // (the window render target's family), bindable both as a surface
         // source and as this pass's render target.
@@ -113,8 +111,6 @@ impl VideoRenderer {
             (D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET).0 as u32;
         let output = create_texture(device, &output_desc)?;
 
-        let luma_srv = create_srv(device, &luma, DXGI_FORMAT_R8_UNORM)?;
-        let chroma_srv = create_srv(device, &chroma, DXGI_FORMAT_R8G8_UNORM)?;
         let output_rtv = {
             let mut rtv: Option<ID3D11RenderTargetView> = None;
             unsafe {
@@ -125,15 +121,13 @@ impl VideoRenderer {
             rtv.context("CreateRenderTargetView returned no view")?
         };
 
-        // video.hlsl: vertex shader is a vertex-id triangle strip (no vertex
-        // buffer); pixel shader is the proven colour maths.
-        let vertex_blob = compile("video_vertex", "vs_4_0")?;
-        let fragment_blob = compile("video_fragment", "ps_4_0")?;
+        // video.hlsl: cached DXBC bytecode (compiled once per process).
+        let (vertex_bc, fragment_bc) = video_shader_bytecode()?;
         let vertex = {
             let mut s: Option<ID3D11VertexShader> = None;
             unsafe {
                 device
-                    .CreateVertexShader(blob_bytes(&vertex_blob), None, Some(&mut s))
+                    .CreateVertexShader(vertex_bc, None, Some(&mut s))
                     .context("creating the video vertex shader")?;
             }
             s.context("CreateVertexShader returned no shader")?
@@ -142,7 +136,7 @@ impl VideoRenderer {
             let mut s: Option<ID3D11PixelShader> = None;
             unsafe {
                 device
-                    .CreatePixelShader(blob_bytes(&fragment_blob), None, Some(&mut s))
+                    .CreatePixelShader(fragment_bc, None, Some(&mut s))
                     .context("creating the video pixel shader")?;
             }
             s.context("CreatePixelShader returned no shader")?
@@ -178,10 +172,8 @@ impl VideoRenderer {
         let mut renderer = Self {
             width,
             height,
-            luma,
-            luma_srv,
-            chroma,
-            chroma_srv,
+            planes: Mutex::new(None),
+            nv12_srv_cache: Mutex::new(Vec::with_capacity(8)),
             output,
             output_rtv,
             vertex,
@@ -193,12 +185,48 @@ impl VideoRenderer {
         Ok(renderer)
     }
 
+    fn ensure_cpu_planes(
+        &self,
+    ) -> Result<(ID3D11Texture2D, ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11ShaderResourceView)> {
+        let mut guard = self.planes.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(cached) = guard.as_ref() {
+            return Ok(cached.clone());
+        }
+        let device =
+            unsafe { self.output.GetDevice() }.context("video output texture lost its device")?;
+        let plane_desc = |format, w, h| D3D11_TEXTURE2D_DESC {
+            Width: w,
+            Height: h,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: format,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let luma = create_texture(&device, &plane_desc(DXGI_FORMAT_R8_UNORM, self.width, self.height))?;
+        let chroma = create_texture(
+            &device,
+            &plane_desc(DXGI_FORMAT_R8G8_UNORM, self.width / 2, self.height / 2),
+        )?;
+        let luma_srv = create_srv(&device, &luma, DXGI_FORMAT_R8_UNORM)?;
+        let chroma_srv = create_srv(&device, &chroma, DXGI_FORMAT_R8G8_UNORM)?;
+        let entry = (luma, luma_srv, chroma, chroma_srv);
+        *guard = Some(entry.clone());
+        Ok(entry)
+    }
+
     /// The stream's colour facts changed (new source): update the constant
     /// block. Everything derives from Kr/Kb and the nominal range.
     pub fn set_colour_space(&mut self, space: &ColourSpace) -> Result<()> {
         let constants = VideoColour::new(space).shader_constants();
-        let device = unsafe { self.luma.GetDevice() }
-            .context("video luma texture lost its device")?;
+        let device = unsafe { self.output.GetDevice() }
+            .context("video output texture lost its device")?;
         let context = unsafe { device.GetImmediateContext() }
             .context("no immediate context from the video device")?;
         unsafe {
@@ -234,9 +262,10 @@ impl VideoRenderer {
             "chroma plane is {} bytes, expected {chroma_expected}",
             chroma.len()
         );
+        let (luma_tex, _, chroma_tex, _) = self.ensure_cpu_planes()?;
         unsafe {
             context.UpdateSubresource(
-                &self.luma,
+                &luma_tex,
                 0,
                 None,
                 luma.as_ptr() as *const _,
@@ -244,7 +273,7 @@ impl VideoRenderer {
                 0,
             );
             context.UpdateSubresource(
-                &self.chroma,
+                &chroma_tex,
                 0,
                 None,
                 chroma.as_ptr() as *const _,
@@ -262,50 +291,58 @@ impl VideoRenderer {
     /// are saved and restored, because this pass may run between GPUI draws
     /// (via the fork's paint hook) or inside a QA harness.
     pub fn render(&self, context: &ID3D11DeviceContext) -> Result<ID3D11Texture2D> {
-        self.draw(
-            context,
-            &[
-                self.luma_srv.clone(),
-                self.chroma_srv.clone(),
-            ],
-        )?;
+        let (_, luma_srv, _, chroma_srv) = self.ensure_cpu_planes()?;
+        self.draw(context, &[luma_srv, chroma_srv])?;
         Ok(self.output.clone())
     }
 
     /// Renders a decoder-owned NV12 texture (Task 9's `VideoSample.texture`,
     /// same device, same size) straight to the output: the two plane views
-    /// are created over the incoming texture, so there is no CPU staging and
-    /// no upload anywhere on this path.
-    ///
-    /// NV12 plane views are the documented D3D11 pattern for planar formats:
-    /// an SRV with `DXGI_FORMAT_R8_UNORM` reads the luma plane, one with
-    /// `DXGI_FORMAT_R8G8_UNORM` the chroma plane. The views are per-call —
-    /// each decoded sample carries its own texture — which is two view
-    /// creations per presented frame, not per pixel.
+    /// are cached per pooled texture handle, so steady playback allocates zero
+    /// COM SRVs per frame.
     pub fn render_nv12_texture(
         &self,
         context: &ID3D11DeviceContext,
         nv12: &ID3D11Texture2D,
     ) -> Result<ID3D11Texture2D> {
-        let device =
-            unsafe { self.output.GetDevice() }.context("video output texture lost its device")?;
-        let mut desc = D3D11_TEXTURE2D_DESC::default();
-        unsafe { nv12.GetDesc(&mut desc) };
-        anyhow::ensure!(
-            desc.Format == windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_NV12,
-            "sample texture format is {:?}, expected NV12",
-            desc.Format
-        );
-        anyhow::ensure!(
-            desc.Width == self.width && desc.Height == self.height,
-            "sample texture is {}x{}, renderer built for {}x{}",
-            desc.Width,
-            desc.Height,
-            self.width,
-            self.height
-        );
-        let luma_srv = create_srv(&device, nv12, DXGI_FORMAT_R8_UNORM)?;
-        let chroma_srv = create_srv(&device, nv12, DXGI_FORMAT_R8G8_UNORM)?;
+        use windows::core::Interface;
+        let key = nv12.as_raw() as usize;
+        let cached = {
+            let cache = self.nv12_srv_cache.lock().unwrap_or_else(|e| e.into_inner());
+            cache
+                .iter()
+                .find(|(k, _, _)| *k == key)
+                .map(|(_, l, c)| (l.clone(), c.clone()))
+        };
+        let (luma_srv, chroma_srv) = if let Some(pair) = cached {
+            pair
+        } else {
+            let device =
+                unsafe { self.output.GetDevice() }.context("video output texture lost its device")?;
+            let mut desc = D3D11_TEXTURE2D_DESC::default();
+            unsafe { nv12.GetDesc(&mut desc) };
+            anyhow::ensure!(
+                desc.Format == windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_NV12,
+                "sample texture format is {:?}, expected NV12",
+                desc.Format
+            );
+            anyhow::ensure!(
+                desc.Width == self.width && desc.Height == self.height,
+                "sample texture is {}x{}, renderer built for {}x{}",
+                desc.Width,
+                desc.Height,
+                self.width,
+                self.height
+            );
+            let luma_srv = create_srv(&device, nv12, DXGI_FORMAT_R8_UNORM)?;
+            let chroma_srv = create_srv(&device, nv12, DXGI_FORMAT_R8G8_UNORM)?;
+            let mut cache = self.nv12_srv_cache.lock().unwrap_or_else(|e| e.into_inner());
+            if cache.len() >= 8 {
+                cache.remove(0);
+            }
+            cache.push((key, luma_srv.clone(), chroma_srv.clone()));
+            (luma_srv, chroma_srv)
+        };
         self.draw(context, &[luma_srv, chroma_srv])?;
         Ok(self.output.clone())
     }
@@ -460,6 +497,19 @@ fn create_constant_buffer(device: &ID3D11Device) -> Result<ID3D11Buffer> {
             .context("creating the video constant buffer")?;
     }
     buffer.context("CreateBuffer returned no buffer")
+}
+
+fn video_shader_bytecode() -> Result<(&'static [u8], &'static [u8])> {
+    static CACHE: OnceLock<std::result::Result<(Vec<u8>, Vec<u8>), String>> = OnceLock::new();
+    let res = CACHE.get_or_init(|| {
+        let vs = compile("video_vertex", "vs_4_0").map_err(|e| format!("{e:#}"))?;
+        let ps = compile("video_fragment", "ps_4_0").map_err(|e| format!("{e:#}"))?;
+        Ok((blob_bytes(&vs).to_vec(), blob_bytes(&ps).to_vec()))
+    });
+    match res {
+        Ok((vs, ps)) => Ok((vs.as_slice(), ps.as_slice())),
+        Err(err) => anyhow::bail!("{err}"),
+    }
 }
 
 /// Compiles one entry of `shaders/video.hlsl`, reporting D3D's error log on

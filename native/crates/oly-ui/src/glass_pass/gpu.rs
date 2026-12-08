@@ -724,30 +724,43 @@ impl GlassRenderer {
         source_bgra: bool,
         output: Option<&ID3D11RenderTargetView>,
     ) -> Result<()> {
-        self.ensure_scratch(request.region)?;
-
         let params = self.params_for(request, 0.0, 1.0);
-        // Pass 0: horizontal blur into scratch[0].
-        self.run_pass(
-            &params,
-            [1.0, 0.0],
-            0.0,
-            scene,
-            &self.scratch[0].as_ref().unwrap().rtv,
-        )?;
-        // Pass 1: vertical blur into scratch[1].
-        let pass1 = Params {
-            pass: [0.0, 1.0, 0.0, 1.0],
-            ..params
+        // ClearCrystal (frost sigma < 0.35) samples the sharp scene directly in
+        // Pass 2 and never reads the blurred scratch, so skip both full-res
+        // RGBA16F blur passes entirely.
+        let needs_blur = params.tuning[2] >= 0.35;
+        let frosted_srv = if needs_blur {
+            self.ensure_scratch(request.region)?;
+            // Pass 0: horizontal blur into scratch[0].
+            self.run_pass(
+                &params,
+                [1.0, 0.0],
+                0.0,
+                scene,
+                &self.scratch[0].as_ref().unwrap().rtv,
+            )?;
+            // Pass 1: vertical blur into scratch[1].
+            let pass1 = Params {
+                pass: [0.0, 1.0, 0.0, 1.0],
+                ..params
+            };
+            let scratch0_srv = self.scratch[0].as_ref().unwrap().srv.clone();
+            self.run_pass(
+                &pass1,
+                [0.0, 1.0],
+                1.0,
+                Some(&scratch0_srv),
+                &self.scratch[1].as_ref().unwrap().rtv,
+            )?;
+            Some(self.scratch[1].as_ref().unwrap().srv.clone())
+        } else {
+            if self.scratch_size != request.region {
+                self.scratch_size = request.region;
+                self.scratch = [None, None];
+                self.output = None;
+            }
+            scene.cloned()
         };
-        let scratch0_srv = self.scratch[0].as_ref().unwrap().srv.clone();
-        self.run_pass(
-            &pass1,
-            [0.0, 1.0],
-            1.0,
-            Some(&scratch0_srv),
-            &self.scratch[1].as_ref().unwrap().rtv,
-        )?;
         // Pass 2: composite. `pass.w` carries the capture's channel order, which
         // survives the per-channel blur. A caller-supplied target is written
         // directly so a composited window panel needs no extra copy.
@@ -755,7 +768,6 @@ impl GlassRenderer {
             pass: [0.0, 0.0, 2.0, if source_bgra { 1.0 } else { 0.0 }],
             ..params
         };
-        let scratch1_srv = self.scratch[1].as_ref().unwrap().srv.clone();
         let owned;
         let output_rtv = match output {
             Some(target) => target,
@@ -771,7 +783,7 @@ impl GlassRenderer {
             self.context
                 .PSSetShaderResources(1, Some(&[scene.cloned()]));
         }
-        let result = self.run_pass(&pass2, [0.0, 0.0], 2.0, Some(&scratch1_srv), output_rtv);
+        let result = self.run_pass(&pass2, [0.0, 0.0], 2.0, frosted_srv.as_ref(), output_rtv);
         unsafe {
             self.context.PSSetShaderResources(1, Some(&[None]));
         }
@@ -911,8 +923,6 @@ impl GlassRenderer {
         unsafe {
             self.context
                 .OMSetRenderTargets(Some(&[Some(target.clone())]), None);
-            self.context
-                .ClearRenderTargetView(target, &[0.0, 0.0, 0.0, 1.0]);
             self.context.RSSetViewports(Some(&[D3D11_VIEWPORT {
                 TopLeftX: 0.0,
                 TopLeftY: 0.0,
@@ -972,12 +982,13 @@ impl GlassRenderer {
     }
 
     fn ensure_scratch(&mut self, region: (u32, u32)) -> Result<()> {
-        if self.scratch_size != region {
+        if self.scratch_size != region || self.scratch[0].is_none() || self.scratch[1].is_none() {
             let a = create_target(&self.device, region.0, region.1)?;
             let b = create_target(&self.device, region.0, region.1)?;
-            let out = create_target_rgba8(&self.device, region.0, region.1)?;
             self.scratch = [Some(a), Some(b)];
-            self.output = Some(out);
+            if self.scratch_size != region {
+                self.output = None;
+            }
             self.scratch_size = region;
         }
         Ok(())
@@ -1029,42 +1040,6 @@ fn create_target(device: &ID3D11Device, width: u32, height: u32) -> Result<Targe
         srv,
         rtv: rtv.context("no scratch RTV")?,
     })
-}
-
-fn create_target_rgba8(
-    device: &ID3D11Device,
-    width: u32,
-    height: u32,
-) -> Result<(ID3D11Texture2D, ID3D11RenderTargetView)> {
-    let desc = D3D11_TEXTURE2D_DESC {
-        Width: width,
-        Height: height,
-        MipLevels: 1,
-        ArraySize: 1,
-        Format: DXGI_FORMAT_R8G8B8A8_UNORM,
-        SampleDesc: DXGI_SAMPLE_DESC {
-            Count: 1,
-            Quality: 0,
-        },
-        Usage: D3D11_USAGE_DEFAULT,
-        BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
-        CPUAccessFlags: 0,
-        MiscFlags: 0,
-    };
-    let mut texture = None;
-    unsafe {
-        device
-            .CreateTexture2D(&desc, None, Some(&mut texture))
-            .context("creating the glass output target")?;
-    }
-    let texture = texture.context("CreateTexture2D returned no output")?;
-    let mut rtv = None;
-    unsafe {
-        device
-            .CreateRenderTargetView(&texture, None, Some(&mut rtv))
-            .context("creating the glass output RTV")?;
-    }
-    Ok((texture, rtv.context("no glass output RTV")?))
 }
 
 /// The final RGBA8 output target for the composite pass.

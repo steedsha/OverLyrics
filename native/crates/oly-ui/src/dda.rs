@@ -359,6 +359,9 @@ impl DdaBackdrop {
                 let same_tex = if same_dev {
                     out.desktop_copy.clone()
                 } else {
+                    // Cross-device shared textures require the producer context
+                    // to flush before the consumer device copies from them.
+                    unsafe { out.owner_context.Flush() };
                     None
                 };
                 (
@@ -585,7 +588,6 @@ fn acquire_latest_frame(out: &mut SharedOutput) -> bool {
                             if let Some(copy) = out.desktop_copy.as_ref() {
                                 unsafe {
                                     out.owner_context.CopyResource(copy, &tex);
-                                    out.owner_context.Flush();
                                 }
                                 out.has_frame = true;
                                 out.frame_seq = out.frame_seq.wrapping_add(1);

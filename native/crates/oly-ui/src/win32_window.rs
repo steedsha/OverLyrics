@@ -26,10 +26,10 @@ use windows::Win32::{
         },
         WindowsAndMessaging::{
             GWL_EXSTYLE, GetCursorPos, GetMessageW, GetWindowLongW, GetWindowRect, HWND_NOTOPMOST,
-            HWND_TOPMOST, MSG, PostThreadMessageW, SW_HIDE, SW_RESTORE, SW_SHOW, SWP_FRAMECHANGED,
-            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow,
-            SetWindowLongW, SetWindowPos, ShowWindow, WM_HOTKEY, WM_QUIT, WS_EX_APPWINDOW,
-            WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+            HWND_TOPMOST, IsIconic, IsWindowVisible, MSG, PostThreadMessageW, SW_HIDE, SW_RESTORE,
+            SW_SHOW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+            SetForegroundWindow, SetWindowLongW, SetWindowPos, ShowWindow, WM_HOTKEY, WM_QUIT,
+            WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
         },
     },
 };
@@ -111,8 +111,8 @@ pub fn set_window_visible(hwnd: isize, visible: bool) {
         }
         let h = HWND(hwnd as *mut core::ffi::c_void);
         if visible {
-            let _ = ShowWindow(h, SW_SHOW);
             let _ = ShowWindow(h, SW_RESTORE);
+            let _ = ShowWindow(h, SW_SHOW);
             let _ = SetForegroundWindow(h);
         } else {
             let _ = ShowWindow(h, SW_HIDE);
@@ -120,6 +120,23 @@ pub fn set_window_visible(hwnd: isize, visible: bool) {
     }
     #[cfg(not(target_os = "windows"))]
     let _ = (hwnd, visible);
+}
+
+/// Returns true when the given Win32 window is currently visible and not minimized.
+pub fn is_hwnd_visible(hwnd: isize) -> bool {
+    #[cfg(target_os = "windows")]
+    unsafe {
+        if hwnd == 0 {
+            return false;
+        }
+        let h = HWND(hwnd as *mut core::ffi::c_void);
+        IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = hwnd;
+        false
+    }
 }
 
 /// Disables Windows 11 DWM default 8px rounded corners and border stroke so custom-rounded transparent windows have crisp corners.

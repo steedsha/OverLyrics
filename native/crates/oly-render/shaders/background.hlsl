@@ -206,25 +206,46 @@ float4 layer_fragment(QuadVertexOut input) : SV_Target
 
 // -------------------------------------------------------------------- blur
 
-// FS_BLUR. A symmetric gaussian truncated at R=32 taps with the reference's
-// early-out. `p_sigma` is in the same units as the tap index, so sigma=16 means
-// 16 texels.
+// FS_BLUR. Bilinear tap-paired symmetric Gaussian (R=32 -> 16 paired taps)
+// using the exact recurrence g(k+1) = g(k)*r(k), r(k+1) = r(k)*q (only 1 exp()
+// per pixel instead of 32 and half the texture fetches).
 float4 blur_fragment(QuadVertexOut input) : SV_Target
 {
     float3 acc = t_source.Sample(s_linear_clamp, input.uv).rgb;
     float weight_sum = 1.0;
+    float a = 0.5 / max(p_sigma * p_sigma, 1e-6);
+    float r = exp(-a);
+    float q = r * r;
+    float g = 1.0;
     [loop]
-    for (int i = 1; i <= BLUR_RADIUS; ++i)
+    for (int i = 1; i <= BLUR_RADIUS; i += 2)
     {
-        float x = (float)i;
-        float w = exp(-0.5 * x * x / (p_sigma * p_sigma));
-        if (w < BLUR_CUTOFF)
+        float w1 = g * r;
+        r *= q;
+        g = w1;
+        if (w1 < BLUR_CUTOFF)
         {
             break;
         }
-        acc += t_source.Sample(s_linear_clamp, input.uv + p_dir * x).rgb * w;
-        acc += t_source.Sample(s_linear_clamp, input.uv - p_dir * x).rgb * w;
-        weight_sum += 2.0 * w;
+        float w2 = g * r;
+        r *= q;
+        g = w2;
+        if (i + 1 <= BLUR_RADIUS && w2 >= BLUR_CUTOFF)
+        {
+            float w = w1 + w2;
+            float offset = ((float)i * w1 + (float)(i + 1) * w2) / w;
+            acc += t_source.Sample(s_linear_clamp, input.uv + p_dir * offset).rgb * w;
+            acc += t_source.Sample(s_linear_clamp, input.uv - p_dir * offset).rgb * w;
+            weight_sum += 2.0 * w;
+        }
+        else
+        {
+            float offset = (float)i;
+            acc += t_source.Sample(s_linear_clamp, input.uv + p_dir * offset).rgb * w1;
+            acc += t_source.Sample(s_linear_clamp, input.uv - p_dir * offset).rgb * w1;
+            weight_sum += 2.0 * w1;
+            break;
+        }
     }
     return float4(acc / weight_sum, 1.0);
 }

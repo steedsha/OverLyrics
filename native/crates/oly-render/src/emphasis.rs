@@ -265,25 +265,27 @@ pub fn sample_glow(frames: &[GlowKeyframe], at: f64) -> GlowKeyframe {
             if at >= last.offset {
                 return *last;
             }
-            for pair in frames.windows(2) {
-                let (a, b) = (pair[0], pair[1]);
-                if at <= b.offset {
-                    let span = b.offset - a.offset;
-                    if span <= 0.0 {
-                        return b;
-                    }
-                    let f = (at - a.offset) / span;
-                    return GlowKeyframe {
-                        offset: at,
-                        scale: lerp(a.scale, b.scale, f),
-                        translate_x_em: lerp(a.translate_x_em, b.translate_x_em, f),
-                        translate_y_em: lerp(a.translate_y_em, b.translate_y_em, f),
-                        shadow_blur_em: lerp(a.shadow_blur_em, b.shadow_blur_em, f),
-                        shadow_alpha: lerp(a.shadow_alpha, b.shadow_alpha, f),
-                    };
-                }
+            let idx = frames.partition_point(|f| f.offset < at);
+            if idx == 0 {
+                return *first;
             }
-            *last
+            let Some(&b) = frames.get(idx) else {
+                return *last;
+            };
+            let a = frames[idx - 1];
+            let span = b.offset - a.offset;
+            if span <= 0.0 {
+                return b;
+            }
+            let f = (at - a.offset) / span;
+            GlowKeyframe {
+                offset: at,
+                scale: lerp(a.scale, b.scale, f),
+                translate_x_em: lerp(a.translate_x_em, b.translate_x_em, f),
+                translate_y_em: lerp(a.translate_y_em, b.translate_y_em, f),
+                shadow_blur_em: lerp(a.shadow_blur_em, b.shadow_blur_em, f),
+                shadow_alpha: lerp(a.shadow_alpha, b.shadow_alpha, f),
+            }
         }
     }
 }
@@ -300,18 +302,20 @@ pub fn sample_float(frames: &[FloatKeyframe], at: f64) -> f64 {
             if at >= last.offset {
                 return last.translate_y_em;
             }
-            for pair in frames.windows(2) {
-                let (a, b) = (pair[0], pair[1]);
-                if at <= b.offset {
-                    let span = b.offset - a.offset;
-                    if span <= 0.0 {
-                        return b.translate_y_em;
-                    }
-                    let f = (at - a.offset) / span;
-                    return lerp(a.translate_y_em, b.translate_y_em, f);
-                }
+            let idx = frames.partition_point(|f| f.offset < at);
+            if idx == 0 {
+                return first.translate_y_em;
             }
-            last.translate_y_em
+            let Some(&b) = frames.get(idx) else {
+                return last.translate_y_em;
+            };
+            let a = frames[idx - 1];
+            let span = b.offset - a.offset;
+            if span <= 0.0 {
+                return b.translate_y_em;
+            }
+            let f = (at - a.offset) / span;
+            lerp(a.translate_y_em, b.translate_y_em, f)
         }
     }
 }
