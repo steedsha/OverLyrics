@@ -146,7 +146,7 @@ impl GlassPanel {
 
     #[inline]
     fn assert_owner_thread(&self) {
-        debug_assert_eq!(
+        assert_eq!(
             std::thread::current().id(),
             self.owner_thread,
             "GlassPanel accessed from a non-owner thread"
@@ -369,6 +369,14 @@ impl GlassPanel {
 impl Drop for GlassPanel {
     fn drop(&mut self) {
         if !self.state.is_null() {
+            if std::thread::current().id() != self.owner_thread {
+                if !std::thread::panicking() {
+                    panic!("GlassPanel dropped on a non-owner thread");
+                }
+                log::error!("GlassPanel dropped on a non-owner thread while unwinding; leaking HookState to avoid D3D11 UB");
+                self.state = std::ptr::null_mut();
+                return;
+            }
             // The window may already be gone here, so only the Rust side is
             // reclaimed; the platform drops its surface registry with the window.
             unsafe { drop(Box::from_raw(self.state)) };

@@ -33,18 +33,14 @@
 
 use std::ffi::c_void;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use windows::Win32::Foundation::HMODULE;
-use windows::Win32::Graphics::Direct3D::Fxc::{
-    D3DCompile, D3DCOMPILE_ENABLE_STRICTNESS, D3DCOMPILE_OPTIMIZATION_LEVEL3,
-};
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0,
     D3D_FEATURE_LEVEL_11_1, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP,
-    ID3DBlob, ID3DInclude,
 };
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_INDEX_BUFFER, D3D11_BIND_RENDER_TARGET,
+    D3D11_BIND_INDEX_BUFFER, D3D11_BIND_RENDER_TARGET,
     D3D11_BIND_SHADER_RESOURCE, D3D11_BIND_VERTEX_BUFFER, D3D11_BLEND_DESC,
     D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, D3D11_BLEND_SRC_ALPHA,
     D3D11_BUFFER_DESC, D3D11_COLOR_WRITE_ENABLE_ALL,
@@ -80,6 +76,7 @@ const MESH_STRIDE: u32 = 32;
 /// `d3dcompiler_47.dll` ships with Windows, so `D3DCompile` is the portable
 /// choice. Compilation happens once per device (a few milliseconds); the
 /// bytecode is then reused for every frame.
+#[cfg(not(oly_precompiled_shaders))]
 const SHADER_SRC: &str = include_str!("../../shaders/background.hlsl");
 
 /// `renderer.ts` step parameters: omega (deg/s), rotation centre, scale.
@@ -1036,21 +1033,7 @@ fn create_sampler(device: &ID3D11Device) -> Result<ID3D11SamplerState> {
 }
 
 fn create_params(device: &ID3D11Device) -> Result<ID3D11Buffer> {
-    let desc = D3D11_BUFFER_DESC {
-        ByteWidth: PARAMS_BYTES as u32,
-        Usage: D3D11_USAGE_DEFAULT,
-        BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
-        CPUAccessFlags: 0,
-        MiscFlags: 0,
-        StructureByteStride: 0,
-    };
-    let mut buffer = None;
-    unsafe {
-        device
-            .CreateBuffer(&desc, None, Some(&mut buffer))
-            .context("creating the constant buffer")?;
-    }
-    buffer.context("CreateBuffer returned no constant buffer")
+    crate::d3d::create_constant_buffer(device, PARAMS_BYTES as u32, "background constant buffer")
 }
 
 fn create_blend(
@@ -1113,79 +1096,79 @@ fn create_rasterizer(device: &ID3D11Device) -> Result<ID3D11RasterizerState> {
 
 // ------------------------------------------------------------------ shaders
 
-fn compile(entry: &str, target: &str) -> Result<ID3DBlob> {
-    let mut entry_z = Vec::with_capacity(entry.len() + 1);
-    entry_z.extend_from_slice(entry.as_bytes());
-    entry_z.push(0);
-    let mut target_z = Vec::with_capacity(target.len() + 1);
-    target_z.extend_from_slice(target.as_bytes());
-    target_z.push(0);
-
-    let mut blob: Option<ID3DBlob> = None;
-    let mut errors: Option<ID3DBlob> = None;
-    let hr = unsafe {
-        D3DCompile(
-            SHADER_SRC.as_ptr() as *const c_void,
-            SHADER_SRC.len(),
-            PCSTR::from_raw(c"background.hlsl".as_ptr() as *const u8),
-            None,
-            None::<&ID3DInclude>,
-            PCSTR::from_raw(entry_z.as_ptr()),
-            PCSTR::from_raw(target_z.as_ptr()),
-            D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3,
-            0,
-            &mut blob,
-            Some(&mut errors),
-        )
-    };
-    if hr.is_err() {
-        let detail = errors
-            .map(|e| {
-                unsafe {
-                    String::from_utf8_lossy(std::slice::from_raw_parts(
-                        e.GetBufferPointer() as *const u8,
-                        e.GetBufferSize(),
-                    ))
-                }
-                .into_owned()
-            })
-            .unwrap_or_else(|| format!("{hr:?}"));
-        return Err(anyhow!("compiling {entry} ({target}): {detail}"));
-    }
-    blob.context("D3DCompile returned no bytecode")
+#[cfg(not(oly_precompiled_shaders))]
+fn compile(entry: &str, target: &str) -> Result<windows::Win32::Graphics::Direct3D::ID3DBlob> {
+    crate::d3d::compile_hlsl(SHADER_SRC, c"background.hlsl", entry, target)
 }
 
-fn blob_bytes(blob: &ID3DBlob) -> &[u8] {
-    unsafe {
-        std::slice::from_raw_parts(blob.GetBufferPointer() as *const u8, blob.GetBufferSize())
-    }
+#[cfg(not(oly_precompiled_shaders))]
+use crate::d3d::blob_bytes;
+
+#[cfg(oly_precompiled_shaders)]
+struct BgBytecode;
+
+#[cfg(oly_precompiled_shaders)]
+impl BgBytecode {
+    const QUAD_VS: &'static [u8] = include_bytes!(concat!(env!("OUT_DIR"), "/bg_quad_vs.dxbc"));
+    const FINAL_VS: &'static [u8] = include_bytes!(concat!(env!("OUT_DIR"), "/bg_final_vs.dxbc"));
+    const MESH_VS: &'static [u8] = include_bytes!(concat!(env!("OUT_DIR"), "/bg_mesh_vs.dxbc"));
+    const LAYER_PS: &'static [u8] = include_bytes!(concat!(env!("OUT_DIR"), "/bg_layer_ps.dxbc"));
+    const BLUR_PS: &'static [u8] = include_bytes!(concat!(env!("OUT_DIR"), "/bg_blur_ps.dxbc"));
+    const MIX_PS: &'static [u8] = include_bytes!(concat!(env!("OUT_DIR"), "/bg_mix_ps.dxbc"));
+    const FINAL_PS: &'static [u8] = include_bytes!(concat!(env!("OUT_DIR"), "/bg_final_ps.dxbc"));
+    const COPY_PS: &'static [u8] = include_bytes!(concat!(env!("OUT_DIR"), "/bg_copy_ps.dxbc"));
 }
 
 impl Pipelines {
     fn new(device: &ID3D11Device) -> Result<Self> {
-        let quad_vs_blob = compile("quad_vertex", "vs_4_1")?;
-        let final_vs_blob = compile("final_vertex", "vs_4_1")?;
-        let mesh_vs_blob = compile("mesh_vertex", "vs_4_1")?;
-        let layer_blob = compile("layer_fragment", "ps_4_1")?;
-        let blur_blob = compile("blur_fragment", "ps_4_1")?;
-        let mix_blob = compile("mix_fragment", "ps_4_1")?;
-        let final_blob = compile("final_fragment", "ps_4_1")?;
-        let copy_blob = compile("copy_fragment", "ps_4_1")?;
+        #[cfg(not(oly_precompiled_shaders))]
+        let (quad_vs_blob, final_vs_blob, mesh_vs_blob, layer_blob, blur_blob, mix_blob, final_blob, copy_blob) = (
+            compile("quad_vertex", "vs_4_1")?,
+            compile("final_vertex", "vs_4_1")?,
+            compile("mesh_vertex", "vs_4_1")?,
+            compile("layer_fragment", "ps_4_1")?,
+            compile("blur_fragment", "ps_4_1")?,
+            compile("mix_fragment", "ps_4_1")?,
+            compile("final_fragment", "ps_4_1")?,
+            compile("copy_fragment", "ps_4_1")?,
+        );
+        #[cfg(not(oly_precompiled_shaders))]
+        let (quad_vs_b, final_vs_b, mesh_vs_b, layer_b, blur_b, mix_b, final_b, copy_b) = (
+            blob_bytes(&quad_vs_blob),
+            blob_bytes(&final_vs_blob),
+            blob_bytes(&mesh_vs_blob),
+            blob_bytes(&layer_blob),
+            blob_bytes(&blur_blob),
+            blob_bytes(&mix_blob),
+            blob_bytes(&final_blob),
+            blob_bytes(&copy_blob),
+        );
+        #[cfg(oly_precompiled_shaders)]
+        let (quad_vs_b, final_vs_b, mesh_vs_b, layer_b, blur_b, mix_b, final_b, copy_b) = (
+            BgBytecode::QUAD_VS,
+            BgBytecode::FINAL_VS,
+            BgBytecode::MESH_VS,
+            BgBytecode::LAYER_PS,
+            BgBytecode::BLUR_PS,
+            BgBytecode::MIX_PS,
+            BgBytecode::FINAL_PS,
+            BgBytecode::COPY_PS,
+        );
 
-        let vertex = |blob: &ID3DBlob| -> Result<ID3D11VertexShader> {
+        let vertex = |bytes: &[u8]| -> Result<ID3D11VertexShader> {
             let mut shader = None;
             unsafe {
                 device
-                    .CreateVertexShader(blob_bytes(blob), None, Some(&mut shader))
+                    .CreateVertexShader(bytes, None, Some(&mut shader))
                     .context("creating a vertex shader")?;
             }
             shader.context("no vertex shader")
         };
-        let fragment = |blob: &ID3DBlob| -> Result<ID3D11PixelShader> {
+        let fragment = |bytes: &[u8]| -> Result<ID3D11PixelShader> {
             let mut shader = None;
             unsafe {
                 device
-                    .CreatePixelShader(blob_bytes(blob), None, Some(&mut shader))
+                    .CreatePixelShader(bytes, None, Some(&mut shader))
                     .context("creating a pixel shader")?;
             }
             shader.context("no pixel shader")
@@ -1227,7 +1210,7 @@ impl Pipelines {
                 device
                     .CreateInputLayout(
                         &mut elements,
-                        blob_bytes(&mesh_vs_blob),
+                        mesh_vs_b,
                         Some(&mut layout),
                     )
                     .context("creating the mesh input layout")?;
@@ -1238,14 +1221,14 @@ impl Pipelines {
         let (mesh_vertices, mesh_indices, index_count) = create_mesh_buffers(device)?;
 
         Ok(Self {
-            quad_vs: vertex(&quad_vs_blob)?,
-            final_vs: vertex(&final_vs_blob)?,
-            mesh_vs: vertex(&mesh_vs_blob)?,
-            layer_ps: fragment(&layer_blob)?,
-            blur_ps: fragment(&blur_blob)?,
-            mix_ps: fragment(&mix_blob)?,
-            final_ps: fragment(&final_blob)?,
-            copy_ps: fragment(&copy_blob)?,
+            quad_vs: vertex(quad_vs_b)?,
+            final_vs: vertex(final_vs_b)?,
+            mesh_vs: vertex(mesh_vs_b)?,
+            layer_ps: fragment(layer_b)?,
+            blur_ps: fragment(blur_b)?,
+            mix_ps: fragment(mix_b)?,
+            final_ps: fragment(final_b)?,
+            copy_ps: fragment(copy_b)?,
             mesh_layout: mesh_layout?,
             mesh_vertices,
             mesh_indices,

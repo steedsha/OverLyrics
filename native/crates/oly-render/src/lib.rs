@@ -11,6 +11,8 @@
 #![deny(unsafe_code)]
 
 pub mod background;
+#[cfg(windows)]
+pub(crate) mod d3d;
 pub mod emphasis;
 pub mod frame;
 pub mod glow;

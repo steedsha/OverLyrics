@@ -7,32 +7,24 @@
 
 use std::ffi::c_void;
 
-use anyhow::{Context as _, Result, anyhow};
+use anyhow::{Context as _, Result};
 use gpui_kit::{CustomSurfaceHandle, Window};
-use windows::Win32::Foundation::HMODULE;
-use windows::Win32::Graphics::Direct3D::Fxc::{
-    D3DCOMPILE_ENABLE_STRICTNESS, D3DCOMPILE_OPTIMIZATION_LEVEL3, D3DCompile,
-};
-use windows::Win32::Graphics::Direct3D::{
-    D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0,
-    D3D_FEATURE_LEVEL_11_1, D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP, ID3DBlob, ID3DInclude,
-};
+use windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP;
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE,
+    D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE,
     D3D11_BLEND_DESC, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD,
-    D3D11_BLEND_SRC_ALPHA, D3D11_BUFFER_DESC, D3D11_COLOR_WRITE_ENABLE_ALL,
-    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CULL_NONE, D3D11_FILL_SOLID,
-    D3D11_RASTERIZER_DESC, D3D11_RENDER_TARGET_BLEND_DESC, D3D11_SDK_VERSION,
+    D3D11_BLEND_SRC_ALPHA, D3D11_COLOR_WRITE_ENABLE_ALL,
+    D3D11_RENDER_TARGET_BLEND_DESC,
     D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_VIEWPORT,
-    D3D11CreateDevice, ID3D11BlendState, ID3D11Buffer, ID3D11Device, ID3D11DeviceContext,
+    ID3D11BlendState, ID3D11Buffer, ID3D11Device, ID3D11DeviceContext,
     ID3D11PixelShader, ID3D11RasterizerState, ID3D11RenderTargetView, ID3D11Texture2D,
     ID3D11VertexShader,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
-use windows::core::PCSTR;
 
 use crate::geometry::Box4;
 
+#[cfg(not(oly_precompiled_shaders))]
 const SHADER_SRC: &str = include_str!("../shaders/specular.hlsl");
 pub const MAX_SPECULAR_ITEMS: usize = 64;
 
@@ -186,50 +178,48 @@ pub struct SpecularRenderer {
 
 impl SpecularRenderer {
     pub fn new_own() -> Result<Self> {
-        let mut device = None;
-        let mut context = None;
-        let levels = [
-            D3D_FEATURE_LEVEL_11_1,
-            D3D_FEATURE_LEVEL_11_0,
-            D3D_FEATURE_LEVEL_10_1,
-        ];
-        unsafe {
-            D3D11CreateDevice(
-                None,
-                D3D_DRIVER_TYPE_HARDWARE,
-                HMODULE::default(),
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                Some(&levels),
-                D3D11_SDK_VERSION,
-                Some(&mut device),
-                None::<*mut D3D_FEATURE_LEVEL>,
-                Some(&mut context),
-            )
-            .context("creating D3D11 device for specular layer")?;
-        }
-        Self::from_device(
-            device.context("no D3D11 device")?,
-            context.context("no D3D11 context")?,
-        )
+        let (device, context) = crate::d3d::create_own_device("specular layer")?;
+        Self::from_device(device, context)
     }
 
     pub fn from_device(device: ID3D11Device, context: ID3D11DeviceContext) -> Result<Self> {
-        let vs_blob = compile("specular_vs", "vs_4_1")?;
-        let ps_blob = compile("specular_ps", "ps_4_1")?;
+        #[cfg(not(oly_precompiled_shaders))]
+        let (vs_blob, ps_blob) = (
+            crate::d3d::compile_hlsl(SHADER_SRC, c"specular.hlsl", "specular_vs", "vs_4_1")?,
+            crate::d3d::compile_hlsl(SHADER_SRC, c"specular.hlsl", "specular_ps", "ps_4_1")?,
+        );
+        #[cfg(not(oly_precompiled_shaders))]
+        let (vs_bytes, ps_bytes) = (
+            crate::d3d::blob_bytes(&vs_blob),
+            crate::d3d::blob_bytes(&ps_blob),
+        );
+        #[cfg(oly_precompiled_shaders)]
+        let (vs_bytes, ps_bytes): (&[u8], &[u8]) = (
+            include_bytes!(concat!(env!("OUT_DIR"), "/specular_vs.dxbc")),
+            include_bytes!(concat!(env!("OUT_DIR"), "/specular_ps.dxbc")),
+        );
         let mut vs = None;
         let mut ps = None;
         unsafe {
             device
-                .CreateVertexShader(blob_bytes(&vs_blob), None, Some(&mut vs))
+                .CreateVertexShader(vs_bytes, None, Some(&mut vs))
                 .context("creating specular vertex shader")?;
             device
-                .CreatePixelShader(blob_bytes(&ps_blob), None, Some(&mut ps))
+                .CreatePixelShader(ps_bytes, None, Some(&mut ps))
                 .context("creating specular pixel shader")?;
         }
-        let frame_cb = create_cbuffer(&device, std::mem::size_of::<FrameConstants>() as u32)?;
-        let batch_cb = create_cbuffer(&device, std::mem::size_of::<BatchConstants>() as u32)?;
+        let frame_cb = crate::d3d::create_cbuffer(
+            &device,
+            std::mem::size_of::<FrameConstants>() as u32,
+            "specular constant buffer",
+        )?;
+        let batch_cb = crate::d3d::create_cbuffer(
+            &device,
+            std::mem::size_of::<BatchConstants>() as u32,
+            "specular constant buffer",
+        )?;
         let blend = create_blend(&device)?;
-        let raster = create_raster(&device)?;
+        let raster = crate::d3d::create_rasterizer(&device, "specular rasterizer")?;
         Ok(Self {
             device,
             context,
@@ -373,57 +363,6 @@ impl SpecularLayer {
     }
 }
 
-fn compile(entry: &str, target: &str) -> Result<ID3DBlob> {
-    let entry_c = std::ffi::CString::new(entry)?;
-    let target_c = std::ffi::CString::new(target)?;
-    let mut code = None;
-    let mut errors = None;
-    let hr = unsafe {
-        D3DCompile(
-            SHADER_SRC.as_ptr() as *const c_void,
-            SHADER_SRC.len(),
-            PCSTR::null(),
-            None,
-            None::<&ID3DInclude>,
-            PCSTR(entry_c.as_ptr() as *const u8),
-            PCSTR(target_c.as_ptr() as *const u8),
-            D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3,
-            0,
-            &mut code,
-            Some(&mut errors),
-        )
-    };
-    if let Err(err) = hr {
-        let msg = errors
-            .as_ref()
-            .map(|b| String::from_utf8_lossy(blob_bytes(b)).into_owned())
-            .unwrap_or_default();
-        return Err(anyhow!("compiling specular.hlsl ({entry}): {err}\n{msg}"));
-    }
-    code.context("D3DCompile returned no shader blob")
-}
-
-fn blob_bytes(blob: &ID3DBlob) -> &[u8] {
-    unsafe {
-        std::slice::from_raw_parts(blob.GetBufferPointer() as *const u8, blob.GetBufferSize())
-    }
-}
-
-fn create_cbuffer(device: &ID3D11Device, byte_width: u32) -> Result<ID3D11Buffer> {
-    let desc = D3D11_BUFFER_DESC {
-        ByteWidth: (byte_width + 15) & !15,
-        Usage: D3D11_USAGE_DEFAULT,
-        BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
-        CPUAccessFlags: 0,
-        MiscFlags: 0,
-        StructureByteStride: 0,
-    };
-    let mut buf = None;
-    unsafe { device.CreateBuffer(&desc, None, Some(&mut buf)) }
-        .context("creating specular constant buffer")?;
-    buf.context("no specular constant buffer")
-}
-
 fn create_blend(device: &ID3D11Device) -> Result<ID3D11BlendState> {
     let mut desc = D3D11_BLEND_DESC::default();
     desc.RenderTarget[0] = D3D11_RENDER_TARGET_BLEND_DESC {
@@ -440,18 +379,6 @@ fn create_blend(device: &ID3D11Device) -> Result<ID3D11BlendState> {
     unsafe { device.CreateBlendState(&desc, Some(&mut state)) }
         .context("creating specular blend state")?;
     state.context("no specular blend state")
-}
-
-fn create_raster(device: &ID3D11Device) -> Result<ID3D11RasterizerState> {
-    let desc = D3D11_RASTERIZER_DESC {
-        FillMode: D3D11_FILL_SOLID,
-        CullMode: D3D11_CULL_NONE,
-        ..Default::default()
-    };
-    let mut state = None;
-    unsafe { device.CreateRasterizerState(&desc, Some(&mut state)) }
-        .context("creating specular rasterizer")?;
-    state.context("no specular rasterizer")
 }
 
 fn create_rt_texture(device: &ID3D11Device, width: u32, height: u32) -> Result<ID3D11Texture2D> {

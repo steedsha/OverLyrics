@@ -5,6 +5,8 @@
 
 pub mod chrome;
 pub mod color;
+#[cfg(windows)]
+pub(crate) mod d3d;
 pub mod dda;
 pub mod details;
 pub mod elastic;

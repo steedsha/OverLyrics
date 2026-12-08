@@ -12,23 +12,22 @@
 
 #![allow(unsafe_code)]
 
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
+#[cfg(not(oly_precompiled_shaders))]
+use std::sync::OnceLock;
 
 use anyhow::{Context, Result};
-use windows::Win32::Graphics::Direct3D::Fxc::{
-    D3DCompile, D3DCOMPILE_ENABLE_STRICTNESS, D3DCOMPILE_OPTIMIZATION_LEVEL3,
-};
 use windows::Win32::Graphics::Direct3D::{
-    D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP, D3D_SRV_DIMENSION_TEXTURE2D, ID3DBlob, ID3DInclude,
+    D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP, D3D_SRV_DIMENSION_TEXTURE2D,
 };
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8G8_UNORM, DXGI_FORMAT_R8_UNORM, DXGI_SAMPLE_DESC,
 };
-use windows::core::PCSTR;
 
 use super::video::{ColourSpace, VideoColour};
 
+#[cfg(not(oly_precompiled_shaders))]
 const VIDEO_SHADER: &str = include_str!("../shaders/video.hlsl");
 
 /// The D3D11 handle types this module hands out, re-exported so the
@@ -482,80 +481,32 @@ fn create_srv(
 }
 
 fn create_constant_buffer(device: &ID3D11Device) -> Result<ID3D11Buffer> {
-    let desc = D3D11_BUFFER_DESC {
-        ByteWidth: 16 * 4,
-        Usage: D3D11_USAGE_DEFAULT,
-        BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
-        CPUAccessFlags: 0,
-        MiscFlags: 0,
-        StructureByteStride: 0,
-    };
-    let mut buffer: Option<ID3D11Buffer> = None;
-    unsafe {
-        device
-            .CreateBuffer(&desc, None, Some(&mut buffer))
-            .context("creating the video constant buffer")?;
-    }
-    buffer.context("CreateBuffer returned no buffer")
+    crate::d3d::create_constant_buffer(device, 16 * 4, "video constant buffer")
 }
 
+#[cfg(oly_precompiled_shaders)]
+fn video_shader_bytecode() -> Result<(&'static [u8], &'static [u8])> {
+    Ok((
+        include_bytes!(concat!(env!("OUT_DIR"), "/video_vs.dxbc")),
+        include_bytes!(concat!(env!("OUT_DIR"), "/video_ps.dxbc")),
+    ))
+}
+
+#[cfg(not(oly_precompiled_shaders))]
 fn video_shader_bytecode() -> Result<(&'static [u8], &'static [u8])> {
     static CACHE: OnceLock<std::result::Result<(Vec<u8>, Vec<u8>), String>> = OnceLock::new();
     let res = CACHE.get_or_init(|| {
-        let vs = compile("video_vertex", "vs_4_0").map_err(|e| format!("{e:#}"))?;
-        let ps = compile("video_fragment", "ps_4_0").map_err(|e| format!("{e:#}"))?;
-        Ok((blob_bytes(&vs).to_vec(), blob_bytes(&ps).to_vec()))
+        let vs = crate::d3d::compile_hlsl(VIDEO_SHADER, c"video.hlsl", "video_vertex", "vs_4_0")
+            .map_err(|e| format!("{e:#}"))?;
+        let ps = crate::d3d::compile_hlsl(VIDEO_SHADER, c"video.hlsl", "video_fragment", "ps_4_0")
+            .map_err(|e| format!("{e:#}"))?;
+        Ok((
+            crate::d3d::blob_bytes(&vs).to_vec(),
+            crate::d3d::blob_bytes(&ps).to_vec(),
+        ))
     });
     match res {
         Ok((vs, ps)) => Ok((vs.as_slice(), ps.as_slice())),
         Err(err) => anyhow::bail!("{err}"),
-    }
-}
-
-/// Compiles one entry of `shaders/video.hlsl`, reporting D3D's error log on
-/// failure (the background pass's proven pattern).
-fn compile(entry: &str, target: &str) -> Result<ID3DBlob> {
-    let mut entry_z = Vec::with_capacity(entry.len() + 1);
-    entry_z.extend_from_slice(entry.as_bytes());
-    entry_z.push(0);
-    let mut target_z = Vec::with_capacity(target.len() + 1);
-    target_z.extend_from_slice(target.as_bytes());
-    target_z.push(0);
-
-    let mut blob: Option<ID3DBlob> = None;
-    let mut errors: Option<ID3DBlob> = None;
-    let hr = unsafe {
-        D3DCompile(
-            VIDEO_SHADER.as_ptr() as *const _,
-            VIDEO_SHADER.len(),
-            PCSTR::from_raw(c"video.hlsl".as_ptr() as *const u8),
-            None,
-            None::<&ID3DInclude>,
-            PCSTR::from_raw(entry_z.as_ptr() as *const u8),
-            PCSTR::from_raw(target_z.as_ptr() as *const u8),
-            D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3,
-            0,
-            &mut blob,
-            Some(&mut errors),
-        )
-    };
-    if hr.is_err() {
-        let detail = errors
-            .map(|e| unsafe {
-                String::from_utf8_lossy(std::slice::from_raw_parts(
-                    e.GetBufferPointer() as *const u8,
-                    e.GetBufferSize(),
-                ))
-                .into_owned()
-            })
-            .unwrap_or_else(|| format!("{hr:?}"));
-        return Err(anyhow::anyhow!("compiling {entry} ({target}): {detail}"));
-    }
-    blob.context("D3DCompile returned no bytecode")
-}
-
-fn blob_bytes(blob: &ID3DBlob) -> &[u8] {
-    unsafe {
-        std::slice::from_raw_parts(blob.GetBufferPointer() as *const u8, blob.GetBufferSize())
     }
 }

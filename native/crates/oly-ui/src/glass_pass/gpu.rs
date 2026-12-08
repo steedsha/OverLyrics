@@ -23,24 +23,16 @@
 use std::ffi::c_void;
 
 use anyhow::{anyhow, Context, Result};
-use windows::core::PCSTR;
-use windows::Win32::Foundation::HMODULE;
-use windows::Win32::Graphics::Direct3D::Fxc::{
-    D3DCompile, D3DCOMPILE_ENABLE_STRICTNESS, D3DCOMPILE_OPTIMIZATION_LEVEL3,
-};
-use windows::Win32::Graphics::Direct3D::{
-    ID3DBlob, ID3DInclude, D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_10_1,
-    D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1, D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP,
-};
+use windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP;
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11CreateDevice, ID3D11BlendState, ID3D11Buffer, ID3D11Device, ID3D11DeviceContext,
+    ID3D11BlendState, ID3D11Buffer, ID3D11Device, ID3D11DeviceContext,
     ID3D11PixelShader, ID3D11RasterizerState, ID3D11RenderTargetView, ID3D11SamplerState,
-    ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader, D3D11_BIND_CONSTANT_BUFFER,
+    ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader,
     D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_BLEND_DESC, D3D11_BLEND_ONE,
-    D3D11_BLEND_OP_ADD, D3D11_BLEND_ZERO, D3D11_BUFFER_DESC, D3D11_COLOR_WRITE_ENABLE_ALL,
-    D3D11_COMPARISON_ALWAYS, D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-    D3D11_CULL_NONE, D3D11_FILL_SOLID, D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_MAP_READ,
-    D3D11_RASTERIZER_DESC, D3D11_RENDER_TARGET_BLEND_DESC, D3D11_SAMPLER_DESC, D3D11_SDK_VERSION,
+    D3D11_BLEND_OP_ADD, D3D11_BLEND_ZERO, D3D11_COLOR_WRITE_ENABLE_ALL,
+    D3D11_COMPARISON_ALWAYS, D3D11_CPU_ACCESS_READ,
+    D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_MAP_READ,
+    D3D11_RENDER_TARGET_BLEND_DESC, D3D11_SAMPLER_DESC,
     D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_USAGE_DEFAULT,
     D3D11_USAGE_STAGING, D3D11_VIEWPORT,
 };
@@ -52,6 +44,7 @@ use super::{Material, Rect};
 
 /// The shader source is compiled at runtime with `D3DCompile` (see the module
 /// documentation of `background::gpu` for why).
+#[cfg(not(oly_precompiled_shaders))]
 const SHADER_SRC: &str = include_str!("../../shaders/glass.hlsl");
 
 /// One panel render request: the material, the panel rect in scene px, and the
@@ -493,18 +486,31 @@ impl Drop for GlassRenderer {
     }
 }
 
-/// Cached DXBC bytecode for the glass vertex and pixel shaders so `D3DCompile`
-/// runs at most once per process instead of stalling the UI thread on every `GlassPanel::create`.
-fn cached_shader_bytecode() -> Result<&'static (Vec<u8>, Vec<u8>)> {
+/// Precompiled (or cached) DXBC bytecode for the glass vertex and pixel shaders.
+#[cfg(oly_precompiled_shaders)]
+fn cached_shader_bytecode() -> Result<(&'static [u8], &'static [u8])> {
+    Ok((
+        include_bytes!(concat!(env!("OUT_DIR"), "/glass_quad_vs.dxbc")),
+        include_bytes!(concat!(env!("OUT_DIR"), "/glass_ps.dxbc")),
+    ))
+}
+
+#[cfg(not(oly_precompiled_shaders))]
+fn cached_shader_bytecode() -> Result<(&'static [u8], &'static [u8])> {
     static BYTECODE: std::sync::OnceLock<std::result::Result<(Vec<u8>, Vec<u8>), String>> =
         std::sync::OnceLock::new();
     let res = BYTECODE.get_or_init(|| {
-        let vs = compile("quad_vertex", "vs_4_1").map_err(|e| format!("{e:#}"))?;
-        let ps = compile("glass_fragment", "ps_4_1").map_err(|e| format!("{e:#}"))?;
-        Ok((blob_bytes(&vs).to_vec(), blob_bytes(&ps).to_vec()))
+        let vs = crate::d3d::compile_hlsl(SHADER_SRC, c"glass.hlsl", "quad_vertex", "vs_4_1")
+            .map_err(|e| format!("{e:#}"))?;
+        let ps = crate::d3d::compile_hlsl(SHADER_SRC, c"glass.hlsl", "glass_fragment", "ps_4_1")
+            .map_err(|e| format!("{e:#}"))?;
+        Ok((
+            crate::d3d::blob_bytes(&vs).to_vec(),
+            crate::d3d::blob_bytes(&ps).to_vec(),
+        ))
     });
     match res {
-        Ok(pair) => Ok(pair),
+        Ok((vs, ps)) => Ok((vs.as_slice(), ps.as_slice())),
         Err(msg) => Err(anyhow!("{msg}")),
     }
 }
@@ -530,38 +536,10 @@ fn make_pipelines(device: &ID3D11Device) -> Result<Pipelines> {
     })
 }
 
-fn blob_bytes(blob: &ID3DBlob) -> &[u8] {
-    unsafe {
-        std::slice::from_raw_parts(blob.GetBufferPointer() as *const u8, blob.GetBufferSize())
-    }
-}
-
 impl GlassRenderer {
     /// Builds a renderer on its own hardware D3D11 device (tests, QA).
     pub fn new_own() -> Result<Self> {
-        let mut device = None;
-        let mut context = None;
-        let levels = [
-            D3D_FEATURE_LEVEL_11_1,
-            D3D_FEATURE_LEVEL_11_0,
-            D3D_FEATURE_LEVEL_10_1,
-        ];
-        unsafe {
-            D3D11CreateDevice(
-                None,
-                D3D_DRIVER_TYPE_HARDWARE,
-                HMODULE::default(),
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                Some(&levels),
-                D3D11_SDK_VERSION,
-                Some(&mut device),
-                None::<*mut D3D_FEATURE_LEVEL>,
-                Some(&mut context),
-            )
-            .context("creating a D3D11 device for the glass pass")?;
-        }
-        let device = device.context("D3D11CreateDevice returned no device")?;
-        let context = context.context("D3D11CreateDevice returned no context")?;
+        let (device, context) = crate::d3d::create_own_device("the glass pass")?;
         Ok(Self::from_device_inner(device, context))
     }
 
@@ -1105,21 +1083,7 @@ fn create_staging(device: &ID3D11Device, width: u32, height: u32) -> Result<ID3D
 }
 
 fn create_params(device: &ID3D11Device) -> Result<ID3D11Buffer> {
-    let desc = D3D11_BUFFER_DESC {
-        ByteWidth: (PARAMS_BYTES.div_ceil(16) * 16) as u32,
-        Usage: D3D11_USAGE_DEFAULT,
-        BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
-        CPUAccessFlags: 0,
-        MiscFlags: 0,
-        StructureByteStride: 0,
-    };
-    let mut buffer = None;
-    unsafe {
-        device
-            .CreateBuffer(&desc, None, Some(&mut buffer))
-            .context("creating the glass constant buffer")?;
-    }
-    buffer.context("CreateBuffer returned no constant buffer")
+    crate::d3d::create_cbuffer(device, PARAMS_BYTES as u32, "glass constant buffer")
 }
 
 fn create_sampler(device: &ID3D11Device) -> Result<ID3D11SamplerState> {
@@ -1167,65 +1131,7 @@ fn create_blend(device: &ID3D11Device) -> Result<ID3D11BlendState> {
 }
 
 fn create_rasterizer(device: &ID3D11Device) -> Result<ID3D11RasterizerState> {
-    let desc = D3D11_RASTERIZER_DESC {
-        FillMode: D3D11_FILL_SOLID,
-        CullMode: D3D11_CULL_NONE,
-        FrontCounterClockwise: false.into(),
-        DepthBias: 0,
-        DepthBiasClamp: 0.0,
-        SlopeScaledDepthBias: 0.0,
-        DepthClipEnable: true.into(),
-        ScissorEnable: false.into(),
-        MultisampleEnable: false.into(),
-        AntialiasedLineEnable: false.into(),
-    };
-    let mut state = None;
-    unsafe {
-        device
-            .CreateRasterizerState(&desc, Some(&mut state))
-            .context("creating the glass rasterizer")?;
-    }
-    state.context("CreateRasterizerState returned no rasterizer")
-}
-
-fn compile(entry: &str, target: &str) -> Result<ID3DBlob> {
-    let mut entry_z = Vec::with_capacity(entry.len() + 1);
-    entry_z.extend_from_slice(entry.as_bytes());
-    entry_z.push(0);
-    let mut target_z = Vec::with_capacity(target.len() + 1);
-    target_z.extend_from_slice(target.as_bytes());
-    target_z.push(0);
-
-    let mut blob: Option<ID3DBlob> = None;
-    let mut errors: Option<ID3DBlob> = None;
-    let hr = unsafe {
-        D3DCompile(
-            SHADER_SRC.as_ptr() as *const c_void,
-            SHADER_SRC.len(),
-            PCSTR::from_raw(c"glass.hlsl".as_ptr() as *const u8),
-            None,
-            None::<&ID3DInclude>,
-            PCSTR::from_raw(entry_z.as_ptr()),
-            PCSTR::from_raw(target_z.as_ptr()),
-            D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3,
-            0,
-            &mut blob,
-            Some(&mut errors),
-        )
-    };
-    if hr.is_err() {
-        let detail = errors
-            .map(|e| unsafe {
-                String::from_utf8_lossy(std::slice::from_raw_parts(
-                    e.GetBufferPointer() as *const u8,
-                    e.GetBufferSize(),
-                ))
-                .into_owned()
-            })
-            .unwrap_or_else(|| format!("{hr:?}"));
-        return Err(anyhow!("compiling {entry} ({target}): {detail}"));
-    }
-    blob.context("D3DCompile returned no bytecode")
+    crate::d3d::create_rasterizer(device, "glass rasterizer")
 }
 
 #[cfg(test)]
