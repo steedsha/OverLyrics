@@ -20,6 +20,9 @@ pub mod scroll;
 pub mod timeline;
 pub mod transport;
 
+#[cfg(kani)]
+mod kani_proofs;
+
 pub use cache::{
     BitmapLedger, COVER_CACHE_BYTES, COVER_CACHE_ITEMS, CacheStats, TempBitmap, TextureCache,
     cover_cache,

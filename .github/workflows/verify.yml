@@ -1,0 +1,68 @@
+name: Formal Verification & Fuzz
+
+on:
+  pull_request:
+    paths:
+      - "native/crates/oly-core/**"
+      - "native/crates/oly-engine/**"
+      - "native/fuzz/**"
+      - ".github/workflows/verify.yml"
+  schedule:
+    - cron: "0 3 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core-engine-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: native
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native
+      - name: Run pure core/engine/contracts tests + property tests
+        run: cargo test -p oly-contracts -p oly-core -p oly-engine --no-fail-fast
+      - name: Compile benchmarks
+        run: cargo bench -p oly-core -p oly-engine --no-run
+
+  kani:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: native
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Kani
+        run: |
+          cargo install --locked kani-verifier
+          cargo kani setup
+      - name: Prove oly-core invariants
+        run: cargo kani -p oly-core
+      - name: Prove oly-engine invariants
+        run: cargo kani -p oly-engine
+
+  fuzz-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: native/fuzz
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - name: Install cargo-fuzz
+        run: cargo install --locked cargo-fuzz
+      - name: Smoke fuzz lyric_parsers (30s)
+        run: cargo fuzz run lyric_parsers -- -max_total_time=30
+      - name: Smoke fuzz krc_decrypt (30s)
+        run: cargo fuzz run krc_decrypt -- -max_total_time=30

@@ -49,6 +49,9 @@ pub mod translate_net;
 pub mod types;
 pub mod zhconv;
 
+#[cfg(kani)]
+mod kani_proofs;
+
 pub use arbiter::{
     GRADE_BOTH, GRADE_PLAIN, GRADE_TRANS, GRADE_WORD, Judgement, grade_of, grade_of_doc, judge,
     judge_with_threshold, should_upgrade, should_upgrade_doc,

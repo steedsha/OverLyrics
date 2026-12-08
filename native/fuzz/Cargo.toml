@@ -1,0 +1,24 @@
+[package]
+name = "oly-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+oly-engine = { path = "../crates/oly-engine" }
+
+[[bin]]
+name = "lyric_parsers"
+path = "fuzz_targets/lyric_parsers.rs"
+doc = false
+bench = false
+
+[[bin]]
+name = "krc_decrypt"
+path = "fuzz_targets/krc_decrypt.rs"
+doc = false
+bench = false
