@@ -53,7 +53,7 @@ pub struct LocalFolderMatch {
 #[derive(Default)]
 struct ScannerState {
     dir: Option<PathBuf>,
-    files: Vec<IndexedFile>,
+    files: Arc<Vec<IndexedFile>>,
     by_id: HashMap<String, usize>,
     parsed_cache: HashMap<String, LyricDoc>,
 }
@@ -97,7 +97,7 @@ impl LocalFolderScanner {
         {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             st.dir = clean.clone();
-            st.files.clear();
+            st.files = Arc::new(Vec::new());
             st.by_id.clear();
             st.parsed_cache.clear();
         }
@@ -122,7 +122,7 @@ impl LocalFolderScanner {
                 if generation.load(Ordering::SeqCst) != scan_gen {
                     return;
                 }
-                st.files = files;
+                st.files = Arc::new(files);
                 st.by_id = by_id;
                 scan_version.fetch_add(1, Ordering::SeqCst);
             });
@@ -137,7 +137,7 @@ impl LocalFolderScanner {
         self.generation.fetch_add(1, Ordering::SeqCst);
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.dir = clean.clone();
-        st.files.clear();
+        st.files = Arc::new(Vec::new());
         st.by_id.clear();
         st.parsed_cache.clear();
         if let Some(root) = clean {
@@ -145,7 +145,7 @@ impl LocalFolderScanner {
             for (i, f) in files.iter().enumerate() {
                 st.by_id.insert(f.id.clone(), i);
             }
-            st.files = files;
+            st.files = Arc::new(files);
         }
     }
 
@@ -168,13 +168,16 @@ impl LocalFolderScanner {
         }
         let norm_track = normalize_local_track(track);
         let want_artist = primary_artist(&norm_track);
-        let ranked: Vec<(f64, bool, IndexedFile)> = {
+        let files = {
             let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if st.files.is_empty() {
                 return Vec::new();
             }
+            Arc::clone(&st.files)
+        };
+        let ranked: Vec<(f64, bool, IndexedFile)> = {
             let mut hits = Vec::new();
-            for file in &st.files {
+            for file in files.iter() {
                 if let Some((percent, artist_verified)) = score_indexed_file(&norm_track, file) {
                     if percent >= threshold {
                         hits.push((percent, artist_verified, file.clone()));

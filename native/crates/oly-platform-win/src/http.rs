@@ -24,6 +24,7 @@ fn http_client() -> Result<&'static Client, String> {
         .get_or_init(|| {
             Client::builder()
                 .user_agent(DEFAULT_UA)
+                .connect_timeout(Duration::from_secs(10))
                 .pool_max_idle_per_host(2)
                 .pool_idle_timeout(Duration::from_secs(30))
                 .redirect(reqwest::redirect::Policy::custom(|attempt| {

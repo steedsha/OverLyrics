@@ -24,19 +24,39 @@
 
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use serde_json::{Map, Value};
+
+/// Shared configuration path keys used across settings, views, and live workers.
+///
+/// Centralizing dotted key names prevents silent typos across dynamic JSON reads
+/// and writes while keeping the on-disk document schema backwards-compatible.
+pub mod keys {
+    pub const DISPLAY: &str = "display";
+    pub const LYRICS: &str = "lyrics";
+    pub const SHOW_COVER: &str = "showCover";
+    pub const MOTION_COVER: &str = "motionCover";
+    pub const SHOW_TRANSLATION: &str = "showTranslation";
+    pub const LYRICS_CUSTOM_DIR: &str = "lyrics.customLyricsDir";
+    pub const WINDOW_CLOSE_ACTION: &str = "window.closeAction";
+    pub const WINDOW_WALLPAPER_DISPLAY: &str = "window.wallpaperDisplay";
+    pub const WINDOW_WALLPAPER_PAUSE_ON_OCCLUDE: &str = "window.wallpaperPauseOnOcclude";
+    pub const WINDOW_WALLPAPER_OCCLUSION_IGNORE: &str = "window.wallpaperOcclusionIgnoreProcesses";
+}
 
 /// Defaults shipped verbatim from the reference implementation.
 const DEFAULTS: &str = include_str!("config_defaults.json");
 
+fn default_config_ref() -> &'static Value {
+    static PARSED: OnceLock<Value> = OnceLock::new();
+    PARSED.get_or_init(|| serde_json::from_str(DEFAULTS).unwrap_or(Value::Null))
+}
+
 /// Parsed default configuration document (cached once per process).
 pub fn default_config() -> Value {
-    static PARSED: OnceLock<Value> = OnceLock::new();
-    PARSED
-        .get_or_init(|| serde_json::from_str(DEFAULTS).unwrap_or(Value::Null))
-        .clone()
+    default_config_ref().clone()
 }
 
 /// Accent colour used when `display.uiAccentColor` is absent or malformed.
@@ -118,27 +138,36 @@ impl From<PathBuf> for DataRoot {
 /// The loaded configuration document plus its on-disk home.
 pub struct ConfigStore {
     root: DataRoot,
-    data: Mutex<Value>,
+    data: RwLock<Arc<Value>>,
+    revision: AtomicU64,
+    write_lock: Mutex<()>,
 }
 
 impl ConfigStore {
     /// Read `<root>/config.json` (a missing or corrupt file means "fresh
-    /// install"), apply defaults and migrations, then write the result back.
+    /// install"), apply defaults and migrations, then write the result back
+    /// only when missing or modified.
     ///
     /// A corrupt file is replaced, but nothing else in the directory is ever
     /// touched - offsets and source memory are separate files owned elsewhere.
     pub fn load(root: &DataRoot) -> Result<Self> {
         let path = root.join("config.json");
-        let saved = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        let existing_text = std::fs::read_to_string(&path).ok();
+        let saved = existing_text
+            .as_deref()
+            .and_then(|text| serde_json::from_str::<Value>(text).ok())
             .unwrap_or(Value::Null);
 
         let data = compose(&saved);
-        persist(root, &data)?;
+        let serialized = serde_json::to_string_pretty(&data)?;
+        if existing_text.as_deref() != Some(serialized.as_str()) {
+            persist_text(root, &serialized)?;
+        }
         Ok(Self {
             root: root.clone(),
-            data: Mutex::new(data),
+            data: RwLock::new(Arc::new(data)),
+            revision: AtomicU64::new(1),
+            write_lock: Mutex::new(()),
         })
     }
 
@@ -150,16 +179,37 @@ impl ConfigStore {
         &self.root
     }
 
-    pub fn get(&self) -> Value {
-        self.lock().clone()
+    /// Monotonic counter incremented on every committed `patch` or `reset`.
+    pub fn revision(&self) -> u64 {
+        self.revision.load(Ordering::Acquire)
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Value> {
-        match self.data.lock() {
+    /// Cheap O(1) snapshot handle for read-only callers.
+    pub fn get_arc(&self) -> Arc<Value> {
+        Arc::clone(&self.read_data())
+    }
+
+    pub fn get(&self) -> Value {
+        (**self.read_data()).clone()
+    }
+
+    fn read_data(&self) -> std::sync::RwLockReadGuard<'_, Arc<Value>> {
+        match self.data.read() {
             Ok(guard) => guard,
-            // A panic while holding the lock cannot leave a half-merged
-            // document: every mutation happens on a clone and is swapped in
-            // only after the file write succeeded.
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    fn write_data(&self) -> std::sync::RwLockWriteGuard<'_, Arc<Value>> {
+        match self.data.write() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    fn lock_write(&self) -> std::sync::MutexGuard<'_, ()> {
+        match self.write_lock.lock() {
+            Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         }
     }
@@ -169,8 +219,8 @@ impl ConfigStore {
     /// Returns the new full document. On a write failure the previous document
     /// is left in place and the error is reported.
     pub fn patch(&self, patch: Value) -> Result<Value> {
-        let mut guard = self.lock();
-        let mut candidate = guard.clone();
+        let _writer = self.lock_write();
+        let mut candidate = (**self.read_data()).clone();
         // A patch that turns a section into a scalar would poison every later
         // read; only object patches for object sections are accepted.
         merge(&mut candidate, sanitize(&patch));
@@ -184,7 +234,8 @@ impl ConfigStore {
         candidate = scrub(candidate);
 
         persist(&self.root, &candidate)?;
-        *guard = candidate.clone();
+        *self.write_data() = Arc::new(candidate.clone());
+        self.revision.fetch_add(1, Ordering::Release);
         Ok(candidate)
     }
 
@@ -192,7 +243,8 @@ impl ConfigStore {
     /// keep their current value. Wiping the markers would replay them on the
     /// next start and silently undo whatever the user just changed.
     pub fn reset(&self) -> Result<Value> {
-        let prev = self.get();
+        let _writer = self.lock_write();
+        let prev = self.get_arc();
         let mut fresh = compose(&Value::Object(Map::new()));
 
         for (section, key) in [
@@ -218,7 +270,8 @@ impl ConfigStore {
         }
 
         persist(&self.root, &fresh)?;
-        *self.lock() = fresh.clone();
+        *self.write_data() = Arc::new(fresh.clone());
+        self.revision.fetch_add(1, Ordering::Release);
         Ok(fresh)
     }
 }
@@ -228,10 +281,14 @@ impl ConfigStore {
 /// Write-then-rename: a crash mid-write must not truncate the config. Any
 /// failure is returned; the caller decides whether to keep the old document.
 fn persist(root: &DataRoot, data: &Value) -> Result<()> {
+    let text = serde_json::to_string_pretty(data)?;
+    persist_text(root, &text)
+}
+
+fn persist_text(root: &DataRoot, text: &str) -> Result<()> {
     std::fs::create_dir_all(root.as_path())?;
     let path = root.join("config.json");
     let tmp = root.join("config.json.tmp");
-    let text = serde_json::to_string_pretty(data)?;
     std::fs::write(&tmp, text)?;
     if let Err(err) = std::fs::rename(&tmp, &path) {
         let _ = std::fs::remove_file(&tmp);
@@ -298,14 +355,13 @@ pub fn import_legacy_offsets(dir: &Path, legacy_dir: &Path) -> bool {
 
 /// Defaults <- saved patch <- migrations. Pure, so tests can drive it directly.
 fn compose(saved: &Value) -> Value {
-    let defaults: Value = serde_json::from_str(DEFAULTS).unwrap_or(Value::Null);
     let saved = if saved.is_object() {
         saved.clone()
     } else {
         Value::Object(Map::new())
     };
 
-    let mut data = defaults;
+    let mut data = default_config_ref().clone();
     merge(&mut data, sanitize(&saved));
     adopt_type_profiles(&mut data, &saved);
     migrate(&mut data, &saved);
@@ -318,7 +374,7 @@ fn compose(saved: &Value) -> Value {
 /// file turned into a scalar/array. Hand-edited configs otherwise make every
 /// later `config.window.x` read throw and the app "silently fails to start".
 fn sanitize(saved: &Value) -> Value {
-    let defaults: Value = serde_json::from_str(DEFAULTS).unwrap_or(Value::Null);
+    let defaults = default_config_ref();
     let mut out = saved.clone();
     if let (Some(out), Some(defaults)) = (out.as_object_mut(), defaults.as_object()) {
         for (key, value) in defaults {
@@ -800,5 +856,27 @@ mod tests {
         assert_eq!(dst["a"]["b"], 1);
         assert_eq!(dst["a"]["c"], 3);
         assert_eq!(dst["list"], serde_json::json!([9]));
+    }
+
+    #[test]
+    fn config_key_constants_exist_in_default_schema() {
+        let cfg = default_config();
+        let lookup = |dotted: &str| -> Option<&Value> {
+            let mut cur = &cfg;
+            for part in dotted.split('.') {
+                cur = cur.get(part)?;
+            }
+            Some(cur)
+        };
+        assert!(lookup(keys::DISPLAY).is_some());
+        assert!(lookup(keys::LYRICS).is_some());
+        assert!(lookup(keys::LYRICS_CUSTOM_DIR).is_some());
+        assert!(lookup(keys::WINDOW_CLOSE_ACTION).is_some());
+        assert!(lookup(keys::WINDOW_WALLPAPER_DISPLAY).is_some());
+        assert!(lookup(keys::WINDOW_WALLPAPER_PAUSE_ON_OCCLUDE).is_some());
+        assert!(lookup(keys::WINDOW_WALLPAPER_OCCLUSION_IGNORE).is_some());
+        assert!(cfg[keys::DISPLAY].get(keys::SHOW_COVER).is_some());
+        assert!(cfg[keys::DISPLAY].get(keys::MOTION_COVER).is_some());
+        assert!(cfg[keys::DISPLAY].get(keys::SHOW_TRANSLATION).is_some());
     }
 }

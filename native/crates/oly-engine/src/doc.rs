@@ -81,15 +81,14 @@ static INSTRUMENTAL_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 fn is_english_credit_label(text: &str) -> bool {
+    static ROLE_EXTRA_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\b(?:voice\s+memos?|bass|tubular\s+bells)\b").expect("role extra")
+    });
     let Some(m) = ENGLISH_CREDIT_RE.captures(text) else {
         return false;
     };
     let label = m[1].trim();
-    if !META_ROLE_EN_RE.is_match(label)
-        && !Regex::new(r"(?i)\b(?:voice\s+memos?|bass|tubular\s+bells)\b")
-            .expect("role extra")
-            .is_match(label)
-    {
+    if !META_ROLE_EN_RE.is_match(label) && !ROLE_EXTRA_RE.is_match(label) {
         return false;
     }
     label
@@ -312,6 +311,17 @@ pub struct ScoredCandidate {
     pub best: Candidate,
 }
 
+/// True when translation rows cover enough of the document to earn a `[翻译]`
+/// quality badge. Full-length tracks (> 8 lines) require at least 10% coverage
+/// so a few sporadic English-phrase translations in a Chinese song never
+/// masquerade as a translated release.
+pub fn has_substantial_translation(total_lines: usize, trans_lines: usize) -> bool {
+    if trans_lines == 0 {
+        return false;
+    }
+    total_lines <= 8 || trans_lines * 10 >= total_lines
+}
+
 /// `buildDoc(scored, ly)` — turn one source's raw payload into a document.
 pub fn build_doc(scored: &ScoredCandidate, ly: &RawLyrics) -> Option<BuiltDoc> {
     let mut base = parse_lyrics(&ly.raw)?;
@@ -361,6 +371,13 @@ pub fn build_doc(scored: &ScoredCandidate, ly: &RawLyrics) -> Option<BuiltDoc> {
     let out_lines: Vec<&ParsedLine> = base.lines.iter().filter(|l| l.start.is_some()).collect();
     if out_lines.is_empty() {
         return None;
+    }
+    if base.has_translation {
+        let trans_count = out_lines
+            .iter()
+            .filter(|l| l.trans.as_deref().is_some_and(|t| !t.trim().is_empty()))
+            .count();
+        base.has_translation = has_substantial_translation(out_lines.len(), trans_count);
     }
 
     let lines = out_lines
@@ -1107,4 +1124,19 @@ pub fn compose(
         errors,
     };
     serde_json::to_value(composed).expect("composed document serializes")
+}
+
+#[cfg(test)]
+mod translation_threshold_tests {
+    use super::*;
+
+    #[test]
+    fn sparse_translations_on_full_tracks_do_not_earn_translation_badge() {
+        assert!(!has_substantial_translation(112, 3));
+        assert!(!has_substantial_translation(50, 4));
+        assert!(has_substantial_translation(50, 5));
+        assert!(has_substantial_translation(34, 34));
+        assert!(has_substantial_translation(3, 1));
+        assert!(!has_substantial_translation(3, 0));
+    }
 }

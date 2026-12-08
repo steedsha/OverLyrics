@@ -14,7 +14,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::data::pinyin::PY_TABLE;
+use crate::data::pinyin;
 use crate::data::t2s::T2S_PAIRS;
 use crate::title_bridge;
 use crate::types::{Track, Candidate};
@@ -298,10 +298,7 @@ fn pinyin_forms(s: &str) -> Option<Vec<String>> {
         if !('\u{4e00}'..='\u{9fff}').contains(&ch) {
             continue;
         }
-        let readings = PY_TABLE
-            .binary_search_by_key(&ch, |(c, _)| *c)
-            .ok()
-            .map(|i| PY_TABLE[i].1)?;
+        let readings = pinyin::lookup(ch)?;
         let mut next = Vec::new();
         for f in &forms {
             for r in readings.split(',') {
@@ -599,18 +596,18 @@ pub fn compare_track(track: &Track, cand: &Candidate) -> TrackScore {
     }
 }
 
+static UNWANTED_VERSION_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)(?:\b(?:live|remix|dj|cover|karaoke|instrumental|acoustic|unplugged|demo|sped\s*up|slowed|reverb)\b|现场|現場|演唱|翻唱|伴奏|纯音乐|純音樂|钢琴版|鋼琴版|倍速|电音)",
+    )
+    .expect("unwanted version regex")
+});
+
 /// Live-search track scoring: normalises `durationSec`-only candidates (such as
 /// LRCLIB) and strongly penalises sources whose duration diverges blatantly from
 /// the playing track so mismatched cuts drop below the 70% picker threshold.
 pub fn score_candidate(track: &Track, cand: &Candidate) -> TrackScore {
-    let cand_ms = cand
-        .duration_ms
-        .filter(|d| d.is_finite() && *d > 0.0)
-        .or_else(|| {
-            cand.duration_sec
-                .filter(|d| d.is_finite() && *d > 0.0)
-                .map(|s| s * 1000.0)
-        });
+    let cand_ms = cand.resolved_duration_ms();
     let mut normalized = cand.clone();
     if normalized.duration_ms != cand_ms {
         normalized.duration_ms = cand_ms;
@@ -641,6 +638,14 @@ pub fn score_candidate(track: &Track, cand: &Candidate) -> TrackScore {
             result.level = LOW.to_string();
             result.raw_level = LOW.to_string();
         }
+    }
+    // Unwanted Live/Remix/Instrumental/Cover variants stay visible (>= 70%)
+    // as manual fallbacks, but drop below the high-match studio band (>= 85%).
+    if !UNWANTED_VERSION_RE.is_match(&track.title)
+        && UNWANTED_VERSION_RE.is_match(&normalized.title)
+    {
+        result.score = result.score.min(14.0);
+        result.percent = result.percent.min(75.0);
     }
     result
 }
@@ -704,5 +709,61 @@ mod candidate_scoring_tests {
         };
         let cross = score_candidate(&cross_song, &cross_cand);
         assert!(cross.percent >= 70.0, "expected >= 70%, got {}", cross.percent);
+    }
+
+    #[test]
+    fn unwanted_live_and_remix_variants_are_capped_below_studio_band() {
+        let studio_song = Track {
+            title: "Love wins all".into(),
+            artist: Some("IU".into()),
+            duration_ms: Some(271_000.0),
+            ..Default::default()
+        };
+        let live_cand = Candidate {
+            title: "Love wins all (2024 IU's Palette现场)".into(),
+            artists: Some(vec!["IU".into(), "D.O.".into()]),
+            duration_ms: Some(271_000.0),
+            ..Default::default()
+        };
+        let studio_cand = Candidate {
+            title: "Love wins all".into(),
+            artists: Some(vec!["IU (아이유)".into()]),
+            duration_ms: Some(271_000.0),
+            ..Default::default()
+        };
+        let live_score = score_candidate(&studio_song, &live_cand);
+        let studio_score = score_candidate(&studio_song, &studio_cand);
+        assert!(live_score.percent <= 75.0 && live_score.percent >= 70.0);
+        assert!(studio_score.percent > live_score.percent);
+
+        // Word-boundary safety: "Alive" and "(Bonus Track)" must not be penalised.
+        let alive_song = Track {
+            title: "Alive".into(),
+            artist: Some("Sia".into()),
+            duration_ms: Some(263_000.0),
+            ..Default::default()
+        };
+        let alive_cand = Candidate {
+            title: "Alive (Bonus Track)".into(),
+            artist: Some("Sia".into()),
+            duration_ms: Some(263_000.0),
+            ..Default::default()
+        };
+        assert!(score_candidate(&alive_song, &alive_cand).percent >= 95.0);
+
+        // When the playing track itself is Live, Live candidates are not penalised.
+        let live_song = Track {
+            title: "有点甜 (Live)".into(),
+            artist: Some("傅如乔".into()),
+            duration_ms: Some(234_000.0),
+            ..Default::default()
+        };
+        let matching_live = Candidate {
+            title: "有点甜 (Live)".into(),
+            artists: Some(vec!["傅如乔".into()]),
+            duration_ms: Some(234_000.0),
+            ..Default::default()
+        };
+        assert!(score_candidate(&live_song, &matching_live).percent >= 95.0);
     }
 }

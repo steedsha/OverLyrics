@@ -30,10 +30,7 @@ sha2 = "0.10"
 # by the Kit release itself (gpui-pre / gpui-pre-platform / gpui-pre-macros at
 # =0.3.12); we never depend on those crates directly so a second copy of the
 # GPUI types can never enter the graph.
-gpui-kit = { version = "0.9.1", default-features = false, features = [
-    "component",
-    "assets",
-] }
+gpui-kit = { version = "0.9.1", default-features = false }
 
 oly-contracts = { path = "crates/oly-contracts" }
 oly-core = { path = "crates/oly-core" }

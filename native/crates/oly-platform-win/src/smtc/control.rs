@@ -141,13 +141,14 @@ mod winrt {
         for i in 0..sessions.Size().unwrap_or(0) {
             let Ok(session) = sessions.GetAt(i) else { continue; };
             if session.SourceAppUserModelId().map(|id| id.to_string()).unwrap_or_default() != request.identity.app { continue; }
-            if live_identity(&session).as_ref() == Some(&request.identity) {
-                if target.is_some() { return false; } // ambiguous duplicate sessions
-                target = Some(session);
+            if let Some(identity) = live_identity(&session) {
+                if identity == request.identity {
+                    if target.is_some() { return false; } // ambiguous duplicate sessions
+                    target = Some((session, identity));
+                }
             }
         }
-        let Some(session) = target else { return false; };
-        let Some(identity) = live_identity(&session) else { return false; };
+        let Some((session, identity)) = target else { return false; };
         let controls = session.GetPlaybackInfo().and_then(|info| info.Controls());
         let enabled = controls.and_then(|c| match request.action {
             Action::Next => c.IsNextEnabled(),
@@ -180,20 +181,16 @@ mod winrt {
             if s.SourceAppUserModelId().map(|id| id.to_string()).unwrap_or_default() != request.app {
                 continue;
             }
-            if live_identity(&s).as_ref() == Some(&request.identity()) {
-                current = Some(s);
-                break;
+            if let Some(identity) = live_identity(&s) {
+                if identity == request.identity() {
+                    current = Some((s, identity));
+                    break;
+                }
             }
         }
-        let Some(current) = current else {
+        let Some((current, identity)) = current else {
             return false;
         };
-        let Some(identity) = live_identity(&current) else {
-            return false;
-        };
-        if identity != request.identity() {
-            return false;
-        }
         let enabled = current
             .GetPlaybackInfo()
             .and_then(|i| i.Controls())

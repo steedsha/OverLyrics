@@ -166,10 +166,30 @@ fn js_number(value: f64) -> String {
     }
 }
 
+static LRC_TIMING_RE: std::sync::LazyLock<regex::Regex> =
+    std::sync::LazyLock::new(|| regex::Regex::new(r"\[\d{1,3}:\d{1,2}").expect("lrc timing regex"));
+static QRC_TIMING_RE: std::sync::LazyLock<regex::Regex> =
+    std::sync::LazyLock::new(|| regex::Regex::new(r"\[\d+,\d+\]").expect("qrc timing regex"));
+static QRC_OR_CONTENT_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"LyricContent=|\[\d+,\d+\]").expect("qrc regex")
+});
+static NETEASE_TIMING_RE: std::sync::LazyLock<regex::Regex> =
+    std::sync::LazyLock::new(|| regex::Regex::new(r"\d{1,3}:\d{1,2}").expect("timing regex"));
+static AMLL_TTML_GATE_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r#"<p\b[^>]*\bbegin\s*=\s*""#).expect("ttml gate")
+});
+static QQ_CDATA_CONTENT_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"<content\b[^>]*>\s*<!\[CDATA\[([\s\S]*?)\]\]>").expect("qq content")
+});
+static QQ_CDATA_TS_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"<contentts\b[^>]*>\s*<!\[CDATA\[([\s\S]*?)\]\]>").expect("qq contentts")
+});
+static QQ_CDATA_ROMA_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"<contentroma\b[^>]*>\s*<!\[CDATA\[([\s\S]*?)\]\]>").expect("qq contentroma")
+});
+
 fn has_timing(text: &str) -> bool {
-    let lrc = regex::Regex::new(r"\[\d{1,3}:\d{1,2}").expect("lrc timing regex");
-    let qrc = regex::Regex::new(r"\[\d+,\d+\]").expect("qrc timing regex");
-    lrc.is_match(text) || qrc.is_match(text) || text.contains("LyricContent=")
+    LRC_TIMING_RE.is_match(text) || QRC_TIMING_RE.is_match(text) || text.contains("LyricContent=")
 }
 
 fn hex_bytes(text: &str) -> Option<Vec<u8>> {
@@ -464,10 +484,7 @@ impl LyricsSource for NeteaseSource {
             .pointer("/lrc/lyric")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        if !regex::Regex::new(r"\d{1,3}:\d{1,2}")
-            .expect("timing regex")
-            .is_match(lrc)
-        {
+        if !NETEASE_TIMING_RE.is_match(lrc) {
             return Err(ProviderError::Message(
                 "网易云音乐未提供此曲目的歌词".to_string(),
             ));
@@ -814,10 +831,7 @@ impl LyricsSource for QqSource {
         }
         let raw = if let Some(bytes) = hex_bytes(&original) {
             inflate_any(&triple_des_decrypt(&bytes))
-        } else if regex::Regex::new(r"\[\d{1,3}:\d{1,2}")
-            .expect("timing regex")
-            .is_match(&original)
-        {
+        } else if LRC_TIMING_RE.is_match(&original) {
             Some(original.clone())
         } else {
             None
@@ -833,17 +847,14 @@ impl LyricsSource for QqSource {
                 }));
             }
         };
-        let format = if regex::Regex::new(r"LyricContent=|\[\d+,\d+\]")
-            .expect("qrc regex")
-            .is_match(&raw)
-        {
+        let format = if QRC_OR_CONTENT_RE.is_match(&raw) {
             "qrc"
         } else {
             "lrc"
         };
         let has_roma = has_timing(&roma)
             || roma.contains("LyricContent=")
-            || regex::Regex::new(r"\[\d+,\d+\]").expect("qrc roma regex").is_match(&roma);
+            || QRC_TIMING_RE.is_match(&roma);
         Ok(ProviderResult {
             format: format.to_string(),
             translation_lrc: has_timing(&translation).then_some(translation),
@@ -883,17 +894,16 @@ impl QqSource {
             12_000,
         )?;
         let cleaned = xml.replace("<!--", "").replace("-->", "");
-        let cdata = |tag: &str| -> String {
-            let pattern = format!(
-                r"<{tag}\b[^>]*>\s*<!\[CDATA\[([\s\S]*?)\]\]>"
-            );
-            regex::Regex::new(&pattern)
-                .ok()
-                .and_then(|re| re.captures(&cleaned))
+        let cdata = |re: &regex::Regex| -> String {
+            re.captures(&cleaned)
                 .map(|caps| caps[1].trim().to_string())
                 .unwrap_or_default()
         };
-        Ok((cdata("content"), cdata("contentts"), cdata("contentroma")))
+        Ok((
+            cdata(&QQ_CDATA_CONTENT_RE),
+            cdata(&QQ_CDATA_TS_RE),
+            cdata(&QQ_CDATA_ROMA_RE),
+        ))
     }
 }
 
@@ -1186,10 +1196,7 @@ impl LyricsSource for AmlldbSource {
                     .unwrap_or_else(|| ProviderError::Message("AMLL 歌词下载失败".to_string())))
             }
         };
-        if !regex::Regex::new(r#"<p\b[^>]*\bbegin\s*=\s*""#)
-            .expect("ttml gate")
-            .is_match(&raw)
-        {
+        if !AMLL_TTML_GATE_RE.is_match(&raw) {
             // The probe classifies "格式错误" as definitively unusable; wording
             // matters, so keep it.
             return Err(ProviderError::Message(

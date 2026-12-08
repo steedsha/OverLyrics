@@ -95,6 +95,10 @@ pub struct PlayerPacket {
     /// Cover art as a local path or data URI; absent when the source has none.
     #[serde(default)]
     pub cover: Option<String>,
+    /// Raw encoded cover image bytes (PNG/JPEG/WebP) carried in-process from
+    /// SMTC without base64 round-tripping.
+    #[serde(skip)]
+    pub cover_bytes: Option<std::sync::Arc<[u8]>>,
     /// Explicitly replaces artwork, including clearing it with None.
     /// False + None means an unchanged cover was omitted.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -130,6 +134,10 @@ pub struct PlayerPacket {
     pub status: Option<PlaybackStatus>,
     #[serde(default)]
     pub timeline_source: String,
+    /// True when an in-process fixer (e.g. AMSMTCFix) already normalizes this
+    /// player's SMTC timeline, so player-specific lag workarounds are bypassed.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub timeline_normalized: bool,
     #[serde(default)]
     pub title: String,
     #[serde(default)]

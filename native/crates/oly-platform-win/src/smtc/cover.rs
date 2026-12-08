@@ -63,10 +63,21 @@ pub fn base64(bytes: &[u8]) -> String {
     out
 }
 
+/// Fast 64-bit FNV-1a hash of encoded cover bytes for O(1) dedup without
+/// multi-hundred-KB string comparisons.
+pub fn cover_hash(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for &b in bytes {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
 #[cfg(windows)]
-pub fn read_cover(
+pub fn read_cover_bytes(
     reference: &windows::Media::Control::GlobalSystemMediaTransportControlsSessionMediaProperties,
-) -> Option<String> {
+) -> Option<std::sync::Arc<[u8]>> {
     let thumbnail = reference.Thumbnail().ok()?;
     let stream = thumbnail.OpenReadAsync().and_then(|op| op.join()).ok()?;
     let size = stream.Size().ok()?;
@@ -84,6 +95,14 @@ pub fn read_cover(
     }
     let mut bytes = vec![0u8; loaded as usize];
     reader.ReadBytes(&mut bytes).ok()?;
+    Some(std::sync::Arc::from(bytes))
+}
+
+#[cfg(windows)]
+pub fn read_cover(
+    reference: &windows::Media::Control::GlobalSystemMediaTransportControlsSessionMediaProperties,
+) -> Option<String> {
+    let bytes = read_cover_bytes(reference)?;
     data_uri(&bytes)
 }
 

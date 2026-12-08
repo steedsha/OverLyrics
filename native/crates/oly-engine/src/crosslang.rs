@@ -11,7 +11,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::data::pinyin::PY_TABLE;
+use crate::data::pinyin;
 use crate::types::Candidate;
 use crate::zhconv::to_simplified;
 
@@ -68,12 +68,7 @@ pub fn chinese_artist_pinyin_variants(zh_artist: &str) -> Vec<String> {
     let syllables: Vec<&str> = simplified
         .chars()
         .filter(|c| CJK_RE.is_match(&c.to_string()))
-        .filter_map(|c| {
-            PY_TABLE
-                .binary_search_by_key(&c, |(k, _)| *k)
-                .ok()
-                .and_then(|i| PY_TABLE[i].1.split(',').next())
-        })
+        .filter_map(|c| pinyin::lookup(c).and_then(|s| s.split(',').next()))
         .collect();
     let mut out = Vec::new();
     match syllables.len() {

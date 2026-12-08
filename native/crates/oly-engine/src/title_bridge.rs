@@ -37,6 +37,17 @@ fn norm(text: &str) -> String {
     to_simplified(&trimmed)
 }
 
+/// Pre-normalized (lowercase, single-space, simplified) pairs matching `PAIRS`.
+const NORM_PAIRS: &[(&str, &str)] = &[
+    ("green light", "绿光"),
+    ("kite", "风筝"),
+    ("practice", "练习"),
+    ("i am fine", "我不难过"),
+    ("step aside", "搁浅"),
+    ("abscondence", "逃亡"),
+    ("that's the way i am", "我是我"),
+];
+
 /// True when `a` and `b` are a confirmed pair (in either direction).
 pub fn bridged(a: &str, b: &str) -> bool {
     let na = norm(a);
@@ -44,10 +55,9 @@ pub fn bridged(a: &str, b: &str) -> bool {
     if na.is_empty() || nb.is_empty() || na == nb {
         return false;
     }
-    PAIRS.iter().any(|(en, zh)| {
-        let (e, z) = (norm(en), norm(zh));
-        (na == e && nb == z) || (na == z && nb == e)
-    })
+    NORM_PAIRS
+        .iter()
+        .any(|&(e, z)| (na == e && nb == z) || (na == z && nb == e))
 }
 
 /// Number of curated pairs, surfaced by the QA goldens.

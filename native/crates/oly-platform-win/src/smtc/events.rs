@@ -33,27 +33,30 @@ pub struct PlayerState {
     pub start_ms: i64,
     pub last_updated_unix_ms: i64,
     pub position_available: bool,
+    pub timeline_normalized: bool,
     pub can_seek: bool,
     pub ctrl: Controls,
     pub track_changed: bool,
-    /// `None` omits the field; `Some(None)` sends an explicit null. The
-    /// renderer clears artwork on `null`, and re-serialising a cached 100 KB
-    /// data URL on every sample is what the omission avoids.
-    pub cover: Option<Option<String>>,
+    /// `None` omits the field; `Some(None)` clears artwork; `Some(Some(bytes))`
+    /// carries raw encoded image bytes without base64 round-tripping.
+    pub cover: Option<Option<std::sync::Arc<[u8]>>>,
 }
 
 impl PlayerState {
     /// The idle packet: `{"type":"state","idle":true}` and nothing else.
     pub fn into_packet(self, track_changed: bool) -> PlayerPacket {
         let _ = track_changed;
+        let cover_updated = self.cover.is_some();
+        let cover_bytes = self.cover.and_then(|c| c);
         PlayerPacket {
             album: self.album,
             album_artist: self.album_artist,
             app: self.app,
             artist: self.artist,
             can_seek: self.can_seek,
-            cover_updated: self.cover.is_some(),
-            cover: self.cover.and_then(|c| c),
+            cover_updated,
+            cover: None,
+            cover_bytes,
             ctrl: oly_contracts::TransportControls {
                 next: self.ctrl.next,
                 prev: self.ctrl.prev,
@@ -73,6 +76,7 @@ impl PlayerState {
             } else {
                 "unavailable".into()
             },
+            timeline_normalized: self.timeline_normalized,
             title: self.title,
             track_changed: self.track_changed,
             track_number: self.track_number as i64,
@@ -88,7 +92,8 @@ pub struct Dedup {
     pub last_status: Option<i32>,
     pub last_emit_tick: i64,
     pub cover_cache: Option<String>,
-    pub last_sent_cover: Option<String>,
+    pub last_sent_cover_hash: Option<u64>,
+    pub last_timeline_normalized: bool,
 }
 
 impl Dedup {
@@ -96,7 +101,8 @@ impl Dedup {
         self.last_key = String::new();
         self.last_status = None;
         self.cover_cache = None;
-        self.last_sent_cover = None;
+        self.last_sent_cover_hash = None;
+        self.last_timeline_normalized = false;
     }
 
     /// True when a pure position sample arrives too soon to be worth a packet.

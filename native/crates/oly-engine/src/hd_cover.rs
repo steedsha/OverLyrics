@@ -182,13 +182,25 @@ impl HdCoverResolver {
         }
     }
 
+    pub fn clear_memory(&mut self) {
+        self.hits.clear();
+        self.misses.clear();
+    }
+
     fn write_cache(&self, path: &Path, bytes: &[u8]) {
+        static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         if fs::create_dir_all(&self.cache_dir).is_err() {
             return;
         }
-        let tmp = path.with_extension("tmp");
+        let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let stem = path.file_name().and_then(|s| s.to_str()).unwrap_or("cover");
+        let tmp = self
+            .cache_dir
+            .join(format!("{stem}.{}.{seq}.tmp", std::process::id()));
         if fs::write(&tmp, bytes).is_ok() {
-            let _ = fs::rename(&tmp, path);
+            if fs::rename(&tmp, path).is_err() {
+                let _ = fs::remove_file(&tmp);
+            }
         }
         prune_cache(&self.cache_dir, DEFAULT_MAX_CACHE_MB * 1024 * 1024);
     }
@@ -218,7 +230,15 @@ fn prune_cache(dir: &Path, max_bytes: u64) {
         let path = entry.path();
         let ext = path.extension().and_then(|e| e.to_str());
         if ext == Some("tmp") {
-            let _ = fs::remove_file(&path);
+            let is_stale = entry
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| std::time::SystemTime::now().duration_since(t).ok())
+                .is_some_and(|age| age.as_secs() >= 60);
+            if is_stale {
+                let _ = fs::remove_file(&path);
+            }
             continue;
         }
         if ext != Some("img") {

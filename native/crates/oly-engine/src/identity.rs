@@ -326,7 +326,7 @@ pub fn artist_ok(cand_artists: &[String], want_artist: &str) -> bool {
 
 /// Candidate duration within ±3.5 s of the playing track.
 pub fn duration_ok(c: &Candidate, song: &Track) -> bool {
-    let dur = c.duration_sec.unwrap_or(0.0) * 1000.0;
+    let dur = c.resolved_duration_ms().unwrap_or(0.0);
     let want = song.duration_ms.unwrap_or(0.0);
     dur > 0.0 && want > 0.0 && (dur - want).abs() <= crate::crosslang::DURATION_IDENTITY_WINDOW_MS
 }
@@ -460,5 +460,14 @@ mod tests {
             ..Default::default()
         };
         assert!(identity_gate(&kr_cand, &kr_song));
+
+        // Live domestic providers populate `duration_ms` (leaving `duration_sec` None).
+        let ms_cand = Candidate {
+            title: "Mojito".into(),
+            artists: Some(vec!["周杰伦".into()]),
+            duration_ms: Some(185_000.0),
+            ..Default::default()
+        };
+        assert!(identity_gate(&ms_cand, &zh_song));
     }
 }

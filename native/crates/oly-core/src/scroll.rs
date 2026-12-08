@@ -194,6 +194,48 @@ impl Solver {
             }
         }
     }
+
+    /// Exact first and second derivatives `(velocity, acceleration)` in one
+    /// pass (at most one `exp()` + one `sin`/`cos` instead of 7 `sample()`
+    /// numerical-difference calls = 21 transcendentals per row per frame).
+    fn velocity_and_acceleration(&self, t: f64) -> (f64, f64) {
+        match *self {
+            Solver::Constant(_) => (0.0, 0.0),
+            Solver::Soft {
+                delta,
+                leftover,
+                angular_frequency: w,
+                ..
+            } => {
+                if t < 0.0 {
+                    return (0.0, 0.0);
+                }
+                let e = (t * w).exp();
+                let p = delta + t * leftover;
+                let v = -(leftover + w * p) * e;
+                let a = -(2.0 * w * leftover + w * w * p) * e;
+                (v, a)
+            }
+            Solver::Underdamped {
+                delta,
+                leftover,
+                damping_frequency: w,
+                decay: d,
+                ..
+            } => {
+                if t < 0.0 {
+                    return (0.0, 0.0);
+                }
+                let (s, c) = (t * w).sin_cos();
+                let e = (t * d).exp();
+                let amp = c * delta + s * leftover;
+                let damp = w * (-s * delta + c * leftover);
+                let v = -(damp + d * amp) * e;
+                let a = -((d * d - w * w) * amp + 2.0 * d * damp) * e;
+                (v, a)
+            }
+        }
+    }
 }
 
 fn solve_spring(from: f64, velocity: f64, to: f64, params: SpringParams) -> Solver {
@@ -229,14 +271,6 @@ fn solve_spring(from: f64, velocity: f64, to: f64, params: SpringParams) -> Solv
             decay: -(0.5 * damping) / mass,
         }
     }
-}
-
-fn derivative<F: Fn(f64) -> f64>(f: F, x: f64) -> f64 {
-    // The reference uses a central difference with h = 0.001 and feeds the
-    // result back into itself for the second derivative. Reproducing the step
-    // size matters for `arrived`, which compares those estimates to 0.01.
-    const H: f64 = 0.001;
-    (f(x + H) - f(x - H)) / (2.0 * H)
 }
 
 /// A scalar spring with the reference's queueing semantics.
@@ -293,23 +327,24 @@ impl Spring {
     }
 
     fn velocity(&self, t: f64) -> f64 {
-        derivative(|x| self.solver.sample(x), t)
-    }
-
-    fn acceleration(&self, t: f64) -> f64 {
-        let solver = self.solver;
-        derivative(move |x| derivative(|y| solver.sample(y), x), t)
+        self.solver.velocity_and_acceleration(t).0
     }
 
     /// The reference's rest test: position, velocity and acceleration all
     /// within 0.01, and nothing queued. The acceleration term is what stops the
     /// spring from being declared arrived at the top of its arc.
     pub fn arrived(&self) -> bool {
-        (self.target_position - self.current_position).abs() < 0.01
-            && self.velocity(self.current_time).abs() < 0.01
-            && self.acceleration(self.current_time).abs() < 0.01
-            && self.queued_params.is_none()
-            && self.queued_position.is_none()
+        if self.queued_params.is_some() || self.queued_position.is_some() {
+            return false;
+        }
+        if (self.target_position - self.current_position).abs() >= 0.01 {
+            return false;
+        }
+        if matches!(self.solver, Solver::Constant(_)) {
+            return true;
+        }
+        let (v, a) = self.solver.velocity_and_acceleration(self.current_time);
+        v.abs() < 0.01 && a.abs() < 0.01
     }
 
     pub fn set_position(&mut self, target: f64) {
@@ -319,6 +354,12 @@ impl Spring {
     }
 
     pub fn update(&mut self, delta_secs: f64) {
+        if matches!(self.solver, Solver::Constant(_))
+            && self.queued_params.is_none()
+            && self.queued_position.is_none()
+        {
+            return;
+        }
         self.current_time += delta_secs;
         self.current_position = self.solver.sample(self.current_time);
 
@@ -1081,10 +1122,18 @@ impl VisibleRange {
         // is [offset - motion - overscan, offset + container + motion + overscan].
         let top = -overscan_px - motion + offset;
         let bottom = container_height + overscan_px + motion + offset;
+        let upper = row_tops.partition_point(|&row_top| row_top <= bottom);
+        let mut start = row_tops[..upper]
+            .partition_point(|&row_top| row_top < top)
+            .saturating_sub(1);
+        while start > 0 && row_tops[start - 1] + row_heights[start - 1] >= top {
+            start -= 1;
+        }
         let mut first = row_tops.len();
         let mut last = 0;
-        for (index, (&row_top, &height)) in row_tops.iter().zip(row_heights).enumerate() {
-            let row_bottom = row_top + height;
+        for index in start..upper {
+            let row_top = row_tops[index];
+            let row_bottom = row_top + row_heights[index];
             if row_top <= bottom && row_bottom >= top {
                 first = first.min(index);
                 last = index.max(last);

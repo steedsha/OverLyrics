@@ -1,0 +1,431 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde_json::Value;
+
+use crate::strings::track_key;
+use crate::types::{Candidate, Track};
+
+use super::{CacheEntry, LyricsService, MemoryEntry, SEARCH_CACHE_MAX, SOURCE_MEMORY_MAX, now_ms};
+
+impl LyricsService {
+    // -------------------------------------------------------- source memory ---
+
+    fn memory_path(&self) -> PathBuf {
+        self.data_dir.join("source-memory.json")
+    }
+
+    pub fn load_source_memory(&self) -> usize {
+        let Ok(text) = std::fs::read_to_string(self.memory_path()) else {
+            return 0;
+        };
+        let Ok(value) = serde_json::from_str::<Value>(&text) else {
+            return 0;
+        };
+        let Some(object) = value.as_object() else {
+            return 0;
+        };
+        let mut memory = Self::lock(&self.source_memory);
+        for (key, entry) in object {
+            let Some(source) = entry.get("source").and_then(Value::as_str) else {
+                continue;
+            };
+            let cand = entry.get("cand").and_then(|cand| serde_json::from_value::<Candidate>(cand.clone()).ok());
+            memory.insert(
+                key.clone(),
+                MemoryEntry {
+                    source: source.to_string(),
+                    cand,
+                    at_ms: entry.get("at").and_then(Value::as_i64).unwrap_or(0),
+                    auto_pick: entry.get("auto").and_then(Value::as_bool).unwrap_or(false),
+                },
+            );
+        }
+        memory.len()
+    }
+
+    /// Only manual picks are written: an automatic pick is a session-local
+    /// decision, and persisting it would make a mediocre first answer stick.
+    pub fn save_source_memory(&self) {
+        let text = {
+            let memory = Self::lock(&self.source_memory);
+            let manual: BTreeMap<&String, Value> = memory
+                .iter()
+                .filter(|(_, entry)| !entry.auto_pick)
+                .map(|(key, entry)| {
+                    (
+                        key,
+                        serde_json::json!({
+                            "source": entry.source,
+                            "cand": entry.cand,
+                            "at": entry.at_ms,
+                        }),
+                    )
+                })
+                .collect();
+            let Ok(text) = serde_json::to_string(&manual) else {
+                return;
+            };
+            text
+        };
+        let _ = std::fs::create_dir_all(&self.data_dir);
+        let dest = self.memory_path();
+        let tmp = unique_tmp_path(&self.data_dir, "source-memory.json");
+        if std::fs::write(&tmp, text).is_ok() {
+            if std::fs::rename(&tmp, &dest).is_err() {
+                let _ = std::fs::remove_file(&tmp);
+            }
+        }
+    }
+
+    pub fn remembered_source(&self, track: &Track) -> Option<(String, Option<Candidate>)> {
+        let memory = Self::lock(&self.source_memory);
+        memory
+            .get(&track_key(track))
+            .map(|entry| (entry.source.clone(), entry.cand.clone()))
+    }
+
+    pub fn remembered_manual_source(&self,track:&Track)->Option<(String,Option<Candidate>)> {
+        Self::lock(&self.source_memory).get(&track_key(track)).filter(|entry|!entry.auto_pick).map(|entry|(entry.source.clone(),entry.cand.clone()))
+    }
+
+    /// Promote a session-local automatic pick to a persisted preference once the
+    /// listener has played normally past half the song, and persist its lyric
+    /// document into the bounded on-disk cache.
+    pub fn promote_source_memory(&self, track: &Track, source_id: &str, id: &str) -> bool {
+        let key = track_key(track);
+        let doc_saved = self.save_cached_doc_for(&key, source_id, id);
+        let promoted = {
+            let mut memory = Self::lock(&self.source_memory);
+            let Some(entry) = memory.get_mut(&key) else {
+                return doc_saved;
+            };
+            if entry.source != source_id || entry.cand.as_ref().is_some_and(|c| c.id != id) {
+                return doc_saved;
+            }
+            if !entry.auto_pick {
+                return doc_saved;
+            }
+            entry.auto_pick = false;
+            entry.at_ms = now_ms();
+            true
+        };
+        if promoted {
+            self.save_source_memory();
+            (self.log)(&format!("自动选择已转正落盘：[{}] {source_id} key={key}", track.title));
+        }
+        promoted || doc_saved
+    }
+
+    fn doc_cache_dir(&self) -> PathBuf {
+        self.data_dir.join("lyrics-cache")
+    }
+
+    fn doc_cache_limit_bytes(&self) -> u64 {
+        let cfg = (self.config)();
+        let mb = cfg
+            .get("lyrics")
+            .and_then(|l| l.get("lyricsCacheMB"))
+            .and_then(Value::as_f64)
+            .unwrap_or(50.0)
+            .clamp(10.0, 500.0);
+        (mb * 1024.0 * 1024.0).round() as u64
+    }
+
+    fn doc_cache_path(&self, key: &str, source_id: &str, id: &str) -> PathBuf {
+        doc_cache_path_in(&self.doc_cache_dir(), key, source_id, id)
+    }
+
+    fn track_cache_ref_path(&self, key: &str) -> PathBuf {
+        track_cache_ref_path_in(&self.doc_cache_dir(), key)
+    }
+
+    pub(super) fn save_cached_doc_async(&self, key: String, source_id: String, id: String, doc: Value, sync: bool) {
+        let dir = self.doc_cache_dir();
+        let limit = self.doc_cache_limit_bytes();
+        if sync {
+            write_cached_doc_files(&dir, limit, &key, &source_id, &id, &doc);
+        } else {
+            let _ = std::thread::Builder::new()
+                .name("lyric-cache-write".into())
+                .spawn(move || {
+                    write_cached_doc_files(&dir, limit, &key, &source_id, &id, &doc);
+                });
+        }
+    }
+
+    fn save_cached_doc_for(&self, key: &str, source_id: &str, id: &str) -> bool {
+        let doc = {
+            let docs = Self::lock(&self.last_chosen_docs);
+            docs.get(key)
+                .filter(|(_, s, doc_id, _)| s == source_id && doc_id == id)
+                .map(|(_, _, _, doc)| doc.clone())
+        };
+        let Some(doc) = doc else {
+            return false;
+        };
+        write_cached_doc_files(
+            &self.doc_cache_dir(),
+            self.doc_cache_limit_bytes(),
+            key,
+            source_id,
+            id,
+            &doc,
+        )
+    }
+
+    /// O(1) lookup for the most recently cached lyric doc for `track`,
+    /// regardless of whether it was auto-picked or manually selected.
+    pub fn load_any_cached_doc(&self, track: &Track) -> Option<(String, String, Value)> {
+        let key = track_key(track);
+        let ref_path = self.track_cache_ref_path(&key);
+        let text = std::fs::read_to_string(&ref_path).ok()?;
+        let parsed: Value = serde_json::from_str(&text).ok()?;
+        if parsed.get("trackKey").and_then(Value::as_str) != Some(key.as_str()) {
+            return None;
+        }
+        let source = parsed.get("source").and_then(Value::as_str)?.to_string();
+        let id = parsed.get("id").and_then(Value::as_str)?.to_string();
+        let doc = self.load_cached_doc(track, &source, &id)?;
+        Some((source, id, doc))
+    }
+
+    pub fn load_cached_doc(&self, track: &Track, source_id: &str, id: &str) -> Option<Value> {
+        let key = track_key(track);
+        let path = self.doc_cache_path(&key, source_id, id);
+        let text = std::fs::read_to_string(&path).ok()?;
+        let mut parsed: Value = serde_json::from_str(&text).ok()?;
+        if parsed.get("trackKey").and_then(Value::as_str) != Some(key.as_str())
+            || parsed.get("source").and_then(Value::as_str) != Some(source_id)
+            || parsed.get("id").and_then(Value::as_str) != Some(id)
+        {
+            return None;
+        }
+        let doc = parsed.get_mut("doc").map(Value::take)?;
+        // Refresh mtime only when older than 10 minutes to avoid redundant SSD writes on every play.
+        if let Ok(meta) = std::fs::metadata(&path) {
+            let needs_touch = meta
+                .modified()
+                .ok()
+                .and_then(|t| SystemTime::now().duration_since(t).ok())
+                .is_none_or(|age| age.as_secs() >= 600);
+            if needs_touch {
+                if let Ok(file) = std::fs::OpenOptions::new().write(true).open(&path) {
+                    let _ = file.set_modified(SystemTime::now());
+                }
+            }
+        }
+        Some(doc)
+    }
+
+    pub fn clear_source_memory(&self) -> usize {
+        let mut memory = Self::lock(&self.source_memory);
+        let count = memory.len();
+        memory.clear();
+        drop(memory);
+        let _ = std::fs::write(self.memory_path(), "{}");
+        count
+    }
+
+    pub fn clear_search_cache(&self) {
+        Self::lock(&self.search_cache).clear();
+        Self::lock(&self.search_states).clear();
+        Self::lock(&self.lyric_responses).clear();
+        self.lyric_bytes.store(0, Ordering::SeqCst);
+        self.invalidate();
+    }
+}
+
+fn fnv1a64(parts: &[&[u8]]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for part in parts {
+        for &b in *part {
+            hash ^= b as u64;
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+    }
+    hash
+}
+
+fn doc_cache_path_in(dir: &Path, key: &str, source_id: &str, id: &str) -> PathBuf {
+    let h1 = fnv1a64(&[key.as_bytes(), b"\x01", source_id.as_bytes(), b"\x01", id.as_bytes()]);
+    let h2 = fnv1a64(&[id.as_bytes(), b"\x02", source_id.as_bytes(), b"\x02", key.as_bytes()]);
+    dir.join(format!("{h1:016x}{h2:016x}.json"))
+}
+
+fn track_cache_ref_path_in(dir: &Path, key: &str) -> PathBuf {
+    let h = fnv1a64(&[b"tk\x01", key.as_bytes()]);
+    dir.join(format!("tk-{h:016x}.ref"))
+}
+
+fn unique_tmp_path(dir: &Path, base_name: &str) -> PathBuf {
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    dir.join(format!("{base_name}.{}.{seq}.tmp", std::process::id()))
+}
+
+pub(super) fn write_cached_doc_files(
+    dir: &Path,
+    limit_bytes: u64,
+    key: &str,
+    source_id: &str,
+    id: &str,
+    doc: &Value,
+) -> bool {
+    if std::fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    let payload = serde_json::json!({
+        "trackKey": key,
+        "source": source_id,
+        "id": id,
+        "doc": doc,
+    });
+    let Ok(bytes) = serde_json::to_vec(&payload) else {
+        return false;
+    };
+    let path = doc_cache_path_in(dir, key, source_id, id);
+    let base = path.file_name().and_then(|s| s.to_str()).unwrap_or("doc");
+    let tmp = unique_tmp_path(dir, base);
+    if std::fs::write(&tmp, bytes).is_err() {
+        return false;
+    }
+    if std::fs::rename(&tmp, &path).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return false;
+    }
+    let ref_payload = serde_json::json!({
+        "trackKey": key,
+        "source": source_id,
+        "id": id,
+    });
+    if let Ok(ref_bytes) = serde_json::to_vec(&ref_payload) {
+        let ref_path = track_cache_ref_path_in(dir, key);
+        let ref_base = ref_path.file_name().and_then(|s| s.to_str()).unwrap_or("ref");
+        let ref_tmp = unique_tmp_path(dir, ref_base);
+        if std::fs::write(&ref_tmp, ref_bytes).is_ok() {
+            if std::fs::rename(&ref_tmp, &ref_path).is_err() {
+                let _ = std::fs::remove_file(&ref_tmp);
+            }
+        }
+    }
+    enforce_doc_cache_budget(dir, limit_bytes);
+    true
+}
+
+fn enforce_doc_cache_budget(dir: &Path, limit_bytes: u64) {
+    static PRUNE_WRITES: AtomicU64 = AtomicU64::new(0);
+    let n = PRUNE_WRITES.fetch_add(1, Ordering::Relaxed);
+    // Avoid full read_dir on every single auto-pick write under production budgets.
+    if limit_bytes >= 1024 * 1024 && n % 8 != 0 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<(SystemTime, u64, PathBuf)> = Vec::new();
+    let mut refs: Vec<PathBuf> = Vec::new();
+    let mut live_jsons: BTreeSet<String> = BTreeSet::new();
+    let mut total: u64 = 0;
+    let now = SystemTime::now();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let ext = path.extension().and_then(|e| e.to_str());
+        if ext == Some("tmp") {
+            let is_stale = entry
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| now.duration_since(t).ok())
+                .is_some_and(|age| age.as_secs() >= 60);
+            if is_stale {
+                let _ = std::fs::remove_file(&path);
+            }
+            continue;
+        }
+        if ext == Some("ref") {
+            refs.push(path);
+            continue;
+        }
+        if ext != Some("json") {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let size = meta.len();
+        let mtime = meta.modified().unwrap_or(UNIX_EPOCH);
+        if let Some(name) = path.file_name().and_then(|s| s.to_str()) {
+            live_jsons.insert(name.to_string());
+        }
+        total = total.saturating_add(size);
+        files.push((mtime, size, path));
+    }
+    if total > limit_bytes {
+        files.sort_by_key(|(mtime, _, _)| *mtime);
+        for (_, size, path) in files {
+            if total <= limit_bytes {
+                break;
+            }
+            if std::fs::remove_file(&path).is_ok() {
+                if let Some(name) = path.file_name().and_then(|s| s.to_str()) {
+                    live_jsons.remove(name);
+                }
+                total = total.saturating_sub(size);
+            }
+        }
+    }
+    // Reap orphaned tk-*.ref pointers whose target .json has been evicted or removed.
+    for ref_path in refs {
+        let keep = std::fs::read_to_string(&ref_path)
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .and_then(|v| {
+                let k = v.get("trackKey")?.as_str()?;
+                let s = v.get("source")?.as_str()?;
+                let id = v.get("id")?.as_str()?;
+                let target = doc_cache_path_in(dir, k, s, id);
+                let name = target.file_name()?.to_str()?;
+                Some(live_jsons.contains(name))
+            })
+            .unwrap_or(false);
+        if !keep {
+            let _ = std::fs::remove_file(&ref_path);
+        }
+    }
+}
+
+pub(super) fn evict_search_cache(cache: &mut BTreeMap<String, CacheEntry>) {
+    while cache.len() > SEARCH_CACHE_MAX {
+        let oldest = cache
+            .iter()
+            .min_by_key(|(_, entry)| entry.at_ms)
+            .map(|(k, _)| k.clone());
+        match oldest {
+            Some(oldest) => {
+                cache.remove(&oldest);
+            }
+            None => break,
+        }
+    }
+}
+
+pub(super) fn evict_memory(memory: &mut BTreeMap<String, MemoryEntry>) {
+    while memory.len() > SOURCE_MEMORY_MAX {
+        let oldest = memory
+            .iter()
+            .min_by_key(|(_, entry)| entry.at_ms)
+            .map(|(k, _)| k.clone());
+        match oldest {
+            Some(oldest) => {
+                memory.remove(&oldest);
+            }
+            None => break,
+        }
+    }
+}

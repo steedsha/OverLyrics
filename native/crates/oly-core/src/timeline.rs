@@ -148,7 +148,15 @@ impl Timeline {
     /// backwards is treated as a jump even without the flag, because a clock
     /// that rewound cannot have done so by playing.
     pub fn sync(&mut self, time_ms: f64, force_seek: bool) -> TimelineDiff {
-        self.diff = TimelineDiff::default();
+        self.diff.added_playing.clear();
+        self.diff.removed_playing.clear();
+        self.diff.added_highlighted.clear();
+        self.diff.removed_highlighted.clear();
+        self.diff.has_changed = false;
+        self.diff.is_time_jumped = false;
+        self.diff.is_interlude_changed = false;
+        self.diff.is_scroll_to_changed = false;
+        self.diff.is_end_of_song_changed = false;
 
         let prev_interlude = self.snapshot.active_interlude;
         let prev_focus = self.snapshot.focus_on_interlude;
@@ -201,8 +209,14 @@ impl Timeline {
         self.snapshot.current_ms = time_ms;
         self.snapshot.latest_highlighted_index = self.highlighted.iter().next_back().copied();
         self.snapshot.is_end_of_song = past_last;
-        self.snapshot.playing = self.playing.iter().copied().collect();
-        self.snapshot.highlighted = self.highlighted.iter().copied().collect();
+        if self.diff.has_changed || self.snapshot.playing.len() != self.playing.len() {
+            self.snapshot.playing.clear();
+            self.snapshot.playing.extend(self.playing.iter().copied());
+        }
+        if self.diff.has_changed || self.snapshot.highlighted.len() != self.highlighted.len() {
+            self.snapshot.highlighted.clear();
+            self.snapshot.highlighted.extend(self.highlighted.iter().copied());
+        }
 
         self.diff.clone()
     }
@@ -210,18 +224,21 @@ impl Timeline {
     /// Step the sets forward from the playhead. Only rows the cursor has not
     /// passed yet can start, which is what makes this O(new rows) per frame.
     fn perform_playback(&mut self, time_ms: f64) {
-        let expired: Vec<usize> = self
-            .playing
-            .iter()
-            .copied()
-            .filter(|&id| match self.bounds.get(id) {
+        let mut any_expired = false;
+        for &id in &self.playing {
+            let expired = match self.bounds.get(id) {
                 Some(bound) => time_ms < bound.start_ms || bound.end_ms <= time_ms,
                 None => true,
-            })
-            .collect();
-        for id in expired {
-            self.playing.remove(&id);
-            self.diff.removed_playing.push(id);
+            };
+            if expired {
+                any_expired = true;
+                self.diff.removed_playing.push(id);
+            }
+        }
+        if any_expired {
+            for &id in &self.diff.removed_playing {
+                self.playing.remove(&id);
+            }
         }
 
         let len = self.bounds.len();

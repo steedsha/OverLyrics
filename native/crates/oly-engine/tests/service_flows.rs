@@ -511,14 +511,61 @@ fn verified_fast_source_is_delivered_before_slow_search_finishes() {
  assert!(early,"usable lyrics should reach playback while slow sources are still working");assert_eq!(result.list.len(),2);
 }
 
-#[test]
-fn each_source_probes_its_best_identity_match_before_provider_order() {
- let dir=temp_dir("probe-order");let counters=Arc::new(Counters::default());
- let mut ordinary=candidate("ordinary","稻香","周杰伦",223.);ordinary.album=Some("Other album".into());
- let mut exact=candidate("exact","稻香","周杰伦",223.);exact.album=Some("魔杰座".into());
- let t=track();assert!(oly_engine::matching::compare_track(&t,&exact).score>oly_engine::matching::compare_track(&t,&ordinary).score);
- let src=FakeSource::new("alpha",vec![ordinary,exact],&counters);
- let svc=service(&dir,vec![Box::new(src)],config(&[("alpha",true)]));
- let found=svc.search_all(&NoTransport,&t,SearchFlags::default());
- assert_eq!(found.list.iter().find(|c|c.verified.is_some()).unwrap().id,"exact");
-}
+ #[test]
+ fn each_source_probes_its_best_identity_match_before_provider_order() {
+  let dir=temp_dir("probe-order");let counters=Arc::new(Counters::default());
+  let mut ordinary=candidate("ordinary","稻香","周杰伦",223.);ordinary.album=Some("Other album".into());
+  let mut exact=candidate("exact","稻香","周杰伦",223.);exact.album=Some("魔杰座".into());
+  let t=track();assert!(oly_engine::matching::compare_track(&t,&exact).score>oly_engine::matching::compare_track(&t,&ordinary).score);
+  let src=FakeSource::new("alpha",vec![ordinary,exact],&counters);
+  let svc=service(&dir,vec![Box::new(src)],config(&[("alpha",true)]));
+  let found=svc.search_all(&NoTransport,&t,SearchFlags::default());
+  assert_eq!(found.list.iter().find(|c|c.verified.is_some()).unwrap().id,"exact");
+ }
+
+ #[test]
+ fn probe_stops_after_first_verified_when_duration_ms_is_present() {
+  let dir = temp_dir("probe-early-break-ms");
+  let counters = Arc::new(Counters::default());
+  let make_ms = |id: &str, album: &str| Candidate {
+   id: id.into(),
+   title: "稻香".into(),
+   artists: Some(vec!["周杰伦".into()]),
+   album: Some(album.into()),
+   duration_ms: Some(223_000.0),
+   ..Default::default()
+  };
+  let src = FakeSource::new(
+   "kugou",
+   vec![make_ms("c1", "魔杰座"), make_ms("c2", "其他"), make_ms("c3", "合集")],
+   &counters,
+  );
+  let svc = service(&dir, vec![Box::new(src)], config(&[("kugou", true)]));
+  let found = svc.search_all(&NoTransport, &track(), SearchFlags::default());
+  assert_eq!(counters.fetches.load(Ordering::SeqCst), 1, "should stop after verifying #1");
+  assert_eq!(found.list.iter().filter(|c| c.verified.is_some()).count(), 1);
+ }
+
+ #[test]
+ fn search_all_live_cancels_immediately_without_waiting_for_slow_provider() {
+  let dir = temp_dir("live-cancel");
+  let counters = Arc::new(Counters::default());
+  let slow = FakeSource::new("slow", vec![candidate("s1", "稻香", "周杰伦", 223.0)], &counters)
+   .before_search(Arc::new(|| std::thread::sleep(std::time::Duration::from_millis(1200))));
+  let svc = service(&dir, vec![Box::new(slow)], config(&[("slow", true)]));
+  let transport: Arc<dyn Transport> = Arc::new(NoTransport);
+  let epoch = svc.epoch();
+  let svc_cancel = Arc::clone(&svc);
+  std::thread::spawn(move || {
+   std::thread::sleep(std::time::Duration::from_millis(60));
+   svc_cancel.invalidate();
+  });
+  let started = std::time::Instant::now();
+  let res = svc.search_all_live(&transport, &track(), SearchFlags::default(), epoch, &mut |_| {});
+  assert!(res.cancelled);
+  assert!(
+   started.elapsed() < std::time::Duration::from_millis(350),
+   "search_all_live blocked too long after cancel: {:?}",
+   started.elapsed()
+  );
+ }

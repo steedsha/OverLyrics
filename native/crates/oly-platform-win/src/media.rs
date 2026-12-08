@@ -397,6 +397,8 @@ pub struct VideoDecoder {
     reader: Option<IMFSourceReader>,
     info: Option<StreamInfo>,
     queue: VecDeque<VideoSample>,
+    nv12_pool: Vec<ID3D11Texture2D>,
+    nv12_pool_size: (u32, u32),
     stats: DecodeStats,
     ended: bool,
     owns_com: bool,
@@ -407,27 +409,45 @@ impl VideoDecoder {
     /// calling thread has not done so already.
     pub fn new(device: ID3D11Device, context: ID3D11DeviceContext) -> anyhow::Result<Self> {
         let owns_com = ensure_com();
-        unsafe {
-            MFStartup(MF_VERSION, MFSTARTUP_LITE).context("starting Media Foundation")?;
+        if let Err(err) = unsafe { MFStartup(MF_VERSION, MFSTARTUP_LITE) } {
+            if owns_com {
+                unsafe { CoUninitialize() };
+            }
+            return Err(err).context("starting Media Foundation");
         }
 
-        // Hand MF the caller's device so hardware MFTs decode straight onto
-        // it — the plan's IMFDXGIDeviceManager wiring.
-        let device_as_dxgi: IDXGIDevice = device
-            .cast()
-            .context("casting the D3D11 device to IDXGIDevice")?;
-        let mut reset_token = 0u32;
-        let mut manager: Option<IMFDXGIDeviceManager> = None;
-        unsafe {
-            MFCreateDXGIDeviceManager(&mut reset_token, &mut manager)
-                .context("creating the DXGI device manager")?;
-        }
-        let dxgi_manager = manager.context("MFCreateDXGIDeviceManager returned no manager")?;
-        unsafe {
-            dxgi_manager
-                .ResetDevice(&device_as_dxgi, reset_token)
-                .context("binding the D3D11 device to the DXGI manager")?;
-        }
+        let setup = (|| -> anyhow::Result<IMFDXGIDeviceManager> {
+            // Hand MF the caller's device so hardware MFTs decode straight onto
+            // it — the plan's IMFDXGIDeviceManager wiring.
+            let device_as_dxgi: IDXGIDevice = device
+                .cast()
+                .context("casting the D3D11 device to IDXGIDevice")?;
+            let mut reset_token = 0u32;
+            let mut manager: Option<IMFDXGIDeviceManager> = None;
+            unsafe {
+                MFCreateDXGIDeviceManager(&mut reset_token, &mut manager)
+                    .context("creating the DXGI device manager")?;
+            }
+            let dxgi_manager = manager.context("MFCreateDXGIDeviceManager returned no manager")?;
+            unsafe {
+                dxgi_manager
+                    .ResetDevice(&device_as_dxgi, reset_token)
+                    .context("binding the D3D11 device to the DXGI manager")?;
+            }
+            Ok(dxgi_manager)
+        })();
+        let dxgi_manager = match setup {
+            Ok(mgr) => mgr,
+            Err(err) => {
+                unsafe {
+                    let _ = MFShutdown();
+                    if owns_com {
+                        CoUninitialize();
+                    }
+                }
+                return Err(err);
+            }
+        };
 
         Ok(Self {
             device,
@@ -436,6 +456,8 @@ impl VideoDecoder {
             reader: None,
             info: None,
             queue: VecDeque::new(),
+            nv12_pool: Vec::new(),
+            nv12_pool_size: (0, 0),
             stats: DecodeStats::default(),
             ended: false,
             owns_com,
@@ -626,7 +648,9 @@ impl VideoDecoder {
             if front.pts_ms >= playhead_ms {
                 break;
             }
-            let _ = self.pop_front();
+            if let Some(sample) = self.pop_front() {
+                self.recycle_texture(sample.texture, sample.width, sample.height);
+            }
             self.stats.dropped_late += 1;
         }
         // Refill toward the bound.
@@ -730,8 +754,10 @@ impl VideoDecoder {
         // device manager wired at creation the decoded texture lives on OUR
         // device (as an array slice), so a same-device GPU copy suffices —
         // no shared handles, no CPU round trip.
-        let texture =
-            unsafe { Self::texture_from_sample(&sample, &info, &self.device, &self.context)? };
+        let pooled = self.acquire_pooled_texture(info.width, info.height);
+        let texture = unsafe {
+            Self::texture_from_sample(&sample, &info, &self.device, &self.context, pooled)?
+        };
 
         #[cfg(test)]
         eprintln!(
@@ -753,11 +779,31 @@ impl VideoDecoder {
     /// for the hardware path (the usual case, via the DXGI device manager),
     /// or a one-time system-memory upload for the software fallback. The
     /// upload path is the degraded one the plan's performance gate excludes.
+    fn acquire_pooled_texture(&mut self, width: u32, height: u32) -> Option<ID3D11Texture2D> {
+        if self.nv12_pool_size != (width, height) {
+            self.nv12_pool.clear();
+            self.nv12_pool_size = (width, height);
+            return None;
+        }
+        self.nv12_pool.pop()
+    }
+
+    fn recycle_texture(&mut self, tex: ID3D11Texture2D, width: u32, height: u32) {
+        if self.nv12_pool_size != (width, height) {
+            self.nv12_pool.clear();
+            self.nv12_pool_size = (width, height);
+        }
+        if self.nv12_pool.len() < VIDEO_MAX_PENDING_SAMPLES + 2 {
+            self.nv12_pool.push(tex);
+        }
+    }
+
     unsafe fn texture_from_sample(
         sample: &IMFSample,
         info: &StreamInfo,
         device: &ID3D11Device,
         context: &ID3D11DeviceContext,
+        pooled: Option<ID3D11Texture2D>,
     ) -> anyhow::Result<ID3D11Texture2D> {
         // `GetBufferByIndex` covers the hardware path; `ConvertToContiguousBuffer`
         // linearizes multi-buffer samples for the software fallback.
@@ -776,17 +822,17 @@ impl VideoDecoder {
                     if let Ok(source) = unknown.cast::<ID3D11Texture2D>() {
                         let subresource = dxgi_buffer.GetSubresourceIndex().unwrap_or(0);
                         return Self::gpu_copy_same_device(
-                            &source, subresource, info, device, context,
+                            &source, subresource, info, device, context, pooled,
                         );
                     }
                 }
             }
         }
-        // Software fallback: system-memory NV12, uploaded once per frame.
-        Self::upload_system_memory(sample, info, device, context)
+        // Software fallback: system-memory NV12, uploaded directly from locked MF buffer.
+        Self::upload_system_memory(sample, info, device, context, pooled)
     }
 
-    /// The hardware path: copy the decoded array slice onto a plain NV12
+    /// The hardware path: copy the decoded array slice onto a pooled NV12
     /// texture the renderer can sample. Same device, GPU-only, no sync.
     unsafe fn gpu_copy_same_device(
         source: &ID3D11Texture2D,
@@ -794,41 +840,71 @@ impl VideoDecoder {
         info: &StreamInfo,
         device: &ID3D11Device,
         context: &ID3D11DeviceContext,
+        pooled: Option<ID3D11Texture2D>,
     ) -> anyhow::Result<ID3D11Texture2D> {
-        let own_desc = D3D11_TEXTURE2D_DESC {
-            Width: info.width,
-            Height: info.height,
-            MipLevels: 1,
-            ArraySize: 1,
-            Format: DXGI_FORMAT_NV12,
-            SampleDesc: DXGI_SAMPLE_DESC {
-                Count: 1,
-                Quality: 0,
-            },
-            Usage: D3D11_USAGE_DEFAULT,
-            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
-            CPUAccessFlags: 0,
-            MiscFlags: 0,
+        let own = match pooled {
+            Some(tex) => tex,
+            None => {
+                let own_desc = D3D11_TEXTURE2D_DESC {
+                    Width: info.width,
+                    Height: info.height,
+                    MipLevels: 1,
+                    ArraySize: 1,
+                    Format: DXGI_FORMAT_NV12,
+                    SampleDesc: DXGI_SAMPLE_DESC {
+                        Count: 1,
+                        Quality: 0,
+                    },
+                    Usage: D3D11_USAGE_DEFAULT,
+                    BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                    CPUAccessFlags: 0,
+                    MiscFlags: 0,
+                };
+                let mut own: Option<ID3D11Texture2D> = None;
+                device
+                    .CreateTexture2D(&own_desc, None, Some(&mut own))
+                    .context("creating the own-device NV12 texture")?;
+                own.context("no own-device texture")?
+            }
         };
-        let mut own: Option<ID3D11Texture2D> = None;
-        device
-            .CreateTexture2D(&own_desc, None, Some(&mut own))
-            .context("creating the own-device NV12 texture")?;
-        let own = own.context("no own-device texture")?;
         context.CopySubresourceRegion(&own, 0, 0, 0, 0, source, subresource, None);
         Ok(own)
     }
 
-    /// The software path: the buffer holds contiguous system-memory NV12
-    /// (Y plane then UV plane, pitch = width). One `UpdateSubresource`, no
-    /// staging texture, no readback. Marked degraded: this path does not meet
-    /// the plan's high-performance gate and is only a fallback.
+    /// The software path: upload directly from the locked MF buffer into a
+    /// pooled NV12 texture (zero intermediate `Vec<u8>` copy).
     unsafe fn upload_system_memory(
         sample: &IMFSample,
         info: &StreamInfo,
         device: &ID3D11Device,
         context: &ID3D11DeviceContext,
+        pooled: Option<ID3D11Texture2D>,
     ) -> anyhow::Result<ID3D11Texture2D> {
+        let own = match pooled {
+            Some(tex) => tex,
+            None => {
+                let own_desc = D3D11_TEXTURE2D_DESC {
+                    Width: info.width,
+                    Height: info.height,
+                    MipLevels: 1,
+                    ArraySize: 1,
+                    Format: DXGI_FORMAT_NV12,
+                    SampleDesc: DXGI_SAMPLE_DESC {
+                        Count: 1,
+                        Quality: 0,
+                    },
+                    Usage: D3D11_USAGE_DEFAULT,
+                    BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                    CPUAccessFlags: 0,
+                    MiscFlags: 0,
+                };
+                let mut own: Option<ID3D11Texture2D> = None;
+                device
+                    .CreateTexture2D(&own_desc, None, Some(&mut own))
+                    .context("creating the own-device NV12 texture")?;
+                own.context("no own-device texture")?
+            }
+        };
         let contiguous = sample
             .ConvertToContiguousBuffer()
             .context("linearizing the system-memory NV12 buffer")?;
@@ -843,52 +919,25 @@ impl VideoDecoder {
             let _ = contiguous.Unlock();
             anyhow::bail!("the NV12 buffer holds {cur_len} bytes, expected at least {needed}");
         }
-        let bytes = std::slice::from_raw_parts(ptr, needed).to_vec();
+        context.UpdateSubresource(&own, 0, None, ptr as _, info.width, 0);
         let _ = contiguous.Unlock();
-
-        let own_desc = D3D11_TEXTURE2D_DESC {
-            Width: info.width,
-            Height: info.height,
-            MipLevels: 1,
-            ArraySize: 1,
-            Format: DXGI_FORMAT_NV12,
-            SampleDesc: DXGI_SAMPLE_DESC {
-                Count: 1,
-                Quality: 0,
-            },
-            Usage: D3D11_USAGE_DEFAULT,
-            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
-            CPUAccessFlags: 0,
-            MiscFlags: 0,
-        };
-        let mut own: Option<ID3D11Texture2D> = None;
-        device
-            .CreateTexture2D(&own_desc, None, Some(&mut own))
-            .context("creating the own-device NV12 texture")?;
-        let own = own.context("no own-device texture")?;
-        // One upload for both planes: NV12 packs Y then UV contiguously with
-        // pitch = width.
-        context.UpdateSubresource(
-            &own,
-            0,
-            None,
-            bytes.as_ptr() as _,
-            info.width,
-            0,
-        );
         Ok(own)
     }
 
-    /// Drops every queued sample (and their textures).
+    /// Drops every queued sample (recycling textures into the pool).
     fn release_queue(&mut self) {
-        self.queue.clear();
+        while let Some(sample) = self.queue.pop_front() {
+            self.recycle_texture(sample.texture, sample.width, sample.height);
+        }
         self.stats.pending_bytes = 0;
     }
 
     /// The hidden-window release path: drop everything decoded, close the
     /// reader, keep the device.
     pub fn release(&mut self) {
-        self.release_queue();
+        self.queue.clear();
+        self.nv12_pool.clear();
+        self.stats.pending_bytes = 0;
         self.reader = None;
         self.info = None;
         self.ended = false;
@@ -898,6 +947,8 @@ impl VideoDecoder {
 impl Drop for VideoDecoder {
     fn drop(&mut self) {
         self.release();
+        // Drop MF COM interfaces before MFShutdown / CoUninitialize.
+        self.dxgi_manager = None;
         unsafe {
             let _ = MFShutdown();
             if self.owns_com {

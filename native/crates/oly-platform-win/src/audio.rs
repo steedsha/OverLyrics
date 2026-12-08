@@ -123,14 +123,36 @@ fn run_loopback(
     wobble_threshold: &AtomicU32,
     stop: &AtomicBool,
 ) -> windows::core::Result<()> {
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    let owns_com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() };
+    let mut last_err = Ok(());
+    while !stop.load(Ordering::Relaxed) {
+        match loopback_inner(level, beat, wobble, flash_threshold, wobble_threshold, stop) {
+            Ok(()) => {
+                last_err = Ok(());
+                break;
+            }
+            Err(err) => {
+                // Default endpoint changes (headphones/Bluetooth) invalidate
+                // the loopback client. Back off and re-acquire cleanly.
+                last_err = Err(err);
+                level.store(0.0f32.to_bits(), Ordering::Relaxed);
+                beat.store(0.0f32.to_bits(), Ordering::Relaxed);
+                wobble.store(0.0f32.to_bits(), Ordering::Relaxed);
+                for _ in 0..6 {
+                    if stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(50));
+                }
+            }
+        }
     }
-    let res = loopback_inner(level, beat, wobble, flash_threshold, wobble_threshold, stop);
-    unsafe {
-        CoUninitialize();
+    if owns_com {
+        unsafe {
+            CoUninitialize();
+        }
     }
-    res
+    last_err
 }
 
 fn loopback_inner(
@@ -202,20 +224,23 @@ fn loopback_inner(
 
         loop {
             let packet_len = match unsafe { capture.GetNextPacketSize() } {
-                Ok(n) if n > 0 => n,
-                _ => break,
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(err) => {
+                    let _ = unsafe { client.Stop() };
+                    return Err(err);
+                }
             };
             let _ = packet_len;
 
             let mut data_ptr = std::ptr::null_mut();
             let mut num_frames = 0u32;
             let mut flags = 0u32;
-            if unsafe {
+            if let Err(err) = unsafe {
                 capture.GetBuffer(&mut data_ptr, &mut num_frames, &mut flags, None, None)
-            }
-            .is_err()
-            {
-                break;
+            } {
+                let _ = unsafe { client.Stop() };
+                return Err(err);
             }
 
             let frames = num_frames as usize;

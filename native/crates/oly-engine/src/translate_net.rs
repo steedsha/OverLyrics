@@ -160,25 +160,29 @@ pub fn detect_source(text: &str) -> Option<&'static str> {
     if HANGUL.is_match(text) {
         return Some("ko");
     }
+    static LATIN_WORDS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"[a-z]+").expect("latin words"));
     let lower = text.to_lowercase();
-    let words: Vec<String> = Regex::new(r"[a-z]+")
-        .expect("latin words")
-        .find_iter(&lower)
-        .map(|m| m.as_str().to_string())
-        .collect();
+    let mut word_count = 0usize;
+    let mut common = 0usize;
     const COMMON: [&str; 24] = [
         "i", "you", "your", "the", "this", "that", "is", "are", "was", "were", "my", "me", "we",
         "our", "they", "their", "with", "love", "heart", "night", "never", "forever", "lyric",
         "line",
     ];
+    for m in LATIN_WORDS.find_iter(&lower) {
+        word_count += 1;
+        if COMMON.contains(&m.as_str()) {
+            common += 1;
+        }
+    }
     static STRONG: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?i)\b(?:the|this|that|you|your|they|their|with|never|forever|lyrics?)\b")
             .expect("strong english")
     });
-    let common = words.iter().filter(|w| COMMON.contains(&w.as_str())).count();
     if is_ascii_text(text)
-        && !words.is_empty()
-        && (STRONG.is_match(text) || common >= words.len().div_ceil(2))
+        && word_count > 0
+        && (STRONG.is_match(text) || common >= word_count.div_ceil(2))
     {
         return Some("en");
     }

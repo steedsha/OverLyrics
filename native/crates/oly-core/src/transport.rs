@@ -333,7 +333,13 @@ impl TransportClock {
         }
 
         self.last_packet_at = Some(now_ms);
-        self.profile = sync_profile_for(Some(packet.app.as_str()));
+        let new_profile = if packet.timeline_normalized {
+            DEFAULT_PROFILE
+        } else {
+            sync_profile_for(Some(packet.app.as_str()))
+        };
+        let profile_changed = new_profile != self.profile;
+        self.profile = new_profile;
         self.sync_offset_ms = self.profile.offset_ms;
 
         let position = packet.position_ms;
@@ -398,6 +404,7 @@ impl TransportClock {
             && !packet.position_discontinuity
             && !status_changed
             && !clock_changed
+            && !profile_changed
             && !backwards;
         if steady_playback && drift.abs() < self.profile.tolerance_ms {
             self.pending_forward_spike = None;
@@ -636,5 +643,24 @@ mod tests {
         let s2 = clock.feed(Some(&apple_packet(64_000.0, base + 2_500.0)), base + 2_500.0);
         assert!(!s2.held);
         assert!((clock.local_pos_at(base + 2_500.0) - 64_000.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn apple_normalized_timeline_uses_default_profile_and_reanchors_on_toggle() {
+        let mut clock = TransportClock::new();
+        let base = 1_000_000.0;
+
+        let mut p1 = apple_packet(10_000.0, base);
+        p1.timeline_normalized = true;
+        let out = clock.feed(Some(&p1), base);
+        assert_eq!(clock.profile(), DEFAULT_PROFILE);
+        assert!((out.projected - 10_000.0).abs() < 1e-6);
+
+        // Hot-unload (normalized -> false) switches back to APPLE_PROFILE and reanchors immediately.
+        let p2 = apple_packet(11_000.0, base + 1_000.0);
+        let out2 = clock.feed(Some(&p2), base + 1_000.0);
+        assert_eq!(clock.profile(), crate::mapping::APPLE_PROFILE);
+        assert!(!out2.held);
+        assert!((out2.projected - 12_600.0).abs() < 1e-6);
     }
 }

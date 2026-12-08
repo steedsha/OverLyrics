@@ -33,8 +33,11 @@ use windows::Foundation::{IReference, TypedEventHandler};
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSession,
     GlobalSystemMediaTransportControlsSessionManager as SessionManager,
+    GlobalSystemMediaTransportControlsSessionPlaybackInfo,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus,
+    GlobalSystemMediaTransportControlsSessionTimelineProperties,
     MediaPropertiesChangedEventArgs,
+    PlaybackInfoChangedEventArgs,
 };
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 
@@ -133,15 +136,34 @@ impl Drop for SmtcHandle {
     }
 }
 
-/// Initialises this thread's apartment. `RPC_E_CHANGED_MODE` means COM is
-/// already initialised in another mode — usable, and not an error.
-fn init_mta() -> bool {
+/// Initialises this thread's apartment. Returns `Some(true)` if this thread
+/// owns the COM init (must call `CoUninitialize`), `Some(false)` for
+/// `RPC_E_CHANGED_MODE`, or `None` on failure.
+fn init_mta() -> Option<bool> {
     const RPC_E_CHANGED_MODE: i32 = 0x8001_0106u32 as i32;
     let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
     if hr.is_ok() {
-        return true;
+        return Some(true);
     }
-    hr.0 == RPC_E_CHANGED_MODE
+    (hr.0 == RPC_E_CHANGED_MODE).then_some(false)
+}
+
+/// True when AMSMTCFix signals `Local\AMSMTCFix_Active` in the current session.
+fn is_amsmtcfix_active() -> bool {
+    use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+    use windows::Win32::System::Threading::{
+        OpenEventW, SYNCHRONIZATION_SYNCHRONIZE, WaitForSingleObject,
+    };
+    use windows::core::w;
+
+    let Ok(handle) =
+        (unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, w!("Local\\AMSMTCFix_Active")) })
+    else {
+        return false;
+    };
+    let signaled = unsafe { WaitForSingleObject(handle, 0) } == WAIT_OBJECT_0;
+    let _ = unsafe { CloseHandle(handle) };
+    signaled
 }
 
 enum Tick {
@@ -151,10 +173,10 @@ enum Tick {
 }
 
 fn worker_loop(sink: Arc<dyn EventSink>, queue: Arc<Queue<Cmd>>, shutdown: Arc<AtomicBool>) {
-    if !init_mta() {
+    let Some(owns_com) = init_mta() else {
         log::error!("[smtc] COM apartment initialization failed");
         return;
-    }
+    };
     let mut manager: Option<SessionManager> = None;
     let mut sticky: Option<String> = None;
     let mut pinned: Option<String> = None;
@@ -163,11 +185,13 @@ fn worker_loop(sink: Arc<dyn EventSink>, queue: Arc<Queue<Cmd>>, shutdown: Arc<A
     let mut sampled: Vec<String> = Vec::new();
     let mut dedup = Dedup::default();
     let mut cover_key = String::new();
-    let mut cover: Option<String> = None;
-    let mut previous_cover: Option<String> = None;
+    let mut cover: Option<(u64, Arc<[u8]>)> = None;
+    let mut previous_cover_hash: Option<u64> = None;
     let mut cover_retry_until_ms: i64 = 0;
+    let mut cover_retries_left: u8 = 0;
+    let mut amsmtc_cache: (i64, bool) = (0, false);
     let cover_dirty = Arc::new(AtomicBool::new(false));
-    let mut subscribed: Option<(String, GlobalSystemMediaTransportControlsSession, i64)> = None;
+    let mut subscribed: Option<(String, GlobalSystemMediaTransportControlsSession, i64, Option<i64>)> = None;
     let mut force = true;
     let mut was_idle = false;
     let mut fail_streak = 0u32;
@@ -284,8 +308,10 @@ fn worker_loop(sink: Arc<dyn EventSink>, queue: Arc<Queue<Cmd>>, shutdown: Arc<A
                 &mut dedup,
                 &mut cover_key,
                 &mut cover,
-                &mut previous_cover,
+                &mut previous_cover_hash,
                 &mut cover_retry_until_ms,
+                &mut cover_retries_left,
+                &mut amsmtc_cache,
                 &cover_dirty,
                 &mut subscribed,
                 &queue,
@@ -306,11 +332,15 @@ fn worker_loop(sink: Arc<dyn EventSink>, queue: Arc<Queue<Cmd>>, shutdown: Arc<A
                     was_idle = true;
                     cover_key.clear();
                     cover = None;
-                    previous_cover = None;
+                    previous_cover_hash = None;
                     cover_retry_until_ms = 0;
+                    cover_retries_left = 0;
                     dedup.clear();
-                    if let Some((_, old_session, token)) = subscribed.take() {
+                    if let Some((_, old_session, token, pb_token)) = subscribed.take() {
                         let _ = old_session.RemoveMediaPropertiesChanged(token);
+                        if let Some(t) = pb_token {
+                            let _ = old_session.RemovePlaybackInfoChanged(t);
+                        }
                     }
                     sink.idle();
                 }
@@ -318,16 +348,26 @@ fn worker_loop(sink: Arc<dyn EventSink>, queue: Arc<Queue<Cmd>>, shutdown: Arc<A
             Some(Tick::Skip) => {}
             None => {}
         }
-        // Atomically check the queue before sleeping: commands that arrive
-        // during polling or during the wait both run without a poll-sized delay.
-        pending = queue.pop_wait(Duration::from_millis(POLL_FALLBACK_MS));
+        // Back off fallback polling when paused or idle; WinRT event callbacks
+        // and UI commands still wake `pop_wait` immediately.
+        let poll_ms = if was_idle || dedup.last_status != Some(session::PLAYING) {
+            800
+        } else {
+            POLL_FALLBACK_MS
+        };
+        pending = queue.pop_wait(Duration::from_millis(poll_ms));
     }
 
-    if let Some((_, old_session, token)) = subscribed.take() {
+    if let Some((_, old_session, token, pb_token)) = subscribed.take() {
         let _ = old_session.RemoveMediaPropertiesChanged(token);
+        if let Some(t) = pb_token {
+            let _ = old_session.RemovePlaybackInfoChanged(t);
+        }
     }
     sink.idle();
-    unsafe { CoUninitialize() };
+    if owns_com {
+        unsafe { CoUninitialize() };
+    }
 }
 
 fn sleep(ms: u64) {
@@ -347,11 +387,13 @@ fn poll_once(
     sampled: &mut Vec<String>,
     dedup: &mut Dedup,
     cover_key: &mut String,
-    cover: &mut Option<String>,
-    previous_cover: &mut Option<String>,
+    cover: &mut Option<(u64, Arc<[u8]>)>,
+    previous_cover_hash: &mut Option<u64>,
     cover_retry_until_ms: &mut i64,
+    cover_retries_left: &mut u8,
+    amsmtc_cache: &mut (i64, bool),
     cover_dirty: &Arc<AtomicBool>,
-    subscribed: &mut Option<(String, GlobalSystemMediaTransportControlsSession, i64)>,
+    subscribed: &mut Option<(String, GlobalSystemMediaTransportControlsSession, i64, Option<i64>)>,
     queue: &Arc<Queue<Cmd>>,
     force: bool,
 ) -> Tick {
@@ -362,7 +404,11 @@ fn poll_once(
         return Tick::Skip;
     };
     let mut candidates: Vec<Candidate> = Vec::new();
-    let mut handles: Vec<GlobalSystemMediaTransportControlsSession> = Vec::new();
+    let mut handles: Vec<(
+        GlobalSystemMediaTransportControlsSession,
+        Option<GlobalSystemMediaTransportControlsSessionPlaybackInfo>,
+        Option<GlobalSystemMediaTransportControlsSessionTimelineProperties>,
+    )> = Vec::new();
     for index in 0..count {
         let Ok(session) = sessions.GetAt(index) else {
             continue;
@@ -371,14 +417,16 @@ fn poll_once(
             .SourceAppUserModelId()
             .map(|id| id.to_string())
             .unwrap_or_default();
-        let status = session
-            .GetPlaybackInfo()
-            .and_then(|info| info.PlaybackStatus())
+        let playback = session.GetPlaybackInfo().ok();
+        let status = playback
+            .as_ref()
+            .and_then(|info| info.PlaybackStatus().ok())
             .map(|status| status.0)
             .unwrap_or(0);
-        let last_updated_ms = session
-            .GetTimelineProperties()
-            .and_then(|tl| tl.LastUpdatedTime())
+        let timeline = session.GetTimelineProperties().ok();
+        let last_updated_ms = timeline
+            .as_ref()
+            .and_then(|tl| tl.LastUpdatedTime().ok())
             .map(|time| filetime_to_unix_ms(time.UniversalTime))
             .unwrap_or(0);
         let known_title = sampled.iter().any(|seen| seen == &app);
@@ -388,7 +436,7 @@ fn poll_once(
             last_updated_ms,
             known_title,
         });
-        handles.push(session);
+        handles.push((session, playback, timeline));
     }
 
     let active_indices: Vec<usize> = candidates
@@ -402,6 +450,7 @@ fn poll_once(
         let c = &candidates[idx];
         if active_indices.len() > 1 && !session_titles.contains_key(&c.app) {
             if let Ok(props) = handles[idx]
+                .0
                 .TryGetMediaPropertiesAsync()
                 .and_then(|op| op.join())
             {
@@ -427,14 +476,17 @@ fn poll_once(
     let Some(index) = session::pick_with_pin(&candidates, sticky.as_deref(), pinned) else {
         return Tick::Idle;
     };
-    let session = &handles[index];
+    let (session, playback, timeline) = &handles[index];
     let app = candidates[index].app.clone();
     if sticky.as_deref() != Some(app.as_str()) {
         *sticky = Some(app.as_str().to_string());
     }
-    if subscribed.as_ref().is_none_or(|(sub_app, _, _)| sub_app != &app) {
-        if let Some((_, old_session, token)) = subscribed.take() {
+    if subscribed.as_ref().is_none_or(|(sub_app, _, _, _)| sub_app != &app) {
+        if let Some((_, old_session, token, pb_token)) = subscribed.take() {
             let _ = old_session.RemoveMediaPropertiesChanged(token);
+            if let Some(t) = pb_token {
+                let _ = old_session.RemovePlaybackInfoChanged(t);
+            }
         }
         let signal = cover_dirty.clone();
         let wake_queue = queue.clone();
@@ -447,8 +499,17 @@ fn poll_once(
             }
             Ok(())
         });
+        let pb_wake = queue.clone();
+        let pb_handler = TypedEventHandler::<
+            GlobalSystemMediaTransportControlsSession,
+            PlaybackInfoChangedEventArgs,
+        >::new(move |_, _| {
+            pb_wake.push(Cmd::Refresh);
+            Ok(())
+        });
         if let Ok(token) = session.MediaPropertiesChanged(&handler) {
-            *subscribed = Some((app.clone(), session.clone(), token));
+            let pb_token = session.PlaybackInfoChanged(&pb_handler).ok();
+            *subscribed = Some((app.clone(), session.clone(), token, pb_token));
         }
     }
     if !sampled.iter().any(|seen| seen == &app) {
@@ -476,7 +537,6 @@ fn poll_once(
         return Tick::Skip;
     }
 
-    let playback = session.GetPlaybackInfo().ok();
     let status = playback
         .as_ref()
         .and_then(|info| info.PlaybackStatus().ok())
@@ -492,7 +552,6 @@ fn poll_once(
         .filter(|rate| *rate > 0.0)
         .unwrap_or(1.0);
 
-    let timeline = session.GetTimelineProperties().ok();
     let position_ms = timeline
         .as_ref()
         .and_then(|tl| tl.Position().ok())
@@ -520,6 +579,26 @@ fn poll_once(
     } else {
         (0, 0)
     };
+    let now = now_ms();
+    let key = key_of(&app, &title, &artist, &album);
+    let track_changed = dedup.last_key != key && !dedup.last_key.is_empty();
+    let timeline_normalized = if available && app.to_ascii_lowercase().contains("apple") {
+        if track_changed || now - amsmtc_cache.0 >= 2000 {
+            amsmtc_cache.0 = now;
+            amsmtc_cache.1 = is_amsmtcfix_active();
+        }
+        amsmtc_cache.1
+    } else {
+        false
+    };
+    let normalized_changed = timeline_normalized != dedup.last_timeline_normalized;
+    if normalized_changed {
+        log::info!(
+            "[smtc] AMSMTCFix active={} for {}",
+            timeline_normalized,
+            app
+        );
+    }
 
     let controls = playback.as_ref().and_then(|info| info.Controls().ok());
     let can_seek = available
@@ -542,45 +621,59 @@ fn poll_once(
             .unwrap_or(false),
     };
 
-    let now = now_ms();
-    let key = key_of(&app, &title, &artist, &album);
-    let track_changed = dedup.last_key != key && !dedup.last_key.is_empty();
     let status_changed = dedup.last_status != Some(status);
     if status_changed { log::info!("[smtc-state] status={} app={}", status, app); }
 
     let dirty = cover_dirty.swap(false, Ordering::SeqCst);
     let key_changed = key != *cover_key;
+    let read_hashed = |p: &windows::Media::Control::GlobalSystemMediaTransportControlsSessionMediaProperties| {
+        cover::read_cover_bytes(p).map(|bytes| (cover::cover_hash(&bytes), bytes))
+    };
     if key_changed {
-        *previous_cover = cover.clone();
+        *previous_cover_hash = cover.as_ref().map(|(h, _)| *h);
         *cover_retry_until_ms = now + 3000;
-        *cover = cover::read_cover(&props);
+        *cover_retries_left = 5;
+        *cover = read_hashed(&props);
         *cover_key = key.clone();
-        if cover.is_some() && *cover != *previous_cover {
+        if cover.as_ref().map(|(h, _)| *h).is_some_and(|h| Some(h) != *previous_cover_hash) {
             *cover_retry_until_ms = 0;
-            *previous_cover = None;
+            *cover_retries_left = 0;
+            *previous_cover_hash = None;
         }
-    } else if dirty || cover.is_none() || (now < *cover_retry_until_ms && *cover == *previous_cover) {
-        let fresh = cover::read_cover(&props);
-        if dirty || (fresh.is_some() && (cover.is_none() || fresh != *cover)) {
+    } else if dirty
+        || (*cover_retries_left > 0
+            && now < *cover_retry_until_ms
+            && (cover.is_none() || cover.as_ref().map(|(h, _)| *h) == *previous_cover_hash))
+    {
+        if !dirty {
+            *cover_retries_left = cover_retries_left.saturating_sub(1);
+        }
+        let fresh = read_hashed(&props);
+        let fresh_hash = fresh.as_ref().map(|(h, _)| *h);
+        let cur_hash = cover.as_ref().map(|(h, _)| *h);
+        if dirty || (fresh.is_some() && (cover.is_none() || fresh_hash != cur_hash)) {
             *cover = fresh;
         }
-        if cover.is_some() && *cover != *previous_cover {
+        if cover.as_ref().map(|(h, _)| *h).is_some_and(|h| Some(h) != *previous_cover_hash) {
             *cover_retry_until_ms = 0;
-            *previous_cover = None;
+            *cover_retries_left = 0;
+            *previous_cover_hash = None;
         }
-    } else if *cover_retry_until_ms > 0 && now >= *cover_retry_until_ms {
+    } else if *cover_retry_until_ms > 0 && (now >= *cover_retry_until_ms || *cover_retries_left == 0) {
         *cover_retry_until_ms = 0;
-        *previous_cover = None;
+        *cover_retries_left = 0;
+        *previous_cover_hash = None;
     }
-    let cover_changed = *cover != dedup.last_sent_cover;
+    let cur_cover_hash = cover.as_ref().map(|(h, _)| *h);
+    let cover_changed = cur_cover_hash != dedup.last_sent_cover_hash;
     let cover_field = if track_changed || force || status_changed || cover_changed {
-        Some(cover.clone())
+        Some(cover.as_ref().map(|(_, bytes)| Arc::clone(bytes)))
     } else {
         None
     };
 
     if dedup.should_throttle(
-        force,
+        force || normalized_changed,
         track_changed,
         status_changed,
         cover_changed,
@@ -604,6 +697,7 @@ fn poll_once(
         start_ms,
         last_updated_unix_ms: updated_ms,
         position_available: available,
+        timeline_normalized,
         can_seek,
         ctrl,
         track_changed,
@@ -612,7 +706,8 @@ fn poll_once(
     dedup.last_key = key;
     dedup.last_status = Some(status);
     dedup.last_emit_tick = now_ms();
-    dedup.last_sent_cover = cover.clone();
+    dedup.last_sent_cover_hash = cur_cover_hash;
+    dedup.last_timeline_normalized = timeline_normalized;
     Tick::Emit(Box::new(state))
 }
 

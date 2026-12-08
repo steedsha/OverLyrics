@@ -224,6 +224,18 @@ impl Candidate {
         }
         self.artists.as_ref().map(|a| a.join(" / ")).unwrap_or_default()
     }
+
+    /// Duration in milliseconds from either `duration_ms` (live providers) or
+    /// `duration_sec` (LRCLIB / legacy fixtures).
+    pub fn resolved_duration_ms(&self) -> Option<f64> {
+        self.duration_ms
+            .filter(|d| d.is_finite() && *d > 0.0)
+            .or_else(|| {
+                self.duration_sec
+                    .filter(|d| d.is_finite() && *d > 0.0)
+                    .map(|s| s * 1000.0)
+            })
+    }
 }
 
 /// The currently playing track, as the matcher consumes it.

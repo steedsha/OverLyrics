@@ -36,13 +36,27 @@ mod imp {
         visit(app, Some(value.clamp(0.0, 1.0)))
     }
 
+    thread_local! {
+        static ENUMERATOR: std::cell::RefCell<Option<IMMDeviceEnumerator>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    unsafe fn cached_enumerator() -> Option<IMMDeviceEnumerator> {
+        ENUMERATOR.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            if slot.is_none() {
+                *slot = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok();
+            }
+            slot.clone()
+        })
+    }
+
     fn visit(app: &str, value: Option<f32>) -> Option<f32> {
         if app.trim().is_empty() {
             return None;
         }
         unsafe {
-            let enumerator: IMMDeviceEnumerator =
-                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+            let enumerator = cached_enumerator()?;
             let devices = enumerator
                 .EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)
                 .ok()?;

@@ -215,19 +215,26 @@ fn source_rank_with(c: &Candidate, order: &[String]) -> usize {
 /// Same-submission signature: identical title and identical artist set.
 fn submission_sig(c: &Candidate) -> String {
     let mut artists: Vec<String> = c
-        .artist
-        .clone()
+        .artist_list()
         .unwrap_or_default()
-        .split('/')
-        .map(|x| x.trim().to_string())
+        .into_iter()
+        .map(|x| x.trim().to_lowercase())
         .filter(|x| !x.is_empty())
         .collect();
     artists.sort();
-    format!(
-        "{}|{}",
-        c.title.trim().to_lowercase(),
-        artists.join("/").to_lowercase()
-    )
+    format!("{}|{}", c.title.trim().to_lowercase(), artists.join("/"))
+}
+
+fn match_band(c: &Candidate) -> u8 {
+    let pct = c
+        .match_info
+        .map(|m| m.percent)
+        .or(c.percent)
+        .filter(|p| p.is_finite());
+    match pct {
+        Some(p) if p < 85.0 => 1,
+        _ => 0,
+    }
 }
 
 fn first_ms(c: &Candidate) -> f64 {
@@ -254,12 +261,17 @@ fn availability_tier(c: &Candidate) -> u8 {
 }
 
 /// Policy-aware ordering function shared by the picker panel and automatic
-/// source selection: verified availability > badge tier > source order > score.
+/// source selection: verified availability > high-match band > badge tier > source order > score.
 pub fn cand_sort_with(a: &Candidate, b: &Candidate, policy: &SortPolicy) -> Ordering {
     let aa = availability_tier(a);
     let ab = availability_tier(b);
     if aa != ab {
         return aa.cmp(&ab);
+    }
+    let ma = match_band(a);
+    let mb = match_band(b);
+    if ma != mb {
+        return ma.cmp(&mb);
     }
     let ga = group_order_with(a, policy.tier_preference);
     let gb = group_order_with(b, policy.tier_preference);
@@ -271,10 +283,15 @@ pub fn cand_sort_with(a: &Candidate, b: &Candidate, policy: &SortPolicy) -> Orde
     if sa != sb {
         return sa.cmp(&sb);
     }
-    // Two submissions of the same song: percent is metadata noise (a different
-    // album suffix alone moves it ten points), so the earlier first line wins —
-    // a residual copy that opens late sinks.
-    if a.source == b.source && submission_sig(a) == submission_sig(b) {
+    // Two submissions of the same recording: percent is metadata noise (a
+    // different album suffix alone moves it ten points), so the earlier first
+    // line wins — a residual copy that opens late sinks. Distinct durations
+    // (> 5 s apart) or different artists still sort by score.
+    let same_dur = match (a.resolved_duration_ms(), b.resolved_duration_ms()) {
+        (Some(da), Some(db)) => (da - db).abs() <= 5000.0,
+        _ => true,
+    };
+    if a.source == b.source && same_dur && submission_sig(a) == submission_sig(b) {
         return cmp_f64(first_ms(a), first_ms(b));
     }
     let p = cmp_f64(b.percent.unwrap_or(0.0), a.percent.unwrap_or(0.0));
@@ -322,7 +339,7 @@ pub struct PickerResult {
 }
 
 fn same_song(c: &Candidate, duration_ms: f64) -> bool {
-    let cd = c.duration_sec.unwrap_or(0.0) * 1000.0;
+    let cd = c.resolved_duration_ms().unwrap_or(0.0);
     if duration_ms > 0.0 && cd > 0.0 {
         return (cd - duration_ms).abs() <= 8000.0;
     }
@@ -417,11 +434,11 @@ pub fn build_cands(raw: &[Candidate], opts: &PickerOptions) -> PickerResult {
         // Alt entries: with a known duration only a version more than five
         // seconds apart qualifies; without one, up to two more submissions are
         // shown so the panel can offer a manual choice.
-        if best.duration_sec.unwrap_or(0.0) > 0.0 {
+        if let Some(best_ms) = best.resolved_duration_ms() {
             if let Some(alt) = arr.iter().skip(1).find(|x| {
                 x.percent.unwrap_or(0.0) >= 90.0
-                    && (x.duration_sec.unwrap_or(0.0) - best.duration_sec.unwrap_or(0.0)).abs()
-                        > 5.0
+                    && x.resolved_duration_ms()
+                        .is_some_and(|d| (d - best_ms).abs() > 5000.0)
             }) {
                 cands.push(alt.clone());
             }
@@ -505,5 +522,122 @@ pub fn build_cands(raw: &[Candidate], opts: &PickerOptions) -> PickerResult {
         source_count: by_source.len(),
         cands,
         fused,
+    }
+}
+
+#[cfg(test)]
+mod ranking_tests {
+    use super::*;
+    use crate::types::Verified;
+
+    fn verified_cand(
+        source: &str,
+        id: &str,
+        title: &str,
+        artists: &[&str],
+        dur_ms: Option<f64>,
+        percent: f64,
+        word: bool,
+        trans: bool,
+        first_ms: f64,
+    ) -> Candidate {
+        Candidate {
+            source: source.into(),
+            id: id.into(),
+            title: title.into(),
+            artists: Some(artists.iter().map(|s| (*s).to_string()).collect()),
+            duration_ms: dur_ms,
+            percent: Some(percent),
+            verified: Some(Verified {
+                word: Some(word),
+                trans: Some(trans),
+                timeline: Some(true),
+                lines: Some(40),
+                first_ms: Some(first_ms),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn same_source_different_artists_or_durations_sort_by_percent_not_first_ms() {
+        let policy = SortPolicy::default();
+        let remix = verified_cand(
+            "kugou",
+            "remix",
+            "Lust For Life",
+            &["Lana Del Rey", "The Avener", "The Weeknd"],
+            Some(252_000.0),
+            90.0,
+            true,
+            true,
+            500.0,
+        );
+        let studio = verified_cand(
+            "kugou",
+            "studio",
+            "Lust For Life",
+            &["Lana Del Rey", "The Weeknd"],
+            Some(264_000.0),
+            99.0,
+            true,
+            true,
+            2_000.0,
+        );
+        assert_eq!(cand_sort_with(&studio, &remix, &policy), Ordering::Less);
+
+        // Same title & artist but 14 s shorter edit must not beat exact duration.
+        let cut = verified_cand(
+            "kugou",
+            "cut",
+            "夜に駆ける",
+            &["YOASOBI"],
+            Some(247_000.0),
+            90.0,
+            true,
+            true,
+            200.0,
+        );
+        let full = verified_cand(
+            "kugou",
+            "full",
+            "夜に駆ける",
+            &["YOASOBI"],
+            Some(261_000.0),
+            100.0,
+            true,
+            true,
+            1_500.0,
+        );
+        assert_eq!(cand_sort_with(&full, &cut, &policy), Ordering::Less);
+    }
+
+    #[test]
+    fn high_match_studio_beats_low_match_live_even_across_sources_and_badges() {
+        let policy = SortPolicy::default();
+        let live_qq = verified_cand(
+            "qq",
+            "live",
+            "有点甜 (Live)",
+            &["傅如乔", "费沁源"],
+            Some(234_000.0),
+            75.0,
+            true,
+            true,
+            1_000.0,
+        );
+        let studio_kugou = verified_cand(
+            "kugou",
+            "studio",
+            "有点甜",
+            &["傅如乔"],
+            Some(232_000.0),
+            100.0,
+            true,
+            false,
+            1_000.0,
+        );
+        assert_eq!(cand_sort_with(&studio_kugou, &live_qq, &policy), Ordering::Less);
     }
 }

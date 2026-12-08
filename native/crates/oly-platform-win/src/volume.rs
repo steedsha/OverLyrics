@@ -17,8 +17,10 @@ pub use crate::smtc::volume::{
 };
 use crate::smtc::{EventSink, Queue};
 
-/// How long the worker waits for a request before checking the shutdown flag.
-const IDLE_POLL: Duration = Duration::from_millis(500);
+/// Idle wake interval to reap an unused PowerShell volume helper; new commands
+/// wake `pop_wait` immediately via its condvar.
+const IDLE_POLL: Duration = Duration::from_secs(5);
+const PLAYER_WORKER_IDLE_REAP: Duration = Duration::from_secs(60);
 
 /// Starts the volume worker and returns the shell's handle to it.
 ///
@@ -40,6 +42,7 @@ pub fn spawn(sink: Arc<dyn EventSink>, current_app: Arc<Mutex<String>>) -> Volum
             }
             loop {
                 let Some(cmd) = queue.pop_wait(IDLE_POLL) else {
+                    crate::smtc::volume::player::shutdown_if_idle(PLAYER_WORKER_IDLE_REAP);
                     continue;
                 };
                 let live = current_app

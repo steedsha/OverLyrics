@@ -18,7 +18,7 @@ use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -50,8 +50,29 @@ pub fn write(app: &str, value: f32) -> Option<f32> {
     visit(app, Some(value.clamp(0.0, 1.0)))
 }
 
+/// Only players handled by `PlayerVolume.ps1` should spawn PowerShell; all
+/// other apps fall straight through to the in-process WASAPI mixer.
+pub fn supports_player_channel(app: &str) -> bool {
+    let trimmed = app.trim();
+    trimmed.eq_ignore_ascii_case("Spotify.exe")
+        || trimmed.eq_ignore_ascii_case("QQMusic.exe")
+}
+
+/// Stop an idle PowerShell worker so it does not hold ~50 MB RAM forever.
+pub fn shutdown_if_idle(max_idle: Duration) {
+    let mut guard = WORKER.lock().unwrap_or_else(|e| e.into_inner());
+    if guard
+        .as_ref()
+        .is_some_and(|w| w.last_used.elapsed() >= max_idle)
+    {
+        if let Some(old) = guard.take() {
+            old.stop();
+        }
+    }
+}
+
 fn visit(app: &str, value: Option<f32>) -> Option<f32> {
-    if app.trim().is_empty() {
+    if !supports_player_channel(app) {
         return None;
     }
     let mut guard = WORKER.lock().unwrap_or_else(|e| e.into_inner());
@@ -63,6 +84,7 @@ fn visit(app: &str, value: Option<f32>) -> Option<f32> {
         *guard = start();
     }
     let worker = guard.as_mut()?;
+    worker.last_used = Instant::now();
 
     let deadline_budget = if cold_start { 2800 } else { REQUEST_DEADLINE_MS };
     let request = serde_json::json!({
@@ -108,6 +130,7 @@ struct Worker {
     child: Child,
     stdin: ChildStdin,
     lines: Receiver<String>,
+    last_used: Instant,
 }
 
 impl Worker {
@@ -187,6 +210,7 @@ fn start() -> Option<Worker> {
         child,
         stdin,
         lines,
+        last_used: Instant::now(),
     })
 }
 
@@ -197,7 +221,18 @@ fn start() -> Option<Worker> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_reply;
+    use super::{parse_reply, supports_player_channel};
+
+    #[test]
+    fn only_spotify_and_qqmusic_spawn_player_channel() {
+        assert!(supports_player_channel("Spotify.exe"));
+        assert!(supports_player_channel("spotify.exe"));
+        assert!(supports_player_channel("QQMusic.exe"));
+        assert!(!supports_player_channel("AppleMusic.exe"));
+        assert!(!supports_player_channel("cloudmusic.exe"));
+        assert!(!supports_player_channel("msedge.exe"));
+        assert!(!supports_player_channel(""));
+    }
 
     #[test]
     fn only_a_finite_fraction_is_accepted() {
