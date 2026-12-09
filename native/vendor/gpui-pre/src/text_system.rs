@@ -306,6 +306,15 @@ impl TextSystem {
         Ok(())
     }
 
+    /// Add font files directly from disk so the platform can memory-map them.
+    pub fn add_font_files(&self, paths: Vec<std::path::PathBuf>) -> Result<()> {
+        self.platform_text_system.add_font_files(paths)?;
+        self.font_ids_by_font.write().clear();
+        self.missing_glyph_reporter.reset();
+        self.font_generation.fetch_add(1, Ordering::Release);
+        Ok(())
+    }
+
     /// Takes the receiver for missing-glyph reports.
     ///
     /// Only one receiver is available for each text system. Returns `None` when

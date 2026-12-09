@@ -579,4 +579,27 @@ impl GlassSlots {
             PanelKind::Island => &mut self.island,
         }
     }
+
+    /// Synchronously releases all cached glass panel GPU textures and the DDA desktop capture.
+    pub(super) fn destroy_all(&mut self, window: &Window) {
+        for slot in [
+            &mut self.thumb,
+            &mut self.more,
+            &mut self.volume,
+            &mut self.picker,
+            &mut self.settings,
+            &mut self.slider_lens,
+            &mut self.button_lens,
+            &mut self.segmented_lens,
+            &mut self.tab_lens,
+            &mut self.dropdown,
+            &mut self.island,
+            &mut self.dda_window,
+        ] {
+            if let Some(mut old) = slot.take() {
+                old.destroy(window);
+            }
+        }
+        self.dda_backdrop.destroy(window);
+    }
 }

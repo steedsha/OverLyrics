@@ -64,7 +64,35 @@ impl PlayerView {
         cx.quit();
     }
 
-    pub(super) fn minimize_to_tray(&mut self, cx: &mut App) {
+    /// Synchronously releases heavy GPU/decoder/shaper memory when the main window is hidden
+    /// (minimized to tray or swapped to desktop lyrics). Resources recreate automatically on show.
+    pub(super) fn release_hidden_main_window_resources(&mut self, window: &mut Window) {
+        if let Some(old_bg) = self.bg_surface.take() {
+            window.destroy_custom_surface(old_bg);
+        }
+        self.bg_size = (0, 0);
+        if let Some(old_prev) = self.prev_cover_surface.take() {
+            window.destroy_custom_surface(old_prev);
+        }
+        self.motion_art.cover_fade = 1.0;
+        if let Some(scene) = self.scene.as_mut() {
+            scene.pause_audio();
+            // Shrink the 1280px offscreen present target to 1x1 while keeping the small
+            // 200px GpuScene intact so showing the window repaints immediately without
+            // needing to re-decode the album cover.
+            scene.resize(1, 1);
+        }
+        self.clear_motion_surface(window);
+        // Clear dispatch tracking so returning to the main window seamlessly reloads the motion cover.
+        self.motion_art.dispatched = None;
+        self.motion_art.debounce_deadline_ms = None;
+        self.motion_art.fade = 0.0;
+        self.glass.destroy_all(window);
+        self.prepare_main_window_dda_reset();
+        self.shaper.clear();
+    }
+
+    pub(super) fn minimize_to_tray(&mut self, window: &mut Window, cx: &mut App) {
         if let Some(child) = self.children.settings_child.take() {
             let _ = child.update(cx, |_, w, _| w.remove_window());
         }
@@ -74,10 +102,7 @@ impl PlayerView {
         self.settings.open = false;
         self.picker_open = false;
         self.tool.set_more_open(false);
-        if let Some(scene) = self.scene.as_mut() {
-            scene.pause_audio();
-        }
-        self.prepare_main_window_dda_reset();
+        self.release_hidden_main_window_resources(window);
         if let Some(h) = self.main_hwnd {
             oly_ui::win32_window::set_window_visible(h, false);
         }

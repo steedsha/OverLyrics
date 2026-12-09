@@ -38,7 +38,7 @@ impl PlayerView {
             }
             match res.choice {
                 crate::player::close_dialog::CloseChoice::MinimizeToTray => {
-                    self.minimize_to_tray(cx);
+                    self.minimize_to_tray(window, cx);
                 }
                 crate::player::close_dialog::CloseChoice::Quit => {
                     self.pending_quit = true;
@@ -47,7 +47,7 @@ impl PlayerView {
         }
         if self.children.pending_minimize_to_tray {
             self.children.pending_minimize_to_tray = false;
-            self.minimize_to_tray(cx);
+            self.minimize_to_tray(window, cx);
         }
         if self.pending_quit {
             self.pending_quit = false;

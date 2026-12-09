@@ -246,7 +246,7 @@ impl Render for PlayerView {
                 wobble_threshold: self.display.beat_wobble_threshold,
                 wobble_strength: self.display.beat_wobble_strength,
             });
-            if render_bg && !self.wp.sleeping {
+            if render_bg && window.is_visible() && !self.wp.sleeping {
                 // Cap blurred immersion background target to 1280px longest edge
                 // to save up to 9x VRAM & fragment work on 2K/4K displays.
                 let max_edge = phys.0.max(phys.1);
@@ -265,7 +265,7 @@ impl Render for PlayerView {
                 if let Err(error) = scene.tick(now, self.position_ms, tick_playing, render_bg) {log::warn!("scene tick: {error:#}");}
             }
         }
-        self.sync_background(window, scale, render_bg);
+        self.sync_background(window, scale, render_bg && window.is_visible());
         if self.settings_host.is_none() && self.native_background!=Some(immersion){
             window.set_background_appearance(if immersion{WindowBackgroundAppearance::Transparent}else{WindowBackgroundAppearance::Blurred});
             self.native_background=Some(immersion);

@@ -1102,7 +1102,11 @@ impl PlayerView {
         if let Some((_, Some(cover))) = artwork {
             self.install_cover(&cover);
         }
-        if track_meta.is_none() && (self.cover.is_some() || self.motion_art.bg_cover_hash.is_some()) {
+        if track_meta.is_none()
+            && (self.cover.is_some()
+                || self.cover_surface.is_some()
+                || self.motion_art.bg_cover_hash.is_some())
+        {
             self.cover = None;
             self.cover_accent_hex = None;
             self.motion_art.bg_cover_hash = None;
@@ -1326,8 +1330,37 @@ impl PlayerView {
     }
 
     fn sync_cover_surface(&mut self, window: &mut Window, dt_ms: f64) {
-        let Some(cover) = self.cover.as_ref() else {
-            if self.cover_dirty {
+        if self.cover_dirty {
+            self.cover_dirty = false;
+            if let Some(cover) = self.cover.take() {
+                // Release the CPU RGBA8 copy (~4 MB) immediately after uploading to the GPU.
+                let bytes = cover.rgba.pixels.as_slice();
+                if self.motion_art.cover_fade < 1.0 {
+                    if let Some(old_prev) = self.prev_cover_surface.take() {
+                        window.destroy_custom_surface(old_prev);
+                    }
+                    self.prev_cover_surface = self.cover_surface.take();
+                } else if let Some(old) = self.cover_surface.take() {
+                    if self.cover_size == (cover.width, cover.height) {
+                        if let Err(error) = window.update_custom_surface(old, bytes) {
+                            log::warn!("cover surface update: {error:#}");
+                        }
+                        self.cover_surface = Some(old);
+                        return;
+                    }
+                    window.destroy_custom_surface(old);
+                }
+                match window.create_custom_surface(cover.width, cover.height, bytes) {
+                    Ok(handle) => {
+                        self.cover_surface = Some(handle);
+                        self.cover_size = (cover.width, cover.height);
+                    }
+                    Err(error) => {
+                        log::warn!("cover surface: {error:#}");
+                        self.motion_art.cover_fade = 1.0;
+                    }
+                }
+            } else {
                 if let Some(old) = self.cover_surface.take() {
                     window.destroy_custom_surface(old);
                 }
@@ -1336,37 +1369,7 @@ impl PlayerView {
                 }
                 self.cover_size = (0, 0);
                 self.motion_art.cover_fade = 1.0;
-                self.cover_dirty = false;
-            }
-            return;
-        };
-        if self.cover_dirty {
-            self.cover_dirty = false;
-            let bytes = cover.rgba.pixels.as_slice();
-            if self.motion_art.cover_fade < 1.0 {
-                if let Some(old_prev) = self.prev_cover_surface.take() {
-                    window.destroy_custom_surface(old_prev);
-                }
-                self.prev_cover_surface = self.cover_surface.take();
-            } else if let Some(old) = self.cover_surface.take() {
-                if self.cover_size == (cover.width, cover.height) {
-                    if let Err(error) = window.update_custom_surface(old, bytes) {
-                        log::warn!("cover surface update: {error:#}");
-                    }
-                    self.cover_surface = Some(old);
-                    return;
-                }
-                window.destroy_custom_surface(old);
-            }
-            match window.create_custom_surface(cover.width, cover.height, bytes) {
-                Ok(handle) => {
-                    self.cover_surface = Some(handle);
-                    self.cover_size = (cover.width, cover.height);
-                }
-                Err(error) => {
-                    log::warn!("cover surface: {error:#}");
-                    self.motion_art.cover_fade = 1.0;
-                }
+                return;
             }
         }
         if self.motion_art.cover_fade < 1.0 {
@@ -2844,10 +2847,7 @@ impl PlayerView {
     fn open_desktop_lyrics_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.children.desktop_child.is_some() {
             if !self.wp.active {
-                if let Some(scene) = self.scene.as_mut() {
-                    scene.pause_audio();
-                }
-                self.prepare_main_window_dda_reset();
+                self.release_hidden_main_window_resources(window);
                 if let Some(h) = self.main_hwnd {
                     oly_ui::win32_window::set_window_visible(h, false);
                 }
@@ -2905,10 +2905,7 @@ impl PlayerView {
                 self.children.desktop_child = Some(child);
                 self.children.desktop_child_view = Some(view.downgrade());
                 if !self.wp.active {
-                    if let Some(scene) = self.scene.as_mut() {
-                        scene.pause_audio();
-                    }
-                    self.prepare_main_window_dda_reset();
+                    self.release_hidden_main_window_resources(window);
                     if let Some(hwnd) = self.main_hwnd {
                         cx.defer(move |_| {
                             oly_ui::win32_window::set_window_visible(hwnd, false);
