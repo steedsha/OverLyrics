@@ -88,6 +88,7 @@ impl PlayerView {
         self.motion_art.debounce_deadline_ms = None;
         self.motion_art.fade = 0.0;
         self.glass.destroy_all(window);
+        self.amll.release_gpu(window);
         self.prepare_main_window_dda_reset();
         self.shaper.clear();
     }

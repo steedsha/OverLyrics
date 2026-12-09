@@ -165,6 +165,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
 
 [[package]]
+name = "amll-lyrics-core"
+version = "1.2.2"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "amll-lyrics-d3d11"
+version = "1.2.2"
+dependencies = [
+ "amll-lyrics-core",
+ "anyhow",
+ "flate2",
+ "windows 0.62.2",
+ "windows-numerics 0.3.1",
+]
+
+[[package]]
 name = "android_system_properties"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5085,6 +5104,8 @@ dependencies = [
 name = "oly-gpui-app"
 version = "1.2.2"
 dependencies = [
+ "amll-lyrics-core",
+ "amll-lyrics-d3d11",
  "anyhow",
  "base64 0.22.1",
  "embed-resource",

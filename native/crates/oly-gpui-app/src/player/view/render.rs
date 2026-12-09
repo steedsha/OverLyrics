@@ -275,8 +275,67 @@ impl Render for PlayerView {
 
         // Rows first: laying them out is what gives the scroll engine its
         // bounds, and the lyric scrollbar's thumb is a function of those bounds.
+        let use_amll = self.amll_active();
+        let amll_render_allowed = use_amll
+            && !matches!(render_mode, Mode::Mini | Mode::Album)
+            && content_alpha > 0.005
+            && lyrics_alpha > 0.005
+            && window.is_visible()
+            && !self.wp.sleeping;
+        let amll_out = if amll_render_allowed {
+            let chrome_vis_est = !self.wp.active
+                && (!matches!(render_mode, Mode::Lyrics | Mode::Album)
+                    || self.compact_chrome_alpha > 0.005);
+            let pointer_blocked = self.settings.open
+                || self.picker_open
+                || self.tool.panels().any_open()
+                || (self.source == Source::Live && !self.can_seek_live())
+                || self
+                    .cursor
+                    .is_some_and(|(x, y)| self.panel_bounds.iter().any(|b| b.contains(x, y)));
+            let force_seek = std::mem::take(&mut self.pending_seek);
+            let playhead_ms = self.lyric_time();
+            if let Some(scene) = self.scene.as_ref() {
+                self.amll.sync_and_render(
+                    window,
+                    scene,
+                    &self.rows,
+                    &self.bottom_text,
+                    self.amll_doc_rev,
+                    self.trans.rows_rev,
+                    &m,
+                    &self.display,
+                    render_mode,
+                    immersion,
+                    self.display.desktop_refraction && !immersion,
+                    self.wp.active,
+                    chrome_vis_est,
+                    scale,
+                    playhead_ms,
+                    now,
+                    dt,
+                    tick_playing,
+                    force_seek,
+                    self.cursor,
+                    pointer_blocked,
+                )
+            } else {
+                None
+            }
+        } else {
+            if !use_amll || matches!(render_mode, Mode::Mini | Mode::Album) || !window.is_visible() {
+                self.amll.release_gpu(window);
+            }
+            None
+        };
+        let amll_animating = amll_out.as_ref().is_some_and(|o| o.is_animating);
+
         let (mut plan_rows, mut plan_interlude, mut plan_bottom) =
-            if matches!(render_mode, Mode::Mini | Mode::Album) || content_alpha <= 0.005 {
+            if amll_out.is_some()
+                || (use_amll && self.lines.is_empty())
+                || matches!(render_mode, Mode::Mini | Mode::Album)
+                || content_alpha <= 0.005
+            {
                 (Vec::new(), None, None)
             } else {
                 self.plan_rows(&m, dt)
@@ -298,11 +357,13 @@ impl Render for PlayerView {
             }
         }
 
-        let engine = self.scroll.engine();
-        let mut chrome = Chrome::build(
-            &m,
-            (engine.offset(), engine.min_offset(), engine.max_offset()),
-        );
+        let scroll_tuple = if let Some(ref amll) = amll_out {
+            amll.scroll_classic
+        } else {
+            let engine = self.scroll.engine();
+            (engine.offset(), engine.min_offset(), engine.max_offset())
+        };
+        let mut chrome = Chrome::build(&m, scroll_tuple);
         self.settings.viewport_h = m.win_h;
         match render_mode {
             Mode::Mini => {
@@ -451,7 +512,7 @@ impl Render for PlayerView {
         };
         self.chrome = chrome.clone();
 
-        let span = (engine.max_offset() - engine.min_offset()).max(0.0);
+        let span = (scroll_tuple.2 - scroll_tuple.1).max(0.0);
         let scrollable = !self.rows.is_empty()
             && !matches!(render_mode, Mode::Mini | Mode::Album)
             && !(render_mode == Mode::Window && self.lyrics_hidden())
@@ -1253,7 +1314,10 @@ impl Render for PlayerView {
                 || self.compact_chrome_alpha > 0.005);
         let hover_viewport = Box4::new(m.lyric_viewport.x, m.lyric_viewport.y,
             m.lyric_viewport.w, (m.lyric_viewport.h - if render_mode == Mode::Lyrics && chrome_visible {164.} else {0.}).max(0.));
-        let hovered_lyric = if lyrics_alpha <= 0.01 {
+        let hovered_lyric = if amll_out.is_some()
+            || lyrics_alpha <= 0.01
+            || (self.source == Source::Live && !self.can_seek_live())
+        {
             None
         } else {
             self.cursor.filter(|&(x,y)|
@@ -1263,18 +1327,34 @@ impl Render for PlayerView {
                     .find(|(_,b)|b.contains(x,y)).map(|(i,_)|i))
         };
         feedback_pending |= self.lyric_hover.step(hovered_lyric, dt);
-        let lyric_hover = self.lyric_hover.index.and_then(|i|
-            plan_rows.iter().filter_map(|r|r.hover_region).find(|(j,_)|*j==i)
-                .map(|(_,b)|(b,self.lyric_hover.alpha * self.display.hover_bg_alpha * chrome_alpha * lyrics_alpha)));
-        if lyrics_alpha > 0.01 && (self.source != Source::Live || self.can_seek_live()) {
+        let lyric_hover = if amll_out.is_some() {
+            None
+        } else {
+            self.lyric_hover.index.and_then(|i|
+                plan_rows.iter().filter_map(|r|r.hover_region).find(|(j,_)|*j==i)
+                    .map(|(_,b)|(b,self.lyric_hover.alpha * self.display.hover_bg_alpha * chrome_alpha * lyrics_alpha)))
+        };
+        if lyrics_alpha > 0.01 {
             let mut lyric_hots = Vec::new();
-            for (idx, b) in plan_rows.iter().filter_map(|r| r.hover_region) {
-                let x0 = b.x.max(hover_viewport.x);
-                let y0 = b.y.max(hover_viewport.y);
-                let x1 = b.right().min(hover_viewport.right());
-                let y1 = b.bottom().min(hover_viewport.bottom());
-                if x1 > x0 && y1 > y0 {
-                    lyric_hots.push((Hot::LyricRow(idx), Box4::new(x0, y0, x1 - x0, y1 - y0)));
+            if let Some(ref amll) = amll_out {
+                for &(idx, b) in &amll.row_hits {
+                    let x0 = b.x.max(hover_viewport.x);
+                    let y0 = b.y.max(hover_viewport.y);
+                    let x1 = b.right().min(hover_viewport.right());
+                    let y1 = b.bottom().min(hover_viewport.bottom());
+                    if x1 > x0 && y1 > y0 {
+                        lyric_hots.push((Hot::LyricRow(idx), Box4::new(x0, y0, x1 - x0, y1 - y0)));
+                    }
+                }
+            } else {
+                for (idx, b) in plan_rows.iter().filter_map(|r| r.hover_region) {
+                    let x0 = b.x.max(hover_viewport.x);
+                    let y0 = b.y.max(hover_viewport.y);
+                    let x1 = b.right().min(hover_viewport.right());
+                    let y1 = b.bottom().min(hover_viewport.bottom());
+                    if x1 > x0 && y1 > y0 {
+                        lyric_hots.push((Hot::LyricRow(idx), Box4::new(x0, y0, x1 - x0, y1 - y0)));
+                    }
                 }
             }
             if !lyric_hots.is_empty() {
@@ -1966,6 +2046,7 @@ impl Render for PlayerView {
             cover_fade: self.motion_art.cover_fade,
             motion: if motion_alpha > 0.001 { self.motion_surface } else { None },
             motion_alpha,
+            amll_lyrics: amll_out.as_ref().map(|o| (o.surface, o.rect)),
             rows: plan_rows,
             lyric_hover: if self.wp.active { None } else { lyric_hover },
             interlude: plan_interlude,
@@ -2128,6 +2209,8 @@ impl Render for PlayerView {
             || self.cfg.seconds.is_some()
             || self.scroll.engine().is_interacting()
             || self.scroll.engine().has_inertia()
+            || amll_animating
+            || (use_amll && self.amll.is_browsing())
             || self.thumb_elastic.pending()
             || self.drag_thumb.is_some()
             || (cap_hovered && self.window_controls_alpha < 0.999)

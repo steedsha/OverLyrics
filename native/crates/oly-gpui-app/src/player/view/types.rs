@@ -431,6 +431,7 @@ pub(super) struct Plan {
     pub(super) cover_fade: f32,
     pub(super) motion: Option<CustomSurfaceHandle>,
     pub(super) motion_alpha: f32,
+    pub(super) amll_lyrics: Option<(CustomSurfaceHandle, Box4)>,
     pub(super) rows: Vec<PlanRow>,
     pub(super) lyric_hover: Option<(Box4, f32)>,
     pub(super) interlude: Option<PlanInterlude>,

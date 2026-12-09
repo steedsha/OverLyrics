@@ -7,6 +7,8 @@ members = [
     "crates/oly-platform-win",
     "crates/oly-render",
     "crates/oly-ui",
+    "crates/amll-lyrics-core",
+    "crates/amll-lyrics-d3d11",
     "crates/oly-gpui-app",
     "crates/oly-qa",
 ]
@@ -40,6 +42,8 @@ oly-engine = { path = "crates/oly-engine" }
 oly-platform-win = { path = "crates/oly-platform-win" }
 oly-render = { path = "crates/oly-render" }
 oly-ui = { path = "crates/oly-ui" }
+amll-lyrics-core = { path = "crates/amll-lyrics-core" }
+amll-lyrics-d3d11 = { path = "crates/amll-lyrics-d3d11" }
 
 # GPUI test executables otherwise duplicate full dependency PDBs across many
 # feature variants. Keep line tables for our code, omit dependency debug types,

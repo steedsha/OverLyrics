@@ -118,6 +118,8 @@ pub struct PlayerView {
     cover_size: (u32, u32),
     motion_surface: Option<CustomSurfaceHandle>,
     motion_size: (u32, u32),
+    amll: super::amll_bridge::AmllLyricsBridge,
+    amll_doc_rev: u64,
 
     shaper: Shaper,
     display: Display,
@@ -358,6 +360,8 @@ impl PlayerView {
             cover_size: (0, 0),
             motion_surface: None,
             motion_size: (0, 0),
+            amll: super::amll_bridge::AmllLyricsBridge::new(),
+            amll_doc_rev: 0,
             shaper,
             display: Display::default(),
             settings:Settings::default(),
@@ -670,6 +674,7 @@ impl PlayerView {
         }
         self.children.desktop_rows_cache = Arc::new(self.rows.clone());
         self.trans.bump_rows_rev();
+        self.amll_doc_rev = self.amll_doc_rev.wrapping_add(1);
         self.bottom_text = oly_contracts::credit_names(&doc);
         self.lyric_timeline = super::playback::LyricTimeline::new(&self.rows);
         self.follow = model::FollowMotion::default();
@@ -696,6 +701,13 @@ impl PlayerView {
         }
         self.lyrics_auto_hidden = doc.instrumental;
         self.doc = Some(doc);
+    }
+
+    pub(super) fn amll_active(&self) -> bool {
+        self.settings_host.is_none()
+            && self.display.lyric_engine == model::LyricEngine::Amll
+            && self.amll.is_available()
+            && self.scene.is_some()
     }
 
     fn lyrics_hidden(&self) -> bool {
@@ -795,7 +807,8 @@ impl PlayerView {
         let mut vol_events = Vec::new();
         let mut reset = false;
         let mut idle_reset = false;
-        let (prev_gen, after_gen, active_app, track_meta, answer, artwork, motion_answer) = {
+        let mut seek_rejected = false;
+        let (prev_gen, after_gen, active_app, track_meta, answer, artwork, motion_answer, seek_timed_out) = {
             let Some(live) = self.live.as_mut() else { return; };
             let prev_gen = live.model.generation();
             let events = live.inbox.lock().unwrap_or_else(|e| e.into_inner()).drain();
@@ -828,7 +841,11 @@ impl PlayerView {
                         live.candidates.clear(); live.status = "等待播放器…".into(); reset = true; idle_reset = true;
                     }
                     UiEvent::Control(answer) => {
-                        if let Some(accepted) = live.model.control_result(answer.request_id, answer.accepted) {
+                        if let Some(accepted) = live.model.seek_result(answer.request_id, answer.accepted) {
+                            if !accepted {
+                                seek_rejected = true;
+                            }
+                        } else if let Some(accepted) = live.model.control_result(answer.request_id, answer.accepted) {
                             live.status = if accepted { String::new() } else { "播放器未响应此操作".into() };
                         }
                     }
@@ -846,6 +863,7 @@ impl PlayerView {
                 self.picker_kind = PickerKind::Lyrics;
             }
             live.model.tick(live_now);
+            let seek_timed_out = live.model.take_seek_timed_out();
             self.position_ms = live.model.position(live_now);
             self.playing = live.model.effective_playing();
             self.duration_ms = live.model.packet.as_ref().map(|p| p.duration_ms).unwrap_or(0.0);
@@ -883,8 +901,22 @@ impl PlayerView {
                 answer,
                 artwork,
                 motion_answer,
+                seek_timed_out,
             )
         };
+        if seek_rejected {
+            self.show_toast("当前播放器不支持歌词跳转");
+            self.pending_seek = true;
+            if self.amll_active() {
+                self.amll.prepare_smooth_seek();
+            }
+        } else if seek_timed_out {
+            self.show_toast("播放器未响应跳转");
+            self.pending_seek = true;
+            if self.amll_active() {
+                self.amll.prepare_smooth_seek();
+            }
+        }
         if self.settings.active_player != active_app {
             self.settings.active_player = active_app.clone();
             let player_offset = self.player_base_offset_ms();
@@ -896,7 +928,7 @@ impl PlayerView {
         if reset {
             self.picker_refresh_active = false;
             self.picker_locked_rows = None;
-            self.doc = None; self.doc_provider.clear();self.doc_identity=None; self.doc_auto_picked=false; self.auto_pick_persisted=false; self.lines.clear(); self.rows.clear(); self.trans.rows_rev = self.trans.rows_rev.wrapping_add(1); self.children.desktop_rows_cache = Arc::new(Vec::new());
+            self.doc = None; self.doc_provider.clear();self.doc_identity=None; self.doc_auto_picked=false; self.auto_pick_persisted=false; self.lines.clear(); self.rows.clear(); self.trans.rows_rev = self.trans.rows_rev.wrapping_add(1); self.amll_doc_rev = self.amll_doc_rev.wrapping_add(1); self.children.desktop_rows_cache = Arc::new(Vec::new());
             self.lyrics_auto_hidden = idle_reset;
             self.lyrics_user_force_shown = false;
             self.bottom_text.clear(); self.focus_controller.reset();
@@ -1825,6 +1857,7 @@ impl PlayerView {
             self.scroll.engine_mut().reset(cur);
         }
         self.scroll.tick(now);
+        let mut just_exited_browsing = false;
         if self.scroll.is_browsing() {
             self.browse_state = Some((
                 step.snapshot.scroll_to_index,
@@ -1876,7 +1909,28 @@ impl PlayerView {
                 self.follow.resume_now();
                 let cur = self.scroll.offset();
                 self.scroll.engine_mut().reset(cur);
+                just_exited_browsing = true;
             }
+        }
+        if just_exited_browsing {
+            let policy = oly_core::scroll::pos_y_spring_policy(
+                true,
+                step.snapshot.active_interlude.is_some(),
+                None,
+                step.snapshot.is_end_of_song,
+            );
+            let (s_scale, d_scale) = match self.display.spring_feel {
+                model::SpringFeel::Soft => (0.62, 1.45),
+                model::SpringFeel::Standard => (1.0, 1.0),
+                model::SpringFeel::Lively => (1.5, 0.72),
+            };
+            self.pos_y_params = oly_core::scroll::SpringParams {
+                stiffness: policy.stiffness * s_scale,
+                damping: policy.damping * d_scale,
+                mass: self.display.spring_params().mass,
+                soft: false,
+            };
+            self.interlude_dots.update_spring_params(self.pos_y_params);
         }
 
         let manual = self.browse_state.is_some();
@@ -1980,8 +2034,11 @@ impl PlayerView {
 
         let top_bound = m.lyrics.y - m.line_height * 2.0;
         let bottom_bound = m.lyrics.bottom() + m.line_height * 2.0;
-        let disable_stagger =
-            browsing || step.diff.is_time_jumped || non_playback_layout_change || is_initial;
+        let disable_stagger = browsing
+            || just_exited_browsing
+            || step.diff.is_time_jumped
+            || non_playback_layout_change
+            || is_initial;
         let mut delay = 0.0;
         let mut base_delay = if disable_stagger { 0.0 } else { 0.05 };
         let passed_boundary = step
@@ -2060,7 +2117,7 @@ impl PlayerView {
                 target_bg_alpha,
                 dt_ms,
                 300.0,
-                snap_pos || step.diff.is_time_jumped,
+                snap_pos || is_initial,
             );
 
             if target_y + group_heights[g] >= 0.0 {
@@ -2080,7 +2137,7 @@ impl PlayerView {
                 target_passed_alpha,
                 dt_ms,
                 300.0,
-                snap_pos || step.diff.is_time_jumped,
+                snap_pos || is_initial,
             );
             self.group_passed_alpha[g] = passed_alpha;
             if passed_alpha <= 0.005 {
@@ -2267,7 +2324,7 @@ impl PlayerView {
                 self.bottom_target_alpha,
                 dt_ms,
                 400.0,
-                snap_pos || step.diff.is_time_jumped,
+                snap_pos || is_initial,
             );
             let bottom_blur = if self.display.blur_max && !is_bottom_focused && !browsing {
                 let d = group_count.saturating_sub(step.latest_group);

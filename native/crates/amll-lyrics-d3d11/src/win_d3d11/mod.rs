@@ -1,0 +1,14 @@
+//! Modular Windows DirectWrite + D3D11 lyric surface renderer.
+
+mod atlas;
+mod fonts;
+mod layout_cache;
+mod renderer;
+mod shaders;
+mod targets;
+
+#[cfg(test)]
+mod tests;
+
+pub use renderer::LyricSurfaceRenderer;
+pub use shaders::{OutputAlphaMode, ShaderBundle, compile_builtin_shaders};

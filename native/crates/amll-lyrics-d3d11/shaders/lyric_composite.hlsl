@@ -1,0 +1,91 @@
+// Compositor shader: blends single-channel R8_UNORM Dual-Kawase depth-of-field
+// blur pyramid and dual-layer long-syllable bloom over `clear_rgba` directly into
+// `present`. Sharp foreground lyrics are blended directly onto `present` afterwards
+// via instanced GPU quads, eliminating the 3840x2160 full-screen `sharp` texture.
+
+cbuffer CompositeParams : register(b0) {
+    float2 viewport_size;
+    float edge_feather_px;
+    float bloom_strength;
+    float4 clear_rgba;
+    float4 text_rgb_pad;    // xyz = style.text_rgb, w = unused
+    uint enable_blur;
+    uint has_bloom;
+    uint output_straight_alpha;
+    uint _pad0;
+};
+
+Texture2D defocus_src_tex : register(t0); // R8_UNORM
+Texture2D blur_near_tex   : register(t1); // R8_UNORM
+Texture2D blur_mid_tex    : register(t2); // R8_UNORM
+Texture2D blur_far_tex    : register(t3); // R8_UNORM
+Texture2D bloom_tex       : register(t4); // R8_UNORM
+Texture2D bloom_core_tex  : register(t5); // R8_UNORM
+Texture2D blur_lut_tex    : register(t6); // 1x256 R8_UNORM vertical blur_norm LUT
+SamplerState linear_clamp : register(s0);
+
+struct VsOut {
+    float4 pos : SV_POSITION;
+    float2 uv  : TEXCOORD0;
+};
+
+VsOut vs_fullscreen(uint id : SV_VertexID) {
+    VsOut o;
+    float2 uv = float2((id << 1) & 2, id & 2);
+    o.uv = uv;
+    o.pos = float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
+    return o;
+}
+
+float4 ps_composite(VsOut i) : SV_TARGET {
+    float y_px = i.uv.y * viewport_size.y;
+    float feather = (edge_feather_px > 0.5)
+        ? (smoothstep(0.0, edge_feather_px, y_px) * smoothstep(0.0, edge_feather_px, viewport_size.y - y_px))
+        : 1.0;
+
+    float3 base_rgb = text_rgb_pad.rgb;
+    float3 defocus_rgb = saturate(base_rgb * float3(0.97, 0.98, 1.0));
+    float3 bloom_rgb   = saturate(base_rgb * float3(1.0, 0.995, 0.985));
+
+    float defocus_a = 0.0;
+    if (enable_blur != 0) {
+        // O(1) 1D LUT lookup replaces per-pixel 32-row loop; only samples the 2 adjacent mips.
+        float b = saturate(blur_lut_tex.SampleLevel(linear_clamp, float2(0.5, i.uv.y), 0.0).r);
+        if (b < 0.25) {
+            float l0 = defocus_src_tex.Sample(linear_clamp, i.uv).r;
+            float l1 = blur_near_tex.Sample(linear_clamp, i.uv).r;
+            defocus_a = lerp(l0, l1, b * 4.0);
+        } else if (b < 0.58) {
+            float l1 = blur_near_tex.Sample(linear_clamp, i.uv).r;
+            float l2 = blur_mid_tex.Sample(linear_clamp, i.uv).r;
+            defocus_a = lerp(l1, l2, (b - 0.25) / 0.33);
+        } else {
+            float l2 = blur_mid_tex.Sample(linear_clamp, i.uv).r;
+            float l3 = blur_far_tex.Sample(linear_clamp, i.uv).r;
+            defocus_a = lerp(l2, l3, (b - 0.58) / 0.42);
+        }
+    }
+
+    float4 lyrics = float4(defocus_rgb * defocus_a, defocus_a);
+
+    if (has_bloom != 0) {
+        float core = bloom_core_tex.Sample(linear_clamp, i.uv).r;
+        float wide = bloom_tex.Sample(linear_clamp, i.uv).r;
+        float ba = saturate((core * 0.74 + wide * 0.56) * bloom_strength);
+        float4 bloom = float4(bloom_rgb * ba, ba);
+        lyrics += bloom * (1.0 - lyrics.a);
+    }
+
+    lyrics *= feather;
+
+    float4 bg = float4(clear_rgba.rgb * clear_rgba.a, clear_rgba.a);
+    float4 out_premul = lyrics + bg * (1.0 - lyrics.a);
+    if (output_straight_alpha != 0) {
+        float a = saturate(out_premul.a);
+        // Keep transparent pixels seeded with `base_rgb` so subsequent straight-alpha
+        // sharp quad blending (`SRC_ALPHA / INV_SRC_ALPHA`) has zero dark fringe.
+        float3 rgb = (a > 1e-4) ? saturate(out_premul.rgb / a) : base_rgb;
+        return float4(rgb, a);
+    }
+    return out_premul;
+}

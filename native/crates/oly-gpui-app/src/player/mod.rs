@@ -1,6 +1,7 @@
 //! The experiment player: one window that holds the background, the cover, the
 //! lyrics, the chrome and the panels in a single frame.
 
+pub mod amll_bridge;
 pub mod cadence;
 pub mod chrome;
 pub mod fonts;

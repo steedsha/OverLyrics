@@ -3,6 +3,35 @@ use oly_core::transport::TransportClock;
 use oly_engine::types::Track;
 
 const CONTROL_PREVIEW_MS: f64 = 15_000.0;
+const SEEK_PREVIEW_TIMEOUT_MS: f64 = 1800.0;
+
+struct SeekPreview {
+    id: i64,
+    generation: u64,
+    target_media: f64,
+    origin_media: f64,
+    lyric_offset: f64,
+    playing: bool,
+    rate: f64,
+    duration: f64,
+    at: f64,
+    accepted: bool,
+}
+impl SeekPreview {
+    fn position(&self, now: f64) -> f64 {
+        let elapsed = if self.playing {
+            (now - self.at).max(0.0) * self.rate
+        } else {
+            0.0
+        };
+        let position = (self.target_media + elapsed).max(0.0);
+        if self.duration > 0.0 {
+            position.min(self.duration + 4000.0)
+        } else {
+            position
+        }
+    }
+}
 
 /// Display-only prediction. Raw packets and the source clock remain available
 /// for rollback when dispatch fails, the player refuses, or confirmation expires.
@@ -47,6 +76,8 @@ pub struct LiveModel {
     next_control_id: i64,
     pending_control: Option<(i64, u64)>,
     preview: Option<ControlPreview>,
+    seek_preview: Option<SeekPreview>,
+    seek_timed_out: bool,
     confirmed_sample: Option<ConfirmedSample>,
     last_now: f64,
     song_started_at: f64,
@@ -78,6 +109,11 @@ impl LiveModel {
         // On a quick pause/play, a still-Playing packet belongs to the old
         // state. Wait for the opposite state before accepting it as confirmation.
         let saw_opposite = packet.is_playing() != playing || self.preview.is_none();
+        if let Some(sp) = self.seek_preview.as_mut() {
+            sp.target_media = sp.position(now);
+            sp.at = now;
+            sp.playing = playing;
+        }
         self.preview = Some(ControlPreview {
             id, generation, playing, media, lyric_offset, at: now,
             rate: if packet.rate.is_finite() && packet.rate > 0.0 { packet.rate } else { 1.0 },
@@ -100,6 +136,14 @@ impl LiveModel {
             let expired = self.preview.take().expect("preview expired");
             if self.pending_control.is_some_and(|(id, _)| id == expired.id) {
                 self.pending_control = None;
+            }
+        }
+        if let Some(sp) = self.seek_preview.as_ref() {
+            if sp.generation != self.generation {
+                self.seek_preview = None;
+            } else if now - sp.at >= SEEK_PREVIEW_TIMEOUT_MS {
+                self.seek_preview = None;
+                self.seek_timed_out = true;
             }
         }
     }
@@ -192,6 +236,69 @@ impl LiveModel {
             deadline_unix_ms: now_unix_ms.saturating_add(2500),
         })
     }
+    /// Optimistically lock the display clock to the seek target so stale SMTC packets
+    /// cannot yank lyrics back to the old line while waiting for the player to settle.
+    pub fn preview_seek(&mut self, request_id: i64, target_ms: f64, now: f64) {
+        self.expire_preview(now);
+        let Some(packet) = self.packet.as_ref() else {
+            return;
+        };
+        if packet.idle || !target_ms.is_finite() {
+            return;
+        }
+        let origin_media = self.media_position(now);
+        let lyric_offset = self.position(now) - origin_media;
+        let playing = self.effective_playing();
+        let rate = if packet.rate.is_finite() && packet.rate > 0.0 {
+            packet.rate
+        } else {
+            1.0
+        };
+        let duration = packet.duration_ms;
+        let target_media = if duration > 0.0 {
+            target_ms.clamp(0.0, duration)
+        } else {
+            target_ms.max(0.0)
+        };
+        self.seek_timed_out = false;
+        self.seek_preview = Some(SeekPreview {
+            id: request_id,
+            generation: self.generation,
+            target_media,
+            origin_media,
+            lyric_offset,
+            playing,
+            rate,
+            duration,
+            at: now,
+            accepted: false,
+        });
+    }
+    /// Resolve an SMTC receipt matching an active seek preview.
+    pub fn seek_result(&mut self, id: i64, accepted: bool) -> Option<bool> {
+        let matches = self.seek_preview.as_ref().is_some_and(|sp| sp.id == id);
+        if !matches {
+            return None;
+        }
+        let generation = self.seek_preview.as_ref().expect("seek_preview exists").generation;
+        if !self.accepts(generation) {
+            self.seek_preview = None;
+            return None;
+        }
+        if accepted {
+            if let Some(sp) = self.seek_preview.as_mut() {
+                sp.accepted = true;
+            }
+            Some(true)
+        } else {
+            self.seek_preview = None;
+            Some(false)
+        }
+    }
+    /// Returns `true` once when a seek preview expired without player confirmation.
+    pub fn take_seek_timed_out(&mut self) -> bool {
+        std::mem::take(&mut self.seek_timed_out)
+    }
     pub fn control_result(&mut self, id: i64, accepted: bool) -> Option<bool> {
         let (pending, generation) = self.pending_control?;
         if id != pending {
@@ -237,6 +344,9 @@ impl LiveModel {
     }
     /// Media time before lyric synchronization or manual delay offsets.
     pub fn media_position(&self, now: f64) -> f64 {
+        if let Some(sp) = self.seek_preview.as_ref() {
+            return sp.position(now);
+        }
         self.preview.as_ref().map_or_else(
             || (self.clock.local_pos_at(now) + self.apple_slew_offset_at(now)).max(0.0),
             |p| p.position(now),
@@ -284,6 +394,8 @@ impl LiveModel {
         }
         if changed || packet.track_changed || packet.position_available == Some(false) {
             self.preview = None;
+            self.seek_preview = None;
+            self.seek_timed_out = false;
             self.pending_control = None;
             self.confirmed_sample = None;
         }
@@ -456,6 +568,29 @@ impl LiveModel {
                 }
             }
         }
+        let seek_confirmed = self.seek_preview.as_ref().is_some_and(|sp| {
+            let expected = sp.position(now);
+            let rate = if packet.rate.is_finite() && packet.rate > 0.0 {
+                packet.rate
+            } else {
+                1.0
+            };
+            let incoming = if packet.is_playing() && packet.last_updated_unix_ms > 0.0 {
+                packet.position_ms + (now - packet.last_updated_unix_ms).clamp(0.0, 2000.0) * rate
+            } else {
+                packet.position_ms
+            };
+            let near_target = (incoming - expected).abs() <= 2500.0;
+            let far_from_origin = (sp.target_media - sp.origin_media).abs() > 2500.0;
+            near_target && (far_from_origin || sp.accepted || now - sp.at >= 180.0)
+        });
+        if seek_confirmed {
+            self.seek_preview = None;
+            self.confirmed_sample = None;
+            self.apple_slew = None;
+            self.apple_last_tick = None;
+            packet.position_discontinuity = true;
+        }
         let display_packet = if let Some(vernier_pos) = apple_vernier_pos {
             let mut display = packet.clone();
             display.position_ms = vernier_pos;
@@ -521,6 +656,8 @@ impl LiveModel {
     pub fn idle(&mut self) {
         self.confirmed_sample = None;
         self.preview = None;
+        self.seek_preview = None;
+        self.seek_timed_out = false;
         self.pending_control = None;
         if self.packet.is_some() {
             self.generation += 1;
@@ -543,6 +680,9 @@ impl LiveModel {
         self.clock.tick(now, None);
     }
     pub fn position(&self, now: f64) -> f64 {
+        if let Some(sp) = self.seek_preview.as_ref() {
+            return (sp.position(now) + sp.lyric_offset).max(0.0);
+        }
         self.preview.as_ref().map_or_else(
             || (self.clock.lyric_position(now) + self.apple_slew_offset_at(now)).max(0.0),
             |p| p.position(now) + p.lyric_offset,
@@ -656,6 +796,61 @@ mod control_preview_tests {
         assert!(!m.effective_playing());
         assert_eq!(m.control_result(id, false), Some(false));
         assert!(m.effective_playing());
+    }
+    #[test]
+    fn seek_preview_holds_target_through_stale_packets_and_hands_off_cleanly() {
+        let mut m = LiveModel::default();
+        let mut p0 = packet(true, 10_000.0);
+        p0.can_seek = true;
+        p0.last_updated_unix_ms = 1_000.0;
+        m.feed(p0, 1_000.0);
+
+        let req = m.prepare_seek(60_000.0, 1_100).unwrap();
+        m.preview_seek(req.request_id, 60_000.0, 1_100.0);
+        assert_eq!(m.media_position(1_100.0), 60_000.0);
+
+        // Stale packet from before the player applied seek must NOT yank back to 10s.
+        let mut stale = packet(true, 10_250.0);
+        stale.can_seek = true;
+        stale.last_updated_unix_ms = 1_250.0;
+        m.feed(stale, 1_250.0);
+        assert!((m.media_position(1_250.0) - 60_150.0).abs() < 1.0);
+
+        assert_eq!(m.seek_result(req.request_id, true), Some(true));
+        // Player confirms new position near 60.4s -> handoff clears seek_preview seamlessly.
+        let mut confirmed = packet(true, 60_400.0);
+        confirmed.can_seek = true;
+        confirmed.last_updated_unix_ms = 1_500.0;
+        m.feed(confirmed, 1_500.0);
+        assert!(m.seek_preview.is_none());
+        assert!((m.media_position(1_500.0) - 60_400.0).abs() < 20.0);
+        assert!(!m.take_seek_timed_out());
+    }
+    #[test]
+    fn seek_preview_rolls_back_on_rejection_and_timeout() {
+        let mut m = LiveModel::default();
+        let mut p0 = packet(true, 10_000.0);
+        p0.can_seek = true;
+        p0.last_updated_unix_ms = 1_000.0;
+        m.feed(p0, 1_000.0);
+
+        // Case 1: player rejects seek -> immediate rollback.
+        let req1 = m.prepare_seek(50_000.0, 1_100).unwrap();
+        m.preview_seek(req1.request_id, 50_000.0, 1_100.0);
+        assert_eq!(m.seek_result(req1.request_id, false), Some(false));
+        assert!(m.media_position(1_200.0) < 15_000.0);
+        assert!(!m.take_seek_timed_out());
+
+        // Case 2: player silently ignores seek -> rolls back after 1.8s timeout.
+        let req2 = m.prepare_seek(70_000.0, 1_300).unwrap();
+        m.preview_seek(req2.request_id, 70_000.0, 1_300.0);
+        m.tick(2_500.0);
+        assert!((m.media_position(2_500.0) - 71_200.0).abs() < 1.0);
+        assert!(!m.take_seek_timed_out());
+        m.tick(3_200.0);
+        assert!(m.take_seek_timed_out());
+        assert!(!m.take_seek_timed_out());
+        assert!(m.media_position(3_200.0) < 20_000.0);
     }
     #[test]
     fn track_change_clamps_stale_timestamp_and_reanchors_buffering_zero() {

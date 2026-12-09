@@ -95,7 +95,16 @@ impl PlayerView {
                     || !viewport.contains(x,y)
                     || this.panel_bounds.iter().any(|r|r.contains(x,y))
                 {return;}
-                if this.scroll.on_scroll(ev, now) {
+                let scrolled = if this.amll_active() {
+                    let (delta_y, pixel_mode) = match ev.delta {
+                        ScrollDelta::Pixels(d) => (-f32::from(d.y) as f64, true),
+                        ScrollDelta::Lines(d) => (-d.y as f64, false),
+                    };
+                    this.amll.on_wheel(delta_y, pixel_mode, now)
+                } else {
+                    this.scroll.on_scroll(ev, now)
+                };
+                if scrolled {
                     this.browse_idle_ms = now;
                     cx.notify();
                 }
@@ -174,6 +183,10 @@ impl PlayerView {
                     this.record_cursor_activity(now);
                     if this.browse_state.is_some() {
                         this.browse_idle_ms = now;
+                    }
+                    if this.amll_active() && this.amll.is_browsing() {
+                        this.browse_idle_ms = now;
+                        this.amll.note_pointer_activity(now);
                     }
                 }
                 if moved

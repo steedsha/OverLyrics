@@ -305,7 +305,8 @@ impl PlayerView {
                     }
                 }
             }
-            let online_rows: Vec<PickerEntry> = crate::player::versions::version_rows(pool,&self.settings.config,identity).into_iter().map(|r|{
+            let playing_title = self.live.as_ref().and_then(|l| l.track.as_ref()).map(|t| t.title.as_str());
+            let online_rows: Vec<PickerEntry> = crate::player::versions::version_rows_for_track(pool,&self.settings.config,identity,playing_title).into_iter().map(|r|{
                 let smart_translation_key=if track_key.is_empty(){String::new()}else{oly_contracts::config::candidate_translation_key(&track_key,&r.source,&r.id)};
                 let smart_translation=!smart_translation_key.is_empty() && crate::player::translation::translation_enabled(&self.settings.config,&smart_translation_key);
                 let match_badge = r.detail.strip_prefix("匹配 ").unwrap_or(&r.detail).to_owned();
@@ -414,15 +415,23 @@ impl PlayerView {
         self.live.as_ref().is_some_and(|l| l.model.can_seek())
     }
 
-    pub(super) fn live_seek(&mut self, target_ms: f64) {
-        let Some(live) = self.live.as_mut() else { return; };
+    pub(super) fn live_seek(&mut self, target_ms: f64) -> bool {
+        let Some(live) = self.live.as_mut() else { return false; };
         let Some(request) = live.model.prepare_seek(target_ms, oly_platform_win::smtc::now_ms()) else {
-            return;
+            return false;
         };
+        let request_id = request.request_id;
         if live.host.dispatch(crate::commands::HostCommand::Seek(request)) {
-            self.position_ms = target_ms;
+            let live_now = Self::live_now_ms();
+            live.model.preview_seek(request_id, target_ms, live_now);
+            self.position_ms = live.model.position(live_now);
             self.pending_seek = true;
+            if self.amll_active() {
+                self.amll.prepare_smooth_seek();
+            }
+            return true;
         }
+        false
     }
 
     pub(super) fn import_lyric_file(&mut self, path: &std::path::Path, open_picker: bool) {
@@ -559,6 +568,7 @@ impl PlayerView {
                     self.lines.clear();
                     self.rows.clear();
                     self.trans.rows_rev = self.trans.rows_rev.wrapping_add(1);
+                    self.amll_doc_rev = self.amll_doc_rev.wrapping_add(1);
                 }
             }
         }
@@ -940,6 +950,9 @@ impl PlayerView {
         self.drag_thumb=None;
         self.dropdown_scroll_drag = None;
         self.scroll.set_thumb_held(false);
+        if self.amll_active() {
+            self.amll.set_thumb_held(false, self.now_ms());
+        }
         self.mode_lens.end_drag();
         self.settings.tab_lens.end_drag();
     }
@@ -1028,22 +1041,50 @@ impl PlayerView {
                 }
             }
             Some(Hot::Thumb) => {
-                self.drag_thumb = Some((y, self.scroll.offset()));
-                self.scroll.set_thumb_held(true);
+                if self.amll_active() {
+                    let now = self.now_ms();
+                    self.drag_thumb = Some((y, self.amll.scroll_classic_metrics().0));
+                    self.amll.set_thumb_held(true, now);
+                } else {
+                    self.drag_thumb = Some((y, self.scroll.offset()));
+                    self.scroll.set_thumb_held(true);
+                }
             }
             Some(Hot::SyncMinus)=>self.nudge_sync(-200),
             Some(Hot::SyncPlus)=>self.nudge_sync(200),
             Some(Hot::LyricRow(idx)) => {
-                if let Some(row) = self.rows.get(idx) {
+                let row_start = if self.amll_active() {
+                    self.amll.row_start_ms(idx)
+                } else {
+                    self.rows.get(idx).map(|r| r.start_ms)
+                };
+                if let Some(start_ms) = row_start {
+                    if self.source == Source::Live && !self.can_seek_live() {
+                        self.show_toast("当前播放器不支持歌词跳转");
+                        return;
+                    }
                     let offset_ms = self.player_base_offset_ms() + self.sync.offset_ms() as f64;
-                    let target_ms = (row.start_ms - offset_ms).clamp(0.0, self.duration_ms.max(0.0));
-                    if self.source == Source::Live {
-                        if self.can_seek_live() {
-                            self.live_seek(target_ms);
-                        }
+                    let target_ms = (start_ms - offset_ms).clamp(0.0, self.duration_ms.max(0.0));
+                    let dispatched = if self.source == Source::Live {
+                        self.live_seek(target_ms)
                     } else {
                         self.position_ms = target_ms;
                         self.pending_seek = true;
+                        if self.amll_active() {
+                            self.amll.prepare_smooth_seek();
+                        }
+                        true
+                    };
+                    if dispatched {
+                        if !self.amll_active() {
+                            self.browse_state = None;
+                            self.follow.resume_now();
+                            let cur = self.scroll.offset();
+                            self.scroll.engine_mut().reset(cur);
+                            self.scroll.set_thumb_held(false);
+                        }
+                    } else if self.source == Source::Live {
+                        self.show_toast("当前播放器不支持歌词跳转");
                     }
                 }
             }
@@ -1422,16 +1463,30 @@ impl PlayerView {
             return;
         }
         if let Some((origin_y, origin_offset)) = self.drag_thumb {
-            self.browse_idle_ms = self.now_ms();
+            let now = self.now_ms();
+            self.browse_idle_ms = now;
+            if self.amll_active() {
+                self.amll.note_pointer_activity(now);
+            }
             // The track is vertical, so the gesture is too: one pixel of thumb
             // travel covers `span / track` pixels of document. Dragging the
             // thumb *down* moves towards later content, which the engine stores
             // as a decreasing offset.
-            let span = (self.scroll.engine().max_offset() - self.scroll.engine().min_offset()).max(1.0);
+            let (_, min_off, max_off) = if self.amll_active() {
+                self.amll.scroll_classic_metrics()
+            } else {
+                let e = self.scroll.engine();
+                (e.offset(), e.min_offset(), e.max_offset())
+            };
+            let span = (max_off - min_off).max(1.0);
             let travel = (self.chrome.scroll_track.h - self.chrome.scroll_thumb.h).max(1.0) as f64;
             let factor = span / travel;
             let dy = (y - origin_y) as f64;
-            self.scroll.move_to(origin_offset - dy * factor);
+            if self.amll_active() {
+                self.amll.scroll_to_classic(origin_offset - dy * factor);
+            } else {
+                self.scroll.move_to(origin_offset - dy * factor);
+            }
         }
         if self.pressed == Some(Hot::VolumeTrack) {
             if let Some((_, r)) = self.hot.iter().find(|(h, _)| *h == Hot::VolumeTrack) {

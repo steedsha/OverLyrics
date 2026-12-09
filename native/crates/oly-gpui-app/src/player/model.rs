@@ -77,6 +77,14 @@ pub struct Display {
     pub accent_hex: u32,
     pub cover_radius: f32,
     pub corner_radius: f32,
+    pub lyric_engine: LyricEngine,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum LyricEngine {
+    #[default]
+    Classic,
+    Amll,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -256,6 +264,10 @@ impl Display {
             accent_hex: parse_accent_hex(string("uiAccentColor")),
             cover_radius: num("coverRadius", 20.0).clamp(0.0, 48.0) as f32,
             corner_radius: num("cornerRadius", 20.0).clamp(0.0, 36.0) as f32,
+            lyric_engine: match string("lyricEngine").trim().to_ascii_lowercase().as_str() {
+                "amll" | "apple_d3d11" => LyricEngine::Amll,
+                _ => LyricEngine::Classic,
+            },
         }
     }
 

@@ -118,7 +118,7 @@ pub(super) fn config_path(key: &str) -> ConfigPath<'_> {
         | "cornerRadius" | "motionCover" | "motionCoverCacheMB" | "windowBackground"
         | "immersionCompact" | "desktopRefraction" | "beatFollow" | "beatFlashThreshold" | "beatFlashStrength"
         | "beatWobbleThreshold" | "beatWobbleStrength" | "backdropStyle" | "themeMode"
-        | "glassPreset" | "panelGlassPreset") {
+        | "glassPreset" | "panelGlassPreset" | "lyricEngine") {
         ConfigPath::Display(key)
     } else { ConfigPath::Profile(key) }
 }
@@ -212,6 +212,11 @@ pub(super) fn application_items(page: usize) -> Vec<Item> {
             slider("bgLineScale", "和声行缩放", 30., 150., 1.),
         ],
         2 => vec![
+            segmented(
+                "lyricEngine",
+                "歌词渲染引擎",
+                &[("classic", "经典"), ("amll", "新引擎")],
+            ),
             toggle("enableSpring", "歌词滚动弹簧"),
             segmented(
                 "springFeel",
@@ -276,7 +281,7 @@ pub(super) fn lyric_items(page: usize) -> Vec<Item> {
             slider("lineWidthAspect", "行宽比例", 0.3, 1., 0.01),
             slider("linePaddingX", "水平留白", 0., 4., 0.05),
             slider("letterSpacing", "字距", -0.02, 0.1, 0.005),
-            slider("longSyllableThreshold", "长音阈值", 500., 4000., 100.),
+            slider("longSyllableThreshold", "长音阈值", 400., 4000., 50.),
             slider("wordFadeWidth", "逐字渐变宽度", 0., 2., 0.05),
             slider("edgeFeather", "上下羽化", 0., 160., 2.),
         ];
@@ -356,6 +361,11 @@ pub fn items(page: usize) -> Vec<Item> {
             ),
         ],
         _ => vec![
+            segmented(
+                "lyricEngine",
+                "歌词渲染引擎",
+                &[("classic", "经典"), ("amll", "新引擎")],
+            ),
             toggle("enableSpring", "歌词滚动弹簧"),
             segmented(
                 "springFeel",
@@ -368,7 +378,7 @@ pub fn items(page: usize) -> Vec<Item> {
             slider("blurStrength", "模糊强度", 50., 400., 1.),
             slider("wordFadeWidth", "逐字渐变宽度", 0., 2., 0.05),
             slider("edgeFeather", "上下羽化", 0., 160., 2.),
-            slider("longSyllableThreshold", "长音阈值", 500., 4000., 100.),
+            slider("longSyllableThreshold", "长音阈值", 400., 4000., 50.),
         ],
     }
 }

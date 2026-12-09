@@ -211,6 +211,30 @@ pub fn collect() -> Vec<Face> {
     faces
 }
 
+static MAPPED_FONT_PATHS: OnceLock<Vec<PathBuf>> = OnceLock::new();
+
+const EMBEDDED_PRETENDARD_GZ: &[u8] =
+    include_bytes!("../../../../assets/fonts/Pretendard.ttf.gz");
+const EMBEDDED_QINFENG_GZ: &[u8] =
+    include_bytes!("../../../../assets/fonts/QynFlavorGroteskCHS-Medium.ttf.gz");
+
+/// Disk paths of bundled/cached fonts registered with DirectWrite so secondary
+/// renderers (`amll-lyrics-d3d11`) memory-map the exact same files with zero extra
+/// private commit.
+pub fn mapped_font_paths() -> &'static [PathBuf] {
+    MAPPED_FONT_PATHS.get().map_or(&[], Vec::as_slice)
+}
+
+/// Decompresses the embedded fonts on demand when disk-mapped font paths are unavailable.
+pub fn decompress_embedded_fonts() -> Vec<Vec<u8>> {
+    let (pretendard, qinfeng) = std::thread::scope(|s| {
+        let h1 = s.spawn(|| decompress_gz_static(EMBEDDED_PRETENDARD_GZ));
+        let h2 = s.spawn(|| decompress_gz_static(EMBEDDED_QINFENG_GZ));
+        (h1.join().ok().flatten(), h2.join().ok().flatten())
+    });
+    [pretendard, qinfeng].into_iter().flatten().collect()
+}
+
 /// Register the faces once and report what the text system ended up with.
 ///
 /// The bundled set is the difference between the family list before and after
@@ -219,11 +243,6 @@ pub fn collect() -> Vec<Face> {
 pub fn register(
     text_system: &std::sync::Arc<gpui_kit::TextSystem>,
 ) -> anyhow::Result<Registration> {
-    const EMBEDDED_PRETENDARD_GZ: &[u8] =
-        include_bytes!("../../../../assets/fonts/Pretendard.ttf.gz");
-    const EMBEDDED_QINFENG_GZ: &[u8] =
-        include_bytes!("../../../../assets/fonts/QynFlavorGroteskCHS-Medium.ttf.gz");
-
     let disk_paths = collect_paths();
     let using_embedded = disk_paths.is_empty();
     let before: Option<BTreeSet<String>> = if using_embedded {
@@ -244,8 +263,11 @@ pub fn register(
             Some(vec![p1?, p2?])
         });
         let mapped_ok = match cached_files {
-            Some(paths) => match text_system.add_font_files(paths) {
-                Ok(()) => true,
+            Some(paths) => match text_system.add_font_files(paths.clone()) {
+                Ok(()) => {
+                    let _ = MAPPED_FONT_PATHS.set(paths);
+                    true
+                }
                 Err(err) => {
                     log::warn!("disk-mapped embedded font registration failed ({err:#}); falling back to in-memory fonts");
                     false
@@ -254,14 +276,8 @@ pub fn register(
             None => false,
         };
         if !mapped_ok {
-            let (pretendard, qinfeng) = std::thread::scope(|s| {
-                let h1 = s.spawn(|| decompress_gz_static(EMBEDDED_PRETENDARD_GZ));
-                let h2 = s.spawn(|| decompress_gz_static(EMBEDDED_QINFENG_GZ));
-                (h1.join().ok().flatten(), h2.join().ok().flatten())
-            });
-            let payload: Vec<std::borrow::Cow<'static, [u8]>> = [pretendard, qinfeng]
+            let payload: Vec<std::borrow::Cow<'static, [u8]>> = decompress_embedded_fonts()
                 .into_iter()
-                .flatten()
                 .map(std::borrow::Cow::Owned)
                 .collect();
             if !payload.is_empty() {
@@ -297,11 +313,16 @@ pub fn register(
             }
         }
         if !file_paths.is_empty() {
-            if let Err(err) = text_system.add_font_files(file_paths.clone()) {
-                log::warn!("file-mapped font registration failed ({err:#}); retrying in-memory");
-                for path in file_paths {
-                    if let Ok(bytes) = std::fs::read(&path) {
-                        mem_payload.push(std::borrow::Cow::Owned(bytes));
+            match text_system.add_font_files(file_paths.clone()) {
+                Ok(()) => {
+                    let _ = MAPPED_FONT_PATHS.set(file_paths);
+                }
+                Err(err) => {
+                    log::warn!("file-mapped font registration failed ({err:#}); retrying in-memory");
+                    for path in file_paths {
+                        if let Ok(bytes) = std::fs::read(&path) {
+                            mem_payload.push(std::borrow::Cow::Owned(bytes));
+                        }
                     }
                 }
             }

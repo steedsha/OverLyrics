@@ -255,6 +255,7 @@ impl ConfigStore {
             ("display", "feather56Migrated"),
             ("display", "tuning68Migrated"),
             ("display", "empMeasuredMigrated"),
+            ("display", "longSyllable1000Migrated"),
             ("display", "lyricGapUnitMigrated"),
             ("display", "innerGapAnchorMigrated"),
             ("lyrics", "sourcesPruned"),
@@ -825,6 +826,34 @@ fn migrate(doc: &mut Value, saved: &Value) {
             display.insert("empMeasuredMigrated".into(), Value::Bool(true));
         }
 
+        // Legacy cover/nocover profiles shipped with 2000ms / 1500ms thresholds
+        // (and an earlier 800ms tuning proved slightly too sensitive).
+        // Migrate untouched defaults to 1000ms once; preserve custom values.
+        if display.get("longSyllable1000Migrated") != Some(&Value::Bool(true)) {
+            if matches!(
+                as_num(saved_display.and_then(|d| d.get("longSyllableThreshold"))),
+                Some(800.0)
+            ) {
+                display.insert("longSyllableThreshold".into(), Value::from(1000));
+            }
+            if let Some(profiles) = display
+                .get_mut("typeProfiles")
+                .and_then(|p| p.as_object_mut())
+            {
+                if let Some(cover) = profiles.get_mut("cover").and_then(|p| p.as_object_mut()) {
+                    if matches!(as_num(cover.get("longSyllableThreshold")), Some(2000.0 | 800.0)) {
+                        cover.insert("longSyllableThreshold".into(), Value::from(1000));
+                    }
+                }
+                if let Some(nocover) = profiles.get_mut("nocover").and_then(|p| p.as_object_mut()) {
+                    if matches!(as_num(nocover.get("longSyllableThreshold")), Some(1500.0 | 800.0)) {
+                        nocover.insert("longSyllableThreshold".into(), Value::from(1000));
+                    }
+                }
+            }
+            display.insert("longSyllable1000Migrated".into(), Value::Bool(true));
+        }
+
         // Accent colour written by hand can be `#ABC`, `abc` or garbage; the CSS
         // variables need one canonical form.
         let normalized =
@@ -878,5 +907,39 @@ mod tests {
         assert!(cfg[keys::DISPLAY].get(keys::SHOW_COVER).is_some());
         assert!(cfg[keys::DISPLAY].get(keys::MOTION_COVER).is_some());
         assert!(cfg[keys::DISPLAY].get(keys::SHOW_TRANSLATION).is_some());
+    }
+
+    #[test]
+    fn long_syllable_1000_migration_updates_legacy_defaults_once() {
+        let legacy = serde_json::json!({
+            "display": {
+                "longSyllableThreshold": 800,
+                "typeProfiles": {
+                    "cover": { "longSyllableThreshold": 2000 },
+                    "nocover": { "longSyllableThreshold": 1500 },
+                    "mini": { "longSyllableThreshold": 1200 }
+                }
+            }
+        });
+        let migrated = compose(&legacy);
+        assert_eq!(migrated["display"]["longSyllableThreshold"], 1000);
+        assert_eq!(migrated["display"]["typeProfiles"]["cover"]["longSyllableThreshold"], 1000);
+        assert_eq!(migrated["display"]["typeProfiles"]["nocover"]["longSyllableThreshold"], 1000);
+        assert_eq!(migrated["display"]["typeProfiles"]["mini"]["longSyllableThreshold"], 1200);
+        assert_eq!(migrated["display"]["longSyllable1000Migrated"], true);
+
+        // Once migrated, an explicit user choice of 800/2000 must stick.
+        let user_override = serde_json::json!({
+            "display": {
+                "longSyllable1000Migrated": true,
+                "longSyllableThreshold": 800,
+                "typeProfiles": {
+                    "cover": { "longSyllableThreshold": 2000 }
+                }
+            }
+        });
+        let kept = compose(&user_override);
+        assert_eq!(kept["display"]["longSyllableThreshold"], 800);
+        assert_eq!(kept["display"]["typeProfiles"]["cover"]["longSyllableThreshold"], 2000);
     }
 }

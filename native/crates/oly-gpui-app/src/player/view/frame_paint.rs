@@ -239,6 +239,20 @@ pub(super) fn paint_frame(
                 chrome::text(0.45 * plan.lyrics_alpha * fg_alpha),
             );
         }
+        if let Some((amll_surface, amll_rect)) = plan.amll_lyrics {
+            let amll_alpha = (plan.lyrics_alpha * cg_alpha * fg_alpha).clamp(0.0, 1.0);
+            if amll_alpha > 0.005 {
+                window.paint_custom_surface_rounded_opacity(
+                    gpui_kit::Bounds {
+                        origin: point(px(amll_rect.x), px(amll_rect.y)),
+                        size: gpui_kit::size(px(amll_rect.w), px(amll_rect.h)),
+                    },
+                    px(0.0),
+                    amll_surface,
+                    amll_alpha,
+                );
+            }
+        } else {
         if let Some((r, alpha)) = plan.lyric_hover {
             chrome::fill_round(window, r.x, r.y, r.w, r.h, m.font * plan.display.line_radius, chrome::text(alpha));
         }
@@ -348,6 +362,7 @@ pub(super) fn paint_frame(
                 );
             }
         }
+        } // end classic lyrics branch
     });
     } // end lyrics_alpha > 0.005
 

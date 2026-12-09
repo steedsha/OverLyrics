@@ -178,6 +178,14 @@ impl PlayerScene {
         }
     }
 
+    pub fn device(&self) -> &VideoDevice {
+        &self.device
+    }
+
+    pub fn context(&self) -> &VideoContext {
+        &self.context
+    }
+
     pub fn set_beat(&mut self, beat: BeatConfig) {
         self.beat = beat;
         if beat.active && beat.enabled {

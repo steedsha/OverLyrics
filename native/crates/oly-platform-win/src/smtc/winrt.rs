@@ -267,9 +267,13 @@ fn worker_loop(sink: Arc<dyn EventSink>, queue: Arc<Queue<Cmd>>, shutdown: Arc<A
                     force = true;
                 }
                 Cmd::Seek(request) => {
-                    if let Some(m) = manager.as_ref() {
-                        let _ = seek_by_manager(m, &request);
-                    }
+                    let accepted = manager
+                        .as_ref()
+                        .is_some_and(|m| seek_by_manager(m, &request));
+                    sink.control_result(super::ControlResult {
+                        request_id: request.request_id,
+                        accepted,
+                    });
                     force = true;
                 }
                 Cmd::Refresh => force = true,

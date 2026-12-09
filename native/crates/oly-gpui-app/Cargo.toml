@@ -26,6 +26,8 @@ flate2 = "1"
 oly-render.workspace = true
 oly-ui.workspace = true
 oly-platform-win.workspace = true
+amll-lyrics-core.workspace = true
+amll-lyrics-d3d11.workspace = true
 
 raw-window-handle = "0.6"
 
