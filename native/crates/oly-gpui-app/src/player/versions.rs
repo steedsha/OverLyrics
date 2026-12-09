@@ -52,8 +52,22 @@ pub fn version_rows(
     config: &Value,
     selected: Option<(&str, &str)>,
 ) -> Vec<VersionRow> {
+    version_rows_for_track(candidates, config, selected, None)
+}
+
+/// Like [`version_rows`], also surfacing a candidate's own title in the subtitle
+/// whenever it differs from `playing_title` (e.g. Remix/Live suffixes or cross-language names).
+pub fn version_rows_for_track(
+    candidates: &[Candidate],
+    config: &Value,
+    selected: Option<(&str, &str)>,
+    playing_title: Option<&str>,
+) -> Vec<VersionRow> {
     let threshold = match_threshold(config);
     let policy = oly_engine::picker::SortPolicy::from_config(config);
+    let playing_norm = playing_title
+        .map(oly_engine::matching::normalize)
+        .filter(|s| !s.is_empty());
     let mut visible: Vec<(usize, &Candidate, f64, bool)> = candidates
         .iter()
         .enumerate()
@@ -99,6 +113,13 @@ pub fn version_rows(
                 format!("匹配 {:.1}%", percent)
             };
             let mut meta = Vec::new();
+            let cand_title = candidate.title.trim();
+            if let Some(ref want_norm) = playing_norm {
+                let cand_norm = oly_engine::matching::normalize(cand_title);
+                if !cand_norm.is_empty() && &cand_norm != want_norm {
+                    meta.push(cand_title.to_string());
+                }
+            }
             if !artist.trim().is_empty() { meta.push(artist); }
             if let Some(duration) = duration_text(candidate) { meta.push(duration); }
             if let Some(lines) = candidate.verified.as_ref().and_then(|v| v.lines) {
@@ -363,5 +384,28 @@ mod tests {
         let rows_order = version_rows(&[qq_both, kg_both], &cfg_order, None);
         assert_eq!(rows_order[0].source, "kugou");
         assert_eq!(rows_order[1].source, "qq");
+    }
+
+    #[test]
+    fn subtitle_shows_candidate_title_only_when_different_from_playing_track() {
+        let same = Candidate {
+            source: "kugou".into(),
+            id: "1".into(),
+            title: "God's Plan".into(),
+            artist: Some("Drake".into()),
+            percent: Some(100.0),
+            ..Default::default()
+        };
+        let remix = Candidate {
+            source: "netease".into(),
+            id: "2".into(),
+            title: "God's Plan (Remix)".into(),
+            artist: Some("Drake".into()),
+            percent: Some(75.0),
+            ..Default::default()
+        };
+        let rows = version_rows_for_track(&[same, remix], &json!({}), None, Some("God's Plan"));
+        assert_eq!(rows[0].subtitle, "Drake");
+        assert!(rows[1].subtitle.starts_with("God's Plan (Remix) · Drake"));
     }
 }

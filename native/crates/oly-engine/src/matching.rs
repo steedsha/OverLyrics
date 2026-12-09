@@ -147,7 +147,7 @@ fn clean(s: &str) -> String {
     };
     for c in s.chars() {
         match c {
-            '\u{2019}' => push_char(&mut out, &mut last_space, '\''),
+            '\u{2018}' | '\u{2019}' => push_char(&mut out, &mut last_space, '\''),
             '\u{FF0C}' => push_char(&mut out, &mut last_space, ','),
             '\u{FF08}' => {
                 push_char(&mut out, &mut last_space, ' ');
@@ -594,7 +594,7 @@ pub fn compare_track(track: &Track, cand: &Candidate) -> TrackScore {
 
 static UNWANTED_VERSION_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)(?:\b(?:live|remix|dj|cover|karaoke|instrumental|acoustic|unplugged|demo|sped\s*up|slowed|reverb)\b|现场|現場|演唱|翻唱|伴奏|纯音乐|純音樂|钢琴版|鋼琴版|倍速|电音)",
+        r"(?i)(?:\b(?:live|remix|dj|cover|karaoke|instrumental|acoustic|unplugged|demo|sped\s*up|slowed|reverb|bootleg|mashup|nightcore|8d)\b|现场|現場|演唱|翻唱|伴奏|纯音乐|純音樂|钢琴版|鋼琴版|倍速|电音|原唱|女声版|女聲版|男声版|男聲版|吉他版|八音盒)",
     )
     .expect("unwanted version regex")
 });
@@ -628,6 +628,18 @@ pub fn score_candidate(track: &Track, cand: &Candidate) -> TrackScore {
         if !want.is_empty()
             && !crate::identity::artist_ok(&cand_artists, &want)
             && !crate::identity::is_cross_script(&want, &cand_artists)
+        {
+            result.score = result.score.min(10.0);
+            result.percent = percent_of(LOW);
+            result.level = LOW.to_string();
+            result.raw_level = LOW.to_string();
+        }
+    }
+    if result.parts.title.as_deref() == Some(NO_MATCH) {
+        let want = crate::strings::primary_artist(track);
+        let want_opt = (!want.is_empty()).then_some(want.as_str());
+        if !crate::identity::title_ok(&normalized.title, &track.title, want_opt)
+            && !crate::identity::is_cross_script(&track.title, &[normalized.title.clone()])
         {
             result.score = result.score.min(10.0);
             result.percent = percent_of(LOW);
@@ -761,5 +773,38 @@ mod candidate_scoring_tests {
             ..Default::default()
         };
         assert!(score_candidate(&live_song, &matching_live).percent >= 95.0);
+    }
+
+    #[test]
+    fn same_script_wrong_title_is_capped_below_threshold_while_cross_script_is_not() {
+        let song = Track {
+            title: "God's Plan".into(),
+            artist: Some("Drake".into()),
+            duration_ms: Some(198_973.0),
+            ..Default::default()
+        };
+        let wrong_title = Candidate {
+            title: "National Treasures".into(),
+            artists: Some(vec!["Drake".into()]),
+            duration_ms: Some(200_830.0),
+            ..Default::default()
+        };
+        let bad = score_candidate(&song, &wrong_title);
+        assert!(bad.percent < 70.0, "expected < 70%, got {}", bad.percent);
+
+        let kr_song = Track {
+            title: "Through the Night".into(),
+            artist: Some("IU".into()),
+            duration_ms: Some(253_000.0),
+            ..Default::default()
+        };
+        let kr_cand = Candidate {
+            title: "밤편지".into(),
+            artists: Some(vec!["IU".into()]),
+            duration_ms: Some(253_200.0),
+            ..Default::default()
+        };
+        let cross = score_candidate(&kr_song, &kr_cand);
+        assert!(cross.percent >= 70.0, "expected >= 70%, got {}", cross.percent);
     }
 }

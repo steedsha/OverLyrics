@@ -67,7 +67,8 @@ fn halfwidth_punct(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         let mapped = match c {
-            '\u{2018}' | '\u{2019}' | '\u{201C}' | '\u{201D}' => '"',
+            '\u{2018}' | '\u{2019}' => '\'',
+            '\u{201C}' | '\u{201D}' => '"',
             '\u{FF08}' => '(',
             '\u{FF09}' => ')',
             '\u{FF0C}' => ',',
@@ -154,6 +155,10 @@ mod tests {
         assert_eq!(
             title_variants("Song (feat. Someone)"),
             vec!["Song (feat. Someone)", "Song"]
+        );
+        assert_eq!(
+            title_variants("God\u{2019}s Plan"),
+            vec!["God\u{2019}s Plan", "God's Plan"]
         );
     }
 }

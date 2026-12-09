@@ -358,13 +358,20 @@ pub fn identity_gate(c: &Candidate, song: &Track) -> bool {
         return true;
     }
     if !t_ok {
-        let level = compare_artist(Some(&[want.clone()]), Some(&artists));
-        let a_ok2 = a_ok
-            || level
+        let cross_script_title = is_cross_script(&song.title, &[c.title.clone()]);
+        let similar_title = !cross_script_title
+            && crate::matching::compare_name(Some(&song.title), Some(&c.title))
                 .as_deref()
                 .is_some_and(|l| l != "noMatch" && l != "low");
-        if a_ok2 && duration_ok(c, song) {
-            return true;
+        if cross_script_title || similar_title {
+            let level = compare_artist(Some(&[want.clone()]), Some(&artists));
+            let a_ok2 = a_ok
+                || level
+                    .as_deref()
+                    .is_some_and(|l| l != "noMatch" && l != "low");
+            if a_ok2 && duration_ok(c, song) {
+                return true;
+            }
         }
     }
     false
@@ -469,5 +476,44 @@ mod tests {
             ..Default::default()
         };
         assert!(identity_gate(&ms_cand, &zh_song));
+    }
+
+    #[test]
+    fn identity_gate_rejects_same_script_wrong_title_even_with_same_artist_and_duration() {
+        let song = Track {
+            title: "God's Plan".into(),
+            artist: Some("Drake".into()),
+            duration_ms: Some(198_973.0),
+            ..Default::default()
+        };
+        let wrong_song = Candidate {
+            title: "National Treasures".into(),
+            artists: Some(vec!["Drake".into()]),
+            duration_ms: Some(200_830.0),
+            ..Default::default()
+        };
+        let right_song = Candidate {
+            title: "God's Plan (Explicit)".into(),
+            artists: Some(vec!["Drake".into()]),
+            duration_ms: Some(198_000.0),
+            ..Default::default()
+        };
+        assert!(!identity_gate(&wrong_song, &song));
+        assert!(identity_gate(&right_song, &song));
+
+        // Cross-script translated title (not in title_bridge) still passes with same artist + tight duration.
+        let kr_en = Track {
+            title: "Through the Night".into(),
+            artist: Some("IU".into()),
+            duration_ms: Some(253_000.0),
+            ..Default::default()
+        };
+        let kr_native = Candidate {
+            title: "밤편지".into(),
+            artists: Some(vec!["IU".into()]),
+            duration_ms: Some(253_400.0),
+            ..Default::default()
+        };
+        assert!(identity_gate(&kr_native, &kr_en));
     }
 }

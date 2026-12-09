@@ -54,8 +54,14 @@ impl LyricsService {
             query.title = variant.clone();
             match source.search(&budget, &query, &SourceSearchOptions { keep_plain: flags.keep_plain }) {
                 Ok(candidates) => {
-                    for mut row in candidates.into_iter().take(VARIANT_CANDIDATES_PER_SOURCE) {
+                    // Score and identity-gate every candidate returned by the provider
+                    // (typically 12-20 rows) before truncating to top-K, so an original
+                    // version ranked #7..#20 behind remixes/other tracks is never dropped.
+                    for mut row in candidates {
                         if !seen.insert(row.id.clone()) {
+                            continue;
+                        }
+                        if !identity_gate(&row, track) {
                             continue;
                         }
                         row.source = id.to_string();
@@ -83,11 +89,12 @@ impl LyricsService {
                     }
                 }
             }
-            if rows.iter().filter(|row| identity_gate(row, track)).count() >= VARIANT_CANDIDATES_PER_SOURCE {
+            if rows.len() >= VARIANT_CANDIDATES_PER_SOURCE
+                && rows.iter().any(|r| r.percent.unwrap_or(0.0) >= 90.0)
+            {
                 break;
             }
         }
-        rows.retain(|row| identity_gate(row, track));
         rows.sort_by(|a, b| {
             b.match_info
                 .map(|m| m.score)
@@ -95,6 +102,7 @@ impl LyricsService {
                 .partial_cmp(&a.match_info.map(|m| m.score).unwrap_or(0.0))
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
+        rows.truncate(VARIANT_CANDIDATES_PER_SOURCE);
         let probed = if !self.current(epoch) || (transport_failed && rows.is_empty()) {
             false
         } else {
