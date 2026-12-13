@@ -2,7 +2,6 @@
   <img src="native/crates/oly-gpui-app/assets/icon.svg" width="84" height="84" alt="OverLyrics Icon" />
   <h1>OverLyrics</h1>
   <p>A native Windows desktop lyrics &amp; music companion built with <strong>Rust</strong>, <strong>GPUI</strong>, and <strong>Direct3D 11</strong></p>
-  <p><em>Built as a Vibe Coding project</em></p>
   <p>
     <a href="README.md">简体中文</a> | <strong>English</strong> | <a href="https://overlyrics.steedsha.cn">Official Website</a>
   </p>
@@ -69,12 +68,13 @@ The standalone binary is produced at `native/target/release/overlyrics.exe`.
 ## FAQ
 
 <details>
-<summary>Player is not detected (Kugou Music / NetEase Cloud Music / foobar2000 / AIMP)</summary>
+<summary>Player detection or SMTC issues (Apple Music / Kugou Music / NetEase Cloud Music / foobar2000 / AIMP)</summary>
 
 OverLyrics reads playback state via Windows System Media Transport Controls (**SMTC**). Some desktop players do not expose standard SMTC out of the box or have buggy native implementations:
 
 | Player | Solution |
 | :--- | :--- |
+| **Apple Music** | Native Windows SMTC reporting is inaccurate; install the **[AMSMTCFix](https://github.com/steedsha/AMSMTCFix)** plugin (millisecond timeline, native seek, clean metadata) |
 | **Kugou Music** | The official desktop client has broken SMTC support; using a third-party client with standard SMTC support is recommended |
 | **NetEase Cloud Music** | Install [BetterNCM (chromatic)](https://github.com/std-microblock/chromatic) and the **[InfLink-rs](https://github.com/apoint123/inflink-rs)** plugin, then restart the player |
 | **foobar2000** | Install the **[foo_mediacontrol](https://github.com/dumbie/foo_mediacontrol)** component and restart foobar2000 |

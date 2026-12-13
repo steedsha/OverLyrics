@@ -2,7 +2,6 @@
   <img src="native/crates/oly-gpui-app/assets/icon.svg" width="84" height="84" alt="OverLyrics Icon" />
   <h1>OverLyrics</h1>
   <p>基于 <strong>Rust</strong>、<strong>GPUI</strong> 与 <strong>Direct3D 11</strong> 构建的原生 Windows 桌面歌词与音乐伴侣</p>
-  <p><em>本项目是一款 Vibe Coding 产物</em></p>
   <p>
     <strong>简体中文</strong> | <a href="README_EN.md">English</a> | <a href="https://overlyrics.steedsha.cn">官方网站</a>
   </p>
@@ -69,12 +68,13 @@ cargo build --release -p oly-gpui-app --bin overlyrics
 ## 常见问题
 
 <details>
-<summary>无法识别播放器（酷狗音乐 / 网易云音乐 / foobar2000 / AIMP）</summary>
+<summary>播放器识别或 SMTC 上报异常（Apple Music / 酷狗音乐 / 网易云音乐 / foobar2000 / AIMP）</summary>
 
 OverLyrics 通过 Windows 系统媒体传输控制（**SMTC**）获取当前播放信息。部分播放器默认未完整接入 SMTC 或实现存在异常，可参考下表配置：
 
 | 播放器 | 解决方案 |
 | :--- | :--- |
+| **Apple Music** | Windows 版原生 SMTC 上报不准，安装 **[AMSMTCFix](https://github.com/steedsha/AMSMTCFix)** 插件（提供毫秒级时间轴、原生进度跳转与规范元数据） |
 | **酷狗音乐** | 官方原版客户端的 SMTC 接口存在异常，建议改用兼容标准 SMTC 的第三方客户端 |
 | **网易云音乐** | 安装 [BetterNCM (chromatic)](https://github.com/std-microblock/chromatic) 并安装 **[InfLink-rs](https://github.com/apoint123/inflink-rs)** 插件后重启客户端 |
 | **foobar2000** | 安装 **[foo_mediacontrol](https://github.com/dumbie/foo_mediacontrol)** 插件并重启客户端 |
