@@ -22,10 +22,10 @@
 
 ## Highlights in v1.2.3
 
-- **Liquid Glass UI v2 & Four Material Presets**: `Clear Crystal`, `Frost Veil`, `Lens Bulge`, and `Prism Warp` presets for main windows and popovers, optional real-time Desktop Duplication (DDA) refraction with idle pacing, `Light` / `Dark` / `Liquid Glass` themes, and rubber-band jelly switches.
-- **Immersion Background & WASAPI Beat Response**: Linear-light D3D11 6-pass shader pipeline with OKLCH/Oklab palette flow, drifting light clouds, adaptive scrim, dual-frequency IGN dithering, motion cover playback, and optional WASAPI loopback beat flash & blob wobble.
-- **Multi-Mode Experience**: `Mini`, `Album`, `Lyrics`, and `Window` (including fullscreen) modes, immersive **Wallpaper Mode** (`WorkerW` integration with floating control bar and occlusion sleep), and borderless **Desktop Lyrics** (horizontal/vertical, click-through lock `Ctrl+L`).
-- **Lyrics Engine & Self-Update**: Multi-source aggregation + local folder scan + drag-and-drop import, free & configurable AI translation, built-in self-updater with one-shot tray update notifications.
+- **AMLL D3D11 Lyrics Engine (Default) & Smooth Seek/Return**: Dedicated DirectWrite + D2D1 `RowAtlas` + D3D11 Dual Kawase DoF/Bloom lyric renderer enabled by default, with smooth seek/return transitions, word-first tier preference (`word`), and `Clear Crystal` window glass + `Frost Veil` panel defaults.
+- **Native Rounded Outer Window Shadow**: Lightweight click-through layered Win32 shadow (`SetWindowSubclass`) matching arbitrary custom `cornerRadius`, with zero-rasterization focus alpha transitions and 1×1 surface reclamation on hide/wallpaper entry.
+- **Deep Memory, VRAM & Power Optimizations**: Disk-mapped bundled fonts, lazy MSAA path buffers, precompiled DXBC shaders, dynamic constant buffers, automatic GPU/video/atlas reclamation during wallpaper sleep / hidden / no-cover states, ABA-free cover hash fast-path, and idle 60–240 Hz spin fixes.
+- **Hardened Matching, Caching & Verification**: Tighter title matching & duration guards, atomic sequence-fenced lyric disk cache, WASAPI `WAVEFORMATEXTENSIBLE` PCM/Float format safety, plus Kani proof harnesses, `cargo-fuzz` targets, and 730+ workspace tests.
 
 ## Reference Docs
 

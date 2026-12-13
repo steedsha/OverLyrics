@@ -246,13 +246,17 @@ impl CustomLyricsStore {
     }
 
     fn save(&self) {
+        #[derive(serde::Serialize)]
+        struct CustomLyricsIndexRef<'a> {
+            entries: &'a [CustomLyricEntry],
+        }
         if fs::create_dir_all(&self.root).is_err() {
             return;
         }
         let path = self.root.join("index.json");
         let tmp = self.root.join("index.tmp");
-        let payload = CustomLyricsIndex {
-            entries: self.entries.clone(),
+        let payload = CustomLyricsIndexRef {
+            entries: &self.entries,
         };
         if let Ok(json) = serde_json::to_vec(&payload) {
             if fs::write(&tmp, json).is_ok() {

@@ -54,6 +54,9 @@ impl LyricsService {
     /// Only manual picks are written: an automatic pick is a session-local
     /// decision, and persisting it would make a mediocre first answer stick.
     pub fn save_source_memory(&self) {
+        // Lock ordering: always `source_memory_write_lock` -> `source_memory` to avoid AB-BA
+        // deadlocks while guaranteeing on-disk snapshots never race or reorder.
+        let _file_guard = Self::lock(&self.source_memory_write_lock);
         let text = {
             let memory = Self::lock(&self.source_memory);
             let manual: BTreeMap<&String, Value> = memory
@@ -277,6 +280,21 @@ impl LyricsService {
         let Some(doc) = doc else {
             return false;
         };
+        // Advance write sequence so any older queued `save_cached_doc_async` cannot clobber this write.
+        let seq = self.doc_cache_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        {
+            let mut latest = Self::lock(&self.doc_cache_latest_seq);
+            latest.insert(key.to_string(), seq);
+            if latest.len() > 256 {
+                let oldest = latest
+                    .iter()
+                    .min_by_key(|(_, s)| **s)
+                    .map(|(k, _)| k.clone());
+                if let Some(oldest) = oldest {
+                    latest.remove(&oldest);
+                }
+            }
+        }
         let _guard = Self::lock(&self.doc_cache_write_lock);
         write_cached_doc_files(
             &self.doc_cache_dir(),
@@ -324,6 +342,7 @@ impl LyricsService {
                 .and_then(|t| SystemTime::now().duration_since(t).ok())
                 .is_none_or(|age| age.as_secs() >= 600);
             if needs_touch {
+                let _guard = Self::lock(&self.doc_cache_write_lock);
                 if let Ok(file) = std::fs::OpenOptions::new().write(true).open(&path) {
                     let _ = file.set_modified(SystemTime::now());
                 }
@@ -333,11 +352,19 @@ impl LyricsService {
     }
 
     pub fn clear_source_memory(&self) -> usize {
+        let _file_guard = Self::lock(&self.source_memory_write_lock);
         let mut memory = Self::lock(&self.source_memory);
         let count = memory.len();
         memory.clear();
         drop(memory);
-        let _ = std::fs::write(self.memory_path(), "{}");
+        let _ = std::fs::create_dir_all(&self.data_dir);
+        let dest = self.memory_path();
+        let tmp = unique_tmp_path(&self.data_dir, "source-memory.json");
+        if std::fs::write(&tmp, "{}").is_ok() {
+            if std::fs::rename(&tmp, &dest).is_err() {
+                let _ = std::fs::remove_file(&tmp);
+            }
+        }
         count
     }
 
@@ -405,6 +432,23 @@ fn unique_tmp_path(dir: &Path, base_name: &str) -> PathBuf {
     dir.join(format!("{base_name}.{}.{seq}.tmp", std::process::id()))
 }
 
+#[derive(serde::Serialize)]
+struct CachedDocFile<'a> {
+    #[serde(rename = "trackKey")]
+    track_key: &'a str,
+    source: &'a str,
+    id: &'a str,
+    doc: &'a Value,
+}
+
+#[derive(serde::Serialize)]
+struct CachedRefFile<'a> {
+    #[serde(rename = "trackKey")]
+    track_key: &'a str,
+    source: &'a str,
+    id: &'a str,
+}
+
 pub(super) fn write_cached_doc_files(
     dir: &Path,
     limit_bytes: u64,
@@ -416,12 +460,12 @@ pub(super) fn write_cached_doc_files(
     if std::fs::create_dir_all(dir).is_err() {
         return false;
     }
-    let payload = serde_json::json!({
-        "trackKey": key,
-        "source": source_id,
-        "id": id,
-        "doc": doc,
-    });
+    let payload = CachedDocFile {
+        track_key: key,
+        source: source_id,
+        id,
+        doc,
+    };
     let Ok(bytes) = serde_json::to_vec(&payload) else {
         return false;
     };
@@ -435,11 +479,11 @@ pub(super) fn write_cached_doc_files(
         let _ = std::fs::remove_file(&tmp);
         return false;
     }
-    let ref_payload = serde_json::json!({
-        "trackKey": key,
-        "source": source_id,
-        "id": id,
-    });
+    let ref_payload = CachedRefFile {
+        track_key: key,
+        source: source_id,
+        id,
+    };
     if let Ok(ref_bytes) = serde_json::to_vec(&ref_payload) {
         let ref_path = track_cache_ref_path_in(dir, key);
         let ref_base = ref_path.file_name().and_then(|s| s.to_str()).unwrap_or("ref");
@@ -505,6 +549,7 @@ fn enforce_doc_cache_budget(dir: &Path, limit_bytes: u64) {
         total = total.saturating_add(size);
         files.push((mtime, size, path));
     }
+    let mut evicted_any = false;
     if total > limit_bytes {
         files.sort_by_key(|(mtime, _, _)| *mtime);
         for (_, size, path) in files {
@@ -512,6 +557,7 @@ fn enforce_doc_cache_budget(dir: &Path, limit_bytes: u64) {
                 break;
             }
             if std::fs::remove_file(&path).is_ok() {
+                evicted_any = true;
                 if let Some(name) = path.file_name().and_then(|s| s.to_str()) {
                     live_jsons.remove(name);
                 }
@@ -519,22 +565,26 @@ fn enforce_doc_cache_budget(dir: &Path, limit_bytes: u64) {
             }
         }
     }
-    // Reap orphaned tk-*.ref pointers whose target .json has been evicted or removed.
-    for ref_path in refs {
-        let keep = std::fs::read_to_string(&ref_path)
-            .ok()
-            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-            .and_then(|v| {
-                let k = v.get("trackKey")?.as_str()?;
-                let s = v.get("source")?.as_str()?;
-                let id = v.get("id")?.as_str()?;
-                let target = doc_cache_path_in(dir, k, s, id);
-                let name = target.file_name()?.to_str()?;
-                Some(live_jsons.contains(name))
-            })
-            .unwrap_or(false);
-        if !keep {
-            let _ = std::fs::remove_file(&ref_path);
+    // Reap orphaned tk-*.ref pointers only when eviction actually removed a target .json
+    // (or periodically every 64th sweep for externally deleted files), avoiding an O(N)
+    // JSON parse storm on every under-budget write.
+    if evicted_any || (limit_bytes >= 1024 * 1024 && n % 512 == 0) {
+        for ref_path in refs {
+            let keep = std::fs::read_to_string(&ref_path)
+                .ok()
+                .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+                .and_then(|v| {
+                    let k = v.get("trackKey")?.as_str()?;
+                    let s = v.get("source")?.as_str()?;
+                    let id = v.get("id")?.as_str()?;
+                    let target = doc_cache_path_in(dir, k, s, id);
+                    let name = target.file_name()?.to_str()?;
+                    Some(live_jsons.contains(name))
+                })
+                .unwrap_or(false);
+            if !keep {
+                let _ = std::fs::remove_file(&ref_path);
+            }
         }
     }
 }

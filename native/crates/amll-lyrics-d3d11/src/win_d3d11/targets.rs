@@ -232,6 +232,14 @@ impl SurfaceTargets {
         }
         Ok(self.bloom.as_ref().expect("ensured"))
     }
+
+    pub(super) fn release_blur(&mut self) {
+        self.blur = None;
+    }
+
+    pub(super) fn release_bloom(&mut self) {
+        self.bloom = None;
+    }
 }
 
 /// Evaluates the piecewise-linear vertical blur factor into a 256-entry `u8` LUT.

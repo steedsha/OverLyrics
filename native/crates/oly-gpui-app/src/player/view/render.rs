@@ -260,6 +260,10 @@ impl Render for PlayerView {
                     phys
                 };
                 scene.resize(bg_w, bg_h);
+            } else if scene.background_size() != (1, 1) {
+                // Reclaim the 4-6.5 MB offscreen present target while immersion is off,
+                // hidden, or wallpaper-sleeping (retaining the tiny 200px GpuScene for instant wake).
+                scene.resize(1, 1);
             }
             if window.is_visible() && !self.wp.sleeping {
                 if let Err(error) = scene.tick(now, self.position_ms, tick_playing, render_bg) {log::warn!("scene tick: {error:#}");}
@@ -344,7 +348,11 @@ impl Render for PlayerView {
                 None
             }
         } else {
-            if !use_amll || matches!(render_mode, Mode::Mini | Mode::Album) || !window.is_visible() {
+            if !use_amll
+                || matches!(render_mode, Mode::Mini | Mode::Album)
+                || !window.is_visible()
+                || self.wp.sleeping
+            {
                 self.amll.release_gpu(window);
             }
             None
@@ -356,6 +364,9 @@ impl Render for PlayerView {
                 || (use_amll && self.lines.is_empty())
                 || matches!(render_mode, Mode::Mini | Mode::Album)
                 || content_alpha <= 0.005
+                || lyrics_alpha <= 0.005
+                || !window.is_visible()
+                || self.wp.sleeping
             {
                 (Vec::new(), None, None)
             } else {
@@ -1756,20 +1767,36 @@ impl Render for PlayerView {
                 .scene
                 .as_ref()
                 .is_some_and(PlayerScene::has_motion_frame);
-        if self.display.motion_cover {
+        let want_motion = self.display.motion_cover
+            && self.display.show_cover
+            && render_mode != Mode::Lyrics
+            && window.is_visible()
+            && !self.wp.sleeping;
+        if want_motion {
             if motion_frame_ready {
                 self.motion_art.fade = (self.motion_art.fade + (dt_s as f32) / 0.45).min(1.0);
             }
-        } else if self.motion_surface.is_some() && self.motion_art.fade > 0.0 {
+        } else if self.motion_surface.is_some()
+            && self.motion_art.fade > 0.0
+            && window.is_visible()
+            && !self.wp.sleeping
+            && self.cover_vis_spring.position() > 0.001
+        {
             self.motion_art.fade = (self.motion_art.fade - (dt_s as f32) / 0.36).max(0.0);
             if self.motion_art.fade <= 0.001 {
                 self.motion_art.fade = 0.0;
                 self.clear_motion_surface(window);
+                self.motion_art.dispatched = None;
+                self.motion_art.debounce_deadline_ms = None;
             }
         } else {
             self.motion_art.fade = 0.0;
-            if self.motion_surface.is_some() {
+            if self.motion_surface.is_some()
+                || self.scene.as_ref().is_some_and(PlayerScene::has_motion)
+            {
                 self.clear_motion_surface(window);
+                self.motion_art.dispatched = None;
+                self.motion_art.debounce_deadline_ms = None;
             }
         }
         let motion_alpha = {
@@ -2213,25 +2240,26 @@ impl Render for PlayerView {
             || (self.dropdown_scroll_press > 0.005 && self.dropdown_scroll_press < 0.995)
             || self.picker_refresh_spinning
             || self.picker_refresh_angle > 0.0
-            || (self.browse_state.is_none() && self.follow.pending())
-            || self.group_motion.iter().any(model::RowMotion::pending)
-            || self.group_bg_slide.iter().any(model::RowMotion::pending)
-            || self.main_scale.iter().any(model::RowMotion::pending)
-            || self.bg_scale.iter().any(model::RowMotion::pending)
-            || self.bottom_motion.as_ref().is_some_and(model::RowMotion::pending)
-            || self.group_bg_alpha.iter().any(|&a| a > 0.001 && a < 0.999)
-            || self.group_passed_alpha.iter().any(|&a| a > 0.001 && a < 0.999)
-            || (self.bottom_alpha - self.bottom_target_alpha).abs() > 0.001
-            || (!self.rows.is_empty() && self.interlude_dots.pending())
+            || (!use_amll
+                && ((self.browse_state.is_none() && self.follow.pending())
+                    || self.group_motion.iter().any(model::RowMotion::pending)
+                    || self.group_bg_slide.iter().any(model::RowMotion::pending)
+                    || self.main_scale.iter().any(model::RowMotion::pending)
+                    || self.bg_scale.iter().any(model::RowMotion::pending)
+                    || self.bottom_motion.as_ref().is_some_and(model::RowMotion::pending)
+                    || self.group_bg_alpha.iter().any(|&a| a > 0.001 && a < 0.999)
+                    || self.group_passed_alpha.iter().any(|&a| a > 0.001 && a < 0.999)
+                    || (self.bottom_alpha - self.bottom_target_alpha).abs() > 0.001
+                    || (!self.rows.is_empty() && self.interlude_dots.pending())
+                    || self.scroll.engine().is_interacting()
+                    || self.scroll.engine().has_inertia()))
             || self.scene.as_ref().is_some_and(PlayerScene::has_background_work)
             || (immersion && self.scene.as_ref().is_some_and(PlayerScene::is_background_moving))
             || self.playing
             || self.scenario.is_some()
             || self.cfg.seconds.is_some()
-            || self.scroll.engine().is_interacting()
-            || self.scroll.engine().has_inertia()
             || amll_animating
-            || (use_amll && self.amll.is_browsing())
+            || (use_amll && self.playing && self.amll.is_browsing())
             || self.thumb_elastic.pending()
             || self.drag_thumb.is_some()
             || (cap_hovered && self.window_controls_alpha < 0.999)

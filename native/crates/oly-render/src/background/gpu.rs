@@ -266,7 +266,6 @@ pub struct BackgroundRenderer {
     present_rtv: ID3D11RenderTargetView,
     present_size: (u32, u32),
     needs_present: bool,
-    staging: Option<ID3D11Texture2D>,
 }
 
 impl BackgroundRenderer {
@@ -328,7 +327,6 @@ impl BackgroundRenderer {
             present_rtv,
             present_size: (1272, 843),
             needs_present: false,
-            staging: None,
         })
     }
 
@@ -344,8 +342,6 @@ impl BackgroundRenderer {
         self.present_rtv = rtv;
         self.present_size = (width, height);
         self.needs_present = self.current.is_some();
-        // The staging copy was sized for the old target.
-        self.staging = None;
         Ok(())
     }
 
@@ -648,15 +644,8 @@ impl BackgroundRenderer {
 
     fn upload(&self, params: &Params) -> Result<()> {
         let bytes = params.to_bytes();
+        crate::d3d::upload_dynamic_cbuffer(&self.context, &self.params, &bytes)?;
         unsafe {
-            self.context.UpdateSubresource(
-                &self.params,
-                0,
-                None,
-                bytes.as_ptr() as *const c_void,
-                0,
-                0,
-            );
             self.context
                 .VSSetConstantBuffers(0, Some(&[Some(self.params.clone())]));
             self.context
@@ -695,21 +684,13 @@ fn run_step(
     scene: &mut GpuScene,
     t: f64,
 ) -> Result<()> {
+    unsafe {
+        context.VSSetConstantBuffers(0, Some(&[Some(params.clone())]));
+        context.PSSetConstantBuffers(0, Some(&[Some(params.clone())]));
+    }
     let upload = |p: &Params| -> Result<()> {
         let bytes = p.to_bytes();
-        unsafe {
-            context.UpdateSubresource(
-                params,
-                0,
-                None,
-                bytes.as_ptr() as *const c_void,
-                0,
-                0,
-            );
-            context.VSSetConstantBuffers(0, Some(&[Some(params.clone())]));
-            context.PSSetConstantBuffers(0, Some(&[Some(params.clone())]));
-        }
-        Ok(())
+        crate::d3d::upload_dynamic_cbuffer(context, params, &bytes)
     };
     let bind = |target: &Target| unsafe {
         context.OMSetRenderTargets(Some(&[Some(target.rtv.clone())]), None);
@@ -1033,7 +1014,11 @@ fn create_sampler(device: &ID3D11Device) -> Result<ID3D11SamplerState> {
 }
 
 fn create_params(device: &ID3D11Device) -> Result<ID3D11Buffer> {
-    crate::d3d::create_constant_buffer(device, PARAMS_BYTES as u32, "background constant buffer")
+    crate::d3d::create_dynamic_constant_buffer(
+        device,
+        PARAMS_BYTES as u32,
+        "background constant buffer",
+    )
 }
 
 fn create_blend(

@@ -732,9 +732,11 @@ impl GlassRenderer {
             )?;
             Some(self.scratch[1].as_ref().unwrap().srv.clone())
         } else {
+            // Release both full-res RGBA16F blur scratch targets immediately whenever blur is off
+            // (e.g. ClearCrystal), even if the panel region stayed unchanged.
+            self.scratch = [None, None];
             if self.scratch_size != request.region {
                 self.scratch_size = request.region;
-                self.scratch = [None, None];
                 self.output = None;
             }
             scene.cloned()

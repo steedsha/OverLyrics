@@ -735,10 +735,12 @@ fn migrate(doc: &mut Value, saved: &Value) {
     // ---- marker migrations ------------------------------------------------
     // Each cut reads `saved` and fires at most once. Afterwards the user's own
     // choice wins, even when it equals the old default.
-    let anchor_default = {
-        let d: Value = serde_json::from_str(DEFAULTS).unwrap_or(Value::Null);
-        as_num(d.get("display").and_then(|x| x.get("playingLineTopOffset"))).unwrap_or(37.0)
-    };
+    let anchor_default = as_num(
+        default_config_ref()
+            .get("display")
+            .and_then(|x| x.get("playingLineTopOffset")),
+    )
+    .unwrap_or(37.0);
 
     if let Some(display) = root.get_mut("display").and_then(|d| d.as_object_mut()) {
         let saved_display = saved.get("display").filter(|d| d.is_object());

@@ -29,7 +29,7 @@ use std::path::Path;
 
 use anyhow::{Context, anyhow};
 use oly_contracts::{MediaMs, MonoMs};
-use oly_core::cache::video_nv12_bytes;
+use oly_contracts::video::video_nv12_bytes;
 use windows::core::Interface;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_SHADER_RESOURCE, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, ID3D11Device,
@@ -55,7 +55,7 @@ use windows::Win32::System::Com::StructuredStorage::{
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 use windows::Win32::System::Variant::VT_I8;
 
-pub use oly_core::cache::VIDEO_MAX_PENDING_SAMPLES;
+pub use oly_contracts::video::VIDEO_MAX_PENDING_SAMPLES;
 
 /// The legacy release delay: `motion-playback.ts` arms a 1500 ms timer on hide
 /// and releases the decoder when it fires.
@@ -700,12 +700,15 @@ impl VideoDecoder {
             return Ok(false);
         };
         while self.queue.len() >= VIDEO_MAX_PENDING_SAMPLES {
-            let _ = self.pop_front();
+            if let Some(evicted) = self.pop_front() {
+                self.recycle_texture(evicted.texture, evicted.width, evicted.height);
+            }
             self.stats.dropped_late += 1;
         }
         // A sample older than the newest queued one can never be presented
         // ahead of it: drop instead of reordering.
         if self.queue.back().is_some_and(|back| sample.pts_ms < back.pts_ms) {
+            self.recycle_texture(sample.texture, sample.width, sample.height);
             self.stats.dropped_late += 1;
             return Ok(true);
         }

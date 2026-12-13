@@ -72,6 +72,9 @@ pub struct LiveSession {
     pub media_sessions: Vec<oly_platform_win::smtc::MediaSessionInfo>,
     pub pinned_media_app: Option<String>,
     cover_requested: Option<(u64, Option<ArtworkSourceKey>)>,
+    /// ABA-free fast-path pointer check so steady 60-240 Hz frames skip full FNV-1a hashing
+    /// when `LiveModel::packet.cover_bytes` still points to the same live `Arc<[u8]>`.
+    cover_bytes_last: Option<(u64, std::sync::Weak<[u8]>)>,
 }
 
 #[cfg(windows)]
@@ -106,9 +109,26 @@ impl LiveSession {
 
     pub fn request_artwork(&mut self) {
         let generation = self.model.generation();
+        if let Some(bytes_arc) = self
+            .model
+            .packet
+            .as_ref()
+            .and_then(|p| p.cover_bytes.as_ref())
+        {
+            if let Some((g, prev_weak)) = self.cover_bytes_last.as_ref() {
+                if *g == generation
+                    && prev_weak.strong_count() > 0
+                    && std::ptr::eq(prev_weak.as_ptr(), Arc::as_ptr(bytes_arc))
+                {
+                    return;
+                }
+            }
+        }
+        let mut bytes_weak: Option<std::sync::Weak<[u8]>> = None;
         let (source_key, input) = match self.model.packet.as_ref() {
             Some(p) if p.cover_bytes.is_some() => {
                 let bytes = Arc::clone(p.cover_bytes.as_ref().unwrap());
+                bytes_weak = Some(Arc::downgrade(&bytes));
                 let hash = oly_platform_win::smtc::cover::cover_hash(&bytes);
                 (
                     Some(ArtworkSourceKey::BytesHash(hash, bytes.len())),
@@ -129,6 +149,7 @@ impl LiveSession {
             .as_ref()
             .is_some_and(|(g, value)| *g == generation && *value == source_key)
         {
+            self.cover_bytes_last = bytes_weak.map(|w| (generation, w));
             return;
         }
         let track = self.model.packet.as_ref().map(|p| oly_engine::hd_cover::CoverTrackInput {
@@ -138,6 +159,7 @@ impl LiveSession {
         });
         if self.artwork.submit_input(generation, input, track) {
             self.cover_requested = Some((generation, source_key));
+            self.cover_bytes_last = bytes_weak.map(|w| (generation, w));
         }
     }
     pub fn start() -> anyhow::Result<Self> {
@@ -204,6 +226,7 @@ impl LiveSession {
             media_sessions: Vec::new(),
             pinned_media_app: None,
             cover_requested: None,
+            cover_bytes_last: None,
         })
     }
 

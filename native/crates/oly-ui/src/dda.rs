@@ -91,6 +91,7 @@ struct SharedOutput {
     has_frame: bool,
     frame_seq: u64,
     last_acquire: Option<Instant>,
+    last_used: Instant,
 }
 
 #[cfg(target_os = "windows")]
@@ -335,8 +336,22 @@ impl DdaBackdrop {
                 }
 
                 let i = idx?;
-                let out = &mut h.outputs[i];
                 let now = Instant::now();
+                h.outputs[i].last_used = now;
+                let active_rect = h.outputs[i].desktop_rect;
+                // Evict stale multi-monitor duplicators + full-monitor copies (8-33 MB each)
+                // that no DDA client has touched for over 2 seconds.
+                if h.outputs.len() > 1 {
+                    h.outputs.retain(|o| {
+                        rect_eq(o.desktop_rect, active_rect)
+                            || now.duration_since(o.last_used) < Duration::from_secs(2)
+                    });
+                }
+                let i = h
+                    .outputs
+                    .iter()
+                    .position(|o| rect_eq(o.desktop_rect, active_rect))?;
+                let out = &mut h.outputs[i];
                 let should_poll = !out.has_frame
                     || out
                         .last_acquire
@@ -552,6 +567,7 @@ fn create_duplicator_for_point(
         has_frame: false,
         frame_seq: 0,
         last_acquire: None,
+        last_used: Instant::now(),
     })
 }
 

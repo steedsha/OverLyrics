@@ -327,8 +327,8 @@ mod separation_tests {
             ]
         );
         assert_eq!(settings.value("beatFlashThreshold"), json!(1.08));
-        assert_eq!(settings.value("beatFlashStrength"), json!(1.2));
-        assert_eq!(settings.value("beatWobbleThreshold"), json!(1.2));
+        assert_eq!(settings.value("beatFlashStrength"), json!(1.15));
+        assert_eq!(settings.value("beatWobbleThreshold"), json!(1.1));
         assert_eq!(settings.value("beatWobbleStrength"), json!(1.2));
 
         settings.set("beatFlashThreshold", json!(1.35), 1., false);
@@ -435,7 +435,7 @@ mod separation_tests {
         assert_eq!(radius_idx, panel_idx + 1);
         assert_eq!(bg_idx, radius_idx + 1);
         assert!(cover_idx > bg_idx);
-        assert_eq!(settings.value("glassPreset"), json!("frost_veil"));
+        assert_eq!(settings.value("glassPreset"), json!("clear_crystal"));
         assert_eq!(settings.value("panelGlassPreset"), json!("frost_veil"));
 
         // Multi-display wallpaper selector belongs under Global (page 5) right after closeAction.

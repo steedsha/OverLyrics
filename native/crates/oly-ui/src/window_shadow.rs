@@ -126,10 +126,30 @@ pub fn rasterize_rounded_shadow(
 }
 
 /// Manages a click-through layered outer drop shadow attached to a single owner HWND.
-#[derive(Default)]
 pub struct WindowShadow {
     #[cfg(target_os = "windows")]
     owner_hwnd: isize,
+    #[cfg(target_os = "windows")]
+    last_enabled: bool,
+    #[cfg(target_os = "windows")]
+    last_radius_q: i32,
+    #[cfg(target_os = "windows")]
+    last_dpi_q: i32,
+}
+
+impl Default for WindowShadow {
+    fn default() -> Self {
+        Self {
+            #[cfg(target_os = "windows")]
+            owner_hwnd: 0,
+            #[cfg(target_os = "windows")]
+            last_enabled: false,
+            #[cfg(target_os = "windows")]
+            last_radius_q: -1,
+            #[cfg(target_os = "windows")]
+            last_dpi_q: -1,
+        }
+    }
 }
 
 impl WindowShadow {
@@ -170,13 +190,13 @@ mod win {
             CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject,
             SelectObject,
         },
+        UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         UI::WindowsAndMessaging::{
-            CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, GWL_EXSTYLE,
-            GWLP_WNDPROC, GetForegroundWindow, GetWindowLongPtrW, GetWindowLongW, GetWindowRect,
-            HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, IsWindowVisible, IsZoomed, RegisterClassExW,
-            SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSENDCHANGING, SWP_NOSIZE, SWP_SHOWWINDOW,
-            SetWindowLongPtrW, SetWindowPos, ShowWindow, ULW_ALPHA, UpdateLayeredWindow,
-            WM_ACTIVATE, WM_DESTROY, WM_SHOWWINDOW, WM_WINDOWPOSCHANGED, WNDCLASSEXW, WNDPROC,
+            CreateWindowExW, DefWindowProcW, DestroyWindow, GWL_EXSTYLE, GetForegroundWindow,
+            GetWindowLongW, GetWindowRect, HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, IsWindowVisible,
+            IsZoomed, RegisterClassExW, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSENDCHANGING,
+            SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowPos, ShowWindow, ULW_ALPHA, UpdateLayeredWindow,
+            WM_ACTIVATE, WM_DESTROY, WM_SHOWWINDOW, WM_WINDOWPOSCHANGED, WNDCLASSEXW,
             WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
             WS_POPUP,
         },
@@ -191,9 +211,11 @@ mod win {
         b'd' as u16, b'o' as u16, b'w' as u16, 0,
     ];
 
+    const SHADOW_SUBCLASS_ID: usize = 0x4F4C_5953;
+    const INACTIVE_SHADOW_ALPHA: u8 = 146;
+
     #[derive(Clone, Copy)]
     struct HookState {
-        orig_wndproc: isize,
         shadow_hwnd: isize,
         enabled: bool,
         active: bool,
@@ -203,7 +225,6 @@ mod win {
         rendered_h: i32,
         rendered_pad: i32,
         rendered_radius_q: i32,
-        rendered_active: bool,
         shown: bool,
     }
 
@@ -234,24 +255,15 @@ mod win {
         unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
     }
 
-    unsafe extern "system" fn owner_wndproc(
+    unsafe extern "system" fn owner_subclass_proc(
         hwnd: HWND,
         msg: u32,
         wparam: WPARAM,
         lparam: LPARAM,
+        uidsubclass: usize,
+        _dwrefdata: usize,
     ) -> LRESULT {
         let key = hwnd.0 as isize;
-        let orig = {
-            hooks()
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .get(&key)
-                .map(|s| s.orig_wndproc)
-        };
-        let Some(orig_raw) = orig else {
-            return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
-        };
-
         if msg == WM_DESTROY {
             let shadow_hwnd = {
                 hooks()
@@ -261,17 +273,15 @@ mod win {
                     .map(|s| s.shadow_hwnd)
             };
             unsafe {
-                let _ = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, orig_raw);
+                let _ = RemoveWindowSubclass(hwnd, Some(owner_subclass_proc), uidsubclass);
                 if let Some(sh) = shadow_hwnd.filter(|&h| h != 0) {
                     let _ = DestroyWindow(HWND(sh as *mut core::ffi::c_void));
                 }
             }
-            let prev: WNDPROC = unsafe { std::mem::transmute(orig_raw) };
-            return unsafe { CallWindowProcW(prev, hwnd, msg, wparam, lparam) };
+            return unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
         }
 
-        let prev: WNDPROC = unsafe { std::mem::transmute(orig_raw) };
-        let res = unsafe { CallWindowProcW(prev, hwnd, msg, wparam, lparam) };
+        let res = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
 
         match msg {
             WM_WINDOWPOSCHANGED => {
@@ -286,18 +296,19 @@ mod win {
             }
             WM_ACTIVATE => {
                 let active = (wparam.0 & 0xFFFF) != 0;
-                let changed = {
+                let update_target = {
                     let mut map = hooks().lock().unwrap_or_else(|p| p.into_inner());
                     if let Some(st) = map.get_mut(&key) {
                         let diff = st.active != active;
                         st.active = active;
-                        diff && st.enabled
+                        (diff && st.enabled && st.shown && st.shadow_hwnd != 0)
+                            .then_some(st.shadow_hwnd)
                     } else {
-                        false
+                        None
                     }
                 };
-                if changed {
-                    sync_geometry_for_owner(key);
+                if let Some(sh) = update_target {
+                    update_shadow_alpha(HWND(sh as *mut core::ffi::c_void), active);
                 }
             }
             _ => {}
@@ -306,21 +317,53 @@ mod win {
         res
     }
 
+    fn update_shadow_alpha(shadow_hwnd: HWND, active: bool) {
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: if active { 255 } else { INACTIVE_SHADOW_ALPHA },
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        unsafe {
+            let _ = UpdateLayeredWindow(
+                shadow_hwnd,
+                None,
+                None,
+                None,
+                None,
+                None,
+                COLORREF(0),
+                Some(&blend),
+                ULW_ALPHA,
+            );
+        }
+    }
+
     fn hide_shadow_for_owner(owner_key: isize) {
-        let shadow_hwnd = {
+        let (shadow_hwnd, had_surface) = {
             let mut map = hooks().lock().unwrap_or_else(|p| p.into_inner());
             let Some(st) = map.get_mut(&owner_key) else {
                 return;
             };
-            if !st.shown {
+            let had_surface = st.rendered_w > 0 || st.rendered_h > 0;
+            if !st.shown && !had_surface {
                 return;
             }
             st.shown = false;
-            st.shadow_hwnd
+            st.rendered_w = 0;
+            st.rendered_h = 0;
+            st.rendered_pad = 0;
+            st.rendered_radius_q = -1;
+            (st.shadow_hwnd, had_surface)
         };
         if shadow_hwnd != 0 {
+            let sh = HWND(shadow_hwnd as *mut core::ffi::c_void);
             unsafe {
-                let _ = ShowWindow(HWND(shadow_hwnd as *mut core::ffi::c_void), SW_HIDE);
+                let _ = ShowWindow(sh, SW_HIDE);
+            }
+            if had_surface {
+                // Shrink DWM's layered redirection surface from full-window (5-16 MB) to 1x1.
+                let _ = upload_layered_bitmap(sh, 0, 0, 1, 1, &[0, 0, 0, 0], false);
             }
         }
     }
@@ -332,6 +375,7 @@ mod win {
         total_w: u32,
         total_h: u32,
         bgra: &[u8],
+        active: bool,
     ) -> bool {
         unsafe {
             let mem_dc = CreateCompatibleDC(None);
@@ -372,7 +416,7 @@ mod win {
             let blend = BLENDFUNCTION {
                 BlendOp: AC_SRC_OVER as u8,
                 BlendFlags: 0,
-                SourceConstantAlpha: 255,
+                SourceConstantAlpha: if active { 255 } else { INACTIVE_SHADOW_ALPHA },
                 AlphaFormat: AC_SRC_ALPHA as u8,
             };
             let ok = UpdateLayeredWindow(
@@ -441,8 +485,7 @@ mod win {
         let needs_redraw = st.rendered_w != w
             || st.rendered_h != h
             || st.rendered_pad != pad
-            || st.rendered_radius_q != radius_q
-            || st.rendered_active != st.active;
+            || st.rendered_radius_q != radius_q;
 
         if needs_redraw {
             let (bw, bh, bgra) = rasterize_rounded_shadow(
@@ -451,16 +494,15 @@ mod win {
                 pad as u32,
                 radius_px,
                 st.dpi_scale,
-                st.active,
+                true,
             );
-            if upload_layered_bitmap(shadow, dst_x, dst_y, bw, bh, &bgra) {
+            if upload_layered_bitmap(shadow, dst_x, dst_y, bw, bh, &bgra, st.active) {
                 let mut map = hooks().lock().unwrap_or_else(|p| p.into_inner());
                 if let Some(entry) = map.get_mut(&owner_key) {
                     entry.rendered_w = w;
                     entry.rendered_h = h;
                     entry.rendered_pad = pad;
                     entry.rendered_radius_q = radius_q;
-                    entry.rendered_active = st.active;
                 }
             }
         }
@@ -522,19 +564,11 @@ mod win {
             return false;
         };
         let active = unsafe { GetForegroundWindow() == owner };
-        let orig = unsafe { GetWindowLongPtrW(owner, GWLP_WNDPROC) };
-        if orig == 0 {
-            unsafe {
-                let _ = DestroyWindow(shadow_hwnd);
-            }
-            return false;
-        }
         {
             let mut map = hooks().lock().unwrap_or_else(|p| p.into_inner());
             map.insert(
                 owner_key,
                 HookState {
-                    orig_wndproc: orig,
                     shadow_hwnd: shadow_hwnd.0 as isize,
                     enabled: true,
                     active,
@@ -544,13 +578,22 @@ mod win {
                     rendered_h: 0,
                     rendered_pad: 0,
                     rendered_radius_q: -1,
-                    rendered_active: active,
                     shown: false,
                 },
             );
         }
-        unsafe {
-            let _ = SetWindowLongPtrW(owner, GWLP_WNDPROC, owner_wndproc as *const () as isize);
+        let installed = unsafe {
+            SetWindowSubclass(owner, Some(owner_subclass_proc), SHADOW_SUBCLASS_ID, 0).as_bool()
+        };
+        if !installed {
+            hooks()
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(&owner_key);
+            unsafe {
+                let _ = DestroyWindow(shadow_hwnd);
+            }
+            return false;
         }
         true
     }
@@ -565,17 +608,30 @@ mod win {
         if owner_hwnd == 0 {
             return;
         }
+        let radius_q = (corner_radius_dip * 10.0).round() as i32;
+        let dpi_q = (dpi_scale * 100.0).round() as i32;
+        if this.owner_hwnd == owner_hwnd
+            && this.last_enabled == enabled
+            && this.last_radius_q == radius_q
+            && this.last_dpi_q == dpi_q
+        {
+            return;
+        }
         if this.owner_hwnd != 0 && this.owner_hwnd != owner_hwnd {
             detach_shadow(this);
         }
         if this.owner_hwnd == 0 {
             if !enabled {
+                this.last_enabled = false;
                 return;
             }
             if !attach_owner(owner_hwnd, corner_radius_dip, dpi_scale) {
                 return;
             }
             this.owner_hwnd = owner_hwnd;
+            this.last_enabled = true;
+            this.last_radius_q = radius_q;
+            this.last_dpi_q = dpi_q;
             sync_geometry_for_owner(owner_hwnd);
             return;
         }
@@ -595,6 +651,9 @@ mod win {
                 false
             }
         };
+        this.last_enabled = enabled;
+        this.last_radius_q = radius_q;
+        this.last_dpi_q = dpi_q;
         if needs_sync {
             if enabled {
                 sync_geometry_for_owner(owner_hwnd);
@@ -606,6 +665,9 @@ mod win {
 
     pub(super) fn detach_shadow(this: &mut WindowShadow) {
         let owner_key = std::mem::take(&mut this.owner_hwnd);
+        this.last_enabled = false;
+        this.last_radius_q = -1;
+        this.last_dpi_q = -1;
         if owner_key == 0 {
             return;
         }
@@ -616,10 +678,7 @@ mod win {
         if let Some(st) = state {
             unsafe {
                 let owner = HWND(owner_key as *mut core::ffi::c_void);
-                let cur = GetWindowLongPtrW(owner, GWLP_WNDPROC);
-                if cur == owner_wndproc as *const () as isize {
-                    let _ = SetWindowLongPtrW(owner, GWLP_WNDPROC, st.orig_wndproc);
-                }
+                let _ = RemoveWindowSubclass(owner, Some(owner_subclass_proc), SHADOW_SUBCLASS_ID);
                 if st.shadow_hwnd != 0 {
                     let _ = DestroyWindow(HWND(st.shadow_hwnd as *mut core::ffi::c_void));
                 }

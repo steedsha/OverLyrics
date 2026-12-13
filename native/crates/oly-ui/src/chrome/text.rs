@@ -33,18 +33,60 @@ pub fn text_run(len: usize, weight: f32, color: Hsla) -> TextRun {
     }
 }
 
+/// Shapes one line of chrome text once so callers can inspect width/ascent and paint without
+/// running a second DirectWrite COM layout round-trip.
+fn shape_line(
+    window: &Window,
+    s: &str,
+    size: f32,
+    weight: f32,
+    color: Hsla,
+) -> std::sync::Arc<LineLayout> {
+    let run = text_run(s.len(), weight, color);
+    window.text_system().layout_line(
+        &SharedString::from(s.to_string()),
+        px(size),
+        &[run],
+        None,
+    )
+}
+
+fn paint_shaped_line(
+    window: &mut Window,
+    layout: &LineLayout,
+    x: f32,
+    top: f32,
+    size: f32,
+    color: Hsla,
+    tracking_em: f32,
+) -> f32 {
+    let baseline = top + f32::from(layout.ascent);
+    let track = tracking_em * size;
+    let mut advance = 0.0_f32;
+    for shaped_run in &layout.runs {
+        for glyph in &shaped_run.glyphs {
+            let origin = point(px(x) + glyph.position.x + px(advance), px(baseline));
+            let _ = window.paint_glyph(
+                origin,
+                shaped_run.font_id,
+                glyph.id,
+                px(size),
+                color,
+            );
+        }
+        // Tracking accumulates per glyph, not per run; `glyphs` is the
+        // sequence the shaper produced for this run.
+        advance += track * shaped_run.glyphs.len() as f32;
+    }
+    f32::from(layout.width) + track * layout.runs.iter().map(|r| r.glyphs.len()).sum::<usize>() as f32
+}
+
 /// Shapes one line without drawing it. Returns `(width, ascent)`.
 pub fn measure(window: &Window, s: &str, size: f32, weight: f32) -> (f32, f32) {
     if s.is_empty() {
         return (0.0, size);
     }
-    let run = text_run(s.len(), weight, text(1.0));
-    let layout = window.text_system().layout_line(
-        &SharedString::from(s.to_string()),
-        px(size),
-        &[run],
-        None,
-    );
+    let layout = shape_line(window, s, size, weight, text(1.0));
     (f32::from(layout.width), f32::from(layout.ascent))
 }
 
@@ -84,32 +126,8 @@ pub fn paint_text_tracked(
     if s.is_empty() {
         return 0.0;
     }
-    let run = text_run(s.len(), weight, color);
-    let layout = window.text_system().layout_line(
-        &SharedString::from(s.to_string()),
-        px(size),
-        &[run],
-        None,
-    );
-    let baseline = top + f32::from(layout.ascent);
-    let track = tracking_em * size;
-    let mut advance = 0.0_f32;
-    for shaped_run in &layout.runs {
-        for glyph in &shaped_run.glyphs {
-            let origin = point(px(x) + glyph.position.x + px(advance), px(baseline));
-            let _ = window.paint_glyph(
-                origin,
-                shaped_run.font_id,
-                glyph.id,
-                px(size),
-                color,
-            );
-        }
-        // Tracking accumulates per glyph, not per run; `glyphs` is the
-        // sequence the shaper produced for this run.
-        advance += track * shaped_run.glyphs.len() as f32;
-    }
-    f32::from(layout.width) + track * layout.runs.iter().map(|r| r.glyphs.len()).sum::<usize>() as f32
+    let layout = shape_line(window, s, size, weight, color);
+    paint_shaped_line(window, &layout, x, top, size, color, tracking_em)
 }
 
 /// One line of text, horizontally centred in `[x, x + width)`.
@@ -124,8 +142,12 @@ pub fn paint_text_centred(
     weight: f32,
     color: Hsla,
 ) -> f32 {
-    let (w, _) = measure(window, s, size, weight);
-    paint_text(window, s, x + (width - w) * 0.5, top, size, weight, color);
+    if s.is_empty() {
+        return 0.0;
+    }
+    let layout = shape_line(window, s, size, weight, color);
+    let w = f32::from(layout.width);
+    paint_shaped_line(window, &layout, x + (width - w) * 0.5, top, size, color, 0.0);
     w
 }
 
@@ -138,10 +160,15 @@ pub fn paint_text_box_centred(
     weight: f32,
     color: Hsla,
 ) -> f32 {
-    let (w, ascent) = measure(window, s, size, weight);
+    if s.is_empty() {
+        return 0.0;
+    }
+    let layout = shape_line(window, s, size, weight, color);
+    let w = f32::from(layout.width);
+    let ascent = f32::from(layout.ascent);
     let x = r.x + (r.w - w) * 0.5;
     let top = r.y + (r.h - size) * 0.5 - (ascent - size * 0.78) * 0.35;
-    paint_text(window, s, x, top, size, weight, color)
+    paint_shaped_line(window, &layout, x, top, size, color, 0.0)
 }
 
 /// One line of text, left-aligned at `x` and optically centred vertically around `cy`.
@@ -154,9 +181,13 @@ pub fn paint_text_vcentred(
     weight: f32,
     color: Hsla,
 ) -> f32 {
-    let (_, ascent) = measure(window, s, size, weight);
+    if s.is_empty() {
+        return 0.0;
+    }
+    let layout = shape_line(window, s, size, weight, color);
+    let ascent = f32::from(layout.ascent);
     let top = cy - size * 0.5 - (ascent - size * 0.78) * 0.35;
-    paint_text(window, s, x, top, size, weight, color)
+    paint_shaped_line(window, &layout, x, top, size, color, 0.0)
 }
 
 /// Fitted text, left-aligned at `x` and optically centred vertically around `cy`.

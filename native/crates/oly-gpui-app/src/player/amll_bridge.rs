@@ -33,6 +33,7 @@ pub(crate) struct AmllLyricsBridge {
     last_doc_rev: Option<u64>,
     last_rows_rev: Option<u64>,
     last_hovered_row: Option<usize>,
+    cached_has_duet: bool,
     dirty: bool,
     init_failed: bool,
 }
@@ -54,6 +55,7 @@ impl AmllLyricsBridge {
             last_doc_rev: None,
             last_rows_rev: None,
             last_hovered_row: None,
+            cached_has_duet: false,
             dirty: true,
             init_failed: false,
         }
@@ -221,7 +223,10 @@ impl AmllLyricsBridge {
             && !immersion
             && mode == Mode::Window
             && !has_dda_window_glass;
-        let has_duet = rows.iter().any(|r| r.is_duet);
+        if self.last_doc_rev != Some(doc_rev) || self.last_rows_rev != Some(rows_rev) {
+            self.cached_has_duet = rows.iter().any(|r| r.is_duet);
+        }
+        let has_duet = self.cached_has_duet;
         let (new_style, new_motion) = build_style_and_motion(
             display,
             m,

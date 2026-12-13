@@ -66,6 +66,7 @@ pub struct LyricSurfaceRenderer {
     output_alpha_mode: OutputAlphaMode,
     defocus_cache_key: Option<u64>,
     defocus_redraws: u64,
+    bloom_idle_frames: u32,
     blur_lut_scratch: [u8; BLUR_LUT_HEIGHT],
     /// Reusable per-frame CPU staging buffers (zero per-frame Vec reallocations).
     sharp_indices: Vec<usize>,
@@ -190,6 +191,7 @@ impl LyricSurfaceRenderer {
             output_alpha_mode: OutputAlphaMode::Premultiplied,
             defocus_cache_key: None,
             defocus_redraws: 0,
+            bloom_idle_frames: 0,
             blur_lut_scratch: [0u8; BLUR_LUT_HEIGHT],
             sharp_indices: Vec::with_capacity(16),
             defocus_indices: Vec::with_capacity(24),
@@ -257,6 +259,7 @@ impl LyricSurfaceRenderer {
         self.targets = None;
         self.atlas.release_gpu();
         self.defocus_cache_key = None;
+        self.bloom_idle_frames = 0;
         self.applied_crispness = None;
     }
 
@@ -472,6 +475,21 @@ impl LyricSurfaceRenderer {
         }
         self.blur_bands.sort_by(|a, b| a[3].total_cmp(&b[3]));
         let has_defocus = motion.enable_blur && !self.defocus_indices.is_empty();
+        if !motion.enable_blur {
+            if let Some(targets) = self.targets.as_mut() {
+                targets.release_blur();
+            }
+        }
+        if has_bloom {
+            self.bloom_idle_frames = 0;
+        } else {
+            self.bloom_idle_frames = self.bloom_idle_frames.saturating_add(1);
+            if self.bloom_idle_frames >= 180 {
+                if let Some(targets) = self.targets.as_mut() {
+                    targets.release_bloom();
+                }
+            }
+        }
 
         // Check if credits are visible below the last row.
         let credits_y = if style.show_credits && !frame.credits.trim().is_empty() {

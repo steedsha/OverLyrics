@@ -240,8 +240,8 @@ impl Display {
             immersion_compact: boolean("immersionCompact", false),
             desktop_refraction: boolean("desktopRefraction", false),
             beat_follow: boolean("beatFollow", true),
-            beat_flash_threshold: num("beatFlashThreshold", 1.04).clamp(1.01, 2.0) as f32,
-            beat_flash_strength: num("beatFlashStrength", 1.20).clamp(0.0, 2.50) as f32,
+            beat_flash_threshold: num("beatFlashThreshold", 1.08).clamp(1.01, 2.0) as f32,
+            beat_flash_strength: num("beatFlashStrength", 1.15).clamp(0.0, 2.50) as f32,
             beat_wobble_threshold: num("beatWobbleThreshold", 1.10).clamp(1.02, 2.5) as f32,
             beat_wobble_strength: num("beatWobbleStrength", 1.20).clamp(0.0, 2.50) as f32,
             motion_cache_mb: (num("motionCoverCacheMB", 500.0).clamp(50.0, 4096.0).round()) as u64,
@@ -265,8 +265,8 @@ impl Display {
             cover_radius: num("coverRadius", 20.0).clamp(0.0, 48.0) as f32,
             corner_radius: num("cornerRadius", 20.0).clamp(0.0, 36.0) as f32,
             lyric_engine: match string("lyricEngine").trim().to_ascii_lowercase().as_str() {
-                "amll" | "apple_d3d11" => LyricEngine::Amll,
-                _ => LyricEngine::Classic,
+                "classic" => LyricEngine::Classic,
+                _ => LyricEngine::Amll,
             },
         }
     }
@@ -1264,7 +1264,7 @@ mod tests {
     fn config_uses_active_profile_and_legacy_font_inheritance() {
         let config: serde_json::Value = oly_core::config::default_config();
         let cover = Display::from_config(&config);
-        assert_eq!((cover.font_size, cover.top_offset, cover.weight), (95.0, 30.0, 650.0));
+        assert_eq!((cover.font_size, cover.top_offset, cover.weight), (100.0, 30.0, 650.0));
         assert_eq!((cover.line_gap, cover.inner_gap), (0.02, 0.2));
         let mut no_cover = config;
         no_cover["display"]["showCover"] = serde_json::json!(false);
@@ -1384,7 +1384,7 @@ mod tests {
     fn the_mask_fade_is_half_the_line_height() {
         let d = display();
         let m = metrics(1920.0, 1080.0, (1920.0, 1080.0), true, &d);
-        assert!((m.line_height * d.word_fade - 51.3 * 1.2 * 0.5).abs() < 0.01);
+        assert!((m.line_height * d.word_fade - 54.0 * 1.2 * 0.5).abs() < 0.01);
     }
 
     #[test]

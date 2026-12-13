@@ -541,6 +541,7 @@ pub fn attach_field(base: &mut BuiltDoc, other: &BuiltDoc, field: Field) {
     if pool.is_empty() {
         return;
     }
+    let pool_norm: Vec<String> = pool.iter().map(|o| norm_text(&o.text)).collect();
     let mut used = vec![false; pool.len()];
     for line in &mut base.lines {
         let already = match field {
@@ -557,12 +558,12 @@ pub fn attach_field(base: &mut BuiltDoc, other: &BuiltDoc, field: Field) {
             if used[i] {
                 continue;
             }
-            let ot = norm_text(&o.text);
+            let ot = &pool_norm[i];
             if !bt.is_empty()
                 && !ot.is_empty()
-                && ot != bt
+                && *ot != bt
                 && !ot.contains(&bt)
-                && !bt.contains(&ot)
+                && !bt.contains(ot.as_str())
             {
                 continue;
             }
@@ -636,27 +637,8 @@ pub fn merge_lrc_field(base: &mut ParsedLyrics, lrc_text: &str, field: Field) ->
         return 0;
     }
     let before = base.lines.iter().filter(|l| field.get(l).is_some()).count();
-    // Build a throwaway document so the attachment logic stays in one place.
-    let donor = BuiltDoc {
-        lines: pool
-            .iter()
-            .map(|l| DocLine {
-                start: l.start.unwrap_or(0),
-                end: l.end,
-                text: l.text.clone(),
-                bg: None,
-                trans: Some(l.text.clone()),
-                roma: Some(l.text.clone()),
-                singer: None,
-                bg_words: None,
-                bg_trans: None,
-                words: None,
-            })
-            .collect(),
-        ..BuiltDoc::default()
-    };
-    // attach_field works on BuiltDoc; base is ParsedLyrics. Convert by hand.
-    let mut used = vec![false; donor.lines.len()];
+    let pool_norm: Vec<String> = pool.iter().map(|l| norm_text(&l.text)).collect();
+    let mut used = vec![false; pool.len()];
     for line in &mut base.lines {
         if field.get(line).is_some() {
             continue;
@@ -665,15 +647,15 @@ pub fn merge_lrc_field(base: &mut ParsedLyrics, lrc_text: &str, field: Field) ->
         let line_start = line.start.unwrap_or(0);
         let mut best: Option<usize> = None;
         let mut diff = f64::INFINITY;
-        for (i, o) in donor.lines.iter().enumerate() {
+        for (i, o) in pool.iter().enumerate() {
             if used[i] {
                 continue;
             }
-            let ot = norm_text(&o.text);
-            if !bt.is_empty() && !ot.is_empty() && ot != bt && !ot.contains(&bt) && !bt.contains(&ot) {
+            let ot = &pool_norm[i];
+            if !bt.is_empty() && !ot.is_empty() && *ot != bt && !ot.contains(&bt) && !bt.contains(ot.as_str()) {
                 continue;
             }
-            let d = (o.start - line_start).unsigned_abs() as f64;
+            let d = (o.start.unwrap_or(0) - line_start).unsigned_abs() as f64;
             if d < diff {
                 diff = d;
                 best = Some(i);
@@ -681,7 +663,7 @@ pub fn merge_lrc_field(base: &mut ParsedLyrics, lrc_text: &str, field: Field) ->
         }
         if let Some(i) = best {
             if diff <= 1500.0 {
-                field.set(line, donor.lines[i].text.clone());
+                field.set(line, pool[i].text.clone());
                 used[i] = true;
                 continue;
             }
@@ -689,11 +671,11 @@ pub fn merge_lrc_field(base: &mut ParsedLyrics, lrc_text: &str, field: Field) ->
         if bt.is_empty() || is_credit_text(&line.text) {
             continue;
         }
-        for (i, o) in donor.lines.iter().enumerate() {
+        for (i, o) in pool.iter().enumerate() {
             if used[i] {
                 continue;
             }
-            let d = (o.start - line_start).unsigned_abs() as f64;
+            let d = (o.start.unwrap_or(0) - line_start).unsigned_abs() as f64;
             if d <= 400.0 && d < diff {
                 diff = d;
                 best = Some(i);
@@ -701,7 +683,7 @@ pub fn merge_lrc_field(base: &mut ParsedLyrics, lrc_text: &str, field: Field) ->
         }
         if let Some(i) = best {
             if diff <= 400.0 {
-                field.set(line, donor.lines[i].text.clone());
+                field.set(line, pool[i].text.clone());
                 used[i] = true;
             }
         }
@@ -727,6 +709,7 @@ pub fn attach_words(base: &mut BuiltDoc, other: &BuiltDoc) {
     if pool.is_empty() {
         return;
     }
+    let pool_norm: Vec<String> = pool.iter().map(|o| norm_text(&o.text)).collect();
     let mut used = vec![false; pool.len()];
     for line in &mut base.lines {
         if line.words.as_ref().is_some_and(|w| w.len() > 1) {
@@ -742,8 +725,8 @@ pub fn attach_words(base: &mut BuiltDoc, other: &BuiltDoc) {
             if used[i] {
                 continue;
             }
-            let ot = norm_text(&o.text);
-            if ot.is_empty() || (ot != bt && !ot.contains(&bt) && !bt.contains(&ot)) {
+            let ot = &pool_norm[i];
+            if ot.is_empty() || (*ot != bt && !ot.contains(&bt) && !bt.contains(ot.as_str())) {
                 continue;
             }
             let d = (o.start - line.start).unsigned_abs() as f64;

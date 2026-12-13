@@ -434,7 +434,26 @@ impl LyricStage {
             .timeline
             .sync_in_place(input.playhead_ms, jumped)
             .is_time_jumped;
-        let snap = self.timeline.snapshot().clone();
+        // Copy only scalar fields from the timeline snapshot instead of cloning
+        // its `playing`/`highlighted` `Vec<usize>` buffers on every 60-240 Hz frame.
+        #[derive(Clone, Copy)]
+        struct SnapScalars {
+            scroll_to_index: usize,
+            active_interlude: Option<oly_core::timeline::Interlude>,
+            is_end_of_song: bool,
+            current_ms: f64,
+            focus_on_interlude: bool,
+        }
+        let snap = {
+            let s = self.timeline.snapshot();
+            SnapScalars {
+                scroll_to_index: s.scroll_to_index,
+                active_interlude: s.active_interlude,
+                is_end_of_song: s.is_end_of_song,
+                current_ms: s.current_ms,
+                focus_on_interlude: s.focus_on_interlude,
+            }
+        };
         let focal = snap.scroll_to_index.min(self.lines.len().saturating_sub(1));
         let hard_snap = !self.initialized || (input.force_seek && !smooth_seek);
         let smooth_jump = self.initialized && !hard_snap && (smooth_seek || is_time_jumped);

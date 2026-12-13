@@ -119,6 +119,8 @@ impl SmtcHandle {
 
     pub fn shutdown(&mut self) {
         self.shutdown.store(true, Ordering::SeqCst);
+        // Wake `pop_wait` immediately so app exit never stalls up to 800 ms.
+        self.queue.push(Cmd::Refresh);
         if let Some(handle) = self
             .join
             .lock()
@@ -449,22 +451,23 @@ fn poll_once(
         .filter(|(_, c)| c.status != session::CLOSED && !c.app.is_empty())
         .map(|(i, _)| i)
         .collect();
+    // Drop cached titles for closed sessions so the map stays bounded.
+    session_titles.retain(|app, _| active_indices.iter().any(|&i| candidates[i].app == *app));
     let mut sessions_info: Vec<super::MediaSessionInfo> = Vec::with_capacity(active_indices.len());
     for &idx in &active_indices {
         let c = &candidates[idx];
         if active_indices.len() > 1 && !session_titles.contains_key(&c.app) {
-            if let Ok(props) = handles[idx]
+            let title = handles[idx]
                 .0
                 .TryGetMediaPropertiesAsync()
                 .and_then(|op| op.join())
-            {
-                if let Ok(t) = props.Title() {
-                    let title = t.to_string();
-                    if !title.trim().is_empty() {
-                        session_titles.insert(c.app.clone(), title);
-                    }
-                }
-            }
+                .ok()
+                .and_then(|props| props.Title().ok())
+                .map(|t| t.to_string())
+                .unwrap_or_default();
+            // Cache even empty titles for idle background sessions so they do not
+            // trigger blocking cross-process WinRT IPC on every 200 ms poll tick.
+            session_titles.insert(c.app.clone(), title);
         }
         sessions_info.push(super::MediaSessionInfo {
             app: c.app.clone(),

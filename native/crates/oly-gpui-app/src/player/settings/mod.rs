@@ -604,10 +604,11 @@ impl Settings {
             match resolved.as_ref() {
                 "beatFollow" => return json!(true),
                 "beatFlashThreshold" => return json!(1.08),
-                "beatFlashStrength" => return json!(1.20),
-                "beatWobbleThreshold" => return json!(1.20),
+                "beatFlashStrength" => return json!(1.15),
+                "beatWobbleThreshold" => return json!(1.1),
                 "beatWobbleStrength" => return json!(1.20),
-                "glassPreset" | "panelGlassPreset" => return json!("frost_veil"),
+                "glassPreset" => return json!("clear_crystal"),
+                "panelGlassPreset" => return json!("frost_veil"),
                 "desktopRefraction" => return json!(false),
                 _ => {}
             }

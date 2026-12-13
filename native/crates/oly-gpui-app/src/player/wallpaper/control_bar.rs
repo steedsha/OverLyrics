@@ -566,7 +566,7 @@ impl Render for WallpaperControlBar {
             || self.seek_dragging
             || !self.expand_spring.arrived()
             || !self.play_morph.arrived()
-            || self.hover_leave_ms.is_some()
+            || self.hover_leave_ms.is_some_and(|t| now - t < COLLAPSE_DELAY_MS)
             || progress_animating
             || btn_animating;
         if animating && window.is_visible() {

@@ -358,12 +358,25 @@ impl VideoRenderer {
         let mut prev_viewports = [D3D11_VIEWPORT::default(); 16];
         let mut vp_count: u32 = 16;
         let mut prev_srvs: [Option<ID3D11ShaderResourceView>; 2] = [None, None];
+        let mut prev_blend: Option<ID3D11BlendState> = None;
+        let mut prev_blend_factor = [0.0f32; 4];
+        let mut prev_sample_mask = 0u32;
         unsafe {
             context.OMGetRenderTargets(Some(&mut prev_rtv), Some(&mut prev_depth));
+            context.OMGetBlendState(
+                Some(&mut prev_blend),
+                Some(&mut prev_blend_factor),
+                Some(&mut prev_sample_mask),
+            );
+            let prev_raster = context.RSGetState().ok();
+            let prev_input_layout = context.IAGetInputLayout().ok();
             context.RSGetViewports(&mut vp_count, Some(prev_viewports.as_mut_ptr()));
             context.PSGetShaderResources(0, Some(&mut prev_srvs));
 
             context.OMSetRenderTargets(Some(&[Some(self.output_rtv.clone())]), None);
+            context.OMSetBlendState(None, None, 0xffff_ffff);
+            context.RSSetState(None);
+            context.IASetInputLayout(None);
             context.RSSetViewports(Some(&[D3D11_VIEWPORT {
                 TopLeftX: 0.0,
                 TopLeftY: 0.0,
@@ -385,6 +398,9 @@ impl VideoRenderer {
 
             // Restore what the caller had.
             context.PSSetShaderResources(0, Some(&prev_srvs));
+            context.IASetInputLayout(prev_input_layout.as_ref());
+            context.RSSetState(prev_raster.as_ref());
+            context.OMSetBlendState(prev_blend.as_ref(), Some(&prev_blend_factor), prev_sample_mask);
             context.RSSetViewports(Some(&prev_viewports[..vp_count as usize]));
             context.OMSetRenderTargets(Some(&prev_rtv), prev_depth.as_ref());
         }

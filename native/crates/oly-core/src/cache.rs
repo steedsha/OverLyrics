@@ -19,21 +19,10 @@ use std::collections::{BTreeMap, HashMap};
 pub const COVER_CACHE_ITEMS: usize = 64;
 pub const COVER_CACHE_BYTES: u64 = 24 * 1024 * 1024;
 
-/// Maximum number of decoded-but-unpresented video samples the Task 9
-/// decoder may hold. The plan sets the initial target at ≤3; a 240 Hz
-/// display must never drive 240 pending frames.
-pub const VIDEO_MAX_PENDING_SAMPLES: usize = 3;
+pub use oly_contracts::video::{VIDEO_MAX_PENDING_SAMPLES, video_nv12_bytes};
 
 /// Size of one 1080x1080 NV12 frame in bytes (Y plane + packed UV plane).
 pub const VIDEO_NV12_BYTES_1080P: u64 = 1080 * 1080 * 3 / 2;
-
-/// NV12 is planar Y followed by a packed interleaved UV plane at half
-/// resolution: `w*h + (w/2)*(h/2)*2`.
-pub fn video_nv12_bytes(width: u32, height: u32) -> u64 {
-    let w = width as u64;
-    let h = height as u64;
-    w * h + (w / 2) * (h / 2) * 2
-}
 
 /// The pending-sample byte budget for a video of this size: the queue bound
 /// expressed in NV12 bytes. Task 10 wires this into the scene renderer's

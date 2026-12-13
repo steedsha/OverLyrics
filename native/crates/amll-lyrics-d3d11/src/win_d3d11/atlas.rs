@@ -309,9 +309,11 @@ impl RowAtlas {
         }
     }
 
-    /// Clears slot mappings while retaining already-allocated GPU page textures for reuse.
+    /// Clears slot mappings while retaining mono GPU page textures for reuse and
+    /// dropping optional 8 MB BGRA8 color emoji pages until the next emoji needs one.
     pub(super) fn clear_slots(&mut self) {
         self.slots.clear();
+        self.pages.retain(|p| !p.is_color_bgra);
         for p in &mut self.pages {
             p.reset();
         }

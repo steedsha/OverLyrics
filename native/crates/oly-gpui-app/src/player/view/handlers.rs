@@ -142,6 +142,10 @@ impl PlayerView {
             "action.resetDefaults" => {
                 if let Ok(fresh) = live.reset_all_settings() {
                     self.settings.config = fresh.clone();
+                    self.pending_desktop_cfg_save = None;
+                    self.children.desktop_bridge.set_cfg(
+                        crate::player::desktop_lyrics::DesktopLyricsConfig::from_config(&fresh),
+                    );
                     self.sync_profile_display();
                     self.update_sync();
                     ("已恢复默认设置".into(), Some(fresh))

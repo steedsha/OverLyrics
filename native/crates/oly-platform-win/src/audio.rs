@@ -14,12 +14,58 @@ use std::time::Duration;
 use windows::Win32::Media::Audio::{
     AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK,
     IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator, MMDeviceEnumerator, WAVEFORMATEX,
-    eConsole, eRender,
+    WAVEFORMATEXTENSIBLE, eConsole, eRender,
 };
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
     CoUninitialize,
 };
+use windows::core::GUID;
+
+// KSDATAFORMAT_SUBTYPE_PCM: {00000001-0000-0010-8000-00aa00389b71}
+const SUBTYPE_PCM: GUID = GUID::from_values(
+    0x0000_0001,
+    0x0000,
+    0x0010,
+    [0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71],
+);
+// KSDATAFORMAT_SUBTYPE_IEEE_FLOAT: {00000003-0000-0010-8000-00aa00389b71}
+const SUBTYPE_IEEE_FLOAT: GUID = GUID::from_values(
+    0x0000_0003,
+    0x0000,
+    0x0010,
+    [0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71],
+);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SampleFormat {
+    Float32,
+    Pcm16,
+    Pcm32,
+    Unsupported,
+}
+
+fn classify_mix_format(
+    format_tag: u16,
+    bits_per_sample: u16,
+    sub_format: Option<GUID>,
+) -> SampleFormat {
+    match (format_tag, bits_per_sample) {
+        (3, 32) => SampleFormat::Float32,
+        (1, 16) => SampleFormat::Pcm16,
+        (1, 32) => SampleFormat::Pcm32,
+        (0xFFFE, 32) => match sub_format {
+            Some(g) if g == SUBTYPE_IEEE_FLOAT => SampleFormat::Float32,
+            Some(g) if g == SUBTYPE_PCM => SampleFormat::Pcm32,
+            _ => SampleFormat::Unsupported,
+        },
+        (0xFFFE, 16) => match sub_format {
+            Some(g) if g == SUBTYPE_PCM => SampleFormat::Pcm16,
+            _ => SampleFormat::Unsupported,
+        },
+        _ => SampleFormat::Unsupported,
+    }
+}
 
 pub const DEFAULT_FLASH_THRESHOLD: f32 = 1.04;
 pub const DEFAULT_FLASH_STRENGTH: f32 = 1.20;
@@ -125,6 +171,7 @@ fn run_loopback(
 ) -> windows::core::Result<()> {
     let owns_com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() };
     let mut last_err = Ok(());
+    let mut backoff_ticks = 6u32; // 300 ms initial, exponential up to 2000 ms (40 * 50 ms)
     while !stop.load(Ordering::Relaxed) {
         match loopback_inner(level, beat, wobble, flash_threshold, wobble_threshold, stop) {
             Ok(()) => {
@@ -133,17 +180,18 @@ fn run_loopback(
             }
             Err(err) => {
                 // Default endpoint changes (headphones/Bluetooth) invalidate
-                // the loopback client. Back off and re-acquire cleanly.
+                // the loopback client. Back off exponentially and re-acquire cleanly.
                 last_err = Err(err);
                 level.store(0.0f32.to_bits(), Ordering::Relaxed);
                 beat.store(0.0f32.to_bits(), Ordering::Relaxed);
                 wobble.store(0.0f32.to_bits(), Ordering::Relaxed);
-                for _ in 0..6 {
+                for _ in 0..backoff_ticks {
                     if stop.load(Ordering::Relaxed) {
                         break;
                     }
                     thread::sleep(Duration::from_millis(50));
                 }
+                backoff_ticks = (backoff_ticks.saturating_mul(2)).min(40);
             }
         }
     }
@@ -172,13 +220,18 @@ fn loopback_inner(
     if fmt_ptr.is_null() {
         return Ok(());
     }
-    let (channels, sample_rate, bits_per_sample, format_tag) = unsafe {
+    let (channels, sample_rate, sample_fmt) = unsafe {
         let f = &*fmt_ptr;
+        let sub_format = if f.wFormatTag == 0xFFFE && f.cbSize >= 22 {
+            let ext = &*(fmt_ptr as *const WAVEFORMATEXTENSIBLE);
+            Some(std::ptr::addr_of!(ext.SubFormat).read_unaligned())
+        } else {
+            None
+        };
         (
             f.nChannels.max(1) as usize,
             f.nSamplesPerSec.max(8000) as f32,
-            f.wBitsPerSample,
-            f.wFormatTag,
+            classify_mix_format(f.wFormatTag, f.wBitsPerSample, sub_format),
         )
     };
 
@@ -213,11 +266,15 @@ fn loopback_inner(
     let mut pulse = 0.0f32;
     let mut spr_pos = 0.0f32;
     let mut spr_vel = 0.0f32;
-    let is_float32 = bits_per_sample == 32 && (format_tag == 3 || format_tag == 0xFFFE);
-    let is_pcm16 = bits_per_sample == 16 && (format_tag == 1 || format_tag == 0xFFFE);
+    let bytes_per_sample = match sample_fmt {
+        SampleFormat::Float32 | SampleFormat::Pcm32 => 4usize,
+        SampleFormat::Pcm16 => 2usize,
+        SampleFormat::Unsupported => 0usize,
+    };
+    let mut idle_sleep = false;
 
     while !stop.load(Ordering::Relaxed) {
-        thread::sleep(Duration::from_millis(12));
+        thread::sleep(Duration::from_millis(if idle_sleep { 40 } else { 12 }));
 
         let mut energy_sum = 0.0f32;
         let mut frame_count = 0usize;
@@ -244,36 +301,69 @@ fn loopback_inner(
             }
 
             let frames = num_frames as usize;
-            if frames > 0 && !data_ptr.is_null() && (flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) == 0
+            if frames > 0
+                && !data_ptr.is_null()
+                && bytes_per_sample > 0
+                && (flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) == 0
             {
-                if is_float32 {
-                    let samples = unsafe {
-                        std::slice::from_raw_parts(data_ptr as *const f32, frames * channels)
-                    };
-                    for ch_frame in samples.chunks_exact(channels) {
-                        let mono: f32 = ch_frame.iter().sum::<f32>() / channels as f32;
-                        lp_state += lp_alpha * (mono - lp_state);
-                        energy_sum += lp_state * lp_state;
+                if let Some(frame_bytes) = channels.checked_mul(bytes_per_sample) {
+                    if let Some(byte_len) = frames.checked_mul(frame_bytes) {
+                        let raw = unsafe { std::slice::from_raw_parts(data_ptr, byte_len) };
+                        let inv_ch = 1.0 / channels as f32;
+                        match sample_fmt {
+                            SampleFormat::Float32 => {
+                                for ch_bytes in raw.chunks_exact(frame_bytes) {
+                                    let mut sum = 0.0f32;
+                                    for s in ch_bytes.chunks_exact(4) {
+                                        let v = f32::from_ne_bytes([s[0], s[1], s[2], s[3]]);
+                                        if v.is_finite() {
+                                            sum += v;
+                                        }
+                                    }
+                                    let mono = sum * inv_ch;
+                                    lp_state += lp_alpha * (mono - lp_state);
+                                    energy_sum += lp_state * lp_state;
+                                }
+                                frame_count += frames;
+                            }
+                            SampleFormat::Pcm16 => {
+                                for ch_bytes in raw.chunks_exact(frame_bytes) {
+                                    let mut sum = 0.0f32;
+                                    for s in ch_bytes.chunks_exact(2) {
+                                        sum += i16::from_ne_bytes([s[0], s[1]]) as f32 / 32768.0;
+                                    }
+                                    let mono = sum * inv_ch;
+                                    lp_state += lp_alpha * (mono - lp_state);
+                                    energy_sum += lp_state * lp_state;
+                                }
+                                frame_count += frames;
+                            }
+                            SampleFormat::Pcm32 => {
+                                for ch_bytes in raw.chunks_exact(frame_bytes) {
+                                    let mut sum = 0.0f32;
+                                    for s in ch_bytes.chunks_exact(4) {
+                                        sum += i32::from_ne_bytes([s[0], s[1], s[2], s[3]]) as f32
+                                            / 2_147_483_648.0;
+                                    }
+                                    let mono = sum * inv_ch;
+                                    lp_state += lp_alpha * (mono - lp_state);
+                                    energy_sum += lp_state * lp_state;
+                                }
+                                frame_count += frames;
+                            }
+                            SampleFormat::Unsupported => {}
+                        }
                     }
-                    frame_count += frames;
-                } else if is_pcm16 {
-                    let samples = unsafe {
-                        std::slice::from_raw_parts(data_ptr as *const i16, frames * channels)
-                    };
-                    for ch_frame in samples.chunks_exact(channels) {
-                        let mono: f32 = ch_frame.iter().map(|&s| s as f32 / 32768.0).sum::<f32>()
-                            / channels as f32;
-                        lp_state += lp_alpha * (mono - lp_state);
-                        energy_sum += lp_state * lp_state;
-                    }
-                    frame_count += frames;
                 }
             }
 
             let _ = unsafe { capture.ReleaseBuffer(num_frames) };
         }
 
-        let rms = if frame_count > 0 {
+        if !lp_state.is_finite() {
+            lp_state = 0.0;
+        }
+        let rms = if frame_count > 0 && energy_sum.is_finite() {
             (energy_sum / frame_count as f32).sqrt()
         } else {
             0.0
@@ -336,9 +426,58 @@ fn loopback_inner(
         let accel = -115.0 * spr_pos - 11.0 * spr_vel;
         spr_vel += accel * dt;
         spr_pos = (spr_pos + spr_vel * dt).clamp(-0.40, max_pos);
+        if !env.is_finite() {
+            env = 0.0;
+        }
+        if !avg_rms.is_finite() {
+            avg_rms = 0.0;
+        }
+        if !pulse.is_finite() {
+            pulse = 0.0;
+        }
+        if !spr_pos.is_finite() || !spr_vel.is_finite() {
+            spr_pos = 0.0;
+            spr_vel = 0.0;
+        }
         wobble.store(spr_pos.to_bits(), Ordering::Relaxed);
+        idle_sleep = frame_count == 0
+            && env < 1e-4
+            && pulse < 1e-4
+            && spr_pos.abs() < 1e-4
+            && spr_vel.abs() < 1e-4;
     }
 
     let _ = unsafe { client.Stop() };
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SUBTYPE_IEEE_FLOAT, SUBTYPE_PCM, SampleFormat, classify_mix_format};
+    use windows::core::GUID;
+
+    #[test]
+    fn classifies_extensible_pcm_vs_float_without_misinterpreting_int32() {
+        assert_eq!(classify_mix_format(3, 32, None), SampleFormat::Float32);
+        assert_eq!(classify_mix_format(1, 16, None), SampleFormat::Pcm16);
+        assert_eq!(classify_mix_format(1, 32, None), SampleFormat::Pcm32);
+        assert_eq!(
+            classify_mix_format(0xFFFE, 32, Some(SUBTYPE_IEEE_FLOAT)),
+            SampleFormat::Float32
+        );
+        assert_eq!(
+            classify_mix_format(0xFFFE, 32, Some(SUBTYPE_PCM)),
+            SampleFormat::Pcm32
+        );
+        assert_eq!(
+            classify_mix_format(0xFFFE, 16, Some(SUBTYPE_PCM)),
+            SampleFormat::Pcm16
+        );
+        // Unknown extensible subtype or missing SubFormat must not coerce into f32.
+        assert_eq!(classify_mix_format(0xFFFE, 32, None), SampleFormat::Unsupported);
+        assert_eq!(
+            classify_mix_format(0xFFFE, 32, Some(GUID::zeroed())),
+            SampleFormat::Unsupported
+        );
+    }
 }

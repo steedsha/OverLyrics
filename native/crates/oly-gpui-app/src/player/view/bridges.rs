@@ -89,6 +89,7 @@ impl PlayerView {
         self.motion_art.fade = 0.0;
         self.glass.destroy_all(window);
         self.amll.release_gpu(window);
+        self.window_shadow.detach();
         self.prepare_main_window_dda_reset();
         self.shaper.clear();
     }
@@ -246,6 +247,8 @@ impl PlayerView {
         self.sync_desktop_bridge();
 
         let (px_x, px_y, px_w, px_h) = phys_rect;
+        // Detach outer shadow before re-parenting into WorkerW so full-monitor sizing never rasterizes one.
+        self.window_shadow.detach();
         // Hide briefly before re-parenting into WorkerW so the old window size never flashes.
         oly_ui::win32_window::set_window_visible(hwnd, false);
         window.defer(cx, move |_, _| {

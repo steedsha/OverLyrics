@@ -524,6 +524,7 @@ impl PlayerView {
             let bridge = this.children.tray_bridge.clone();
             let scale_factor = window.scale_factor().max(0.5);
             cx.spawn(async move |weak, cx| {
+                let mut wp_sleep_ticks = 0u8;
                 loop {
                     cx.background_executor()
                         .timer(std::time::Duration::from_millis(80))
@@ -554,6 +555,7 @@ impl PlayerView {
                                 changed = true;
                             }
                             if pv.wp.active || pv.wp.pending_exit {
+                                let was_playing = pv.playing;
                                 let now_ms = pv.now_ms();
                                 let live_now_ms = Self::live_now_ms();
                                 pv.poll_live(now_ms, live_now_ms);
@@ -563,9 +565,17 @@ impl PlayerView {
                                     pv.exit_wallpaper_mode(cx, true);
                                     changed = true;
                                 } else if pv.wp.sleeping {
-                                    // Periodically wake PlayerView::render so it can detect un-occlusion or resumed playback.
-                                    changed = true;
+                                    wp_sleep_ticks = wp_sleep_ticks.wrapping_add(1);
+                                    // Wake immediately if playback resumed, otherwise check occlusion at ~2 Hz (480 ms)
+                                    // instead of waking the full UI render pass at 12.5 Hz while sleeping.
+                                    if (!was_playing && pv.playing) || wp_sleep_ticks % 6 == 0 {
+                                        changed = true;
+                                    }
+                                } else {
+                                    wp_sleep_ticks = 0;
                                 }
+                            } else {
+                                wp_sleep_ticks = 0;
                             }
                             if changed {
                                 cx.notify();
@@ -1223,7 +1233,11 @@ impl PlayerView {
             self.motion_art.dispatched = None;
         }
         self.motion_art.last_enabled = self.display.motion_cover;
-        if self.display.motion_cover {
+        let motion_wanted_now = self.display.motion_cover
+            && self.display.show_cover
+            && (self.wp.active || self.tool.mode().unwrap_or(Mode::Window) != Mode::Lyrics)
+            && !self.wp.sleeping;
+        if motion_wanted_now {
             if let Some((generation, tk, title, artist, album)) = track_meta {
                 let target_key = (generation, tk.clone(), album.clone());
                 if self.motion_art.dispatched.as_ref() != Some(&target_key) {

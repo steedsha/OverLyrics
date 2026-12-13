@@ -14,8 +14,9 @@ use windows::Win32::Graphics::Direct3D::Fxc::{
 #[cfg(not(oly_precompiled_shaders))]
 use windows::Win32::Graphics::Direct3D::{ID3DBlob, ID3DInclude};
 use windows::Win32::Graphics::Direct3D11::{
-    ID3D11Buffer, ID3D11Device, D3D11_BIND_CONSTANT_BUFFER, D3D11_BUFFER_DESC,
-    D3D11_USAGE_DEFAULT,
+    D3D11_BIND_CONSTANT_BUFFER, D3D11_BUFFER_DESC, D3D11_CPU_ACCESS_WRITE,
+    D3D11_MAP_WRITE_DISCARD, D3D11_MAPPED_SUBRESOURCE, D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC,
+    ID3D11Buffer, ID3D11Device, ID3D11DeviceContext,
 };
 
 pub(crate) fn create_constant_buffer(
@@ -38,6 +39,44 @@ pub(crate) fn create_constant_buffer(
             .with_context(|| format!("creating {label}"))?;
     }
     buffer.with_context(|| format!("CreateBuffer returned no {label}"))
+}
+
+pub(crate) fn create_dynamic_constant_buffer(
+    device: &ID3D11Device,
+    byte_width: u32,
+    label: &str,
+) -> Result<ID3D11Buffer> {
+    let desc = D3D11_BUFFER_DESC {
+        ByteWidth: byte_width.div_ceil(16) * 16,
+        Usage: D3D11_USAGE_DYNAMIC,
+        BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+        CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32,
+        MiscFlags: 0,
+        StructureByteStride: 0,
+    };
+    let mut buffer = None;
+    unsafe {
+        device
+            .CreateBuffer(&desc, None, Some(&mut buffer))
+            .with_context(|| format!("creating dynamic {label}"))?;
+    }
+    buffer.with_context(|| format!("CreateBuffer returned no dynamic {label}"))
+}
+
+pub(crate) fn upload_dynamic_cbuffer(
+    context: &ID3D11DeviceContext,
+    buffer: &ID3D11Buffer,
+    bytes: &[u8],
+) -> Result<()> {
+    let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+    unsafe {
+        context
+            .Map(buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped))
+            .context("mapping dynamic constant buffer")?;
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), mapped.pData as *mut u8, bytes.len());
+        context.Unmap(buffer, 0);
+    }
+    Ok(())
 }
 
 #[cfg(not(oly_precompiled_shaders))]

@@ -523,6 +523,22 @@ fn reset_restores_defaults_but_keeps_the_markers() {
 
     let fresh = store.reset().unwrap();
     assert_eq!(num(&fresh, "display", "fontSize"), 68.0);
+    assert_eq!(text(&fresh, "display", "lyricEngine"), "amll");
+    assert_eq!(text(&fresh, "display", "glassPreset"), "clear_crystal");
+    assert_eq!(text(&fresh, "display", "panelGlassPreset"), "frost_veil");
+    assert_eq!(num(&fresh, "display", "beatFlashStrength"), 1.15);
+    assert_eq!(num(&fresh, "display", "beatWobbleThreshold"), 1.1);
+    assert_eq!(text(&fresh, "lyrics", "tierPreference"), "word");
+    assert_eq!(
+        fresh.pointer("/display/typeProfiles/cover/fontSize").and_then(Value::as_f64),
+        Some(100.0)
+    );
+    assert_eq!(
+        fresh
+            .pointer("/display/typeProfiles/cover/translatedLyricsOpacity")
+            .and_then(Value::as_f64),
+        Some(32.0)
+    );
     assert_eq!(
         fresh.get("display").and_then(|d| d.get("anchor42Migrated")),
         Some(&Value::Bool(true))

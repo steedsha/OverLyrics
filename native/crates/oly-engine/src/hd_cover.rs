@@ -202,7 +202,10 @@ impl HdCoverResolver {
                 let _ = fs::remove_file(&tmp);
             }
         }
-        prune_cache(&self.cache_dir, DEFAULT_MAX_CACHE_MB * 1024 * 1024);
+        static PRUNE_WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        if PRUNE_WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 8 == 0 {
+            prune_cache(&self.cache_dir, DEFAULT_MAX_CACHE_MB * 1024 * 1024);
+        }
     }
 }
 
