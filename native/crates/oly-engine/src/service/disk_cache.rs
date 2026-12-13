@@ -192,17 +192,78 @@ impl LyricsService {
         track_cache_ref_path_in(&self.doc_cache_dir(), key)
     }
 
+    /// Seeds an in-memory auto-pick entry when a `.ref` disk cache hit was
+    /// reused without re-running `use_candidate`, so 50%-playback promotion can
+    /// still graduate it without overwriting any persisted manual/promoted pick.
+    pub fn seed_auto_pick_memory(&self, track: &Track, source_id: &str, cand: &Candidate) {
+        let key = track_key(track);
+        let mut memory = Self::lock(&self.source_memory);
+        if memory.get(&key).is_some_and(|e| !e.auto_pick) {
+            return;
+        }
+        memory.insert(
+            key,
+            MemoryEntry {
+                source: source_id.to_string(),
+                cand: Some(cand.clone()),
+                at_ms: now_ms(),
+                auto_pick: true,
+                promoted: false,
+                track_duration_ms: track.duration_ms.filter(|d| d.is_finite() && *d > 0.0),
+            },
+        );
+        evict_memory(&mut memory);
+    }
+
+    /// Removes the `tk-*.ref` pointer for `track` and advances its cache write
+    /// sequence so clearing source memory does not immediately flash back the
+    /// previously chosen cached doc before online arbitration runs.
+    pub fn forget_track_cache_ref(&self, track: &Track) {
+        let key = track_key(track);
+        let seq = self.doc_cache_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        Self::lock(&self.doc_cache_latest_seq).insert(key.clone(), seq);
+        let _guard = Self::lock(&self.doc_cache_write_lock);
+        let _ = std::fs::remove_file(self.track_cache_ref_path(&key));
+    }
+
     pub(super) fn save_cached_doc_async(&self, key: String, source_id: String, id: String, doc: Value, sync: bool) {
         let dir = self.doc_cache_dir();
         let limit = self.doc_cache_limit_bytes();
-        if sync {
+        let seq = self.doc_cache_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        {
+            let mut latest = Self::lock(&self.doc_cache_latest_seq);
+            latest.insert(key.clone(), seq);
+            if latest.len() > 256 {
+                let oldest = latest
+                    .iter()
+                    .min_by_key(|(_, s)| **s)
+                    .map(|(k, _)| k.clone());
+                if let Some(oldest) = oldest {
+                    latest.remove(&oldest);
+                }
+            }
+        }
+        let write_lock = self.doc_cache_write_lock.clone();
+        let latest_seq = self.doc_cache_latest_seq.clone();
+        let run = move || {
+            let _guard = write_lock.lock().unwrap_or_else(|p| p.into_inner());
+            let still_latest = latest_seq
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(&key)
+                .copied()
+                .is_none_or(|cur| cur == seq);
+            if !still_latest {
+                return;
+            }
             write_cached_doc_files(&dir, limit, &key, &source_id, &id, &doc);
+        };
+        if sync {
+            run();
         } else {
             let _ = std::thread::Builder::new()
                 .name("lyric-cache-write".into())
-                .spawn(move || {
-                    write_cached_doc_files(&dir, limit, &key, &source_id, &id, &doc);
-                });
+                .spawn(run);
         }
     }
 
@@ -216,6 +277,7 @@ impl LyricsService {
         let Some(doc) = doc else {
             return false;
         };
+        let _guard = Self::lock(&self.doc_cache_write_lock);
         write_cached_doc_files(
             &self.doc_cache_dir(),
             self.doc_cache_limit_bytes(),
@@ -493,14 +555,24 @@ pub(super) fn evict_search_cache(cache: &mut BTreeMap<String, CacheEntry>) {
 }
 
 pub(super) fn evict_memory(memory: &mut BTreeMap<String, MemoryEntry>) {
+    // Evict ephemeral auto-picks first, then 50%-promoted entries, preserving explicit manual picks.
+    let tier = |entry: &MemoryEntry| -> u8 {
+        if entry.auto_pick {
+            0
+        } else if entry.promoted {
+            1
+        } else {
+            2
+        }
+    };
     while memory.len() > SOURCE_MEMORY_MAX {
-        let oldest = memory
+        let victim = memory
             .iter()
-            .min_by_key(|(_, entry)| entry.at_ms)
+            .min_by_key(|(_, entry)| (tier(entry), entry.at_ms))
             .map(|(k, _)| k.clone());
-        match oldest {
-            Some(oldest) => {
-                memory.remove(&oldest);
+        match victim {
+            Some(victim) => {
+                memory.remove(&victim);
             }
             None => break,
         }

@@ -179,6 +179,7 @@ pub fn resolve_track_artist_alias(config: &serde_json::Value, track: &Track) -> 
 
 pub struct SearchWorker {
     service: Arc<LyricsService>,
+    config: Option<Arc<oly_core::config::ConfigStore>>,
     pending: Arc<(Mutex<Pending>, Condvar)>,
     answer: Arc<Mutex<Option<SearchAnswer>>>,
 }
@@ -200,10 +201,12 @@ impl SearchWorker {
     ) -> Self {
         let pending = Arc::new((Mutex::new(Pending::default()), Condvar::new()));
         let answer = Arc::new(Mutex::new(None));
-        let (tasks, out, engine) = (pending.clone(), answer.clone(), service.clone());
+        let (tasks, out, engine, worker_cfg) =
+            (pending.clone(), answer.clone(), service.clone(), config.clone());
         std::thread::Builder::new()
             .name("lyrics-live".into())
             .spawn(move || {
+                let config = worker_cfg;
                 loop {
                     let (job, promote) = {
                         let (lock, wake) = &*tasks;
@@ -571,6 +574,9 @@ impl SearchWorker {
                             } else {
                                 rows.push(c.clone());
                             }
+                            if auto_picked {
+                                engine.seed_auto_pick_memory(&job.track, &c.source, &c);
+                            }
                             selected = Some((c.source.clone(), c.id.clone()));
                             provider = c.source.clone();
                             (
@@ -666,6 +672,7 @@ impl SearchWorker {
             .expect("start lyric worker");
         Self {
             service,
+            config,
             pending,
             answer,
         }
@@ -714,6 +721,15 @@ impl SearchWorker {
 
     pub fn clear_source_memory(&self) -> usize {
         self.service.clear_source_memory()
+    }
+
+    pub fn forget_track_cache_ref(&self, track: &Track) {
+        let resolved = self
+            .config
+            .as_ref()
+            .map(|c| resolve_track_artist_alias(&c.get(), track))
+            .unwrap_or_else(|| track.clone());
+        self.service.forget_track_cache_ref(&resolved);
     }
 
     pub fn request(&self, generation: u64, track: Track, candidate: Option<Candidate>) {

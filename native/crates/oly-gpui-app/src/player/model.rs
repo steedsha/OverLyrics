@@ -793,6 +793,7 @@ mod profile_and_bg_tests {
                 is_bg: true,
                 is_duet: false,
                 src_index: 0,
+                word_timed: true,
             },
             AmllLine {
                 words: vec![
@@ -806,6 +807,7 @@ mod profile_and_bg_tests {
                 is_bg: true,
                 is_duet: false,
                 src_index: 1,
+                word_timed: true,
             },
             AmllLine {
                 words: vec![
@@ -818,6 +820,7 @@ mod profile_and_bg_tests {
                 is_bg: false,
                 is_duet: false,
                 src_index: 2,
+                word_timed: true,
             },
         ];
         let rows = rows_from(&amll);
@@ -1452,6 +1455,7 @@ mod tests {
                 is_bg: false,
                 is_duet: false,
                 src_index: 3,
+                word_timed: true,
             },
             AmllLine {
                 words: vec![oly_contracts::AmllWord {
@@ -1466,6 +1470,7 @@ mod tests {
                 is_bg: true,
                 is_duet: false,
                 src_index: 3,
+                word_timed: true,
             },
         ];
         let rows = rows_from(&lines);

@@ -435,6 +435,7 @@ fn gpu_pipeline_renders_blur_and_bloom_with_zero_steady_d2d_draws() {
         },
         Some(&heights),
     );
+    let defocus_after_first = renderer.defocus_redraws();
     renderer
         .render(&frame2, &style, &motion, [0.0, 0.0, 0.0, 0.0])
         .expect("render steady frame");
@@ -442,6 +443,11 @@ fn gpu_pipeline_renders_blur_and_bloom_with_zero_steady_d2d_draws() {
         renderer.atlas_d2d_batches(),
         batches_after_first,
         "steady playback frame must perform ZERO D2D1 rasterization batches"
+    );
+    assert_eq!(
+        renderer.defocus_redraws(),
+        defocus_after_first,
+        "steady playback frame with stationary defocused rows must skip Defocus+Kawase+LUT"
     );
 
     // Premultiplied opaque background + blur disabled fast path.

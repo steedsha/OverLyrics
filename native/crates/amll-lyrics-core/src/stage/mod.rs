@@ -136,7 +136,10 @@ impl LyricStage {
 
     pub fn load_lines(&mut self, lines: Vec<AmllLine>) {
         self.doc_rev = self.doc_rev.wrapping_add(1).max(1);
-        let windows = LineWindow::from_lines(&lines);
+        let windows = lines
+            .iter()
+            .map(|l| LineWindow::new(l.start_time, l.end_time))
+            .collect();
         self.timeline = Timeline::new(windows);
         self.seek_detector.reset();
         self.scroll = ScrollEngine::new();
@@ -427,11 +430,14 @@ impl LyricStage {
             || self
                 .seek_detector
                 .detect(input.playhead_ms, input.is_playing, input.wall_ms);
-        let diff = self.timeline.sync(input.playhead_ms, jumped);
+        let is_time_jumped = self
+            .timeline
+            .sync_in_place(input.playhead_ms, jumped)
+            .is_time_jumped;
         let snap = self.timeline.snapshot().clone();
         let focal = snap.scroll_to_index.min(self.lines.len().saturating_sub(1));
         let hard_snap = !self.initialized || (input.force_seek && !smooth_seek);
-        let smooth_jump = self.initialized && !hard_snap && (smooth_seek || diff.is_time_jumped);
+        let smooth_jump = self.initialized && !hard_snap && (smooth_seek || is_time_jumped);
 
         let estimated;
         let heights: &[f32] = match measured_heights {
@@ -443,7 +449,7 @@ impl LyricStage {
         };
 
         // Update tempo-adaptive spring policy on focal transition or seek.
-        let focal_changed = !self.initialized || focal != self.last_focal_index || diff.is_time_jumped;
+        let focal_changed = !self.initialized || focal != self.last_focal_index || is_time_jumped;
         let interval_ms = if focal > 0 {
             Some(
                 (self.lines[focal].start_time - self.lines[focal - 1].start_time)
@@ -460,7 +466,7 @@ impl LyricStage {
             None
         };
         let policy = pos_y_spring_policy(
-            diff.is_time_jumped,
+            is_time_jumped,
             snap.active_interlude.is_some(),
             interval_ms,
             snap.is_end_of_song,
@@ -486,11 +492,11 @@ impl LyricStage {
                 inter.start_ms,
                 inter.end_ms,
                 snap.current_ms,
-                diff.is_time_jumped,
+                is_time_jumped,
                 inter.anchor_line_index,
             )
         } else {
-            self.interlude_dots.clear_interlude(diff.is_time_jumped);
+            self.interlude_dots.clear_interlude(is_time_jumped);
             false
         };
         let active_interlude_anchor = if can_display_interlude {
@@ -533,6 +539,7 @@ impl LyricStage {
         self.scratch_eff_heights.clear();
         self.scratch_bg_target_open.clear();
         let mut cursor = 0.0_f32;
+        let mut last_visible_bottom: Option<f32> = None;
         let mut interlude_doc_top: Option<f32> = None;
         if active_interlude_anchor == Some(-1) {
             interlude_doc_top = Some(cursor);
@@ -558,9 +565,17 @@ impl LyricStage {
             };
             self.scratch_doc_y.push(cursor);
             self.scratch_eff_heights.push(render_h);
+            if layout_h > 0.01 {
+                last_visible_bottom = Some(cursor + layout_h);
+            }
             cursor += layout_h + gap;
             if active_interlude_anchor == Some(i as isize) {
-                interlude_doc_top = Some(cursor);
+                // Split the preceding row's trailing gap symmetrically above and below
+                // the interlude slot so the breathing dots sit midway between both rows.
+                let trailing_gap = last_visible_bottom
+                    .map(|bottom| (cursor - bottom).max(0.0))
+                    .unwrap_or(0.0);
+                interlude_doc_top = Some(cursor - trailing_gap * 0.5);
                 cursor += total_interlude_h;
             }
         }
@@ -594,7 +609,7 @@ impl LyricStage {
         let was_browsing = self.browsing;
         let actively_scrolling =
             self.thumb_held || self.scroll.is_interacting() || self.scroll.has_inertia();
-        if (diff.is_time_jumped || smooth_seek) && !self.thumb_held {
+        if (is_time_jumped || smooth_seek) && !self.thumb_held {
             self.browsing = false;
             self.browse_snapshot = None;
         } else if actively_scrolling {
@@ -748,7 +763,7 @@ impl LyricStage {
             let is_passed = !is_active && !parent_preview && i < focal;
             let target_y = (self.scratch_doc_y[i] - scroll_offset) as f64;
 
-            if diff.is_time_jumped {
+            if is_time_jumped {
                 self.rows[i].last_active_ms = if is_active {
                     Some(input.playhead_ms)
                 } else {
@@ -759,7 +774,7 @@ impl LyricStage {
             }
             let outgoing_hold = !is_active
                 && !snap.is_end_of_song
-                && !diff.is_time_jumped
+                && !is_time_jumped
                 && self.rows[i].last_active_ms.is_some_and(|t_last| {
                     let since = input.playhead_ms - t_last;
                     (0.0..140.0).contains(&since)

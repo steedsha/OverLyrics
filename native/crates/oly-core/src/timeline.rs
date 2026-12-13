@@ -164,6 +164,11 @@ impl Timeline {
         set_contains(&self.playing, index)
     }
 
+    /// Whether a row is currently highlighted (playing or lingering through a short gap).
+    pub fn is_highlighted(&self, index: usize) -> bool {
+        set_contains(&self.highlighted, index)
+    }
+
     /// Zero-clone variant of [`Self::sync`] returning a borrowed diff.
     pub fn sync_in_place(&mut self, time_ms: f64, force_seek: bool) -> &TimelineDiff {
         self.diff.added_playing.clear();

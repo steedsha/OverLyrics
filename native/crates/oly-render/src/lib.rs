@@ -18,7 +18,7 @@ pub mod frame;
 pub mod glow;
 pub mod glyphs;
 pub mod layout;
-pub mod mask;
+pub use oly_core::mask;
 pub mod text;
 pub mod video;
 pub mod video_gpu;

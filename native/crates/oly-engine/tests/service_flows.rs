@@ -683,3 +683,35 @@ fn verified_fast_source_is_delivered_before_slow_search_finishes() {
   let judged = oly_engine::arbiter::judge_with_threshold(&second.list, &t1, 70.0);
   assert_eq!(judged.pick.as_ref().map(|c| c.id.as_str()), Some("full-356"));
  }
+
+ #[test]
+ fn source_memory_eviction_preserves_explicit_manual_picks_and_cache_ref_forgets_cleanly() {
+  let dir = temp_dir("memory-eviction-priority");
+  let counters = Arc::new(Counters::default());
+  let svc = service(&dir, vec![Box::new(FakeSource::new("alpha", Vec::new(), &counters))], config(&[("alpha", true)]));
+  let manual_track = Track { title: "Pinned Manual".into(), artist: Some("Artist".into()), duration_ms: Some(200_000.0), ..Default::default() };
+  let manual_cand = Candidate { source: "alpha".into(), id: "manual-1".into(), title: "Pinned Manual".into(), artists: Some(vec!["Artist".into()]), duration_ms: Some(200_000.0), percent: Some(100.0), ..Default::default() };
+  assert!(svc.use_candidate(&NoTransport, &manual_track, "alpha", &manual_cand, svc.epoch(), false, true).ok);
+  assert!(svc.load_any_cached_doc(&manual_track).is_some());
+
+  // Fill beyond SOURCE_MEMORY_MAX (400) with auto-picks: explicit manual pick must survive.
+  for i in 0..420 {
+   let t = Track { title: format!("Auto Song {i}"), artist: Some("Bot".into()), duration_ms: Some(180_000.0), ..Default::default() };
+   let c = Candidate { source: "alpha".into(), id: format!("auto-{i}"), title: format!("Auto Song {i}"), artists: Some(vec!["Bot".into()]), duration_ms: Some(180_000.0), percent: Some(95.0), ..Default::default() };
+   svc.seed_auto_pick_memory(&t, "alpha", &c);
+  }
+  let (src, cand, explicit) = svc.remembered_preference(&manual_track).expect("manual pick preserved");
+  assert_eq!(src, "alpha");
+  assert_eq!(cand.unwrap().id, "manual-1");
+  assert!(explicit);
+
+  // Seeded auto-pick can promote cleanly, and forget_track_cache_ref drops only the .ref pointer.
+  let seeded_track = Track { title: "Auto Song 419".into(), artist: Some("Bot".into()), duration_ms: Some(180_000.0), ..Default::default() };
+  assert!(svc.promote_source_memory(&seeded_track, "alpha", "auto-419"));
+  let (_, _, seeded_explicit) = svc.remembered_preference(&seeded_track).expect("promoted seeded pick");
+  assert!(!seeded_explicit);
+
+  svc.forget_track_cache_ref(&manual_track);
+  assert!(svc.load_any_cached_doc(&manual_track).is_none());
+  assert!(svc.load_cached_doc(&manual_track, "alpha", "manual-1").is_some());
+ }

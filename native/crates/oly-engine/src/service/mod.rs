@@ -230,6 +230,9 @@ pub struct LyricsService {
     source_memory: Mutex<BTreeMap<String, MemoryEntry>>,
     last_chosen_docs: Mutex<BTreeMap<String, (u64, String, String, Value)>>,
     last_chosen_seq: AtomicU64,
+    doc_cache_write_lock: Arc<Mutex<()>>,
+    doc_cache_latest_seq: Arc<Mutex<BTreeMap<String, u64>>>,
+    doc_cache_seq: AtomicU64,
 }
 
 impl LyricsService {
@@ -262,6 +265,9 @@ impl LyricsService {
             source_memory: Mutex::new(BTreeMap::new()),
             last_chosen_docs: Mutex::new(BTreeMap::new()),
             last_chosen_seq: AtomicU64::new(0),
+            doc_cache_write_lock: Arc::new(Mutex::new(())),
+            doc_cache_latest_seq: Arc::new(Mutex::new(BTreeMap::new())),
+            doc_cache_seq: AtomicU64::new(0),
         }
     }
 

@@ -528,12 +528,13 @@ pub fn paint_translation(window: &mut Window, layout: &gpui_kit::LineLayout, x: 
     } else {
         alpha
     };
+    let quantized_blur = quantize_scroll_blur(blur * sf * 1.5).min(32);
     for run in &layout.runs {
         for glyph in &run.glyphs {
             let origin = point(px(x + f32::from(glyph.position.x)), px(y + f32::from(layout.ascent) + f32::from(glyph.position.y)));
             #[cfg(target_os = "windows")]
             { let _ = window.paint_lyric_glyph(origin, run.font_id, glyph.id, px(font_size), Hsla::from(gpui_kit::rgb(text_rgb)),
-                gpui_kit::TransformationMatrix { rotation_scale: [[total_scale,0.0],[0.0,total_scale]], translation: [tx*sf,ty*sf] }, [1.0,0.0,1.0,alpha_out], [alpha_out,clip[0]*sf,clip[1]*sf,clip[2]*sf], (blur*sf*1.5).ceil().clamp(0.0,32.0) as u16); }
+                gpui_kit::TransformationMatrix { rotation_scale: [[total_scale,0.0],[0.0,total_scale]], translation: [tx*sf,ty*sf] }, [1.0,0.0,1.0,alpha_out], [alpha_out,clip[0]*sf,clip[1]*sf,clip[2]*sf], quantized_blur); }
             #[cfg(not(target_os = "windows"))]
             { let _ = window.paint_glyph(origin,run.font_id,glyph.id,px(font_size),Hsla::from(gpui_kit::rgb(text_rgb)).opacity(alpha_out)); }
         }

@@ -181,13 +181,7 @@ impl PlayerView {
                 let now = this.now_ms();
                 if moved {
                     this.record_cursor_activity(now);
-                    if this.browse_state.is_some() {
-                        this.browse_idle_ms = now;
-                    }
-                    if this.amll_active() && this.amll.is_browsing() {
-                        this.browse_idle_ms = now;
-                        this.amll.note_pointer_activity(now);
-                    }
+                    this.lyric_note_pointer_activity(now);
                 }
                 if moved
                     && this.mode_transition.is_none()

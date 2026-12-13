@@ -4,14 +4,10 @@
 #![forbid(unsafe_code)]
 
 pub mod config;
-pub mod easing;
-pub mod interlude;
-pub mod lyrics;
-pub mod mask;
-pub mod scroll;
 pub mod stage;
-pub mod timeline;
-pub mod ttml;
+
+pub use oly_contracts::lyrics;
+pub use oly_core::{easing, interlude, mask, scroll, timeline};
 
 pub use config::{FontCrispness, LineAlign, LyricStyle, MotionConfig, SpringFeel};
 pub use easing::BezierEasing;
@@ -34,4 +30,3 @@ pub use timeline::{
     FocalTarget, FocusController, Interlude, LineWindow, MIN_INTERLUDE_GAP_MS, SeekDetector,
     Timeline, TimelineDiff, TimelineSnapshot,
 };
-pub use ttml::{parse_ttml, parse_ttml_time};

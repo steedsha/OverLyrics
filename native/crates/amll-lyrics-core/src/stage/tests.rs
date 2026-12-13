@@ -1846,3 +1846,72 @@ use crate::lyrics::{AmllWord, LyricLine, Word};
             "clicked row should converge to anchor (y={y}, anchor={anchor_y})"
         );
     }
+
+    #[test]
+    fn mid_song_interlude_dots_sit_equidistant_between_surrounding_rows() {
+        let mut style = LyricStyle::default();
+        style.line_gap = 40.0;
+        let mut stage = LyricStage::new(style, MotionConfig::default());
+        stage.load_lines(vec![
+            AmllLine {
+                words: vec![AmllWord { start_time: 1_000, end_time: 3_000, word: "Before".into() }],
+                translated_lyric: String::new(),
+                roman_lyric: String::new(),
+                start_time: 1_000.0,
+                end_time: 3_000.0,
+                is_bg: false,
+                is_duet: false,
+                src_index: 0,
+                word_timed: true,
+            },
+            AmllLine {
+                words: vec![AmllWord { start_time: 15_000, end_time: 18_000, word: "After".into() }],
+                translated_lyric: String::new(),
+                roman_lyric: String::new(),
+                start_time: 15_000.0,
+                end_time: 18_000.0,
+                is_bg: false,
+                is_duet: false,
+                src_index: 1,
+                word_timed: true,
+            },
+        ]);
+        let heights = [60.0_f32, 60.0_f32];
+        let mut frame = stage.step(
+            FrameInput {
+                playhead_ms: 1_500.0,
+                wall_ms: 1_500.0,
+                dt_ms: 16.0,
+                is_playing: true,
+                viewport_w: 1000.0,
+                viewport_h: 600.0,
+                force_seek: true,
+            },
+            Some(&heights),
+        );
+        let mut t = 3_000.0;
+        while t < 8_000.0 {
+            t += 16.0;
+            frame = stage.step(
+                FrameInput {
+                    playhead_ms: t,
+                    wall_ms: t,
+                    dt_ms: 16.0,
+                    is_playing: true,
+                    viewport_w: 1000.0,
+                    viewport_h: 600.0,
+                    force_seek: false,
+                },
+                Some(&heights),
+            );
+        }
+        let inter = frame.interlude.expect("mid-song interlude visible");
+        let prev_bottom = frame.rows[0].y + frame.rows[0].height;
+        let next_top = frame.rows[1].y;
+        let gap_above = inter.y - prev_bottom;
+        let gap_below = next_top - inter.y;
+        assert!(
+            (gap_above - gap_below).abs() < 0.5,
+            "interlude dots should be vertically centered between rows (above={gap_above}, below={gap_below})"
+        );
+    }

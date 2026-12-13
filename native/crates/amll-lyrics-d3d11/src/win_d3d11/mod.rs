@@ -3,6 +3,7 @@
 mod atlas;
 mod fonts;
 mod layout_cache;
+mod quads;
 mod renderer;
 mod shaders;
 mod targets;

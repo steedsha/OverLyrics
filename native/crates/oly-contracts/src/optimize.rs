@@ -313,6 +313,7 @@ mod tests {
             is_bg: false,
             is_duet: false,
             src_index: 0,
+            word_timed: true,
         }
     }
 
@@ -367,6 +368,7 @@ mod tests {
             is_bg: false,
             is_duet: false,
             src_index: 0,
+            word_timed: false,
         }];
         optimize_lyric_lines(&mut lines, &OptimizeOptions::default());
         assert_eq!(lines[0].words[0].start_time, 5_000);

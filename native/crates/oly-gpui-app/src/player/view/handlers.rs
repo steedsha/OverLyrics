@@ -122,6 +122,7 @@ impl PlayerView {
                 let current_track = live.track.clone();
                 let generation = live.model.generation();
                 if let Some(track) = current_track {
+                    live.search.forget_track_cache_ref(&track);
                     live.search.request(generation, track, None);
                 }
                 self.auto_pick_persisted = false;
@@ -426,9 +427,7 @@ impl PlayerView {
             live.model.preview_seek(request_id, target_ms, live_now);
             self.position_ms = live.model.position(live_now);
             self.pending_seek = true;
-            if self.amll_active() {
-                self.amll.prepare_smooth_seek();
-            }
+            self.lyric_prepare_smooth_seek();
             return true;
         }
         false
@@ -949,10 +948,7 @@ impl PlayerView {
         self.press_gesture.cancel();
         self.drag_thumb=None;
         self.dropdown_scroll_drag = None;
-        self.scroll.set_thumb_held(false);
-        if self.amll_active() {
-            self.amll.set_thumb_held(false, self.now_ms());
-        }
+        self.lyric_set_thumb_held(false, self.now_ms());
         self.mode_lens.end_drag();
         self.settings.tab_lens.end_drag();
     }
@@ -1041,24 +1037,14 @@ impl PlayerView {
                 }
             }
             Some(Hot::Thumb) => {
-                if self.amll_active() {
-                    let now = self.now_ms();
-                    self.drag_thumb = Some((y, self.amll.scroll_classic_metrics().0));
-                    self.amll.set_thumb_held(true, now);
-                } else {
-                    self.drag_thumb = Some((y, self.scroll.offset()));
-                    self.scroll.set_thumb_held(true);
-                }
+                let now = self.now_ms();
+                self.drag_thumb = Some((y, self.lyric_scroll_metrics().0));
+                self.lyric_set_thumb_held(true, now);
             }
             Some(Hot::SyncMinus)=>self.nudge_sync(-200),
             Some(Hot::SyncPlus)=>self.nudge_sync(200),
             Some(Hot::LyricRow(idx)) => {
-                let row_start = if self.amll_active() {
-                    self.amll.row_start_ms(idx)
-                } else {
-                    self.rows.get(idx).map(|r| r.start_ms)
-                };
-                if let Some(start_ms) = row_start {
+                if let Some(start_ms) = self.lyric_row_start_ms(idx) {
                     if self.source == Source::Live && !self.can_seek_live() {
                         self.show_toast("当前播放器不支持歌词跳转");
                         return;
@@ -1070,20 +1056,10 @@ impl PlayerView {
                     } else {
                         self.position_ms = target_ms;
                         self.pending_seek = true;
-                        if self.amll_active() {
-                            self.amll.prepare_smooth_seek();
-                        }
+                        self.lyric_prepare_smooth_seek();
                         true
                     };
-                    if dispatched {
-                        if !self.amll_active() {
-                            self.browse_state = None;
-                            self.follow.resume_now();
-                            let cur = self.scroll.offset();
-                            self.scroll.engine_mut().reset(cur);
-                            self.scroll.set_thumb_held(false);
-                        }
-                    } else if self.source == Source::Live {
+                    if !dispatched && self.source == Source::Live {
                         self.show_toast("当前播放器不支持歌词跳转");
                     }
                 }
@@ -1465,28 +1441,17 @@ impl PlayerView {
         if let Some((origin_y, origin_offset)) = self.drag_thumb {
             let now = self.now_ms();
             self.browse_idle_ms = now;
-            if self.amll_active() {
-                self.amll.note_pointer_activity(now);
-            }
+            self.lyric_note_pointer_activity(now);
             // The track is vertical, so the gesture is too: one pixel of thumb
             // travel covers `span / track` pixels of document. Dragging the
             // thumb *down* moves towards later content, which the engine stores
             // as a decreasing offset.
-            let (_, min_off, max_off) = if self.amll_active() {
-                self.amll.scroll_classic_metrics()
-            } else {
-                let e = self.scroll.engine();
-                (e.offset(), e.min_offset(), e.max_offset())
-            };
+            let (_, min_off, max_off) = self.lyric_scroll_metrics();
             let span = (max_off - min_off).max(1.0);
             let travel = (self.chrome.scroll_track.h - self.chrome.scroll_thumb.h).max(1.0) as f64;
             let factor = span / travel;
             let dy = (y - origin_y) as f64;
-            if self.amll_active() {
-                self.amll.scroll_to_classic(origin_offset - dy * factor);
-            } else {
-                self.scroll.move_to(origin_offset - dy * factor);
-            }
+            self.lyric_scroll_to(origin_offset - dy * factor);
         }
         if self.pressed == Some(Hot::VolumeTrack) {
             if let Some((_, r)) = self.hot.iter().find(|(h, _)| *h == Hot::VolumeTrack) {

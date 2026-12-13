@@ -22,3 +22,4 @@ pub mod spring;
 pub mod text_input;
 pub mod theme;
 pub mod win32_window;
+pub mod window_shadow;

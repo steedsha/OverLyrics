@@ -3,12 +3,10 @@
 //! Decoupled from OverLyrics's full window `Display` config so the animation
 //! sandbox can evolve independently and map cleanly back when integrating.
 
-use serde::{Deserialize, Serialize};
-
 use crate::scroll::SpringParams;
 
 /// Overall spring character preset.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SpringFeel {
     Soft,
     Standard,
@@ -51,7 +49,7 @@ impl SpringFeel {
 }
 
 /// Optical DirectWrite font softness/crispness preset calibrated for light text on dark backgrounds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FontCrispness {
     /// Softer macOS-like dark-mode grayscale anti-aliasing (`gamma=1.65, contrast=0.20`).
     Soft,
@@ -89,7 +87,7 @@ impl FontCrispness {
 }
 
 /// Horizontal alignment for main lyric rows (duet rows mirror across the viewport).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum LineAlign {
     #[default]
     Left,
@@ -98,7 +96,7 @@ pub enum LineAlign {
 }
 
 /// Visual typography and layout configuration for AMLL lyrics.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct LyricStyle {
     pub font_family: String,
     pub trans_font_family: String,
@@ -131,10 +129,8 @@ pub struct LyricStyle {
     /// Fraction of viewport height where the focal line's top rests (matches OverLyrics classic).
     pub anchor_fraction: f32,
     /// Top padding (DIPs) added to the focal anchor to align text ink top with classic `row_padding`.
-    #[serde(default)]
     pub anchor_top_pad_px: f32,
     /// Optional reference height (DIPs) used to compute `anchor_y` when the surface is clipped by bottom chrome (`0.0` = `viewport_h`).
-    #[serde(default)]
     pub anchor_viewport_h: f32,
     /// Fraction of viewport width used by duet lines so left/right scan distance stays comfortable.
     pub duet_width_fraction: f32,
@@ -236,7 +232,7 @@ impl LyricStyle {
 }
 
 /// Motion, wave-spring, depth-of-field blur, and karaoke wipe parameters.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MotionConfig {
     pub enable_spring: bool,
     pub spring_feel: SpringFeel,
@@ -261,12 +257,7 @@ pub struct MotionConfig {
     /// Subtle scale on the active line (`1.0` = full size, matching classic).
     pub active_line_scale: f32,
     /// Subtle scale on inactive lines while playing (`0.97` = classic gentle recession, `1.0` = disabled).
-    #[serde(default = "default_inactive_line_scale")]
     pub inactive_line_scale: f32,
-}
-
-fn default_inactive_line_scale() -> f32 {
-    0.97
 }
 
 impl Default for MotionConfig {

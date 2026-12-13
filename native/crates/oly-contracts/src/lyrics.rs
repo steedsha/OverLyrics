@@ -119,6 +119,10 @@ pub struct AmllWord {
 ///
 /// Word windows stay integers: providers emit integers and the reference never
 /// writes a fractional value into one.
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct AmllLine {
     pub words: Vec<AmllWord>,
@@ -136,6 +140,10 @@ pub struct AmllLine {
     pub is_duet: bool,
     #[serde(rename = "_srcIndex")]
     pub src_index: usize,
+    /// False for line-timed lyrics synthesized into a single full-line span so
+    /// held-syllable emphasis never fires on whole-line spans.
+    #[serde(default = "default_true", skip_serializing)]
+    pub word_timed: bool,
 }
 
 /// Which optional sub-lines the display profile asks for.
@@ -363,6 +371,7 @@ pub fn doc_to_lines(doc: &LyricDoc, display: LineDisplayOptions) -> Vec<AmllLine
             is_bg: line.bg.as_ref().is_some_and(BgField::is_flag),
             is_duet: side_is_b,
             src_index: index,
+            word_timed: !line.words.is_empty(),
         };
 
         let Some(harmony_text) = line.bg.as_ref().and_then(BgField::harmony_text) else {
@@ -399,6 +408,7 @@ pub fn doc_to_lines(doc: &LyricDoc, display: LineDisplayOptions) -> Vec<AmllLine
             is_bg: true,
             is_duet: side_is_b,
             src_index: index,
+            word_timed: !line.bg_words.is_empty(),
         };
 
         // Both lines go out: the lead vocal first, then the harmony right after

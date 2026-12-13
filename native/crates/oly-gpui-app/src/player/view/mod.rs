@@ -97,6 +97,7 @@ pub struct PlayerView {
     settings_host: Option<SettingsHost>,
     children: ChildWindows,
     main_hwnd: Option<isize>,
+    window_shadow: oly_ui::window_shadow::WindowShadow,
     wp: WallpaperRuntimeState,
     last_local_scan_version: u64,
     pending_import_rx: Option<std::sync::mpsc::Receiver<Option<PathBuf>>>,
@@ -348,7 +349,7 @@ impl PlayerView {
             wallpaper_control_bar_view: None,
             wallpaper_bridge: super::wallpaper::SharedWallpaperBridge::new(),
         };
-        let mut this = Self {settings_host:None,children,main_hwnd:None,wp:WallpaperRuntimeState::default(),last_local_scan_version:0,pending_import_rx:None,pending_folder_rx:None,native_background:None,doc_auto_picked:false,auto_pick_persisted:false,qa_frame_sample:None,trans:TranslationSyncState::default(),pending_desktop_cfg_save:None,pressed_candidate:None,
+        let mut this = Self {settings_host:None,children,main_hwnd:None,window_shadow:oly_ui::window_shadow::WindowShadow::new(),wp:WallpaperRuntimeState::default(),last_local_scan_version:0,pending_import_rx:None,pending_folder_rx:None,native_background:None,doc_auto_picked:false,auto_pick_persisted:false,qa_frame_sample:None,trans:TranslationSyncState::default(),pending_desktop_cfg_save:None,pressed_candidate:None,
             cfg,
             focus: cx.focus_handle(),
             scene: None,
@@ -710,6 +711,61 @@ impl PlayerView {
             && self.scene.is_some()
     }
 
+    pub(super) fn lyric_scroll_metrics(&self) -> (f64, f64, f64) {
+        if self.amll_active() {
+            self.amll.scroll_classic_metrics()
+        } else {
+            let e = self.scroll.engine();
+            (e.offset(), e.min_offset(), e.max_offset())
+        }
+    }
+
+    pub(super) fn lyric_scroll_to(&mut self, offset: f64) {
+        if self.amll_active() {
+            self.amll.scroll_to_classic(offset);
+        } else {
+            self.scroll.move_to(offset);
+        }
+    }
+
+    pub(super) fn lyric_set_thumb_held(&mut self, held: bool, now: f64) {
+        if self.amll_active() {
+            self.amll.set_thumb_held(held, now);
+        } else {
+            self.scroll.set_thumb_held(held);
+        }
+    }
+
+    pub(super) fn lyric_note_pointer_activity(&mut self, now: f64) {
+        if self.browse_state.is_some() {
+            self.browse_idle_ms = now;
+        }
+        if self.amll_active() && self.amll.is_browsing() {
+            self.browse_idle_ms = now;
+            self.amll.note_pointer_activity(now);
+        }
+    }
+
+    pub(super) fn lyric_row_start_ms(&self, idx: usize) -> Option<f64> {
+        if self.amll_active() {
+            self.amll.row_start_ms(idx)
+        } else {
+            self.rows.get(idx).map(|r| r.start_ms)
+        }
+    }
+
+    pub(super) fn lyric_prepare_smooth_seek(&mut self) {
+        if self.amll_active() {
+            self.amll.prepare_smooth_seek();
+        } else {
+            self.browse_state = None;
+            self.follow.resume_now();
+            let cur = self.scroll.offset();
+            self.scroll.engine_mut().reset(cur);
+            self.scroll.set_thumb_held(false);
+        }
+    }
+
     fn lyrics_hidden(&self) -> bool {
         self.lyrics_user_hidden || (self.lyrics_auto_hidden && !self.lyrics_user_force_shown)
     }
@@ -907,15 +963,11 @@ impl PlayerView {
         if seek_rejected {
             self.show_toast("当前播放器不支持歌词跳转");
             self.pending_seek = true;
-            if self.amll_active() {
-                self.amll.prepare_smooth_seek();
-            }
+            self.lyric_prepare_smooth_seek();
         } else if seek_timed_out {
             self.show_toast("播放器未响应跳转");
             self.pending_seek = true;
-            if self.amll_active() {
-                self.amll.prepare_smooth_seek();
-            }
+            self.lyric_prepare_smooth_seek();
         }
         if self.settings.active_player != active_app {
             self.settings.active_player = active_app.clone();
@@ -1117,6 +1169,8 @@ impl PlayerView {
         }
         if self.playing
             && self.doc.is_some()
+            && self.doc_auto_picked
+            && self.doc_provider != "custom"
             && !self.auto_pick_persisted
             && self.duration_ms > 5_000.0
         {

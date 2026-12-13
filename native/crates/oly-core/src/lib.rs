@@ -15,6 +15,7 @@ pub mod config;
 pub mod easing;
 pub mod interlude;
 pub mod mapping;
+pub mod mask;
 pub mod offsets;
 pub mod scroll;
 pub mod timeline;
@@ -35,6 +36,7 @@ pub use mapping::{
     STATUS_OVERRIDE_MS, STATUS_PLAYING, STALL_NOPKT_MS, SyncProfile, is_playing,
     player_display_name, player_offset_key, seek_decision, sync_profile_for,
 };
+pub use mask::{MaskKeyframe, MaskSpec, MaskWord, alpha_at_x, position_at, word_keyframes};
 pub use oly_contracts::{Epoch, MediaMs, MonoMs, PlaybackRate};
 pub use scroll::{
     AlignAnchor, Browsing, GeometryGeneration, InteractionKind, LayoutFrame, ScrollBounds,

@@ -270,6 +270,27 @@ impl Render for PlayerView {
             window.set_background_appearance(if immersion{WindowBackgroundAppearance::Transparent}else{WindowBackgroundAppearance::Blurred});
             self.native_background=Some(immersion);
         }
+        if self.settings_host.is_none() {
+            let want_window_shadow = render_mode == Mode::Window
+                && immersion
+                && !render_fullscreen
+                && !self.wp.active
+                && self.mode_transition.is_none()
+                && window.is_visible()
+                && !window.is_maximized()
+                && self.cfg.capture_rgba.is_none();
+            if let Some(hwnd) = self
+                .main_hwnd
+                .or_else(|| oly_ui::win32_window::hwnd_from_window(window))
+            {
+                self.window_shadow.sync(
+                    hwnd,
+                    want_window_shadow,
+                    self.display.corner_radius,
+                    scale,
+                );
+            }
+        }
         self.sync_motion(window);
         self.sync_cover_surface(window, dt);
 

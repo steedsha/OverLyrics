@@ -244,6 +244,16 @@ impl Solver {
             }
         }
     }
+
+    fn shift(&mut self, offset: f64) {
+        match self {
+            Solver::Constant(value) => *value += offset,
+            Solver::Soft { from, to, .. } | Solver::Underdamped { from, to, .. } => {
+                *from += offset;
+                *to += offset;
+            }
+        }
+    }
 }
 
 fn solve_spring(from: f64, velocity: f64, to: f64, params: SpringParams) -> Solver {
@@ -392,6 +402,20 @@ impl Spring {
         self.target_position = target;
         self.current_position = target;
         self.solver = Solver::Constant(target);
+    }
+
+    /// Translate current position, target, queued target, and active solver by
+    /// `delta` without altering velocity, acceleration, or stagger timers.
+    pub fn shift_by(&mut self, delta: f64) {
+        if !delta.is_finite() || delta.abs() < 1e-9 {
+            return;
+        }
+        self.current_position += delta;
+        self.target_position += delta;
+        self.solver.shift(delta);
+        if let Some((pos, _)) = self.queued_position.as_mut() {
+            *pos += delta;
+        }
     }
 
     pub fn update(&mut self, delta_secs: f64) {
@@ -1216,6 +1240,10 @@ impl VisibleRange {
 
     pub fn len(&self) -> usize {
         self.last.saturating_sub(self.first) + 1
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 }
 
