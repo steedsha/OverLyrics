@@ -3,7 +3,7 @@
   <h1>OverLyrics</h1>
   <p>A native Windows desktop lyrics &amp; music companion built with <strong>Rust</strong>, <strong>GPUI</strong>, and <strong>Direct3D 11</strong></p>
   <p>
-    <a href="README.md">简体中文</a> | <strong>English</strong> | <a href="https://overlyrics.steedsha.cn">Official Website</a>
+    <a href="README.md">简体中文</a> | <strong>English</strong> | <a href="https://overlyrics.steedsha.cn" target="_blank" rel="noopener noreferrer">Official Website</a>
   </p>
   <p>
     <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D4?style=flat-square" alt="Windows" />
@@ -21,9 +21,13 @@
   <img src="docs/images/preview-1.png" width="49%" alt="OverLyrics Preview 1" />
   <img src="docs/images/preview-2.png" width="49%" alt="OverLyrics Preview 2" />
 </p>
+<p align="center">
+  <img src="docs/images/preview-3.png" width="49%" alt="OverLyrics Preview 3" />
+  <img src="docs/images/preview-4.png" width="49%" alt="OverLyrics Preview 4" />
+</p>
 
 <p align="center">
-  ▶ Demo Video: <a href="https://www.bilibili.com/video/BV1x51BzjEV6/"><strong>vampire - OverLyrics Lyrics Demo (Bilibili)</strong></a>
+  ▶ Demo Video: <a href="https://www.bilibili.com/video/BV1P6UAzWEzJ/" target="_blank" rel="noopener noreferrer"><strong>Blinding Lights - OverLyrics Lyrics Demo (Bilibili)</strong></a>
 </p>
 
 ## Features
@@ -35,7 +39,7 @@
 
 ## Quick Start
 
-Grab the standalone **`overlyrics.exe`** from the **[Official Website](https://overlyrics.steedsha.cn)** or **[GitHub Releases](https://github.com/steedsha/OverLyrics/releases)** and launch it directly.
+Grab the standalone **`overlyrics.exe`** from the <strong><a href="https://overlyrics.steedsha.cn" target="_blank" rel="noopener noreferrer">Official Website</a></strong> or <strong><a href="https://github.com/steedsha/OverLyrics/releases" target="_blank" rel="noopener noreferrer">GitHub Releases</a></strong> and launch it directly.
 
 <details>
 <summary>Build from Source (Developers)</summary>
@@ -74,11 +78,11 @@ OverLyrics reads playback state via Windows System Media Transport Controls (**S
 
 | Player | Solution |
 | :--- | :--- |
-| **Apple Music** | Native Windows SMTC reporting is inaccurate; install the **[AMSMTCFix](https://github.com/steedsha/AMSMTCFix)** plugin (millisecond timeline, native seek, clean metadata) |
+| **Apple Music** | Native Windows SMTC reporting is inaccurate; install the <strong><a href="https://github.com/steedsha/AMSMTCFix" target="_blank" rel="noopener noreferrer">AMSMTCFix</a></strong> plugin (millisecond timeline, native seek, clean metadata) |
 | **Kugou Music** | The official desktop client has broken SMTC support; using a third-party client with standard SMTC support is recommended |
-| **NetEase Cloud Music** | Install [BetterNCM (chromatic)](https://github.com/std-microblock/chromatic) and the **[InfLink-rs](https://github.com/apoint123/inflink-rs)** plugin, then restart the player |
-| **foobar2000** | Install the **[foo_mediacontrol](https://github.com/dumbie/foo_mediacontrol)** component and restart foobar2000 |
-| **AIMP** | Install the **[aimp-smtc-sync](https://github.com/kongrolo/aimp-smtc-sync)** plugin and restart AIMP |
+| **NetEase Cloud Music** | Install <a href="https://github.com/std-microblock/chromatic" target="_blank" rel="noopener noreferrer">BetterNCM (chromatic)</a> and the <strong><a href="https://github.com/apoint123/inflink-rs" target="_blank" rel="noopener noreferrer">InfLink-rs</a></strong> plugin, then restart the player |
+| **foobar2000** | Install the <strong><a href="https://github.com/dumbie/foo_mediacontrol" target="_blank" rel="noopener noreferrer">foo_mediacontrol</a></strong> component and restart foobar2000 |
+| **AIMP** | Install the <strong><a href="https://github.com/kongrolo/aimp-smtc-sync" target="_blank" rel="noopener noreferrer">aimp-smtc-sync</a></strong> plugin and restart AIMP |
 
 </details>
 
@@ -97,12 +101,12 @@ Due to differences across audio releases and lyric sources (such as intro length
 > [!TIP]
 > OverLyrics relies on community-maintained word-by-word lyrics and open-source algorithms. Please consider supporting and contributing to these upstream projects:
 
-- **[AMLL TTML Database](https://github.com/amll-dev/amll-ttml-db)** — Community-contributed TTML word-by-word lyrics & metadata (OverLyrics displays lyricist/author credits at the end of each song).
-- **[Apple Music-like Lyrics (AMLL)](https://github.com/amll-dev/applemusic-like-lyrics)** — Word-by-word animation curves, timing optimization, and visual reference (`AGPL-3.0`).
-- **[Lyricify.Lyrics.Helper](https://github.com/jayfunc/Lyricify-Lyrics-Helper)** — Match scoring and QRC/KRC decryption ports (`Apache-2.0`).
-- **[OpenCC](https://github.com/BYVoid/OpenCC)** / **[opencc-js](https://github.com/nk2028/opencc-js)** — Traditional-to-Simplified Chinese normalization (`Apache-2.0` / `MIT`).
-- **[Pretendard](https://github.com/orioncactus/pretendard)** — Embedded sans-serif font (`SIL OFL 1.1`).
-- **[GPUI](https://github.com/zed-industries/zed)** — Core UI framework (`Apache-2.0`, vendored under `native/vendor/`).
+- <strong><a href="https://github.com/amll-dev/amll-ttml-db" target="_blank" rel="noopener noreferrer">AMLL TTML Database</a></strong> — Community-contributed TTML word-by-word lyrics & metadata (OverLyrics displays lyricist/author credits at the end of each song).
+- <strong><a href="https://github.com/amll-dev/applemusic-like-lyrics" target="_blank" rel="noopener noreferrer">Apple Music-like Lyrics (AMLL)</a></strong> — Word-by-word animation curves, timing optimization, and visual reference (`AGPL-3.0`).
+- <strong><a href="https://github.com/jayfunc/Lyricify-Lyrics-Helper" target="_blank" rel="noopener noreferrer">Lyricify.Lyrics.Helper</a></strong> — Match scoring and QRC/KRC decryption ports (`Apache-2.0`).
+- <strong><a href="https://github.com/BYVoid/OpenCC" target="_blank" rel="noopener noreferrer">OpenCC</a></strong> / <strong><a href="https://github.com/nk2028/opencc-js" target="_blank" rel="noopener noreferrer">opencc-js</a></strong> — Traditional-to-Simplified Chinese normalization (`Apache-2.0` / `MIT`).
+- <strong><a href="https://github.com/orioncactus/pretendard" target="_blank" rel="noopener noreferrer">Pretendard</a></strong> — Embedded sans-serif font (`SIL OFL 1.1`).
+- <strong><a href="https://github.com/zed-industries/zed" target="_blank" rel="noopener noreferrer">GPUI</a></strong> — Core UI framework (`Apache-2.0`, vendored under `native/vendor/`).
 
 See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for full license details.
 

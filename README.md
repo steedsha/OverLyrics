@@ -3,7 +3,7 @@
   <h1>OverLyrics</h1>
   <p>基于 <strong>Rust</strong>、<strong>GPUI</strong> 与 <strong>Direct3D 11</strong> 构建的原生 Windows 桌面歌词与音乐伴侣</p>
   <p>
-    <strong>简体中文</strong> | <a href="README_EN.md">English</a> | <a href="https://overlyrics.steedsha.cn">官方网站</a>
+    <strong>简体中文</strong> | <a href="README_EN.md">English</a> | <a href="https://overlyrics.steedsha.cn" target="_blank" rel="noopener noreferrer">官方网站</a>
   </p>
   <p>
     <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D4?style=flat-square" alt="Windows" />
@@ -21,9 +21,13 @@
   <img src="docs/images/preview-1.png" width="49%" alt="OverLyrics 界面预览 1" />
   <img src="docs/images/preview-2.png" width="49%" alt="OverLyrics 界面预览 2" />
 </p>
+<p align="center">
+  <img src="docs/images/preview-3.png" width="49%" alt="OverLyrics 界面预览 3" />
+  <img src="docs/images/preview-4.png" width="49%" alt="OverLyrics 界面预览 4" />
+</p>
 
 <p align="center">
-  ▶ 效果演示：<a href="https://www.bilibili.com/video/BV1x51BzjEV6/"><strong>vampire - OverLyrics 歌词效果演示（哔哩哔哩）</strong></a>
+  ▶ 效果演示：<a href="https://www.bilibili.com/video/BV1P6UAzWEzJ/" target="_blank" rel="noopener noreferrer"><strong>Blinding Lights - OverLyrics歌词效果演示（哔哩哔哩）</strong></a>
 </p>
 
 ## 核心特性
@@ -35,7 +39,7 @@
 
 ## 快速开始
 
-前往 **[官方网站](https://overlyrics.steedsha.cn)** 或 **[GitHub Releases](https://github.com/steedsha/OverLyrics/releases)** 下载最新单文件 **`overlyrics.exe`**，双击即可运行（无需安装额外运行库）。
+前往 <strong><a href="https://overlyrics.steedsha.cn" target="_blank" rel="noopener noreferrer">官方网站</a></strong> 或 <strong><a href="https://github.com/steedsha/OverLyrics/releases" target="_blank" rel="noopener noreferrer">GitHub Releases</a></strong> 下载最新单文件 **`overlyrics.exe`**，双击即可运行（无需安装额外运行库）。
 
 <details>
 <summary>从源码构建（开发者）</summary>
@@ -74,11 +78,11 @@ OverLyrics 通过 Windows 系统媒体传输控制（**SMTC**）获取当前播�
 
 | 播放器 | 解决方案 |
 | :--- | :--- |
-| **Apple Music** | Windows 版原生 SMTC 上报不准，安装 **[AMSMTCFix](https://github.com/steedsha/AMSMTCFix)** 插件（提供毫秒级时间轴、原生进度跳转与规范元数据） |
+| **Apple Music** | Windows 版原生 SMTC 上报不准，安装 <strong><a href="https://github.com/steedsha/AMSMTCFix" target="_blank" rel="noopener noreferrer">AMSMTCFix</a></strong> 插件（提供毫秒级时间轴、原生进度跳转与规范元数据） |
 | **酷狗音乐** | 官方原版客户端的 SMTC 接口存在异常，建议改用兼容标准 SMTC 的第三方客户端 |
-| **网易云音乐** | 安装 [BetterNCM (chromatic)](https://github.com/std-microblock/chromatic) 并安装 **[InfLink-rs](https://github.com/apoint123/inflink-rs)** 插件后重启客户端 |
-| **foobar2000** | 安装 **[foo_mediacontrol](https://github.com/dumbie/foo_mediacontrol)** 插件并重启客户端 |
-| **AIMP** | 安装 **[aimp-smtc-sync](https://github.com/kongrolo/aimp-smtc-sync)** 插件并重启客户端 |
+| **网易云音乐** | 安装 <a href="https://github.com/std-microblock/chromatic" target="_blank" rel="noopener noreferrer">BetterNCM (chromatic)</a> 并安装 <strong><a href="https://github.com/apoint123/inflink-rs" target="_blank" rel="noopener noreferrer">InfLink-rs</a></strong> 插件后重启客户端 |
+| **foobar2000** | 安装 <strong><a href="https://github.com/dumbie/foo_mediacontrol" target="_blank" rel="noopener noreferrer">foo_mediacontrol</a></strong> 插件并重启客户端 |
+| **AIMP** | 安装 <strong><a href="https://github.com/kongrolo/aimp-smtc-sync" target="_blank" rel="noopener noreferrer">aimp-smtc-sync</a></strong> 插件并重启客户端 |
 
 </details>
 
@@ -97,12 +101,12 @@ OverLyrics 通过 Windows 系统媒体传输控制（**SMTC**）获取当前播�
 > [!TIP]
 > 本项目的逐字歌词数据库与部分时间轴算法得益于开源社区的支持，欢迎大家关注并共同建设这些优秀项目：
 
-- **[AMLL TTML Database](https://github.com/amll-dev/amll-ttml-db)** — 提供高质量社区维护的逐字 TTML 歌词与创作者元数据（本项目会在每首歌词末尾展示创作者信息）。
-- **[Apple Music-like Lyrics (AMLL)](https://github.com/amll-dev/applemusic-like-lyrics)** — 逐字动画曲线、时间轴优化与视觉设计参考（AGPL-3.0）。
-- **[Lyricify.Lyrics.Helper](https://github.com/jayfunc/Lyricify-Lyrics-Helper)** — 歌词匹配评分与 QRC / KRC 解密算法参考（Apache-2.0）。
-- **[OpenCC](https://github.com/BYVoid/OpenCC)** / **[opencc-js](https://github.com/nk2028/opencc-js)** — 简繁字符归一化映射（Apache-2.0 / MIT）。
-- **[Pretendard](https://github.com/orioncactus/pretendard)** — 内嵌无衬线字体（SIL OFL 1.1）。
-- **[GPUI](https://github.com/zed-industries/zed)** — 底层 UI 框架（Apache-2.0，见 `native/vendor/`）。
+- <strong><a href="https://github.com/amll-dev/amll-ttml-db" target="_blank" rel="noopener noreferrer">AMLL TTML Database</a></strong> — 提供高质量社区维护的逐字 TTML 歌词与创作者元数据（本项目会在每首歌词末尾展示创作者信息）。
+- <strong><a href="https://github.com/amll-dev/applemusic-like-lyrics" target="_blank" rel="noopener noreferrer">Apple Music-like Lyrics (AMLL)</a></strong> — 逐字动画曲线、时间轴优化与视觉设计参考（AGPL-3.0）。
+- <strong><a href="https://github.com/jayfunc/Lyricify-Lyrics-Helper" target="_blank" rel="noopener noreferrer">Lyricify.Lyrics.Helper</a></strong> — 歌词匹配评分与 QRC / KRC 解密算法参考（Apache-2.0）。
+- <strong><a href="https://github.com/BYVoid/OpenCC" target="_blank" rel="noopener noreferrer">OpenCC</a></strong> / <strong><a href="https://github.com/nk2028/opencc-js" target="_blank" rel="noopener noreferrer">opencc-js</a></strong> — 简繁字符归一化映射（Apache-2.0 / MIT）。
+- <strong><a href="https://github.com/orioncactus/pretendard" target="_blank" rel="noopener noreferrer">Pretendard</a></strong> — 内嵌无衬线字体（SIL OFL 1.1）。
+- <strong><a href="https://github.com/zed-industries/zed" target="_blank" rel="noopener noreferrer">GPUI</a></strong> — 底层 UI 框架（Apache-2.0，见 `native/vendor/`）。
 
 完整第三方许可说明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
