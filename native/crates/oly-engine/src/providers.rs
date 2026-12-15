@@ -1224,5 +1224,6 @@ pub fn create_sources() -> Vec<Box<dyn LyricsSource>> {
         Box::new(QqSource::new()),
         Box::new(LrclibSource::new()),
         Box::new(AmlldbSource::new()),
+        Box::new(crate::apple_music::AppleMusicSource::new()),
     ]
 }

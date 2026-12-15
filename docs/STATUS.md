@@ -1,4 +1,4 @@
-# Project Status & Architecture Notes (v1.2.4)
+# Project Status & Architecture Notes (v1.2.5)
 
 ## Current State
 
@@ -6,8 +6,8 @@
 - **Crate boundaries**:
   - `oly-contracts`: shared data & unit types (`MonoMs`, `MediaMs`, `Epoch`, lyric/net/video contracts).
   - `oly-core`: config store, timeline/scroll/spring/mask math, caches, offsets.
-  - `oly-engine`: lyric providers (AMLL TTML, QQ, Kugou, NetEase, LRCLIB), local folder scan, matching, translation.
-  - `oly-platform-win`: Windows SMTC, WASAPI loopback beat detector, Win32 media/file dialogs.
+  - `oly-engine`: lyric providers (AMLL TTML, Apple Music, QQ, Kugou, NetEase, LRCLIB), local folder scan, matching, translation.
+  - `oly-platform-win`: Windows SMTC, WASAPI loopback beat detector, Win32 media/file dialogs, DPAPI + WebView2 Apple Music sign-in.
   - `oly-render`: D3D11 immersion background, artwork palette, motion cover video.
   - `oly-ui`: self-contained Liquid Glass GPUI toolkit (D3D11 glass/specular shaders, DDA refraction, `RubberStretch`, `TextFieldState`, chrome controls).
   - `amll-lyrics-core`: AMLL lyric stage, emphasis curves, and typography/motion config (reusing `oly-contracts` & `oly-core`).
@@ -19,6 +19,14 @@
   - `cargo clippy --workspace --all-targets -- -A clippy::all -D clippy::correctness -D clippy::suspicious -D warnings`: 0 errors, 0 warnings.
   - `cargo test --workspace`: all unit & integration tests pass.
   - `cargo build --release -p oly-gpui-app --bin overlyrics`: 0 warnings.
+
+## Highlights in v1.2.5
+
+- **Apple Music Word-by-Word Lyrics Source**: Added `AppleMusicSource` (`amp-api` `syllable-lyrics` / `lyrics` TTML), Windows DPAPI encrypted credential storage (`%APPDATA%\OverLyrics\apple_music_auth.bin`), built-in WebView2 official sign-in popup with manual `media-user-token` paste fallback, and dynamic Lyrics Sources integration (pending row at bottom before login; auto-inserted below AMLL on default order or at end on custom order once logged in, with full drag-to-reorder support).
+- **Single-Instance & Multi-Monitor Safe Activation**: Enforced single live instance via `Local\OverLyrics_SingleInstance_v1` mutex; relaunching wakes the existing window via tray IPC and safely repositions hidden or disconnected-monitor windows onto the cursor's current monitor.
+- **Mini-to-Wallpaper Fix**: Guarded Mini-mode `380×176` size clamp and `set_resizable` against `wp.active` and cleared pending mode transitions on wallpaper entry so entering wallpaper mode from Mini mode via tray renders full-screen cleanly.
+- **Motion Cover Catalog API Upgrade**: Upgraded `MotionCoverResolver` to query `amp-api.music.apple.com` with the shared anonymous Web Developer JWT (`types=albums` first for named albums, preferring editions with `motionDetailSquare`, immune to cross-storefront `302` redirects, curly-apostrophe normalization), keeping the legacy iTunes + SSR HTML path as automatic fallback.
+- **Free Translation Completeness Fix**: Inherited song-level `"en"` for Latin-only lines missing short stopword heuristics, normalized typographic punctuation, binary-split mismatched multi-line translation batches, and fell back to Youdao per-line when MyMemory echoes untranslated text.
 
 ## Highlights in v1.2.4
 

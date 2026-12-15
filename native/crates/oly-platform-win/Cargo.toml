@@ -10,6 +10,7 @@ anyhow.workspace = true
 log.workspace = true
 oly-contracts.workspace = true
 reqwest = { version = "=0.12.28", default-features = false, features = ["blocking", "rustls-tls-native-roots", "gzip", "deflate", "system-proxy"] }
+serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 
@@ -25,6 +26,9 @@ sha2.workspace = true
 # cover thumbnails, `Foundation` for `IAsyncOperation`/`TypedEventHandler`) sits
 # in the same crate list, as does Core Audio (`Win32_Media_Audio`) and the
 # packaging API that maps an audio session's process back to its AUMID.
+[target.'cfg(target_os = "windows")'.dependencies]
+webview2-com = "0.39.1"
+
 [target.'cfg(target_os = "windows")'.dependencies.windows]
 version = "0.62"
 features = [
@@ -38,15 +42,19 @@ features = [
     "Win32_Graphics_Direct3D11",
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
     "Win32_Media_Audio",
     "Win32_Media_MediaFoundation",
+    "Win32_Security_Cryptography",
     "Win32_Storage_Packaging_Appx",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
+    "Win32_System_LibraryLoader",
     "Win32_System_Threading",
     "Win32_System_Variant",
     "Win32_UI_Controls_Dialogs",
     "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
 ]
 
 [dev-dependencies]

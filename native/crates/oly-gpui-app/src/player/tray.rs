@@ -30,6 +30,7 @@ pub const TRAY_MENU_CARD_W: f32 = 216.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrayEvent {
     ShowMain,
+    ActivateInstance,
     ContextMenu(i32, i32),
     BalloonClicked,
 }
@@ -135,6 +136,8 @@ static TASKBAR_CREATED_MSG: std::sync::atomic::AtomicU32 = std::sync::atomic::At
 
 #[cfg(target_os = "windows")]
 const WM_TRAYICON: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 1;
+#[cfg(target_os = "windows")]
+const WM_ACTIVATE_INSTANCE: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 2;
 #[cfg(target_os = "windows")]
 const TRAY_UID: u32 = 1;
 
@@ -264,6 +267,12 @@ unsafe extern "system" fn tray_wnd_proc(
                         }
                     }
                     _ => {}
+                }
+                LRESULT(0)
+            }
+            WM_ACTIVATE_INSTANCE => {
+                if let Some(b) = GLOBAL_TRAY_BRIDGE.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                    b.push_event(TrayEvent::ActivateInstance);
                 }
                 LRESULT(0)
             }
@@ -413,6 +422,126 @@ pub fn focus_main_hwnd(raw_hwnd: isize) {
 /// Returns true when the given Win32 window is currently visible and not minimized.
 pub fn is_hwnd_visible(raw_hwnd: isize) -> bool {
     oly_ui::win32_window::is_hwnd_visible(raw_hwnd)
+}
+
+/// Process-wide single-instance mutex guard.
+///
+/// When another live instance already holds the mutex, this wakes that instance
+/// via its hidden tray IPC window and returns `None` so the duplicate exits cleanly.
+pub struct SingleInstanceGuard {
+    #[cfg(target_os = "windows")]
+    handle: windows::Win32::Foundation::HANDLE,
+}
+
+impl SingleInstanceGuard {
+    pub fn try_acquire_or_activate() -> Option<Self> {
+        #[cfg(target_os = "windows")]
+        unsafe {
+            use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, LPARAM, WPARAM};
+            use windows::Win32::System::Threading::CreateMutexW;
+            use windows::Win32::UI::WindowsAndMessaging::{
+                AllowSetForegroundWindow, FindWindowW, GetWindowThreadProcessId, PostMessageW,
+            };
+            use windows::core::w;
+
+            let Ok(handle) = CreateMutexW(None, false, w!("Local\\OverLyrics_SingleInstance_v1")) else {
+                return Some(Self {
+                    handle: windows::Win32::Foundation::HANDLE(std::ptr::null_mut()),
+                });
+            };
+            if GetLastError() == ERROR_ALREADY_EXISTS {
+                let _ = CloseHandle(handle);
+                if let Ok(tray_hwnd) = FindWindowW(w!("OverLyricsTrayHiddenWindow"), w!("OverLyrics Tray")) {
+                    if !tray_hwnd.0.is_null() {
+                        let mut pid: u32 = 0;
+                        let _ = GetWindowThreadProcessId(tray_hwnd, Some(&mut pid));
+                        if pid != 0 {
+                            let _ = AllowSetForegroundWindow(pid);
+                        }
+                        let _ = PostMessageW(Some(tray_hwnd), WM_ACTIVATE_INSTANCE, WPARAM(0), LPARAM(0));
+                    }
+                }
+                return None;
+            }
+            Some(Self { handle })
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            Some(Self {})
+        }
+    }
+}
+
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        #[cfg(target_os = "windows")]
+        unsafe {
+            if !self.handle.0.is_null() {
+                let _ = windows::Win32::Foundation::CloseHandle(self.handle);
+                self.handle = windows::Win32::Foundation::HANDLE(std::ptr::null_mut());
+            }
+        }
+    }
+}
+
+/// When waking a hidden or off-screen (e.g. disconnected monitor) main window from
+/// a second-instance launch, moves it onto the monitor currently under the mouse cursor.
+pub fn ensure_hwnd_on_cursor_monitor_if_hidden_or_offscreen(raw_hwnd: isize) {
+    #[cfg(target_os = "windows")]
+    unsafe {
+        use windows::Win32::Foundation::{HWND, POINT, RECT};
+        use windows::Win32::Graphics::Gdi::{
+            GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITORINFO,
+            MonitorFromPoint, MonitorFromRect,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetCursorPos, GetWindowRect, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
+        };
+
+        if raw_hwnd == 0 {
+            return;
+        }
+        let h = HWND(raw_hwnd as *mut std::ffi::c_void);
+        let mut rect = RECT::default();
+        if GetWindowRect(h, &mut rect).is_err() {
+            return;
+        }
+        let visible = is_hwnd_visible(raw_hwnd);
+        let on_any_monitor = !MonitorFromRect(&rect, MONITOR_DEFAULTTONULL).is_invalid();
+        if visible && on_any_monitor {
+            return;
+        }
+        let mut pt = POINT::default();
+        if GetCursorPos(&mut pt).is_err() {
+            return;
+        }
+        let hmon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(hmon, &mut mi).as_bool() {
+            return;
+        }
+        let work = mi.rcWork;
+        let w = (rect.right - rect.left).max(1);
+        let h_px = (rect.bottom - rect.top).max(1);
+        let work_w = (work.right - work.left).max(1);
+        let work_h = (work.bottom - work.top).max(1);
+        let x = work.left + ((work_w - w) / 2).max(0);
+        let y = work.top + ((work_h - h_px) / 2).max(0);
+        let _ = SetWindowPos(
+            h,
+            None,
+            x,
+            y,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = raw_hwnd;
 }
 
 /// Compact Liquid Glass tray context menu aligned with `oly-ui` and experimental DDA glass.

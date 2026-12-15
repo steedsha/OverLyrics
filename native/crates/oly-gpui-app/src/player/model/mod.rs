@@ -254,7 +254,7 @@ impl Display {
             beat_flash_strength: num("beatFlashStrength", 1.15).clamp(0.0, 2.50) as f32,
             beat_wobble_threshold: num("beatWobbleThreshold", 1.10).clamp(1.02, 2.5) as f32,
             beat_wobble_strength: num("beatWobbleStrength", 1.20).clamp(0.0, 2.50) as f32,
-            poster_beat_wobble: num("posterBeatWobble", 0.55).clamp(0.0, 2.0) as f32,
+            poster_beat_wobble: num("posterBeatWobble", 0.4).clamp(0.0, 2.0) as f32,
             cover_layout: match string("coverLayout").trim().to_ascii_lowercase().as_str() {
                 "classic" => CoverLayout::Classic,
                 _ => CoverLayout::Fusion,

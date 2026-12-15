@@ -120,6 +120,20 @@ impl Render for PlayerView {
                 }
             }
         }
+        if let Some(token) = self.settings.pending_apple_token.take() {
+            if let Some(host) = self.settings_host.as_mut() {
+                let parent = host.parent.clone();
+                if let Ok(status) = parent.update(cx, |p, cx| {
+                    let s = p.start_apple_music_token_verify(token);
+                    cx.notify();
+                    s
+                }) {
+                    self.settings.status = status;
+                }
+            } else {
+                self.settings.status = self.start_apple_music_token_verify(token);
+            }
+        }
         if let Some(changed_artist) = self.settings.alias_changed_artist.take() {
             if let Some(host) = self.settings_host.as_ref() {
                 let _ = host.parent.update(cx, |p, cx| {
@@ -802,6 +816,7 @@ impl Render for PlayerView {
         }
         let fold_box = oly_ui::details::fold_hit_box(m.win_w, m.win_h);
         let compact_fold_allowed = self.settings_host.is_none()
+            && !self.wp.active
             && matches!(self.tool.mode(), Some(Mode::Mini | Mode::Lyrics));
         if compact_fold_allowed && oly_ui::details::fold_visible(self.cursor, m.win_w, m.win_h) {
             hot.push((Hot::Fold, fold_box));

@@ -145,7 +145,13 @@ pub fn is_echo(output: &str, sources: &HashSet<String>) -> bool {
 }
 
 fn is_ascii_text(text: &str) -> bool {
-    text.is_ascii()
+    text.chars().all(|c| {
+        c.is_ascii()
+            || matches!(
+                c,
+                '\u{00a0}' | '\u{2013}' | '\u{2014}' | '\u{2018}'..='\u{201f}' | '\u{2026}'
+            )
+    })
 }
 
 /// MyMemory does not accept `from=auto`: infer ja/ko/en or ask Youdao.
@@ -670,6 +676,24 @@ pub fn free_translate_lines(
         });
     }
 
+    // Inherit song-level English for Latin-only lines whose words aren't in
+    // the short single-line stopword list (e.g. place names / proper nouns).
+    let en_count = entries.iter().filter(|e| e.source == Some("en")).count();
+    let other_count = entries
+        .iter()
+        .filter(|e| matches!(e.source, Some(s) if s != "en"))
+        .count();
+    if en_count > 0 && en_count >= other_count {
+        for entry in &mut entries {
+            if entry.source.is_none()
+                && is_ascii_text(&entry.text)
+                && entry.text.chars().any(|c| c.is_ascii_alphabetic())
+            {
+                entry.source = Some("en");
+            }
+        }
+    }
+
     let libre_url = opts
         .libre_url
         .as_deref()
@@ -695,17 +719,9 @@ pub fn free_translate_lines(
         true
     };
 
-    // Rows already translated elsewhere (a donor document) seed the result.
-    for entry in &entries {
-        if outcome.lines[entry.indices[0]].is_empty() {
-            continue;
-        }
-        let _ = entry;
-    }
-
     let mut groups = groups_for(&entries, &outcome.lines);
     let mut pass = 0;
-    while !groups.is_empty() && Instant::now() < deadline && pass < 4 {
+    while !groups.is_empty() && Instant::now() < deadline && pass < 6 {
         pass += 1;
         let mut next: Vec<Vec<usize>> = Vec::new();
         for group in groups {
@@ -724,6 +740,7 @@ pub fn free_translate_lines(
                 .collect::<Vec<_>>()
                 .join("\n");
             let mut translated: Option<String> = None;
+            let mut from_mymemory = false;
             if use_mymemory {
                 match mymemory(
                     transport,
@@ -732,7 +749,10 @@ pub fn free_translate_lines(
                     source.unwrap_or("en"),
                     remaining_ms(deadline).min(20_000),
                 ) {
-                    Ok(value) => translated = Some(value),
+                    Ok(value) => {
+                        translated = Some(value);
+                        from_mymemory = true;
+                    }
                     Err(err) => {
                         outcome.errors.push(format!(
                             "MyMemory [{}]：{err}",
@@ -742,7 +762,10 @@ pub fn free_translate_lines(
                     }
                 }
             }
-            if translated.is_none() && !yd_blocked.contains(&source) {
+            let mut call_youdao = |q: &str, errors: &mut Vec<String>| -> Option<String> {
+                if yd_blocked.contains(&source) {
+                    return None;
+                }
                 // Youdao paces itself; a one-second gap between calls is enough
                 // for the demo endpoint to stay alive.
                 if let Some(last) = last_youdao {
@@ -752,25 +775,59 @@ pub fn free_translate_lines(
                     }
                 }
                 last_youdao = Some(Instant::now());
-                match youdao(transport, &joined, &opts.target, remaining_ms(deadline).min(10_000)) {
-                    Ok(value) => translated = Some(value),
+                match youdao(transport, q, &opts.target, remaining_ms(deadline).min(10_000)) {
+                    Ok(value) => Some(value),
                     Err(err) => {
-                        outcome.errors.push(format!("自动识别翻译：{err}"));
+                        errors.push(format!("自动识别翻译：{err}"));
                         yd_blocked.insert(source);
+                        None
                     }
                 }
+            };
+            if translated.is_none() {
+                translated = call_youdao(&joined, &mut outcome.errors);
             }
             let Some(value) = translated else {
-                next.push(pending);
+                if pending.len() > 1 {
+                    let mid = pending.len() / 2;
+                    next.push(pending[..mid].to_vec());
+                    next.push(pending[mid..].to_vec());
+                } else {
+                    next.push(pending);
+                }
                 continue;
             };
+            if pending.len() == 1 {
+                let merged = value
+                    .lines()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if !publish(&mut outcome, &entries[pending[0]], &merged) && from_mymemory {
+                    if let Some(yd_val) = call_youdao(&joined, &mut outcome.errors) {
+                        let yd_merged = yd_val
+                            .lines()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        publish(&mut outcome, &entries[pending[0]], &yd_merged);
+                    }
+                }
+                continue;
+            }
             let parts: Vec<&str> = value.split('\n').collect();
             if parts.len() == pending.len() {
-                for (slot, part) in pending.iter().zip(parts) {
-                    publish(&mut outcome, &entries[*slot], part);
+                for (&slot, part) in pending.iter().zip(parts) {
+                    if !publish(&mut outcome, &entries[slot], part) {
+                        next.push(vec![slot]);
+                    }
                 }
             } else {
-                next.push(pending);
+                let mid = pending.len() / 2;
+                next.push(pending[..mid].to_vec());
+                next.push(pending[mid..].to_vec());
             }
         }
         groups = next;
@@ -910,5 +967,65 @@ mod context_window_tests {
         assert!(indices.windows(2).all(|w| w[0] < w[1]), "context must remain chronological");
         assert!(indices.contains(&107), "late batch center must be included in context");
         assert!(!indices.contains(&0), "very early lines should be dropped when budget is tight");
+    }
+
+    struct MockTx {
+        handler: Box<dyn Fn(&net::HttpRequest) -> Result<net::HttpResponse, net::HttpError> + Send + Sync>,
+    }
+
+    impl Transport for MockTx {
+        fn send(&self, request: &net::HttpRequest) -> Result<net::HttpResponse, net::HttpError> {
+            (self.handler)(request)
+        }
+    }
+
+    #[test]
+    fn free_translate_inherits_english_and_splits_mismatched_batches() {
+        let tx = MockTx {
+            handler: Box::new(|req| {
+                let is_mm = req.url.contains("mymemory");
+                let q = req
+                    .url
+                    .split("q=")
+                    .nth(1)
+                    .and_then(|s| s.split('&').next())
+                    .unwrap_or("");
+                let decoded = q
+                    .replace("%0A", "\n")
+                    .replace("%20", " ")
+                    .replace("%2C", ",")
+                    .replace("%E2%80%99", "’");
+                let body = if is_mm {
+                    // Simulate MyMemory collapsing newlines on multi-line batch,
+                    // while translating single lines cleanly.
+                    let out = if decoded.contains('\n') {
+                        "被合并成了一行".to_string()
+                    } else if decoded.contains("Massachusetts") {
+                        "在马萨诸塞州，离 Alewife 只有三十分钟".to_string()
+                    } else {
+                        "我躺在房间里，想不明白为什么我的人生会是这样".to_string()
+                    };
+                    json!({
+                        "responseStatus": 200,
+                        "responseData": { "translatedText": out }
+                    })
+                    .to_string()
+                } else {
+                    json!({ "errorCode": 0, "translation": ["备用译文"] }).to_string()
+                };
+                Ok(net::HttpResponse {
+                    status: 200,
+                    content_type: "application/json".into(),
+                    body: body.into_bytes(),
+                })
+            }),
+        };
+        let texts = vec![
+            "In Massachusetts, only thirty minutes from Alewife".to_string(),
+            "I lay in my room wondering why I’ve got this life".to_string(),
+        ];
+        let out = free_translate_lines(&tx, &texts, &TranslateOptions::default());
+        assert_eq!(out.lines[0], "在马萨诸塞州，离 Alewife 只有三十分钟");
+        assert_eq!(out.lines[1], "我躺在房间里，想不明白为什么我的人生会是这样");
     }
 }

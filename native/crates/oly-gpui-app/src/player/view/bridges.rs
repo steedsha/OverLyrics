@@ -106,6 +106,8 @@ impl PlayerView {
         self.settings.open = false;
         self.picker_open = false;
         self.tool.set_more_open(false);
+        self.pending_mode = None;
+        self.mode_transition = None;
         self.release_hidden_main_window_resources(window);
         if let Some(h) = self.main_hwnd {
             oly_ui::win32_window::set_window_visible(h, false);
@@ -219,6 +221,8 @@ impl PlayerView {
         self.settings.open = false;
         self.picker_open = false;
         self.tool.set_more_open(false);
+        self.pending_mode = None;
+        self.mode_transition = None;
 
         let Some(target) = self.resolve_wallpaper_display(window, cx) else {
             return;
@@ -462,6 +466,19 @@ impl PlayerView {
                         self.prepare_main_window_dda_reset();
                         crate::player::tray::focus_main_hwnd(h);
                         cx.notify();
+                    }
+                }
+                crate::player::tray::TrayEvent::ActivateInstance => {
+                    if self.wp.active {
+                        self.exit_wallpaper_mode(cx, true);
+                    } else {
+                        let _ = self.close_desktop_child(cx);
+                        if let Some(h) = self.main_hwnd {
+                            crate::player::tray::ensure_hwnd_on_cursor_monitor_if_hidden_or_offscreen(h);
+                            self.prepare_main_window_dda_reset();
+                            crate::player::tray::focus_main_hwnd(h);
+                            cx.notify();
+                        }
                     }
                 }
                 crate::player::tray::TrayEvent::ContextMenu(sx, sy) => {

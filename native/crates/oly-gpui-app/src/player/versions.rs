@@ -159,6 +159,7 @@ fn source_name(candidate: &Candidate) -> String {
             "netease" => "网易云音乐",
             "kugou" => "酷狗音乐",
             "amlldb" => "AMLL 歌词库",
+            "applemusic" => "Apple Music",
             source => source,
         }).to_string()
 }

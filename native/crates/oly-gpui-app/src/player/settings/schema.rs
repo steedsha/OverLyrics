@@ -32,6 +32,9 @@ pub enum SettingsModal {
         to: oly_ui::text_input::TextFieldState,
         focus: usize,
     },
+    AppleMusicToken {
+        draft: oly_ui::text_input::TextFieldState,
+    },
     PrivacyPolicy,
 }
 #[derive(Clone, Copy)]

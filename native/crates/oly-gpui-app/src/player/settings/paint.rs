@@ -654,12 +654,25 @@ pub fn paint(
             chrome::paint_glass_button(window, cancel, "关闭", p.accent_hex, true, false, modal_btns[0], opacity);
             return;
         }
-        let (title, l1, ph1, f1_field, f1_active, l2, ph2, f2_field, f2_active) = match modal {
+        let (title, l1, ph1, f1_field, f1_secret, f1_active, l2, ph2, f2_field, f2_active) = match modal {
             SettingsModal::CustomModel { draft, .. } => (
                 "添加自定义模型",
                 "模型 API 名称",
                 "例如 gpt-5-mini",
                 draft,
+                false,
+                true,
+                "",
+                "",
+                None,
+                false,
+            ),
+            SettingsModal::AppleMusicToken { draft } => (
+                "手动连接 Apple Music",
+                "Media-User-Token（music.apple.com Cookie）",
+                "粘贴 media-user-token",
+                draft,
+                true,
                 true,
                 "",
                 "",
@@ -671,6 +684,7 @@ pub fn paint(
                 "原始歌手名（播放器显示）",
                 "例如 Yanzi Sun",
                 from,
+                false,
                 *focus == 0,
                 "目标歌手名（用于匹配歌词）",
                 "例如 孙燕姿",
@@ -686,7 +700,7 @@ pub fn paint(
             f1,
             ph1,
             &f1_field.text,
-            false,
+            f1_secret,
             f1_active,
             p.caret_visible,
             f1_field.caret(),
@@ -708,6 +722,17 @@ pub fn paint(
                 field2.selection(),
                 p.accent_hex,
                 opacity,
+            );
+        }
+        if matches!(modal, SettingsModal::AppleMusicToken { .. }) {
+            chrome::paint_text(
+                window,
+                "不会获取？可前往官网查看教程",
+                f1.x + 2.0,
+                f1.bottom() + 9.0,
+                11.0,
+                450.0,
+                color(0.58),
             );
         }
         chrome::paint_glass_button(window, cancel, "取消", p.accent_hex, false, false, modal_btns[0], opacity);
@@ -1238,9 +1263,26 @@ fn paint_page_rows(
                 };
                 let btn = Box4::new(row.right() - 8.0 - btn_w, row.y + (row.h - 28.0) * 0.5, btn_w, 28.0);
                 let label_w = (btn.x - row.x - 16.0).max(40.0);
+                let dynamic_row_label: Option<String> = match item.key {
+                    "action.appleMusicLogin" => {
+                        if oly_engine::apple_music::is_expired() {
+                            Some("Apple Music · 登录已过期".into())
+                        } else {
+                            Some("Apple Music（需订阅，右键可粘贴 Token）".into())
+                        }
+                    }
+                    "action.appleMusicLogout" => {
+                        let sf = oly_engine::apple_music::get_auth()
+                            .map(|a| oly_engine::apple_music::storefront_label(&a.storefront))
+                            .unwrap_or_else(|| "已连接".into());
+                        Some(format!("Apple Music · 已登录（{sf}）"))
+                    }
+                    _ => None,
+                };
+                let row_label = dynamic_row_label.as_deref().unwrap_or(item.label);
                 chrome::paint_text_fitted_vcentred(
                     window,
-                    item.label,
+                    row_label,
                     row.x + 8.,
                     row.centre().1,
                     label_w,

@@ -55,6 +55,7 @@ pub struct Settings {
     pub modal: Option<SettingsModal>,
     pub reset_confirm_until_ms: Option<f64>,
     pub pending_action: Option<&'static str>,
+    pub pending_apple_token: Option<String>,
     pub current_track_artist: String,
     pub alias_changed_artist: Option<String>,
     pub status_alpha: f32,
@@ -113,6 +114,7 @@ impl Default for Settings {
             modal: None,
             reset_confirm_until_ms: None,
             pending_action: None,
+            pending_apple_token: None,
             current_track_artist: String::new(),
             alias_changed_artist: None,
             status_alpha: 0.0,
@@ -247,11 +249,20 @@ impl Settings {
             }
         }
         if self.kind == SettingsKind::Application && page == 3 {
-            let source_rows: Vec<Item> = self
+            let logged_in = oly_engine::apple_music::is_logged_in();
+            let expired = oly_engine::apple_music::is_expired();
+            let mut source_rows: Vec<Item> = self
                 .source_order()
                 .iter()
                 .filter_map(|id| Self::source_item_for(id))
                 .collect();
+            if !logged_in {
+                source_rows.push(action("action.appleMusicLogin", "Apple Music", "登录", false));
+            } else if expired {
+                source_rows.push(action("action.appleMusicLogin", "Apple Music 账号", "重登", false));
+            } else {
+                source_rows.push(action("action.appleMusicLogout", "Apple Music 账号", "退出", false));
+            }
             rows.splice(0..0, source_rows);
             if let Some(pos) = rows.iter().position(|item| item.key == "lyrics.matchThreshold") {
                 let mut insert_at = pos + 1;
@@ -339,7 +350,7 @@ impl Settings {
     }
     pub fn source_order(&self) -> Vec<String> {
         oly_engine::picker::SortPolicy::from_config(&self.config)
-            .display_source_order(self.has_local_lyrics)
+            .display_source_order_with(self.has_local_lyrics, oly_engine::apple_music::is_logged_in())
     }
     pub fn move_source_order(&mut self, from: usize, to: usize, now: f64) -> bool {
         let mut order = self.source_order();
@@ -386,6 +397,7 @@ impl Settings {
         match id {
             "custom" => Some(toggle("lyrics.enabledSources.custom", "本地歌词")),
             "amlldb" => Some(toggle("lyrics.enabledSources.amlldb", "AMLL 歌词库")),
+            "applemusic" => Some(toggle("lyrics.enabledSources.applemusic", "Apple Music")),
             "qq" => Some(toggle("lyrics.enabledSources.qq", "QQ 音乐")),
             "kugou" => Some(toggle("lyrics.enabledSources.kugou", "酷狗音乐")),
             "netease" => Some(toggle("lyrics.enabledSources.netease", "网易云音乐")),
@@ -511,7 +523,7 @@ impl Settings {
                 "beatFlashStrength" => return json!(1.15),
                 "beatWobbleThreshold" => return json!(1.1),
                 "beatWobbleStrength" => return json!(1.20),
-                "posterBeatWobble" => return json!(0.55),
+                "posterBeatWobble" => return json!(0.4),
                 "coverLayout" => return json!("fusion"),
                 "motionUltraHevc" => return json!(false),
                 "glassPreset" => return json!("clear_crystal"),

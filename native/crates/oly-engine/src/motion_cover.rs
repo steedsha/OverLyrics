@@ -1,8 +1,8 @@
 //! Apple Music motion cover lookup, m3u8 variant selection, and LRU disk cache.
 //!
-//! Ported 1:1 from `src/engine/motion-cover.ts`:
-//! iTunes Search -> collectionId -> SSR album page -> `motionDetailSquare.video`
-//! (.m3u8) -> H.264 <= 1080p variant -> `#EXT-X-MAP` .mp4 -> atomic disk cache.
+//! Primary path: anonymous `amp-api.music.apple.com` Catalog search (`extend=editorialVideo`)
+//! -> `motionDetailSquare` (.m3u8) -> H.264 / optional SDR HEVC variant -> `#EXT-X-MAP` .mp4
+//! -> atomic disk cache. Falls back to iTunes Search + SSR album page when `amp-api` is unavailable.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -40,7 +40,8 @@ static BRACKETS_RE: LazyLock<Regex> =
 static SINGLE_EP_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\s*[-–—]\s*(single|ep)\s*$").expect("single ep regex"));
 static EDITION_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\s*[（(]\s*(deluxe|explicit|clean)[^)）]*[)）]\s*$").expect("edition regex")
+    Regex::new(r"(?i)\s*[（(\[]\s*(deluxe|explicit|clean)[^)）\]]*[)）\]]\s*$")
+        .expect("edition regex")
 });
 static PAREN_SUBTITLE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\s*[（(]([^()（）]+)[)）]\s*$").expect("paren subtitle regex")
@@ -66,6 +67,8 @@ static CJK_HANGUL_RE: LazyLock<Regex> =
 static MOTION_M3U8_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?s)"motionDetailSquare".{0,1200}?"video":"([^"]+\.m3u8)""#).expect("motion regex")
 });
+static ALBUM_URL_ID_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"/album/(?:[^/]+/)?(\d+)").expect("album url id regex"));
 static CODECS_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"CODECS="([^"]+)""#).expect("codecs regex"));
 static VIDEO_RANGE_RE: LazyLock<Regex> =
@@ -251,7 +254,10 @@ where
 }
 
 pub fn norm(value: &str) -> String {
-    let lower = value.to_lowercase();
+    let lower = value
+        .to_lowercase()
+        .replace(['\u{2018}', '\u{2019}', '\u{02bc}'], "'")
+        .replace(['\u{201c}', '\u{201d}'], "\"");
     let collapsed = WS_RE.replace_all(&lower, " ");
     BRACKETS_RE.replace_all(&collapsed, "").trim().to_string()
 }
@@ -885,16 +891,30 @@ impl<S: MotionStore> MotionCoverResolver<S> {
         now: f64,
         transport: &dyn Transport,
     ) -> MotionResult {
-        let term = if artist.is_empty() {
-            title.to_string()
-        } else {
-            format!("{title} {artist}")
-        };
         let latin_artist = LATIN_RE.is_match(artist) && !CJK_HANGUL_RE.is_match(artist);
         let countries = if latin_artist {
             ["us", "jp"]
         } else {
             ["jp", "us"]
+        };
+
+        if let Some(res) = self.resolve_via_amp_api(
+            title,
+            artist,
+            album,
+            &countries,
+            max_cache_mb,
+            quality,
+            now,
+            transport,
+        ) {
+            return res;
+        }
+
+        let term = if artist.is_empty() {
+            title.to_string()
+        } else {
+            format!("{title} {artist}")
         };
 
         let allow_single_fallback = is_single_or_self_titled(album, title);
@@ -1060,21 +1080,24 @@ impl<S: MotionStore> MotionCoverResolver<S> {
                 storefronts.push(candidate);
             }
         }
-        let mut master = None;
-        let mut any_page_ok = false;
+        let mut master = self.fetch_amp_album_motion_m3u8(collection_id, country, transport);
+        let mut any_page_ok = master.is_some();
         let mut last_err = None;
-        for storefront in storefronts {
-            let page_url = format!("https://music.apple.com/{storefront}/album/x/{collection_id}");
-            match net::get_text(transport, &page_url, &[MOTION_UA], T_PAGE_MS) {
-                Ok(html) => {
-                    any_page_ok = true;
-                    if let Some(found) = extract_master_m3u8(&html) {
-                        master = Some(found);
-                        break;
+        if master.is_none() {
+            for storefront in storefronts {
+                let page_url =
+                    format!("https://music.apple.com/{storefront}/album/x/{collection_id}");
+                match net::get_text(transport, &page_url, &[MOTION_UA], T_PAGE_MS) {
+                    Ok(html) => {
+                        any_page_ok = true;
+                        if let Some(found) = extract_master_m3u8(&html) {
+                            master = Some(found);
+                            break;
+                        }
                     }
-                }
-                Err(err) => {
-                    last_err = Some(err.to_string());
+                    Err(err) => {
+                        last_err = Some(err.to_string());
+                    }
                 }
             }
         }
@@ -1085,20 +1108,430 @@ impl<S: MotionStore> MotionCoverResolver<S> {
             self.url_memo.set(memo_key, None, now + MISSING_TTL_MS);
             return Ok(None);
         };
+        self.resolve_master_m3u8(&memo_key, &master, quality, now, transport)
+    }
+
+    fn resolve_master_m3u8(
+        &mut self,
+        memo_key: &str,
+        master: &str,
+        quality: MotionQuality,
+        now: f64,
+        transport: &dyn Transport,
+    ) -> Result<Option<String>, String> {
         let master_text =
-            net::get_text(transport, &master, &[MOTION_UA], T_M3U8_MS).map_err(|e| e.to_string())?;
-        let Some(variant) = pick_variant_from_playlist_with_quality(&master_text, &master, quality)
+            net::get_text(transport, master, &[MOTION_UA], T_M3U8_MS).map_err(|e| e.to_string())?;
+        let Some(variant) = pick_variant_from_playlist_with_quality(&master_text, master, quality)
         else {
-            self.url_memo.set(memo_key, None, now + MISSING_TTL_MS);
+            self.url_memo
+                .set(memo_key.to_string(), None, now + MISSING_TTL_MS);
             return Ok(None);
         };
-        let variant_text =
-            net::get_text(transport, &variant, &[MOTION_UA], T_M3U8_MS).map_err(|e| e.to_string())?;
+        let variant_text = net::get_text(transport, &variant, &[MOTION_UA], T_M3U8_MS)
+            .map_err(|e| e.to_string())?;
         let mp4 = variant_mp4_from_playlist(&variant_text, &variant);
-        let ttl = if mp4.is_some() { URL_TTL_MS } else { MISSING_TTL_MS };
-        self.url_memo.set(memo_key, mp4.clone(), now + ttl);
+        let ttl = if mp4.is_some() {
+            URL_TTL_MS
+        } else {
+            MISSING_TTL_MS
+        };
+        self.url_memo
+            .set(memo_key.to_string(), mp4.clone(), now + ttl);
         Ok(mp4)
     }
+
+    fn asset_for_with_master(
+        &mut self,
+        collection_id: &str,
+        country: &str,
+        prefetched_master: Option<&str>,
+        max_cache_mb: u64,
+        quality: MotionQuality,
+        now: f64,
+        transport: &dyn Transport,
+    ) -> Result<Option<(PathBuf, bool)>, String> {
+        let file = self.cache_file_for_quality(collection_id, quality);
+        if self.store.size(&file).is_some_and(|len| len > MIN_ASSET_BYTES) {
+            return Ok(Some((file, true)));
+        }
+        let mp4 = if let Some(master) = prefetched_master {
+            let memo_key = format!("{collection_id}|{}", quality.tag());
+            if let Some(memoized) = self.url_memo.get(&memo_key, now) {
+                memoized
+            } else {
+                self.resolve_master_m3u8(&memo_key, master, quality, now, transport)?
+            }
+        } else {
+            self.motion_mp4(collection_id, country, quality, now, transport)?
+        };
+        let Some(mp4) = mp4 else {
+            return Ok(None);
+        };
+        if let Err(err) = self.store.download(&mp4, &file, T_DL_MS) {
+            let memo_key = format!("{collection_id}|{}", quality.tag());
+            self.url_memo.delete(&memo_key);
+            return Err(err);
+        }
+        self.prune(max_cache_mb);
+        Ok(Some((file, false)))
+    }
+
+    fn fetch_amp_album_motion_m3u8(
+        &self,
+        collection_id: &str,
+        country: &str,
+        transport: &dyn Transport,
+    ) -> Option<String> {
+        let dev_token = crate::apple_music::fetch_developer_token(transport).ok()?;
+        let auth = format!("Bearer {dev_token}");
+        let headers = [
+            MOTION_UA,
+            ("Authorization", auth.as_str()),
+            ("Origin", "https://music.apple.com"),
+            ("Referer", "https://music.apple.com/"),
+        ];
+        let mut storefronts = Vec::with_capacity(3);
+        for sf in [country, "us", "jp"] {
+            if !storefronts.contains(&sf) {
+                storefronts.push(sf);
+            }
+        }
+        for sf in storefronts {
+            let url = format!(
+                "https://amp-api.music.apple.com/v1/catalog/{sf}/albums/{collection_id}?extend=editorialVideo"
+            );
+            match net::get_json(transport, &url, &headers, T_SEARCH_MS) {
+                Ok(val) => {
+                    if let Some(m3u8) = val
+                        .pointer("/data/0/attributes/editorialVideo")
+                        .and_then(extract_editorial_square_video)
+                    {
+                        return Some(m3u8);
+                    }
+                }
+                Err(crate::net::HttpError::Status(401)) => {
+                    crate::apple_music::invalidate_developer_token();
+                    return None;
+                }
+                Err(_) => {}
+            }
+        }
+        None
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_via_amp_api(
+        &mut self,
+        title: &str,
+        artist: &str,
+        album: &str,
+        countries: &[&'static str],
+        max_cache_mb: u64,
+        quality: MotionQuality,
+        now: f64,
+        transport: &dyn Transport,
+    ) -> Option<MotionResult> {
+        let dev_token = crate::apple_music::fetch_developer_token(transport).ok()?;
+        let auth = format!("Bearer {dev_token}");
+        let headers = [
+            MOTION_UA,
+            ("Authorization", auth.as_str()),
+            ("Origin", "https://music.apple.com"),
+            ("Referer", "https://music.apple.com/"),
+        ];
+
+        let allow_single_fallback = is_single_or_self_titled(album, title);
+        let has_distinct_album = !album.is_empty() && !allow_single_fallback;
+        let mut any_api_ok = false;
+        let mut any_api_err = false;
+        let mut matched_any = false;
+
+        // Candidate tuple: (has_motion, score, country, collection_id, m3u8, known_no_motion, match_info)
+        type AmpCand = (bool, i32, &'static str, String, Option<String>, bool, MotionMatch);
+
+        let try_candidates = |cands: Vec<AmpCand>,
+                              resolver: &mut Self,
+                              matched_any: &mut bool,
+                              any_api_err: &mut bool|
+         -> Option<MotionResult> {
+            let mut seen = HashSet::new();
+            let mut tried = 0usize;
+            for (_, _, country, cid, m3u8, known_no_motion, info) in cands {
+                if !seen.insert(cid.clone()) {
+                    continue;
+                }
+                *matched_any = true;
+                if known_no_motion {
+                    continue;
+                }
+                tried += 1;
+                if tried > TRY_CANDIDATES {
+                    break;
+                }
+                match resolver.asset_for_with_master(
+                    &cid,
+                    country,
+                    m3u8.as_deref(),
+                    max_cache_mb,
+                    quality,
+                    now,
+                    transport,
+                ) {
+                    Ok(Some((file, cached))) => {
+                        if cached {
+                            resolver.store.touch(&file);
+                        }
+                        return Some(MotionResult {
+                            ok: true,
+                            file: Some(file),
+                            collection_id: Some(cid),
+                            cached,
+                            album_hit: false,
+                            match_info: Some(info),
+                            reason: None,
+                        });
+                    }
+                    Ok(None) => {}
+                    Err(_) => {
+                        *any_api_err = true;
+                    }
+                }
+            }
+            None
+        };
+
+        for &country in countries {
+            // 1. When playing a track from a named non-single album, search albums directly
+            //    so pre-release singles or deep cuts still find the album's animated cover.
+            if has_distinct_album {
+                let album_term = if artist.is_empty() {
+                    album.to_string()
+                } else {
+                    format!("{album} {artist}")
+                };
+                let url = format!(
+                    "https://amp-api.music.apple.com/v1/catalog/{country}/search?types=albums&term={}&limit=8&extend=editorialVideo",
+                    net::encode_component(&album_term)
+                );
+                match net::get_json(transport, &url, &headers, T_SEARCH_MS) {
+                    Ok(val) => {
+                        any_api_ok = true;
+                        let mut cands = collect_amp_album_candidates(
+                            &val, country, title, artist, album, false,
+                        );
+                        cands.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+                        if let Some(res) =
+                            try_candidates(cands, self, &mut matched_any, &mut any_api_err)
+                        {
+                            return Some(res);
+                        }
+                    }
+                    Err(crate::net::HttpError::Status(401)) => {
+                        crate::apple_music::invalidate_developer_token();
+                        return None;
+                    }
+                    Err(_) => {
+                        any_api_err = true;
+                    }
+                }
+            }
+
+            // 2. Search both albums and songs by title + artist (handles singles, self-titled
+            //    albums like Geese - Getting Killed, and tracks without album metadata).
+            let term = if artist.is_empty() {
+                title.to_string()
+            } else {
+                format!("{title} {artist}")
+            };
+            let url = format!(
+                "https://amp-api.music.apple.com/v1/catalog/{country}/search?types=albums,songs&term={}&limit=10&extend=editorialVideo",
+                net::encode_component(&term)
+            );
+            match net::get_json(transport, &url, &headers, T_SEARCH_MS) {
+                Ok(val) => {
+                    any_api_ok = true;
+                    let mut cands = collect_amp_album_candidates(
+                        &val,
+                        country,
+                        title,
+                        artist,
+                        album,
+                        allow_single_fallback,
+                    );
+                    cands.extend(collect_amp_song_candidates(
+                        &val,
+                        country,
+                        title,
+                        artist,
+                        album,
+                        allow_single_fallback,
+                    ));
+                    cands.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+                    if let Some(res) =
+                        try_candidates(cands, self, &mut matched_any, &mut any_api_err)
+                    {
+                        return Some(res);
+                    }
+                }
+                Err(crate::net::HttpError::Status(401)) => {
+                    crate::apple_music::invalidate_developer_token();
+                    return None;
+                }
+                Err(_) => {
+                    any_api_err = true;
+                }
+            }
+        }
+
+        if !any_api_ok {
+            // Fall back to legacy iTunes + SSR HTML path when amp-api is unreachable.
+            return None;
+        }
+        if matched_any && !any_api_err {
+            return Some(MotionResult::fail("no-motion"));
+        }
+        // Let legacy iTunes path attempt a final fallback if amp-api found no match or errored.
+        None
+    }
+}
+
+fn extract_editorial_square_video(ev: &serde_json::Value) -> Option<String> {
+    for key in ["motionDetailSquare", "motionSquareVideo1x1"] {
+        if let Some(url) = ev
+            .get(key)
+            .and_then(|v| v.get("video"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
+        {
+            return Some(url.to_string());
+        }
+    }
+    None
+}
+
+fn collect_amp_album_candidates(
+    val: &serde_json::Value,
+    country: &'static str,
+    title: &str,
+    artist: &str,
+    album: &str,
+    allow_single_fallback: bool,
+) -> Vec<(bool, i32, &'static str, String, Option<String>, bool, MotionMatch)> {
+    let Some(items) = val
+        .pointer("/results/albums/data")
+        .and_then(|v| v.as_array())
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in items {
+        let Some(cid) = item.get("id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let Some(attrs) = item.get("attributes") else {
+            continue;
+        };
+        let cand_album = attrs.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        let cand_artist = attrs
+            .get("artistName")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let exact_album = !album.is_empty() && same_artist_album(cand_artist, cand_album, artist, album);
+        let self_titled_match = allow_single_fallback
+            && !is_non_studio_album(cand_album)
+            && same_artist_album(cand_artist, cand_album, artist, title);
+        if !exact_album && !self_titled_match {
+            continue;
+        }
+        let m3u8 = attrs
+            .get("editorialVideo")
+            .and_then(extract_editorial_square_video);
+        let known_no_motion = m3u8.is_none();
+        let score = score_of(title, cand_artist, cand_album, title, artist, album);
+        out.push((
+            m3u8.is_some(),
+            score,
+            country,
+            cid.to_string(),
+            m3u8,
+            known_no_motion,
+            MotionMatch {
+                collection_id: cid.to_string(),
+                score,
+                track_name: title.to_string(),
+                artist_name: cand_artist.to_string(),
+                collection_name: cand_album.to_string(),
+            },
+        ));
+    }
+    out
+}
+
+fn collect_amp_song_candidates(
+    val: &serde_json::Value,
+    country: &'static str,
+    title: &str,
+    artist: &str,
+    album: &str,
+    allow_single_fallback: bool,
+) -> Vec<(bool, i32, &'static str, String, Option<String>, bool, MotionMatch)> {
+    let Some(items) = val
+        .pointer("/results/songs/data")
+        .and_then(|v| v.as_array())
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in items {
+        let Some(attrs) = item.get("attributes") else {
+            continue;
+        };
+        let cand_title = attrs.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        let cand_artist = attrs
+            .get("artistName")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let cand_album = attrs
+            .get("albumName")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let url = attrs.get("url").and_then(|v| v.as_str()).unwrap_or("");
+        let Some(cid) = ALBUM_URL_ID_RE
+            .captures(url)
+            .and_then(|c| c.get(1))
+            .map(|m| m.as_str().to_string())
+        else {
+            continue;
+        };
+        let score = score_of(cand_title, cand_artist, cand_album, title, artist, album);
+        if score < MIN_SCORE || !title_matches(cand_title, title) {
+            continue;
+        }
+        let strict = same_artist_album(cand_artist, cand_album, artist, album);
+        let fallback = allow_single_fallback
+            && !is_non_studio_album(cand_album)
+            && same_artist_album(cand_artist, cand_album, artist, "");
+        if !strict && !fallback {
+            continue;
+        }
+        out.push((
+            false,
+            score,
+            country,
+            cid.clone(),
+            None,
+            false,
+            MotionMatch {
+                collection_id: cid,
+                score,
+                track_name: cand_title.to_string(),
+                artist_name: cand_artist.to_string(),
+                collection_name: cand_album.to_string(),
+            },
+        ));
+    }
+    out
 }
 
 fn cid_clone(hit: &SearchHit) -> String {
@@ -1452,5 +1885,94 @@ mod tests {
             hevc,
             "https://mvod.itunes.apple.com/assets/2160_sdr_hevc.m3u8"
         );
+    }
+
+    #[test]
+    fn normalizes_curly_apostrophes_and_picks_amp_edition_with_motion() {
+        assert!(title_matches(
+            "I can\u{2019}t be high around you anymore",
+            "I can't be high around you anymore"
+        ));
+        assert!(same_artist_album(
+            "Anne-Marie",
+            "UNHEALTHY [Deluxe]",
+            "Anne-Marie",
+            "UNHEALTHY"
+        ));
+
+        let amp_json = serde_json::json!({
+            "results": {
+                "albums": {
+                    "data": [
+                        {
+                            "id": "6790801559",
+                            "attributes": {
+                                "name": "THERAPY AT THE CLUB",
+                                "artistName": "FLO"
+                            }
+                        },
+                        {
+                            "id": "1895613904",
+                            "attributes": {
+                                "name": "THERAPY AT THE CLUB",
+                                "artistName": "FLO",
+                                "editorialVideo": {
+                                    "motionDetailSquare": {
+                                        "video": "https://example.com/flo/master.m3u8"
+                                    }
+                                }
+                            }
+                        }
+                    ]
+                }
+            }
+        });
+        let mut cands = collect_amp_album_candidates(
+            &amp_json,
+            "us",
+            "I can't be high around you anymore",
+            "FLO",
+            "THERAPY AT THE CLUB",
+            false,
+        );
+        cands.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+        assert_eq!(cands.len(), 2);
+        assert!(cands[0].0);
+        assert_eq!(cands[0].3, "1895613904");
+        assert_eq!(
+            cands[0].4.as_deref(),
+            Some("https://example.com/flo/master.m3u8")
+        );
+        assert!(!cands[0].5);
+        assert!(cands[1].5);
+
+        // Live album must never match studio album via amp-api album candidates.
+        let live_json = serde_json::json!({
+            "results": {
+                "albums": {
+                    "data": [{
+                        "id": "635770200",
+                        "attributes": {
+                            "name": "Hotel California",
+                            "artistName": "Eagles",
+                            "editorialVideo": {
+                                "motionDetailSquare": {
+                                    "video": "https://example.com/hc/master.m3u8"
+                                }
+                            }
+                        }
+                    }]
+                }
+            }
+        });
+        let live_cands = collect_amp_album_candidates(
+            &live_json,
+            "us",
+            "Hotel California",
+            "Eagles",
+            "Hell Freezes Over (Remaster 2018)",
+            false,
+        );
+        assert!(live_cands.is_empty());
     }
 }

@@ -9,6 +9,8 @@
 #![deny(unsafe_code)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
+pub mod apple_auth;
+pub mod apple_webview;
 #[cfg(windows)]
 pub mod audio;
 pub mod file_dialog;

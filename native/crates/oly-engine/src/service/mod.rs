@@ -374,6 +374,11 @@ impl LyricsService {
         self.sources
             .iter()
             .filter(|source| {
+                if source.id() == "applemusic"
+                    && (!crate::apple_music::is_logged_in() || crate::apple_music::is_expired())
+                {
+                    return false;
+                }
                 enabled
                     .and_then(|map| map.get(source.id()))
                     .map(|flag| flag != &Value::Bool(false))

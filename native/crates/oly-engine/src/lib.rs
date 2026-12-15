@@ -25,6 +25,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod apple_music;
 pub mod arbiter;
 pub mod crosslang;
 pub mod custom_lyrics;

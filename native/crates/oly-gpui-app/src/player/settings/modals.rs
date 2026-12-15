@@ -5,7 +5,8 @@ use super::*;
 impl Settings {
     pub fn active_text_field(&self) -> Option<&oly_ui::text_input::TextFieldState> {
         match self.modal.as_ref() {
-            Some(SettingsModal::CustomModel { draft, .. }) => Some(draft),
+            Some(SettingsModal::CustomModel { draft, .. })
+            | Some(SettingsModal::AppleMusicToken { draft }) => Some(draft),
             Some(SettingsModal::ArtistAlias { from, to, focus }) => {
                 Some(if *focus == 0 { from } else { to })
             }
@@ -15,7 +16,8 @@ impl Settings {
     }
     pub fn active_text_field_mut(&mut self) -> Option<&mut oly_ui::text_input::TextFieldState> {
         match self.modal.as_mut() {
-            Some(SettingsModal::CustomModel { draft, .. }) => Some(draft),
+            Some(SettingsModal::CustomModel { draft, .. })
+            | Some(SettingsModal::AppleMusicToken { draft }) => Some(draft),
             Some(SettingsModal::ArtistAlias { from, to, focus }) => {
                 Some(if *focus == 0 { from } else { to })
             }
@@ -24,8 +26,8 @@ impl Settings {
         }
     }
     pub fn active_text_is_secret(&self) -> bool {
-        if self.modal.is_some() {
-            return false;
+        if let Some(modal) = &self.modal {
+            return matches!(modal, SettingsModal::AppleMusicToken { .. });
         }
         let Some(key) = self.editing_key else {
             return false;
@@ -40,6 +42,7 @@ impl Settings {
             let (_, f1, f2, _, _) = Self::modal_rects(panel_rect, modal);
             return match modal {
                 SettingsModal::CustomModel { .. } => Some((f1, false)),
+                SettingsModal::AppleMusicToken { .. } => Some((f1, true)),
                 SettingsModal::ArtistAlias { focus, .. } => {
                     Some((if *focus == 1 { f2.unwrap_or(f1) } else { f1 }, false))
                 }
@@ -118,6 +121,7 @@ impl Settings {
         };
         let mh = match modal {
             SettingsModal::CustomModel { .. } => 148.0,
+            SettingsModal::AppleMusicToken { .. } => 172.0,
             SettingsModal::ArtistAlias { .. } => 204.0,
             SettingsModal::PrivacyPolicy => 364.0_f32.min((panel_rect.h - 28.0).max(240.0)),
         };
@@ -187,6 +191,15 @@ impl Settings {
             }
             SettingsModal::ArtistAlias { from, to, .. } => {
                 self.add_artist_alias(&from.text, &to.text, now)
+            }
+            SettingsModal::AppleMusicToken { draft } => {
+                let token = draft.text.trim().to_string();
+                if token.is_empty() {
+                    false
+                } else {
+                    self.pending_apple_token = Some(token);
+                    true
+                }
             }
             SettingsModal::PrivacyPolicy => false,
         }

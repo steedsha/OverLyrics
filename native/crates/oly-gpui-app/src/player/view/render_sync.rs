@@ -269,7 +269,8 @@ impl PlayerView {
                 }
             }
         }
-        if self.tool.mode() == Some(Mode::Mini)
+        if !self.wp.active
+            && self.tool.mode() == Some(Mode::Mini)
             && self.pending_mode.is_none()
             && self.mode_transition.is_none()
         {
@@ -282,7 +283,8 @@ impl PlayerView {
                 window.resize(gpui_kit::size(px(380.0), px(h)));
             }
         }
-        if self.settings_host.is_none()
+        if !self.wp.active
+            && self.settings_host.is_none()
             && !window.is_fullscreen()
             && self
                 .mode_transition
@@ -436,12 +438,28 @@ impl PlayerView {
                     });
                 if differs {
                     let config = push_config.then(|| self.settings.config.clone());
+                    let status = push_config.then(|| self.settings.status.clone());
+                    let apple_modal = if push_config
+                        && matches!(
+                            self.settings.modal,
+                            Some(crate::player::settings::SettingsModal::AppleMusicToken { .. })
+                        ) {
+                        self.settings.modal.take()
+                    } else {
+                        None
+                    };
                     let _ = child_view.update(cx, |v, cx| {
                         if let Some(config) = config {
                             v.settings.config = config.clone();
                             if let Some(host) = v.settings_host.as_mut() {
                                 host.last_config = config;
                             }
+                        }
+                        if let Some(status) = status.filter(|s| !s.is_empty()) {
+                            v.settings.status = status;
+                        }
+                        if let Some(modal) = apple_modal {
+                            v.settings.modal = Some(modal);
                         }
                         v.settings.profile = profile;
                         v.settings.display_mode_label = display_mode_label;

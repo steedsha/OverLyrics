@@ -89,7 +89,7 @@
     "beatFlashStrength": 1.15,
     "beatWobbleThreshold": 1.1,
     "beatWobbleStrength": 1.2,
-    "posterBeatWobble": 0.55,
+    "posterBeatWobble": 0.4,
     "coverLayout": "fusion",
     "coverRadius": 20,
     "coverShadow": true,

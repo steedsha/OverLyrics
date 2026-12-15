@@ -66,6 +66,66 @@ impl PlayerView {
                 return ("正在进入桌面壁纸模式…".into(), None);
             }
         }
+        if action == "action.appleMusicLogin" {
+            if self.pending_apple_login_rx.is_some() {
+                return ("Apple Music 登录正在进行中…".into(), None);
+            }
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.pending_apple_login_rx = Some(rx);
+            std::thread::Builder::new()
+                .name("oly-apple-auth".into())
+                .spawn(move || {
+                    let web_rx = oly_platform_win::apple_webview::start_apple_music_login();
+                    let res = match web_rx.recv() {
+                        Ok(Ok(token)) => {
+                            let http = oly_platform_win::http::NativeHttp;
+                            match oly_engine::apple_music::verify_token(&http, &token) {
+                                Ok(storefront) => {
+                                    let creds = oly_platform_win::apple_auth::AppleMusicCredentials {
+                                        media_user_token: token.clone(),
+                                        storefront: storefront.clone(),
+                                    };
+                                    match oly_platform_win::apple_auth::save_credentials(&creds) {
+                                        Ok(()) => Ok((token, storefront)),
+                                        Err(e) => Err(e),
+                                    }
+                                }
+                                Err(e) => Err(e),
+                            }
+                        }
+                        Ok(Err(e)) => Err(e),
+                        Err(_) => Err("登录窗口异常关闭".into()),
+                    };
+                    let _ = tx.send(res);
+                })
+                .ok();
+            return ("正在打开 Apple Music 登录窗口…（右键此行可手动粘贴 Token）".into(), None);
+        }
+        if action == "action.appleMusicLogout" {
+            let _ = oly_platform_win::apple_auth::clear_credentials();
+            oly_platform_win::apple_webview::clear_webview_session();
+            oly_engine::apple_music::set_auth(None);
+            let cur_order: Vec<String> = self
+                .settings
+                .config
+                .pointer("/lyrics/sourceOrder")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let next_order = oly_engine::picker::SortPolicy::remove_apple_music_from_order(&cur_order);
+            self.change_setting(
+                "lyrics.sourceOrder",
+                serde_json::Value::Array(next_order.into_iter().map(serde_json::Value::String).collect()),
+            );
+            if let Some(live) = self.live.as_ref() {
+                live.search.clear_cache();
+            }
+            return ("已退出 Apple Music 登录".into(), Some(self.settings.config.clone()));
+        }
         let Some(live) = self.live.as_ref() else {
             return (String::new(), None);
         };
@@ -486,6 +546,12 @@ impl PlayerView {
                             self.settings.status = msg;
                             return;
                         }
+                        if item.key == "action.appleMusicLogin" {
+                            self.settings.modal = Some(crate::player::settings::SettingsModal::AppleMusicToken {
+                                draft: oly_ui::text_input::TextFieldState::default().with_max_chars(0),
+                            });
+                            return;
+                        }
                         if let crate::player::settings::Control::AliasRow(alias_idx) = item.control {
                             if let Some((from, _)) = self.settings.artist_aliases().get(alias_idx).cloned() {
                                 self.settings.remove_artist_alias(&from, self.now_ms());
@@ -508,13 +574,20 @@ impl PlayerView {
                             .into_iter()
                             .find(|(_, item, row)| {
                                 (matches!(item.control, crate::player::settings::Control::PlayerOffset(_))
-                                    || item.key == "action.pickCustomLyricsDir")
+                                    || item.key == "action.pickCustomLyricsDir"
+                                    || item.key == "action.appleMusicLogin")
                                     && row.contains(x, y)
                             })
                         {
                             if item.key == "action.pickCustomLyricsDir" {
                                 let (msg, _) = self.execute_settings_action("action.clearCustomLyricsDir");
                                 self.settings.status = msg;
+                                return;
+                            }
+                            if item.key == "action.appleMusicLogin" {
+                                self.settings.modal = Some(crate::player::settings::SettingsModal::AppleMusicToken {
+                                    draft: oly_ui::text_input::TextFieldState::default().with_max_chars(0),
+                                });
                                 return;
                             }
                             if self.settings.remove_player_offset(row_i, self.now_ms()).is_some() {
@@ -537,6 +610,35 @@ impl PlayerView {
         if self.delete_custom_lyric_by_id(&removed_id) {
             self.show_toast("已删除本地导入歌词");
         }
+    }
+
+    pub(super) fn start_apple_music_token_verify(&mut self, token: String) -> String {
+        if self.pending_apple_login_rx.is_some() {
+            return "Apple Music 验证正在进行中…".into();
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.pending_apple_login_rx = Some(rx);
+        std::thread::Builder::new()
+            .name("oly-apple-verify".into())
+            .spawn(move || {
+                let http = oly_platform_win::http::NativeHttp;
+                let res = match oly_engine::apple_music::verify_token(&http, &token) {
+                    Ok(storefront) => {
+                        let creds = oly_platform_win::apple_auth::AppleMusicCredentials {
+                            media_user_token: token.clone(),
+                            storefront: storefront.clone(),
+                        };
+                        match oly_platform_win::apple_auth::save_credentials(&creds) {
+                            Ok(()) => Ok((token, storefront)),
+                            Err(e) => Err(e),
+                        }
+                    }
+                    Err(e) => Err(e),
+                };
+                let _ = tx.send(res);
+            })
+            .ok();
+        "正在验证 Apple Music Token…".into()
     }
 
     pub(super) fn delete_custom_lyric_by_id(&mut self, removed_id: &str) -> bool {

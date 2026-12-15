@@ -279,7 +279,22 @@ impl log::Log for AppLogger {
 fn main() {
     install_panic_hook();
     AppLogger::init();
+    if let Some(creds) = oly_platform_win::apple_auth::load_credentials() {
+        oly_engine::apple_music::set_auth(Some(oly_engine::apple_music::AppleMusicAuth {
+            media_user_token: creds.media_user_token,
+            storefront: creds.storefront,
+            expired: false,
+        }));
+    }
     let mut args = parse_args();
+    let _single_instance = if args.live {
+        match oly_gpui_app::player::tray::SingleInstanceGuard::try_acquire_or_activate() {
+            Some(guard) => Some(guard),
+            None => return,
+        }
+    } else {
+        None
+    };
 
     gpui_kit::application().run(move |cx| {
         gpui_kit::init(cx);

@@ -560,6 +560,64 @@ impl PlayerView {
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
             }
         }
+        if let Some(rx) = self.pending_apple_login_rx.take() {
+            match rx.try_recv() {
+                Ok(Ok((token, storefront))) => {
+                    oly_engine::apple_music::set_auth(Some(oly_engine::apple_music::AppleMusicAuth {
+                        media_user_token: token,
+                        storefront: storefront.clone(),
+                        expired: false,
+                    }));
+                    let cur_order: Vec<String> = self
+                        .settings
+                        .config
+                        .pointer("/lyrics/sourceOrder")
+                        .and_then(|v| v.as_array())
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|v| v.as_str().map(str::to_string))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let next_order =
+                        oly_engine::picker::SortPolicy::insert_apple_music_into_order(&cur_order);
+                    self.change_setting(
+                        "lyrics.sourceOrder",
+                        serde_json::Value::Array(
+                            next_order.into_iter().map(serde_json::Value::String).collect(),
+                        ),
+                    );
+                    self.change_setting(
+                        "lyrics.enabledSources.applemusic",
+                        serde_json::Value::Bool(true),
+                    );
+                    if let Some(live) = self.live.as_mut() {
+                        live.search.clear_cache();
+                        if let Some(track) = live.track.clone() {
+                            live.search.request(live.model.generation(), track, None);
+                        }
+                    }
+                    let sf_label = oly_engine::apple_music::storefront_label(&storefront);
+                    self.settings.status = format!("已登录 Apple Music（{sf_label}），可自由拖动调整排序");
+                    self.children.sync_settings_child_config = true;
+                }
+                Ok(Err(err)) => {
+                    if err == oly_platform_win::apple_webview::ERR_WEBVIEW2_UNAVAILABLE {
+                        self.settings.modal = Some(crate::player::settings::SettingsModal::AppleMusicToken {
+                            draft: oly_ui::text_input::TextFieldState::default().with_max_chars(0),
+                        });
+                        self.settings.status = "未检测到 Edge WebView2，请手动粘贴 Media-User-Token".into();
+                    } else {
+                        self.settings.status = err;
+                    }
+                    self.children.sync_settings_child_config = true;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    self.pending_apple_login_rx = Some(rx);
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+            }
+        }
         let desktop_vol_active = self.children.desktop_child.is_some() || self.wp.active;
         if self.tool.panels().volume_open || desktop_vol_active {
             if !self.volume.app().is_empty() && active_app != self.volume.app() {

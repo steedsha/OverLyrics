@@ -107,6 +107,7 @@ pub struct PlayerView {
     last_local_scan_version: u64,
     pending_import_rx: Option<std::sync::mpsc::Receiver<Option<PathBuf>>>,
     pending_folder_rx: Option<std::sync::mpsc::Receiver<Option<PathBuf>>>,
+    pending_apple_login_rx: Option<std::sync::mpsc::Receiver<Result<(String, String), String>>>,
     native_background: Option<bool>,
     doc_auto_picked: bool,
     auto_pick_persisted: bool,
@@ -357,7 +358,7 @@ impl PlayerView {
             wallpaper_control_bar_view: None,
             wallpaper_bridge: super::wallpaper::SharedWallpaperBridge::new(),
         };
-        let mut this = Self {settings_host:None,children,main_hwnd:None,window_shadow:oly_ui::window_shadow::WindowShadow::new(),wp:WallpaperRuntimeState::default(),last_local_scan_version:0,pending_import_rx:None,pending_folder_rx:None,native_background:None,doc_auto_picked:false,auto_pick_persisted:false,qa_frame_sample:None,trans:TranslationSyncState::default(),pending_desktop_cfg_save:None,pressed_candidate:None,
+        let mut this = Self {settings_host:None,children,main_hwnd:None,window_shadow:oly_ui::window_shadow::WindowShadow::new(),wp:WallpaperRuntimeState::default(),last_local_scan_version:0,pending_import_rx:None,pending_folder_rx:None,pending_apple_login_rx:None,native_background:None,doc_auto_picked:false,auto_pick_persisted:false,qa_frame_sample:None,trans:TranslationSyncState::default(),pending_desktop_cfg_save:None,pressed_candidate:None,
             cfg,
             focus: cx.focus_handle(),
             scene: None,

@@ -53,12 +53,13 @@ impl Default for SortPolicy {
 
 impl SortPolicy {
     /// Normalize a configured source order so every known online source appears once.
-    /// If `"custom"` (local lyrics) is present in `raw`, its relative position is preserved.
+    /// If `"custom"` (local lyrics) or `"applemusic"` is present in `raw`, its relative position is preserved.
     pub fn normalize_source_order(raw: &[String]) -> Vec<String> {
-        let mut out = Vec::with_capacity(DEFAULT_SOURCE_ORDER.len() + 1);
+        let mut out = Vec::with_capacity(DEFAULT_SOURCE_ORDER.len() + 2);
         for id in raw {
             let norm = canonical_source_id(id);
-            let allowed = norm == "custom" || DEFAULT_SOURCE_ORDER.contains(&norm);
+            let allowed = matches!(norm, "custom" | "applemusic")
+                || DEFAULT_SOURCE_ORDER.contains(&norm);
             if allowed && !out.iter().any(|s: &String| s == norm) {
                 out.push(norm.to_string());
             }
@@ -71,20 +72,72 @@ impl SortPolicy {
         out
     }
 
+    /// Inserts `"applemusic"` into a source order upon login:
+    /// - If the user has not customized the default online order (`DEFAULT_SOURCE_ORDER`),
+    ///   places `"applemusic"` right below `"amlldb"`.
+    /// - Otherwise, appends `"applemusic"` at the end so custom priority is preserved.
+    pub fn insert_apple_music_into_order(raw: &[String]) -> Vec<String> {
+        let mut base: Vec<String> = Self::normalize_source_order(raw)
+            .into_iter()
+            .filter(|id| id != "applemusic")
+            .collect();
+        let online_only: Vec<&str> = base
+            .iter()
+            .map(String::as_str)
+            .filter(|id| *id != "custom")
+            .collect();
+        let is_default_order = online_only.as_slice() == DEFAULT_SOURCE_ORDER;
+        if is_default_order {
+            let pos = base
+                .iter()
+                .position(|id| id == "amlldb")
+                .map(|i| i + 1)
+                .unwrap_or(0);
+            base.insert(pos, "applemusic".to_string());
+        } else {
+            base.push("applemusic".to_string());
+        }
+        base
+    }
+
+    /// Removes `"applemusic"` from a source order upon logout.
+    pub fn remove_apple_music_from_order(raw: &[String]) -> Vec<String> {
+        Self::normalize_source_order(raw)
+            .into_iter()
+            .filter(|id| id != "applemusic")
+            .collect()
+    }
+
     /// Returns the source order for UI display, conditionally including `"custom"`
     /// (defaulting to the very top when not yet ordered) only when `include_local` is true.
     pub fn display_source_order(&self, include_local: bool) -> Vec<String> {
-        if !include_local {
-            return self
-                .source_order
-                .iter()
-                .filter(|id| id.as_str() != "custom")
-                .cloned()
-                .collect();
-        }
-        let mut out = self.source_order.clone();
-        if !out.iter().any(|id| id == "custom") {
+        self.display_source_order_with(include_local, false)
+    }
+
+    /// Like [`Self::display_source_order`], also controlling whether `"applemusic"`
+    /// appears inside the draggable list (`include_apple_music == true` when logged in).
+    pub fn display_source_order_with(
+        &self,
+        include_local: bool,
+        include_apple_music: bool,
+    ) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .source_order
+            .iter()
+            .filter(|id| {
+                (include_local || id.as_str() != "custom")
+                    && (include_apple_music || id.as_str() != "applemusic")
+            })
+            .cloned()
+            .collect();
+        if include_local && !out.iter().any(|id| id == "custom") {
             out.insert(0, "custom".to_string());
+        }
+        if include_apple_music && !out.iter().any(|id| id == "applemusic") {
+            out = Self::insert_apple_music_into_order(&out);
+            if !include_local {
+                out.retain(|id| id != "custom");
+            }
         }
         out
     }
@@ -113,6 +166,7 @@ impl SortPolicy {
 fn canonical_source_id(id: &str) -> &str {
     match id {
         "amlldb" | "amllb" | "amll" => "amlldb",
+        "applemusic" | "apple" => "applemusic",
         "qq" => "qq",
         "kugou" => "kugou",
         "netease" => "netease",
@@ -639,5 +693,48 @@ mod ranking_tests {
             1_000.0,
         );
         assert_eq!(cand_sort_with(&studio_kugou, &live_qq, &policy), Ordering::Less);
+    }
+
+    #[test]
+    fn apple_music_inserts_below_amll_on_default_order_and_at_end_on_custom_order() {
+        let default_raw: Vec<String> = DEFAULT_SOURCE_ORDER.iter().map(|s| (*s).into()).collect();
+        assert_eq!(
+            SortPolicy::insert_apple_music_into_order(&default_raw),
+            vec!["amlldb", "applemusic", "qq", "kugou", "netease", "lrclib"]
+        );
+
+        let with_local: Vec<String> = vec![
+            "custom".into(),
+            "amlldb".into(),
+            "qq".into(),
+            "kugou".into(),
+            "netease".into(),
+            "lrclib".into(),
+        ];
+        assert_eq!(
+            SortPolicy::insert_apple_music_into_order(&with_local),
+            vec!["custom", "amlldb", "applemusic", "qq", "kugou", "netease", "lrclib"]
+        );
+
+        let custom_order: Vec<String> = vec![
+            "qq".into(),
+            "amlldb".into(),
+            "kugou".into(),
+            "netease".into(),
+            "lrclib".into(),
+        ];
+        assert_eq!(
+            SortPolicy::insert_apple_music_into_order(&custom_order),
+            vec!["qq", "amlldb", "kugou", "netease", "lrclib", "applemusic"]
+        );
+
+        assert_eq!(
+            SortPolicy::remove_apple_music_from_order(&[
+                "amlldb".into(),
+                "applemusic".into(),
+                "qq".into(),
+            ]),
+            vec!["amlldb", "qq", "kugou", "netease", "lrclib"]
+        );
     }
 }
