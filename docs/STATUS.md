@@ -1,4 +1,4 @@
-# Project Status & Architecture Notes (v1.2.3)
+# Project Status & Architecture Notes (v1.2.4)
 
 ## Current State
 
@@ -20,12 +20,11 @@
   - `cargo test --workspace`: all unit & integration tests pass.
   - `cargo build --release -p oly-gpui-app --bin overlyrics`: 0 warnings.
 
-## Highlights in v1.2.3
+## Highlights in v1.2.4
 
-- **AMLL D3D11 Lyrics Engine (Default) & Smooth Seek/Return**: Dedicated DirectWrite + D2D1 `RowAtlas` + D3D11 Dual Kawase DoF/Bloom lyric renderer enabled by default, with smooth seek/return transitions, word-first tier preference (`word`), and `Clear Crystal` window glass + `Frost Veil` panel defaults.
-- **Native Rounded Outer Window Shadow**: Lightweight click-through layered Win32 shadow (`SetWindowSubclass`) matching arbitrary custom `cornerRadius`, with zero-rasterization focus alpha transitions and 1×1 surface reclamation on hide/wallpaper entry.
-- **Deep Memory, VRAM & Power Optimizations**: Disk-mapped bundled fonts, lazy MSAA path buffers, precompiled DXBC shaders, dynamic constant buffers, automatic GPU/video/atlas reclamation during wallpaper sleep / hidden / no-cover states, ABA-free cover hash fast-path, and idle 60–240 Hz spin fixes.
-- **Hardened Matching, Caching & Verification**: Tighter title matching & duration guards, atomic sequence-fenced lyric disk cache, WASAPI `WAVEFORMATEXTENSIBLE` PCM/Float format safety, plus Kani proof harnesses, `cargo-fuzz` targets, and 730+ workspace tests.
+- **Immersion Background & Cover Fusion (Default)**: Ported full `immersion-bg-lab` GPU pipeline with `coverLayout = "fusion"` default, smooth classic/fusion hot-switching, Morandi white-studio palette tuning, HD static cover upgrades (`< 1000px` threshold + adaptive CAS sharpening), HEVC → H.264 motion cover fallback, and zero-copy BGRA8 shared cover textures.
+- **Desktop Lyrics AMLL D3D11 Engine & Karaoke Fixes**: Brought AMLL D3D11 engine (1–3 horizontal lines / vertical columns) to desktop lyrics with `classic`/`amll` hot-switch, fixed 4K/Fusion `RowAtlas` overflow flicker, preserved single-word karaoke timings, and enabled embedded bilingual merge for QRC/KRC/YRC lyrics.
+- **Performance, Memory & Updater Polish**: Direct `290×290` O(1) box-blur palette pipeline, async double-buffered GPU color readback, live download percentage (`0%`–`100%`) on the self-updater button, fixed seek-bubble width clamping, and modularized `player/view`, `player/model`, and `player/settings` submodules.
 
 ## Reference Docs
 

@@ -282,13 +282,27 @@ fn words_of(
     end: i64,
     synth_word_spaces: bool,
 ) -> Vec<AmllWord> {
-    // No word timings, or a single one: emit the whole line as one word. AMLL
-    // then highlights line by line, which is exactly what line-timed charts want.
-    if input.len() <= 1 {
+    // No word timings: emit the whole line as one word for line-timed charts.
+    if input.is_empty() {
         return vec![AmllWord {
             start_time: start,
             end_time: end,
             word: text.to_string(),
+        }];
+    }
+    if input.len() == 1 {
+        let word = &input[0];
+        let word_start = word.start.unwrap_or(start);
+        let word_end = word.end.unwrap_or(end).max(word_start + 1);
+        let token = if word.text.trim().is_empty() {
+            text.to_string()
+        } else {
+            word.text.clone()
+        };
+        return vec![AmllWord {
+            start_time: word_start,
+            end_time: word_end,
+            word: token,
         }];
     }
 
@@ -1106,5 +1120,41 @@ mod tests {
             gaps_from_text("alpha ", &["alpha".to_string()]),
             Some(vec![false])
         );
+    }
+
+    #[test]
+    fn single_word_timed_line_preserves_word_window_and_word_timed_flag() {
+        let doc = LyricDoc {
+            lines: vec![
+                LyricLine {
+                    start: Some(1000),
+                    end: Some(4000),
+                    text: "Yeah".into(),
+                    words: vec![Word {
+                        text: "Yeah".into(),
+                        start: Some(1200),
+                        end: Some(2800),
+                    }],
+                    ..Default::default()
+                },
+                LyricLine {
+                    start: Some(4000),
+                    end: Some(6000),
+                    text: "Plain".into(),
+                    words: Vec::new(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let lines = doc_to_lines(&doc, LineDisplayOptions::default());
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].word_timed);
+        assert_eq!(lines[0].words.len(), 1);
+        assert_eq!(lines[0].words[0].start_time, 1200);
+        assert_eq!(lines[0].words[0].end_time, 2800);
+        assert!(!lines[1].word_timed);
+        assert_eq!(lines[1].words[0].start_time, 4000);
+        assert_eq!(lines[1].words[0].end_time, 6000);
     }
 }

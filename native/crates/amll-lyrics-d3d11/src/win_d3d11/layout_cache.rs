@@ -14,9 +14,9 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_HIT_TEST_METRICS,
     DWRITE_LINE_SPACING_METHOD_UNIFORM, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
     DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
-    DWRITE_WORD_WRAPPING_WRAP, IDWriteFactory, IDWriteFactory5, IDWriteFactory6,
-    IDWriteFontCollection, IDWriteFontFallback, IDWriteTextFormat, IDWriteTextFormat1,
-    IDWriteTextLayout,
+    DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP, IDWriteFactory, IDWriteFactory5,
+    IDWriteFactory6, IDWriteFontCollection, IDWriteFontFallback, IDWriteTextFormat,
+    IDWriteTextFormat1, IDWriteTextLayout,
 };
 use windows::core::{HSTRING, Interface};
 
@@ -29,6 +29,7 @@ struct TextFormatKey {
     size_tenths: u32,
     line_height_millis: u32,
     align: LineAlign,
+    no_wrap: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -114,6 +115,62 @@ pub(super) struct CachedWordMasks {
     fade_width_millis: u32,
     pub(super) specs: Vec<MaskSpec>,
     pub(super) keyframes: Vec<Vec<MaskKeyframe>>,
+}
+
+impl CachedWordMasks {
+    pub(super) fn build(
+        word_geoms: &[CachedWordGeom],
+        font_size: f32,
+        line_start_ms: f64,
+        line_duration_ms: f64,
+        word_fade_width: f32,
+    ) -> Self {
+        let clamped_fade = word_fade_width.clamp(0.05, 3.0);
+        let fade_millis = (clamped_fade * 1000.0).round() as u32;
+        let padding = font_size;
+        let avg_line_h = word_geoms
+            .iter()
+            .filter_map(|g| g.rects.first().map(|r| r.height))
+            .next()
+            .unwrap_or(font_size * 1.2)
+            .max(1.0);
+        let fade_px = (avg_line_h * clamped_fade).max(4.0);
+        let mask_words: Vec<MaskWord> = word_geoms
+            .iter()
+            .map(|g| MaskWord {
+                start_ms: g.start_ms,
+                end_ms: g.end_ms,
+                width: g.word_width,
+                padding,
+            })
+            .collect();
+        let line_start_i64 = line_start_ms.round() as i64;
+        let mut specs = Vec::with_capacity(word_geoms.len());
+        let mut keyframes = Vec::with_capacity(word_geoms.len());
+        for (wi, g) in word_geoms.iter().enumerate() {
+            let lh = g.line_height.max(1.0);
+            let spec = MaskSpec::new(g.word_width, padding, lh, clamped_fade);
+            let frames = word_keyframes(
+                &mask_words,
+                wi,
+                fade_px,
+                line_start_i64,
+                line_duration_ms,
+            );
+            specs.push(spec);
+            keyframes.push(frames);
+        }
+        Self {
+            fade_width_millis: fade_millis,
+            specs,
+            keyframes,
+        }
+    }
+
+    pub(super) fn matches_fade(&self, word_fade_width: f32) -> bool {
+        let fade_millis = (word_fade_width.clamp(0.05, 3.0) * 1000.0).round() as u32;
+        self.fade_width_millis == fade_millis
+    }
 }
 
 pub(super) struct CachedCharEntry {
@@ -242,53 +299,18 @@ impl CachedRowLayout {
     }
 
     pub(super) fn ensure_word_masks(&mut self, word_fade_width: f32) -> &CachedWordMasks {
-        let clamped_fade = word_fade_width.clamp(0.05, 3.0);
-        let fade_millis = (clamped_fade * 1000.0).round() as u32;
         let hit = self
             .word_masks
             .as_ref()
-            .is_some_and(|m| m.fade_width_millis == fade_millis);
+            .is_some_and(|m| m.matches_fade(word_fade_width));
         if !hit {
-            let padding = self.font_size;
-            let avg_line_h = self
-                .word_geoms
-                .iter()
-                .filter_map(|g| g.rects.first().map(|r| r.height))
-                .next()
-                .unwrap_or(self.font_size * 1.2)
-                .max(1.0);
-            let fade_px = (avg_line_h * clamped_fade).max(4.0);
-            let mask_words: Vec<MaskWord> = self
-                .word_geoms
-                .iter()
-                .map(|g| MaskWord {
-                    start_ms: g.start_ms,
-                    end_ms: g.end_ms,
-                    width: g.word_width,
-                    padding,
-                })
-                .collect();
-            let line_start_i64 = self.line_start_ms.round() as i64;
-            let mut specs = Vec::with_capacity(self.word_geoms.len());
-            let mut keyframes = Vec::with_capacity(self.word_geoms.len());
-            for (wi, g) in self.word_geoms.iter().enumerate() {
-                let lh = g.line_height.max(1.0);
-                let spec = MaskSpec::new(g.word_width, padding, lh, clamped_fade);
-                let frames = word_keyframes(
-                    &mask_words,
-                    wi,
-                    fade_px,
-                    line_start_i64,
-                    self.line_duration_ms,
-                );
-                specs.push(spec);
-                keyframes.push(frames);
-            }
-            self.word_masks = Some(CachedWordMasks {
-                fade_width_millis: fade_millis,
-                specs,
-                keyframes,
-            });
+            self.word_masks = Some(CachedWordMasks::build(
+                &self.word_geoms,
+                self.font_size,
+                self.line_start_ms,
+                self.line_duration_ms,
+                word_fade_width,
+            ));
         }
         self.word_masks.as_ref().expect("just populated")
     }
@@ -392,12 +414,56 @@ impl LayoutCache {
         line_height_em: f32,
         align: LineAlign,
     ) -> Result<IDWriteTextFormat> {
+        self.get_or_create_format_inner(
+            dwrite_factory,
+            family,
+            weight,
+            size,
+            line_height_em,
+            align,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn get_or_create_format_nowrap(
+        &mut self,
+        dwrite_factory: &IDWriteFactory,
+        family: &str,
+        weight: u32,
+        size: f32,
+        line_height_em: f32,
+        align: LineAlign,
+    ) -> Result<IDWriteTextFormat> {
+        self.get_or_create_format_inner(
+            dwrite_factory,
+            family,
+            weight,
+            size,
+            line_height_em,
+            align,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn get_or_create_format_inner(
+        &mut self,
+        dwrite_factory: &IDWriteFactory,
+        family: &str,
+        weight: u32,
+        size: f32,
+        line_height_em: f32,
+        align: LineAlign,
+        no_wrap: bool,
+    ) -> Result<IDWriteTextFormat> {
         let key = TextFormatKey {
             family: family.to_string(),
             weight,
             size_tenths: (size.max(1.0) * 10.0).round() as u32,
             line_height_millis: (line_height_em.clamp(0.8, 2.5) * 1000.0).round() as u32,
             align,
+            no_wrap,
         };
         if let Some(fmt) = self.formats.get(&key) {
             return Ok(fmt.clone());
@@ -452,7 +518,11 @@ impl LayoutCache {
             {
                 let _ = fmt1.SetFontFallback(fb);
             }
-            fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
+            fmt.SetWordWrapping(if no_wrap {
+                DWRITE_WORD_WRAPPING_NO_WRAP
+            } else {
+                DWRITE_WORD_WRAPPING_WRAP
+            })?;
             fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
             fmt.SetTextAlignment(match align {
                 LineAlign::Left => DWRITE_TEXT_ALIGNMENT_LEADING,
@@ -887,7 +957,7 @@ pub(super) unsafe fn hit_test_range(
     Ok(buf)
 }
 
-fn extract_word_geoms(
+pub(super) fn extract_word_geoms(
     layout: &IDWriteTextLayout,
     words: &[WordSpanInput<'_>],
     font_size: f32,
@@ -1112,7 +1182,7 @@ pub(super) fn shared_word_center(
     }
 }
 
-fn fnv1a_str(s: &str) -> u64 {
+pub(super) fn fnv1a_str(s: &str) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for &b in s.as_bytes() {
         h ^= b as u64;

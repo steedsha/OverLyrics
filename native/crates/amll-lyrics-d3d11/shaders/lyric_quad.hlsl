@@ -15,11 +15,11 @@ cbuffer QuadGlobals : register(b0) {
 struct QuadInstance {
     float4 dst_rect;     // x0, y0, width, height (logical DIPs, pre-transform)
     float4 uv_rect;      // u0, v0, u_width, v_height (normalized atlas UVs)
-    float4 xform_row0;   // 2D affine matrix row 0: (m11, m21, m31, scale_hint)
-    float4 xform_row1;   // 2D affine matrix row 1: (m12, m22, m32, 0)
-    float4 sweep;        // grad_start_x, inv_fade_w, lit_alpha, unlit_alpha
+    float4 xform_row0;   // 2D affine matrix row 0: (m11, m21, m31, clip_left)
+    float4 xform_row1;   // 2D affine matrix row 1: (m12, m22, m32, clip_right)
+    float4 sweep;        // grad_start, inv_fade_w (>0: horiz X, <0: vert Y), lit_alpha, unlit_alpha
     float4 color_mode;   // r, g, b, mode (0=mono_a8, 1=color_bgra, 2=rounded_pill, 3=circle_dot)
-    float4 clip_extra;   // clip_top, clip_bottom, corner_radius_px, feather_enable
+    float4 clip_extra;   // clip_top, clip_bottom, corner_radius_px, feather_mode (0=off,1=vpY,2=clipX,3=clipY)
 };
 
 StructuredBuffer<QuadInstance> instances : register(t0);
@@ -29,13 +29,14 @@ SamplerState linear_clamp                : register(s0);
 struct VsOut {
     float4 pos       : SV_POSITION;
     float2 uv        : TEXCOORD0;
-    float2 local_px  : TEXCOORD1; // logical pixel position BEFORE row transform (for sweep X)
+    float2 local_px  : TEXCOORD1; // logical pixel position BEFORE row transform (for sweep X/Y)
     float2 screen_px : TEXCOORD2; // logical pixel position AFTER transform (for clip & feather)
     float4 sweep     : TEXCOORD3;
     float4 color_mode: TEXCOORD4;
     float4 clip_extra: TEXCOORD5;
     float2 rect_size : TEXCOORD6;
     float2 local_uv  : TEXCOORD7;
+    float2 clip_x    : TEXCOORD8;
 };
 
 static const float2 QUAD_CORNERS[6] = {
@@ -73,6 +74,7 @@ VsOut vs_quad(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     o.clip_extra = inst.clip_extra;
     o.rect_size = inst.dst_rect.zw;
     o.local_uv = corner;
+    o.clip_x = float2(inst.xform_row0.w, inst.xform_row1.w);
     return o;
 }
 
@@ -98,22 +100,43 @@ float4 sample_atlas_filtered(float2 uv) {
 }
 
 float4 ps_quad(VsOut i) : SV_TARGET {
-    // Optional vertical slot clip for expanding/collapsing harmony rows.
+    // Optional vertical & horizontal slot clips.
     if (i.screen_px.y < i.clip_extra.x || i.screen_px.y > i.clip_extra.y) {
+        discard;
+    }
+    if (i.clip_x.y > i.clip_x.x && (i.screen_px.x < i.clip_x.x || i.screen_px.x > i.clip_x.y)) {
         discard;
     }
 
     float feather = 1.0;
-    if (i.clip_extra.w > 0.5 && edge_feather_px > 0.5) {
-        float y = i.screen_px.y;
-        feather = smoothstep(0.0, edge_feather_px, y)
-                * smoothstep(0.0, edge_feather_px, viewport_size.y - y);
+    if (edge_feather_px > 0.5) {
+        float fm = i.clip_extra.w;
+        if (fm > 2.5) {
+            // Vertical clip-bound edge feather (for overflowing vertical desktop lyric columns).
+            float y = i.screen_px.y;
+            feather = smoothstep(i.clip_extra.x, i.clip_extra.x + edge_feather_px, y)
+                    * smoothstep(i.clip_extra.y, i.clip_extra.y - edge_feather_px, y);
+        } else if (fm > 1.5 && i.clip_x.y > i.clip_x.x) {
+            // Horizontal clip-bound edge feather (for overflowing horizontal desktop lyric rows).
+            float x = i.screen_px.x;
+            feather = smoothstep(i.clip_x.x, i.clip_x.x + edge_feather_px, x)
+                    * smoothstep(i.clip_x.y, i.clip_x.y - edge_feather_px, x);
+        } else if (fm > 0.5 && fm < 1.5) {
+            // Standard vertical viewport edge feather.
+            float y = i.screen_px.y;
+            feather = smoothstep(0.0, edge_feather_px, y)
+                    * smoothstep(0.0, edge_feather_px, viewport_size.y - y);
+        }
     }
 
-    // Analytical smoothstep karaoke sweep in local (pre-transform) X space.
+    // Analytical smoothstep karaoke sweep in local (pre-transform) X or Y space.
     float alpha_scale = i.sweep.z;
     if (i.sweep.y > 0.0) {
         float t = saturate((i.local_px.x - i.sweep.x) * i.sweep.y);
+        float s = t * t * (3.0 - 2.0 * t);
+        alpha_scale = lerp(i.sweep.z, i.sweep.w, s);
+    } else if (i.sweep.y < 0.0) {
+        float t = saturate((i.local_px.y - i.sweep.x) * (-i.sweep.y));
         float s = t * t * (3.0 - 2.0 * t);
         alpha_scale = lerp(i.sweep.z, i.sweep.w, s);
     }

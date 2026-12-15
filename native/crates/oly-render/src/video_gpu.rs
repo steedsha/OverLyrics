@@ -58,6 +58,7 @@ pub struct VideoRenderer {
 
     output: ID3D11Texture2D,
     output_rtv: ID3D11RenderTargetView,
+    output_srv: ID3D11ShaderResourceView,
 
     vertex: ID3D11VertexShader,
     fragment: ID3D11PixelShader,
@@ -119,6 +120,15 @@ impl VideoRenderer {
             }
             rtv.context("CreateRenderTargetView returned no view")?
         };
+        let output_srv = {
+            let mut srv: Option<ID3D11ShaderResourceView> = None;
+            unsafe {
+                device
+                    .CreateShaderResourceView(&output, None, Some(&mut srv))
+                    .context("creating the video output shader resource view")?;
+            }
+            srv.context("CreateShaderResourceView returned no view")?
+        };
 
         // video.hlsl: cached DXBC bytecode (compiled once per process).
         let (vertex_bc, fragment_bc) = video_shader_bytecode()?;
@@ -175,6 +185,7 @@ impl VideoRenderer {
             nv12_srv_cache: Mutex::new(Vec::with_capacity(8)),
             output,
             output_rtv,
+            output_srv,
             vertex,
             fragment,
             sampler,
@@ -412,6 +423,11 @@ impl VideoRenderer {
     /// loss (the fork clears its registry then).
     pub fn output_texture(&self) -> ID3D11Texture2D {
         self.output.clone()
+    }
+
+    /// Cached SRV of [`Self::output_texture`] for zero-copy sampling in Fusion mode.
+    pub fn output_srv(&self) -> &ID3D11ShaderResourceView {
+        &self.output_srv
     }
 
     /// The output texture's dimensions (equals the stream size).

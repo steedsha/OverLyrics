@@ -29,6 +29,7 @@ use windows::Win32::Graphics::DirectWrite::{
 use windows::core::Interface;
 
 use super::atlas::{AtlasKey, RasterJob, RowAtlas};
+use super::desktop::DesktopRenderCache;
 use super::fonts::{
     load_bundled_dwrite_fonts, load_dwrite_font_files, load_dwrite_fonts_from_memory,
 };
@@ -51,29 +52,30 @@ const CHAR_CELL_PAD: f32 = 8.0;
 
 /// Shared-device D3D11 + DirectWrite lyric surface renderer.
 pub struct LyricSurfaceRenderer {
-    device: ID3D11Device,
-    context: ID3D11DeviceContext,
-    d2d_factory: ID2D1Factory,
+    pub(super) device: ID3D11Device,
+    pub(super) context: ID3D11DeviceContext,
+    pub(super) d2d_factory: ID2D1Factory,
     pub(super) dwrite_factory: IDWriteFactory,
     pipeline: GpuPipeline,
-    targets: Option<SurfaceTargets>,
-    atlas: RowAtlas,
+    pub(super) targets: Option<SurfaceTargets>,
+    pub(super) atlas: RowAtlas,
     pub(super) layout_cache: LayoutCache,
+    pub(super) desktop_cache: DesktopRenderCache,
     in_memory_font_loader: Option<IDWriteInMemoryFontFileLoader>,
-    rendering_params: Option<IDWriteRenderingParams>,
-    outline_rendering_params: Option<IDWriteRenderingParams>,
+    pub(super) rendering_params: Option<IDWriteRenderingParams>,
+    pub(super) outline_rendering_params: Option<IDWriteRenderingParams>,
     applied_crispness: Option<FontCrispness>,
     output_alpha_mode: OutputAlphaMode,
     defocus_cache_key: Option<u64>,
     defocus_redraws: u64,
-    bloom_idle_frames: u32,
+    pub(super) bloom_idle_frames: u32,
     blur_lut_scratch: [u8; BLUR_LUT_HEIGHT],
     /// Reusable per-frame CPU staging buffers (zero per-frame Vec reallocations).
     sharp_indices: Vec<usize>,
     defocus_indices: Vec<usize>,
     blur_bands: Vec<[f32; 4]>,
-    pending_jobs: Vec<RasterJob>,
-    quad_scratch: Vec<TaggedQuad>,
+    pub(super) pending_jobs: Vec<RasterJob>,
+    pub(super) quad_scratch: Vec<TaggedQuad>,
     upload_scratch: Vec<QuadInstance>,
 }
 
@@ -184,6 +186,7 @@ impl LyricSurfaceRenderer {
             targets: None,
             atlas: RowAtlas::new(),
             layout_cache,
+            desktop_cache: DesktopRenderCache::default(),
             in_memory_font_loader,
             rendering_params: None,
             outline_rendering_params: None,
@@ -249,6 +252,7 @@ impl LyricSurfaceRenderer {
     /// Clear cached DirectWrite row layouts and atlas slots (e.g., on track switch).
     pub fn clear_layout_cache(&mut self) {
         self.layout_cache.clear();
+        self.desktop_cache.clear();
         self.atlas.clear_slots();
         self.defocus_cache_key = None;
     }
@@ -384,7 +388,7 @@ impl LyricSurfaceRenderer {
             .to_vec())
     }
 
-    fn ensure_rendering_params(&mut self, style: &LyricStyle) {
+    pub(super) fn ensure_rendering_params(&mut self, style: &LyricStyle) {
         if self.applied_crispness == Some(style.font_crispness) {
             return;
         }
@@ -507,14 +511,14 @@ impl LyricSurfaceRenderer {
         // Pass 0: Ensure all visible rows/chars/credits are cached in `RowAtlas`.
         // On steady playback frames this collects 0 jobs and invokes ZERO D2D1 calls.
         let prev_rebuilds = self.layout_cache.rebuilds;
-        let credits_key_hash = self.ensure_visible_atlas_slots(
+        let (credits_key_hash, atlas_recycled) = self.ensure_visible_atlas_slots(
             frame,
             style,
             motion,
             vw,
             credits_y.is_some(),
         )?;
-        if self.layout_cache.rebuilds != prev_rebuilds {
+        if self.layout_cache.rebuilds != prev_rebuilds || atlas_recycled {
             self.defocus_cache_key = None;
         }
 
@@ -708,7 +712,7 @@ impl LyricSurfaceRenderer {
         motion: &MotionConfig,
         vw: f32,
         need_credits: bool,
-    ) -> Result<Option<u64>> {
+    ) -> Result<(Option<u64>, bool)> {
         let credits_hash = if need_credits {
             self.layout_cache
                 .ensure_credits(&self.dwrite_factory, &frame.credits, style, vw)?
@@ -750,7 +754,8 @@ impl LyricSurfaceRenderer {
         }
 
         // Collect missing atlas jobs; retry once if the atlas recycled pages on overflow.
-        for _attempt in 0..2 {
+        let mut any_recycled = false;
+        for attempt in 0..2 {
             self.pending_jobs.clear();
             for &ri in self.sharp_indices.iter().chain(self.defocus_indices.iter()) {
                 let row = &frame.rows[ri];
@@ -865,16 +870,19 @@ impl LyricSurfaceRenderer {
                 self.rendering_params.as_ref(),
                 self.outline_rendering_params.as_ref(),
                 &self.pending_jobs,
+                attempt == 0,
             )?;
-            if !recycled {
+            if recycled {
+                any_recycled = true;
+            } else {
                 break;
             }
         }
-        Ok(credits_hash)
+        Ok((credits_hash, any_recycled))
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn draw_tagged_quads(
+    pub(super) fn draw_tagged_quads(
         &mut self,
         rtv: &ID3D11RenderTargetView,
         rt_w: u32,
@@ -986,7 +994,7 @@ impl LyricSurfaceRenderer {
         Ok(())
     }
 
-    unsafe fn run_bloom_kawase(&self) -> Result<()> {
+    pub(super) unsafe fn run_bloom_kawase(&self) -> Result<()> {
         let Some(bloom) = self.targets.as_ref().and_then(|t| t.bloom.as_ref()) else {
             return Ok(());
         };
@@ -1007,6 +1015,19 @@ impl LyricSurfaceRenderer {
         clear_rgba: [f32; 4],
         has_defocus: bool,
         has_bloom: bool,
+    ) -> Result<()> {
+        unsafe {
+            self.run_composite_base_ex(style, clear_rgba, has_defocus, has_bloom, false)
+        }
+    }
+
+    pub(super) unsafe fn run_composite_base_ex(
+        &self,
+        style: &LyricStyle,
+        clear_rgba: [f32; 4],
+        has_defocus: bool,
+        has_bloom: bool,
+        has_sharp_tex: bool,
     ) -> Result<()> {
         let Some(targets) = &self.targets else {
             return Ok(());
@@ -1029,10 +1050,15 @@ impl LyricSurfaceRenderer {
             enable_blur: u32::from(has_defocus),
             has_bloom: u32::from(has_bloom),
             output_straight_alpha: u32::from(self.output_alpha_mode == OutputAlphaMode::Straight),
-            _pad0: 0,
+            has_sharp_tex: u32::from(has_sharp_tex),
         };
         let blur = if has_defocus { targets.blur.as_ref() } else { None };
         let bloom = if has_bloom { targets.bloom.as_ref() } else { None };
+        let sharp = if has_sharp_tex {
+            targets.sharp_premul.as_ref()
+        } else {
+            None
+        };
         let srvs = [
             blur.map(|b| b.defocus.srv.clone()),
             blur.map(|b| b.blur_half_a.srv.clone()),
@@ -1041,6 +1067,7 @@ impl LyricSurfaceRenderer {
             bloom.map(|b| b.bloom_half.srv.clone()),
             bloom.map(|b| b.bloom_core.srv.clone()),
             blur.map(|b| b.lut.srv.clone()),
+            sharp.map(|s| s.srv.clone()),
         ];
         unsafe {
             self.setup_fullscreen_state();
@@ -1073,9 +1100,9 @@ impl LyricSurfaceRenderer {
         }
     }
 
-    unsafe fn unbind_shader_io(&self) {
-        let null_srvs: [Option<ID3D11ShaderResourceView>; 7] =
-            [None, None, None, None, None, None, None];
+    pub(super) unsafe fn unbind_shader_io(&self) {
+        let null_srvs: [Option<ID3D11ShaderResourceView>; 8] =
+            [None, None, None, None, None, None, None, None];
         let null_vs: [Option<ID3D11ShaderResourceView>; 1] = [None];
         unsafe {
             self.context.VSSetShaderResources(0, Some(&null_vs));
@@ -1124,8 +1151,8 @@ impl LyricSurfaceRenderer {
         };
         let rtvs = [Some(rtv.clone())];
         let cbs = [Some(cb.clone())];
-        let clear_srvs: [Option<ID3D11ShaderResourceView>; 7] =
-            [None, None, None, None, None, None, None];
+        let clear_srvs: [Option<ID3D11ShaderResourceView>; 8] =
+            [None, None, None, None, None, None, None, None];
         unsafe {
             ctx.PSSetShaderResources(0, Some(&clear_srvs));
             ctx.OMSetRenderTargets(Some(&rtvs), None);

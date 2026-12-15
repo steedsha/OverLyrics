@@ -385,6 +385,67 @@ impl LyricStage {
 
     /// Advance all springs and write the evaluated frame directly into `out`,
     /// reusing row/word buffers and strings whenever [`Self::doc_rev`] is unchanged.
+    /// Evaluates word-level karaoke progress, buoyant lift, and long-syllable emphasis
+    /// for a single row index — shared by `step_into` and desktop lyrics overlays.
+    pub fn build_row_render_state(
+        &self,
+        idx: usize,
+        playhead_ms: f64,
+        is_active: bool,
+        is_passed: bool,
+        is_playing: bool,
+    ) -> Option<RowRenderState> {
+        let line = self.lines.get(idx)?;
+        let mut words: Vec<WordRenderState> = line
+            .words
+            .iter()
+            .enumerate()
+            .map(|(wi, w)| WordRenderState {
+                word_index: wi,
+                text: w.word.clone(),
+                start_ms: w.start_time,
+                end_ms: w.end_time,
+                fill_progress: if is_passed { 1.0 } else { 0.0 },
+                lift_em: 0.0,
+                scale: 1.0,
+                glow_alpha: 0.0,
+                glow_blur_em: 0.0,
+                char_emphasis: Vec::new(),
+            })
+            .collect();
+        eval_row_words(
+            line,
+            &self.rows[idx],
+            self.motion.word_lift_scale,
+            playhead_ms,
+            is_active,
+            is_passed,
+            is_playing,
+            &mut words,
+        );
+        Some(RowRenderState {
+            index: idx,
+            src_index: line.src_index,
+            start_ms: line.start_time,
+            end_ms: line.end_time,
+            y: 0.0,
+            height: 0.0,
+            scale: 1.0,
+            alpha: 1.0,
+            trans_alpha: 1.0,
+            blur_px: 0.0,
+            is_active,
+            is_passed,
+            is_duet: line.is_duet,
+            is_bg: line.is_bg,
+            word_timed: line.word_timed,
+            bg_expand: 1.0,
+            words,
+            translation: line.translated_lyric.clone(),
+            romanization: line.roman_lyric.clone(),
+        })
+    }
+
     pub fn step_into(
         &mut self,
         input: FrameInput,
@@ -960,66 +1021,17 @@ impl LyricStage {
                 any_spring_moving = true;
             }
 
-            let elapsed_line = input.playhead_ms - line.start_time;
-            let line_settle = if input.playhead_ms <= line.end_time {
-                1.0_f32
-            } else {
-                1.0 - smoothstep01(((input.playhead_ms - line.end_time) / 520.0) as f32)
-            };
-            let motion_live =
-                line.word_timed && (is_active || line_settle > 0.001) && elapsed_line >= 0.0;
             let row_out = &mut out.rows[i];
-
-            for (wi, (w, w_out)) in line.words.iter().zip(row_out.words.iter_mut()).enumerate() {
-                let dur = (w.end_time - w.start_time).max(1) as f64;
-                let fill_progress = if !is_active {
-                    if is_passed { 1.0 } else { 0.0 }
-                } else if !is_playing || !line.word_timed {
-                    1.0
-                } else {
-                    ((input.playhead_ms - w.start_time as f64) / dur).clamp(0.0, 1.0) as f32
-                };
-
-                let mut lift_em = 0.0_f32;
-                let mut w_scale = 1.0_f32;
-                let mut glow_alpha = 0.0_f32;
-                let mut glow_blur_em = 0.0_f32;
-                w_out.char_emphasis.clear();
-
-                if motion_live {
-                    let g_idx = row_s.word_to_group[wi];
-                    let group = &row_s.word_groups[g_idx];
-                    let g_start = group.start_ms as f64;
-                    let g_end = group.end_ms as f64;
-                    let g_dur = (g_end - g_start).max(1000.0);
-                    let base_peak = if line.is_bg { 0.10 } else { 0.05 };
-                    let p = ((input.playhead_ms - g_start) / g_dur).clamp(0.0, 1.0) as f32;
-                    let buoyant = css_ease_out(p) * line_settle;
-                    lift_em = -base_peak * buoyant * self.motion.word_lift_scale;
-                }
-
-                if let Some(emp) = &row_s.word_emphasis[wi] {
-                    eval_syllable_emphasis(
-                        emp,
-                        input.playhead_ms,
-                        line.is_bg,
-                        motion_live,
-                        line_settle,
-                        self.motion.word_lift_scale,
-                        &mut lift_em,
-                        &mut w_scale,
-                        &mut glow_alpha,
-                        &mut glow_blur_em,
-                        &mut w_out.char_emphasis,
-                    );
-                }
-
-                w_out.fill_progress = fill_progress;
-                w_out.lift_em = lift_em;
-                w_out.scale = w_scale;
-                w_out.glow_alpha = glow_alpha;
-                w_out.glow_blur_em = glow_blur_em;
-            }
+            eval_row_words(
+                line,
+                row_s,
+                self.motion.word_lift_scale,
+                input.playhead_ms,
+                is_active,
+                is_passed,
+                is_playing,
+                &mut row_out.words,
+            );
 
             row_out.y = row_s.pos_y.position() as f32;
             row_out.height = self.scratch_eff_heights[i];
@@ -1098,5 +1110,77 @@ impl LyricStage {
     /// Hit-test a viewport Y coordinate against the latest rendered frame.
     pub fn hit_test_row(frame: &LyricFrame, y: f32) -> Option<f64> {
         Self::hit_test_row_index(frame, y).map(|idx| frame.rows[idx].start_ms)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_row_words(
+    line: &AmllLine,
+    row_s: &RowSprings,
+    word_lift_scale: f32,
+    playhead_ms: f64,
+    is_active: bool,
+    is_passed: bool,
+    is_playing: bool,
+    words_out: &mut [WordRenderState],
+) {
+    let elapsed_line = playhead_ms - line.start_time;
+    let line_settle = if playhead_ms <= line.end_time {
+        1.0_f32
+    } else {
+        1.0 - smoothstep01(((playhead_ms - line.end_time) / 520.0) as f32)
+    };
+    let motion_live =
+        line.word_timed && (is_active || line_settle > 0.001) && elapsed_line >= 0.0;
+
+    for (wi, (w, w_out)) in line.words.iter().zip(words_out.iter_mut()).enumerate() {
+        let dur = (w.end_time - w.start_time).max(1) as f64;
+        let fill_progress = if !is_active {
+            if is_passed { 1.0 } else { 0.0 }
+        } else if !is_playing || !line.word_timed {
+            1.0
+        } else {
+            ((playhead_ms - w.start_time as f64) / dur).clamp(0.0, 1.0) as f32
+        };
+
+        let mut lift_em = 0.0_f32;
+        let mut w_scale = 1.0_f32;
+        let mut glow_alpha = 0.0_f32;
+        let mut glow_blur_em = 0.0_f32;
+        w_out.char_emphasis.clear();
+
+        if motion_live {
+            let g_idx = row_s.word_to_group[wi];
+            let group = &row_s.word_groups[g_idx];
+            let g_start = group.start_ms as f64;
+            let g_end = group.end_ms as f64;
+            let g_dur = (g_end - g_start).max(1000.0);
+            let base_peak = if line.is_bg { 0.10 } else { 0.05 };
+            let p = ((playhead_ms - g_start) / g_dur).clamp(0.0, 1.0) as f32;
+            let buoyant = css_ease_out(p) * line_settle;
+            lift_em = -base_peak * buoyant * word_lift_scale;
+        }
+
+        if let Some(emp) = &row_s.word_emphasis[wi] {
+            eval_syllable_emphasis(
+                emp,
+                playhead_ms,
+                line.is_bg,
+                motion_live,
+                line_settle,
+                word_lift_scale,
+                &mut lift_em,
+                &mut w_scale,
+                &mut glow_alpha,
+                &mut glow_blur_em,
+                &mut w_out.char_emphasis,
+            );
+        }
+
+        w_out.fill_progress = fill_progress;
+        w_out.lift_em = lift_em;
+        w_out.scale = w_scale;
+        w_out.glow_alpha = glow_alpha;
+        w_out.glow_blur_em = glow_blur_em;
     }
 }

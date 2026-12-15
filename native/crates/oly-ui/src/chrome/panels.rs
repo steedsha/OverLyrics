@@ -648,6 +648,14 @@ pub fn paint_toast_pill(
     );
 }
 
+/// Computes a pill width that never rounds below the measured text width,
+/// preventing subpixel `.round()` truncation (e.g. `00:32` -> `00:...`).
+fn tooltip_pill_width(measured_w: f32, min_content_w: f32, pad_x: f32, container_w: f32) -> f32 {
+    let content_w = measured_w.max(min_content_w).ceil() + 2.0;
+    let max_w = (container_w - 12.0).max(36.0).floor();
+    (content_w + pad_x * 2.0).ceil().min(max_w)
+}
+
 /// Paints a compact Liquid Glass tooltip or time-preview capsule anchored above `anchor`
 /// (automatically flipping below if clipped by `bounds.y`, and clamped horizontally inside `bounds`).
 pub fn paint_tooltip_pill(
@@ -657,14 +665,31 @@ pub fn paint_tooltip_pill(
     label: &str,
     opacity: f32,
 ) {
+    paint_tooltip_pill_sized(window, anchor, container, label, None, opacity);
+}
+
+/// Same as [`paint_tooltip_pill`], optionally locking a stable minimum text width
+/// measured from `min_width_sample` (e.g. `"88:88"` for progress scrub previews)
+/// so proportional digits never jitter the bubble width while scrubbing.
+pub fn paint_tooltip_pill_sized(
+    window: &mut Window,
+    anchor: crate::geometry::Box4,
+    container: crate::geometry::Box4,
+    label: &str,
+    min_width_sample: Option<&str>,
+    opacity: f32,
+) {
     let a = opacity.clamp(0.0, 1.0);
     if a <= 0.01 || label.is_empty() {
         return;
     }
     let font_size = 11.0_f32;
     let (tw, _) = measure(window, label, font_size, 560.0);
+    let min_tw = min_width_sample
+        .map(|s| measure(window, s, font_size, 560.0).0)
+        .unwrap_or(0.0);
     let pad_x = 9.0_f32;
-    let pill_w = (tw + pad_x * 2.0).min((container.w - 12.0).max(36.0));
+    let pill_w = tooltip_pill_width(tw, min_tw, pad_x, container.w);
     let pill_h = 24.0_f32;
     let radius = 8.0_f32;
     let gap = 7.0_f32;
@@ -678,7 +703,7 @@ pub fn paint_tooltip_pill(
     let min_x = container.x + 6.0;
     let max_x = (container.right() - pill_w - 6.0).max(min_x);
     let x = (anchor.centre().0 - pill_w * 0.5).clamp(min_x, max_x);
-    let tip_r = crate::geometry::Box4::new(x.round(), (base_y + drift).round(), pill_w.round(), pill_h);
+    let tip_r = crate::geometry::Box4::new(x.round(), (base_y + drift).round(), pill_w, pill_h);
 
     elevation(window, tip_r, radius, 0.24 * a);
     let (top_bg, bot_bg, border, fg) = if is_light_theme() {
@@ -719,16 +744,22 @@ pub fn paint_tooltip_pill(
         border,
         BorderStyle::Solid,
     ));
-    paint_text_fitted_vcentred(
-        window,
-        label,
-        tip_r.x + pad_x,
-        tip_r.centre().1,
-        (tip_r.w - pad_x * 2.0).max(16.0),
-        font_size,
-        560.0,
-        fg,
-    );
+    let avail_w = (tip_r.w - pad_x * 2.0).max(16.0);
+    if tw <= avail_w + 0.5 {
+        let text_x = tip_r.x + pad_x + ((avail_w - tw) * 0.5).max(0.0);
+        paint_text_vcentred(window, label, text_x, tip_r.centre().1, font_size, 560.0, fg);
+    } else {
+        paint_text_fitted_vcentred(
+            window,
+            label,
+            tip_r.x + pad_x,
+            tip_r.centre().1,
+            avail_w,
+            font_size,
+            560.0,
+            fg,
+        );
+    }
 }
 
 /// Paints the clean 2-size scrollbar capsule (`2.2px` rest line -> `4.8px` hover/drag glass pill,
@@ -898,7 +929,7 @@ pub fn paint_hsv_palette(
 
 #[cfg(test)]
 mod time_format_tests {
-    use super::format_time_mmss;
+    use super::{format_time_mmss, tooltip_pill_width};
 
     #[test]
     fn format_time_mmss_handles_zero_minutes_and_hours() {
@@ -906,5 +937,21 @@ mod time_format_tests {
         assert_eq!(format_time_mmss(0.0), "00:00");
         assert_eq!(format_time_mmss(102_500.0), "01:42");
         assert_eq!(format_time_mmss(3_661_000.0), "1:01:01");
+    }
+
+    #[test]
+    fn tooltip_pill_width_never_truncates_fractional_text_width() {
+        let pad_x = 9.0;
+        for measured in [28.1_f32, 30.4, 30.5, 31.49, 44.2] {
+            let pill_w = tooltip_pill_width(measured, 0.0, pad_x, 800.0);
+            assert!(
+                pill_w - pad_x * 2.0 >= measured,
+                "measured={measured} truncated inside pill_w={pill_w}"
+            );
+        }
+        // Stable scrub template keeps narrow ("01:11") and wide ("00:48") times identical.
+        let w_narrow = tooltip_pill_width(27.2, 33.4, pad_x, 800.0);
+        let w_wide = tooltip_pill_width(33.1, 33.4, pad_x, 800.0);
+        assert_eq!(w_narrow, w_wide);
     }
 }

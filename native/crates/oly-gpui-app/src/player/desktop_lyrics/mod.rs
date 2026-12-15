@@ -83,6 +83,7 @@ pub fn color_preset_label(rgb: u32) -> String {
 
 pub use oly_ui::color::{hsv_to_rgb, is_dark_color, rgb_to_hsv, smoothstep01};
 
+mod amll_bridge;
 mod bridge;
 mod config;
 mod popovers;

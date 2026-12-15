@@ -11,23 +11,23 @@ use oly_ui::win32_window;
 use super::{SharedWallpaperBridge, WallpaperCommand};
 use crate::player::desktop_lyrics::SharedDesktopBridge;
 use crate::player::icons::{self, Icon};
-use crate::player::model::{Box4, ThemeMode};
+use crate::player::model::{Box4, CoverLayout, ThemeMode};
 use crate::player::ui_v2;
 
 
 pub(super) const COVER_CARD_W: f32 = 228.0;
-pub(super) const COVER_CARD_H: f32 = 108.0;
+pub(super) const COVER_CARD_H: f32 = 150.0;
 pub(super) const COVER_PAD: f32 = 0.0;
 
-/// Compact Liquid Glass popover for toggling Wallpaper cover visibility & motion cover.
+/// Compact Liquid Glass popover for toggling Wallpaper cover visibility, motion cover, and Fusion layout.
 pub(super) struct WallpaperCoverPopover {
     wp_bridge: Arc<SharedWallpaperBridge>,
     dl_bridge: Arc<SharedDesktopBridge>,
     host: ui_v2::SidecarPopoverHost,
     cursor: Option<(f32, f32)>,
-    row_fb: [Feedback; 2],
-    sw_fracs: [f32; 2],
-    sw_rubbers: [oly_ui::rubber::RubberStretch; 2],
+    row_fb: [Feedback; 3],
+    sw_fracs: [f32; 3],
+    sw_rubbers: [oly_ui::rubber::RubberStretch; 3],
     pressed_row: Option<usize>,
     card_rect: Box4,
 }
@@ -49,10 +49,11 @@ impl WallpaperCoverPopover {
             dl_bridge,
             host,
             cursor: None,
-            row_fb: [Feedback::default(); 2],
+            row_fb: [Feedback::default(); 3],
             sw_fracs: [
                 if snap.display.show_cover { 1.0 } else { 0.0 },
                 if snap.display.motion_cover { 1.0 } else { 0.0 },
+                if snap.display.cover_layout == CoverLayout::Fusion { 1.0 } else { 0.0 },
             ],
             sw_rubbers: std::array::from_fn(|_| oly_ui::rubber::RubberStretch::default()),
             pressed_row: None,
@@ -98,14 +99,18 @@ impl Render for WallpaperCoverPopover {
         self.card_rect = card;
 
         let snap = self.dl_bridge.read_snapshot();
-        let states = [snap.display.show_cover, snap.display.motion_cover];
+        let states = [
+            snap.display.show_cover,
+            snap.display.motion_cover,
+            snap.display.cover_layout == CoverLayout::Fusion,
+        ];
         let mut fb_pending = false;
         let mut sw_pending = false;
         let sw_rate = 1.0 - (-dt as f32 / 55.0).exp();
         let safe_card = Box4::new(card.x + 4.0, card.y + 4.0, (card.w - 8.0).max(8.0), (card.h - 8.0).max(8.0));
-        let mut sw_boxes = [Box4::default(); 2];
-        let mut sw_pulls = [[0.0_f32; 2]; 2];
-        for i in 0..2 {
+        let mut sw_boxes = [Box4::default(); 3];
+        let mut sw_pulls = [[0.0_f32; 2]; 3];
+        for i in 0..3 {
             let r = Self::row_rect(card, i);
             let hot = self.cursor.is_some_and(|(mx, my)| r.contains(mx, my));
             fb_pending |= self.row_fb[i].step(hot, self.pressed_row == Some(i), dt);
@@ -173,7 +178,7 @@ impl Render for WallpaperCoverPopover {
                     let (mx, my) = (f32::from(ev.position.x), f32::from(ev.position.y));
                     this.cursor = Some((mx, my));
                     let c = this.card_rect;
-                    for i in 0..2 {
+                    for i in 0..3 {
                         if Self::row_rect(c, i).contains(mx, my) {
                             this.pressed_row = Some(i);
                             this.sw_rubbers[i].begin(mx, my);
@@ -197,6 +202,8 @@ impl Render for WallpaperCoverPopover {
                                 this.wp_bridge.push(WallpaperCommand::ToggleShowCover);
                             } else if i == 1 {
                                 this.wp_bridge.push(WallpaperCommand::ToggleMotionCover);
+                            } else if i == 2 {
+                                this.wp_bridge.push(WallpaperCommand::ToggleFusionCover);
                             }
                         }
                     }
@@ -221,6 +228,7 @@ impl Render for WallpaperCoverPopover {
                             let items = [
                                 ("显示封面", Icon::CoverArt, states[0], fracs[0]),
                                 ("动态封面", Icon::MotionCover, states[1], fracs[1]),
+                                ("融入背景", Icon::Wallpaper, states[2], fracs[2]),
                             ];
                             for (i, (label, icon, on, frac)) in items.iter().enumerate() {
                                 let r = Self::row_rect(card, i);

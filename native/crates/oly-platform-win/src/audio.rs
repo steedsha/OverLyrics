@@ -67,8 +67,8 @@ fn classify_mix_format(
     }
 }
 
-pub const DEFAULT_FLASH_THRESHOLD: f32 = 1.04;
-pub const DEFAULT_FLASH_STRENGTH: f32 = 1.20;
+pub const DEFAULT_FLASH_THRESHOLD: f32 = 1.08;
+pub const DEFAULT_FLASH_STRENGTH: f32 = 1.15;
 pub const DEFAULT_WOBBLE_THRESHOLD: f32 = 1.10;
 pub const DEFAULT_WOBBLE_STRENGTH: f32 = 1.20;
 

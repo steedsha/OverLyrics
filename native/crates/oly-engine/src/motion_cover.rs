@@ -23,7 +23,7 @@ pub const T_PAGE_MS: u64 = 12_000;
 pub const T_M3U8_MS: u64 = 8_000;
 pub const T_DL_MS: u64 = 90_000;
 
-pub const MAX_HEIGHT: u32 = 1080;
+pub const MAX_HEIGHT: u32 = 4320;
 pub const MEMO_LIMIT: usize = 256;
 pub const MISSING_TTL_MS: f64 = 30.0 * 60.0 * 1000.0;
 pub const URL_TTL_MS: f64 = 6.0 * 60.0 * 60.0 * 1000.0;
@@ -68,11 +68,33 @@ static MOTION_M3U8_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 static CODECS_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"CODECS="([^"]+)""#).expect("codecs regex"));
+static VIDEO_RANGE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)VIDEO-RANGE=([A-Za-z0-9_-]+)").expect("video range regex"));
 static RES_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"RESOLUTION=(\d+)x(\d+)").expect("res regex"));
 static BW_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"BANDWIDTH=(\d+)").expect("bw regex"));
 static MAP_URI_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"#EXT-X-MAP:URI="([^"]+)""#).expect("map uri regex"));
+
+/// Stream selection tier for Apple Music motion covers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MotionQuality {
+    /// 4A (default): highest resolution & bitrate H.264 stream (no 1080p cap).
+    #[default]
+    HighH264,
+    /// 4B (opt-in): prefer highest resolution & bitrate 8-bit SDR HEVC stream,
+    /// falling back to H.264 when unavailable or unsupported by the decoder.
+    UltraHevc,
+}
+
+impl MotionQuality {
+    pub fn tag(self) -> &'static str {
+        match self {
+            Self::HighH264 => "h264",
+            Self::UltraHevc => "hevc",
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MotionTrackInput {
@@ -446,8 +468,19 @@ pub fn resolve_url(base: &str, rel: &str) -> Option<String> {
 }
 
 pub fn pick_variant_from_playlist(text: &str, master_url: &str) -> Option<String> {
+    pick_variant_from_playlist_with_quality(text, master_url, MotionQuality::HighH264)
+}
+
+pub fn pick_variant_from_playlist_with_quality(
+    text: &str,
+    master_url: &str,
+    quality: MotionQuality,
+) -> Option<String> {
     let lines: Vec<&str> = text.lines().collect();
-    let mut best: Option<(u64, String)> = None;
+    // Rank by (pixel_count, effective_bandwidth, raw_bandwidth) so higher
+    // resolution always wins over lower resolution, and highest bitrate wins
+    // within the same resolution.
+    let mut best: Option<((u64, u64, u64), String)> = None;
     for (i, line) in lines.iter().enumerate() {
         if !line.starts_with("#EXT-X-STREAM-INF") {
             continue;
@@ -458,14 +491,34 @@ pub fn pick_variant_from_playlist(text: &str, master_url: &str) -> Option<String
             .map(|m| m.as_str())
             .unwrap_or("");
         let lower_codecs = codecs.to_lowercase();
-        if lower_codecs.contains("hvc1") || lower_codecs.contains("hev1") {
+        let video_range = VIDEO_RANGE_RE
+            .captures(line)
+            .and_then(|c| c.get(1))
+            .map(|m| m.as_str().to_ascii_uppercase())
+            .unwrap_or_default();
+
+        // Skip HDR / Dolby Vision / 10-bit HEVC Main10 streams since our D3D11
+        // NV12 pipeline renders 8-bit SDR (10-bit PQ would look washed out).
+        let is_hdr = matches!(video_range.as_str(), "PQ" | "HLG")
+            || lower_codecs.contains("dvh1")
+            || lower_codecs.contains("dvhe")
+            || lower_codecs.contains("hvc1.2.")
+            || lower_codecs.contains("hev1.2.");
+        if is_hdr {
             continue;
         }
+
+        let is_hevc = lower_codecs.contains("hvc1") || lower_codecs.contains("hev1");
+        if is_hevc && quality == MotionQuality::HighH264 {
+            continue;
+        }
+
         let Some(res_caps) = RES_RE.captures(line) else {
             continue;
         };
+        let width: u32 = res_caps.get(1)?.as_str().parse().ok()?;
         let height: u32 = res_caps.get(2)?.as_str().parse().ok()?;
-        if height == 0 || height > MAX_HEIGHT {
+        if width == 0 || height == 0 || height > MAX_HEIGHT {
             continue;
         }
         let bandwidth: u64 = BW_RE
@@ -489,12 +542,22 @@ pub fn pick_variant_from_playlist(text: &str, master_url: &str) -> Option<String
         if uri.is_empty() {
             continue;
         }
+
+        let pixels = (width as u64).saturating_mul(height as u64);
+        // Under UltraHevc, account for HEVC's ~1.5x compression efficiency at
+        // equal resolution while keeping resolution as the primary sort key.
+        let eff_bw = if is_hevc {
+            bandwidth.saturating_mul(3) / 2
+        } else {
+            bandwidth
+        };
+        let rank = (pixels, eff_bw, bandwidth);
         let replace = match &best {
             None => true,
-            Some((best_bw, _)) => bandwidth > *best_bw,
+            Some((best_rank, _)) => rank > *best_rank,
         };
         if replace {
-            best = Some((bandwidth, uri.to_string()));
+            best = Some((rank, uri.to_string()));
         }
     }
     let (_, uri) = best?;
@@ -648,7 +711,12 @@ impl<S: MotionStore> MotionCoverResolver<S> {
     }
 
     pub fn cache_file(&self, collection_id: &str) -> PathBuf {
-        self.dir.join(format!("{collection_id}.mp4"))
+        self.cache_file_for_quality(collection_id, MotionQuality::HighH264)
+    }
+
+    pub fn cache_file_for_quality(&self, collection_id: &str, quality: MotionQuality) -> PathBuf {
+        self.dir
+            .join(format!("{collection_id}_{}.mp4", quality.tag()))
     }
 
     pub fn stats(&self) -> CacheStats {
@@ -700,6 +768,23 @@ impl<S: MotionStore> MotionCoverResolver<S> {
         max_cache_mb: u64,
         transport: &dyn Transport,
     ) -> MotionResult {
+        self.resolve_with_quality(
+            input,
+            enabled,
+            max_cache_mb,
+            MotionQuality::HighH264,
+            transport,
+        )
+    }
+
+    pub fn resolve_with_quality(
+        &mut self,
+        input: &MotionTrackInput,
+        enabled: bool,
+        max_cache_mb: u64,
+        quality: MotionQuality,
+        transport: &dyn Transport,
+    ) -> MotionResult {
         if !enabled {
             return MotionResult::fail("disabled");
         }
@@ -711,10 +796,15 @@ impl<S: MotionStore> MotionCoverResolver<S> {
         let now = now_unix_ms();
         let epoch = self.cache_epoch;
 
-        let ak = if album.is_empty() {
+        let ak_base = if album.is_empty() {
             String::new()
         } else {
             format!("{}|{}", norm(&album), norm(&artist))
+        };
+        let ak = if ak_base.is_empty() {
+            String::new()
+        } else {
+            format!("{ak_base}|{}", quality.tag())
         };
         if !ak.is_empty() {
             if let Some(memo) = self.album_hit.get(&ak, now) {
@@ -744,12 +834,20 @@ impl<S: MotionStore> MotionCoverResolver<S> {
                     self.album_hit.delete(&ak);
                 }
             }
-            if self.album_miss.get(&ak, now).is_some() {
+            if self.album_miss.get(&ak_base, now).is_some() {
                 return MotionResult::fail("no-motion");
             }
         }
 
-        let result = self.resolve_inner(title, &artist, &album, max_cache_mb, now, transport);
+        let result = self.resolve_inner(
+            title,
+            &artist,
+            &album,
+            max_cache_mb,
+            quality,
+            now,
+            transport,
+        );
         if epoch != self.cache_epoch {
             return MotionResult::fail("cancelled");
         }
@@ -771,7 +869,7 @@ impl<S: MotionStore> MotionCoverResolver<S> {
                     f64::INFINITY,
                 );
             } else if result.reason == Some("no-motion") {
-                self.album_miss.set(ak, true, now + MISSING_TTL_MS);
+                self.album_miss.set(ak_base, true, now + MISSING_TTL_MS);
             }
         }
         result
@@ -783,6 +881,7 @@ impl<S: MotionStore> MotionCoverResolver<S> {
         artist: &str,
         album: &str,
         max_cache_mb: u64,
+        quality: MotionQuality,
         now: f64,
         transport: &dyn Transport,
     ) -> MotionResult {
@@ -883,7 +982,7 @@ impl<S: MotionStore> MotionCoverResolver<S> {
 
         let mut uncertain = any_search_failed;
         for (score, country, hit, cid) in picks {
-            match self.asset_for(&cid, country, max_cache_mb, now, transport) {
+            match self.asset_for(&cid, country, max_cache_mb, quality, now, transport) {
                 Ok(Some((file, cached))) => {
                     if cached {
                         self.store.touch(&file);
@@ -923,18 +1022,20 @@ impl<S: MotionStore> MotionCoverResolver<S> {
         collection_id: &str,
         country: &str,
         max_cache_mb: u64,
+        quality: MotionQuality,
         now: f64,
         transport: &dyn Transport,
     ) -> Result<Option<(PathBuf, bool)>, String> {
-        let file = self.cache_file(collection_id);
+        let file = self.cache_file_for_quality(collection_id, quality);
         if self.store.size(&file).is_some_and(|len| len > MIN_ASSET_BYTES) {
             return Ok(Some((file, true)));
         }
-        let Some(mp4) = self.motion_mp4(collection_id, country, now, transport)? else {
+        let Some(mp4) = self.motion_mp4(collection_id, country, quality, now, transport)? else {
             return Ok(None);
         };
         if let Err(err) = self.store.download(&mp4, &file, T_DL_MS) {
-            self.url_memo.delete(collection_id);
+            let memo_key = format!("{collection_id}|{}", quality.tag());
+            self.url_memo.delete(&memo_key);
             return Err(err);
         }
         self.prune(max_cache_mb);
@@ -945,10 +1046,12 @@ impl<S: MotionStore> MotionCoverResolver<S> {
         &mut self,
         collection_id: &str,
         country: &str,
+        quality: MotionQuality,
         now: f64,
         transport: &dyn Transport,
     ) -> Result<Option<String>, String> {
-        if let Some(memoized) = self.url_memo.get(collection_id, now) {
+        let memo_key = format!("{collection_id}|{}", quality.tag());
+        if let Some(memoized) = self.url_memo.get(&memo_key, now) {
             return Ok(memoized);
         }
         let mut storefronts = Vec::with_capacity(4);
@@ -979,23 +1082,21 @@ impl<S: MotionStore> MotionCoverResolver<S> {
             return Err(last_err.unwrap_or_else(|| "apple music page fetch failed".into()));
         }
         let Some(master) = master else {
-            self.url_memo
-                .set(collection_id.to_string(), None, now + MISSING_TTL_MS);
+            self.url_memo.set(memo_key, None, now + MISSING_TTL_MS);
             return Ok(None);
         };
         let master_text =
             net::get_text(transport, &master, &[MOTION_UA], T_M3U8_MS).map_err(|e| e.to_string())?;
-        let Some(variant) = pick_variant_from_playlist(&master_text, &master) else {
-            self.url_memo
-                .set(collection_id.to_string(), None, now + MISSING_TTL_MS);
+        let Some(variant) = pick_variant_from_playlist_with_quality(&master_text, &master, quality)
+        else {
+            self.url_memo.set(memo_key, None, now + MISSING_TTL_MS);
             return Ok(None);
         };
         let variant_text =
             net::get_text(transport, &variant, &[MOTION_UA], T_M3U8_MS).map_err(|e| e.to_string())?;
         let mp4 = variant_mp4_from_playlist(&variant_text, &variant);
         let ttl = if mp4.is_some() { URL_TTL_MS } else { MISSING_TTL_MS };
-        self.url_memo
-            .set(collection_id.to_string(), mp4.clone(), now + ttl);
+        self.url_memo.set(memo_key, mp4.clone(), now + ttl);
         Ok(mp4)
     }
 }
@@ -1318,5 +1419,38 @@ mod tests {
         );
         assert!(!res.ok);
         assert_eq!(res.reason, Some("no-match"));
+    }
+
+    #[test]
+    fn high_h264_lifts_1080p_cap_and_ultra_hevc_prefers_sdr_over_hdr() {
+        let master = "\
+#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=18000000,RESOLUTION=2160x2160,CODECS=\"hvc1.2.4.L150\",VIDEO-RANGE=PQ
+2160_hdr.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=12000000,RESOLUTION=2160x2160,CODECS=\"hvc1.1.6.L150\",VIDEO-RANGE=SDR
+2160_sdr_hevc.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=10000000,RESOLUTION=2160x2160,CODECS=\"avc1.640033\"
+2160_h264.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=4500000,RESOLUTION=1080x1080,CODECS=\"avc1.640028\"
+1080_h264.m3u8
+";
+        let h264 = pick_variant_from_playlist_with_quality(
+            master,
+            "https://mvod.itunes.apple.com/assets/master.m3u8",
+            MotionQuality::HighH264,
+        )
+        .unwrap();
+        assert_eq!(h264, "https://mvod.itunes.apple.com/assets/2160_h264.m3u8");
+
+        let hevc = pick_variant_from_playlist_with_quality(
+            master,
+            "https://mvod.itunes.apple.com/assets/master.m3u8",
+            MotionQuality::UltraHevc,
+        )
+        .unwrap();
+        assert_eq!(
+            hevc,
+            "https://mvod.itunes.apple.com/assets/2160_sdr_hevc.m3u8"
+        );
     }
 }

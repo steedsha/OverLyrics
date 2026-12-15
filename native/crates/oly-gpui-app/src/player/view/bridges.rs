@@ -77,6 +77,8 @@ impl PlayerView {
         self.motion_art.cover_fade = 1.0;
         if let Some(scene) = self.scene.as_mut() {
             scene.pause_audio();
+            scene.reclaim_fusion_output();
+            scene.clear_prev_cover();
             // Shrink the 1280px offscreen present target to 1x1 while keeping the small
             // 200px GpuScene intact so showing the window repaints immediately without
             // needing to re-decode the album cover.
@@ -156,6 +158,14 @@ impl PlayerView {
                         "display.motionCover",
                         serde_json::json!(!self.display.motion_cover),
                     );
+                }
+                crate::player::wallpaper::WallpaperCommand::ToggleFusionCover => {
+                    let next = if self.display.cover_layout == model::CoverLayout::Fusion {
+                        "classic"
+                    } else {
+                        "fusion"
+                    };
+                    self.change_setting("display.coverLayout", serde_json::json!(next));
                 }
                 crate::player::wallpaper::WallpaperCommand::SaveBarPos(bx, by) => {
                     if bx.is_finite() && by.is_finite() {
@@ -809,6 +819,26 @@ impl PlayerView {
                     }
                     self.pending_desktop_cfg_save = Some((cfg, now_ms + 250.0));
                 }
+                crate::player::desktop_lyrics::DesktopCommand::SetLyricEngine(engine) => {
+                    let val = match engine {
+                        model::LyricEngine::Classic => "classic",
+                        model::LyricEngine::Amll => "amll",
+                    };
+                    if let Some(live) = self.live.as_ref() {
+                        let _ = live.config.patch(serde_json::json!({
+                            "display": { "lyricEngine": val }
+                        }));
+                    }
+                    if let Some(disp) = self
+                        .settings
+                        .config
+                        .get_mut("display")
+                        .and_then(|v| v.as_object_mut())
+                    {
+                        disp.insert("lyricEngine".into(), serde_json::json!(val));
+                    }
+                    self.sync_profile_display();
+                }
             }
         }
         if self
@@ -918,6 +948,8 @@ impl PlayerView {
                 active_row,
                 active_row_index,
                 rows: Arc::clone(&self.children.desktop_rows_cache),
+                doc_rev: self.amll_doc_rev,
+                rows_rev: self.trans.rows_rev,
                 interlude_range,
                 sync_offset_ms: self.sync.offset_ms(),
                 volume_pct,

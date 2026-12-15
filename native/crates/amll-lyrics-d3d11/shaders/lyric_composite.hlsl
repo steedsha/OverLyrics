@@ -12,17 +12,18 @@ cbuffer CompositeParams : register(b0) {
     uint enable_blur;
     uint has_bloom;
     uint output_straight_alpha;
-    uint _pad0;
+    uint has_sharp_tex;
 };
 
-Texture2D defocus_src_tex : register(t0); // R8_UNORM
-Texture2D blur_near_tex   : register(t1); // R8_UNORM
-Texture2D blur_mid_tex    : register(t2); // R8_UNORM
-Texture2D blur_far_tex    : register(t3); // R8_UNORM
-Texture2D bloom_tex       : register(t4); // R8_UNORM
-Texture2D bloom_core_tex  : register(t5); // R8_UNORM
-Texture2D blur_lut_tex    : register(t6); // 1x256 R8_UNORM vertical blur_norm LUT
-SamplerState linear_clamp : register(s0);
+Texture2D defocus_src_tex  : register(t0); // R8_UNORM
+Texture2D blur_near_tex    : register(t1); // R8_UNORM
+Texture2D blur_mid_tex     : register(t2); // R8_UNORM
+Texture2D blur_far_tex     : register(t3); // R8_UNORM
+Texture2D bloom_tex        : register(t4); // R8_UNORM
+Texture2D bloom_core_tex   : register(t5); // R8_UNORM
+Texture2D blur_lut_tex     : register(t6); // 1x256 R8_UNORM vertical blur_norm LUT
+Texture2D sharp_premul_tex : register(t7); // Optional premultiplied BGRA8 foreground+shadow pass
+SamplerState linear_clamp  : register(s0);
 
 struct VsOut {
     float4 pos : SV_POSITION;
@@ -77,6 +78,11 @@ float4 ps_composite(VsOut i) : SV_TARGET {
     }
 
     lyrics *= feather;
+
+    if (has_sharp_tex != 0) {
+        float4 fg = sharp_premul_tex.Sample(linear_clamp, i.uv);
+        lyrics = fg + lyrics * (1.0 - fg.a);
+    }
 
     float4 bg = float4(clear_rgba.rgb * clear_rgba.a, clear_rgba.a);
     float4 out_premul = lyrics + bg * (1.0 - lyrics.a);

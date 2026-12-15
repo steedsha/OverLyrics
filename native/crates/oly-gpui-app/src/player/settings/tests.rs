@@ -318,12 +318,13 @@ mod separation_tests {
             .position(|&k| k == "beatFollow")
             .expect("beatFollow switch on appearance page");
         assert_eq!(
-            &keys_default[follow_pos + 1..follow_pos + 5],
+            &keys_default[follow_pos + 1..follow_pos + 6],
             &[
                 "beatFlashThreshold",
                 "beatFlashStrength",
                 "beatWobbleThreshold",
                 "beatWobbleStrength",
+                "posterBeatWobble",
             ]
         );
         assert_eq!(settings.value("beatFlashThreshold"), json!(1.08));
@@ -346,6 +347,7 @@ mod separation_tests {
             "beatFlashStrength",
             "beatWobbleThreshold",
             "beatWobbleStrength",
+            "posterBeatWobble",
         ] {
             assert!(!keys_off.contains(&hidden), "{hidden} should be hidden when beatFollow is off");
         }
@@ -358,12 +360,13 @@ mod separation_tests {
             .position(|&k| k == "beatFollow")
             .expect("beatFollow switch on appearance page");
         assert_eq!(
-            &keys_re_on[re_pos + 1..re_pos + 5],
+            &keys_re_on[re_pos + 1..re_pos + 6],
             &[
                 "beatFlashThreshold",
                 "beatFlashStrength",
                 "beatWobbleThreshold",
                 "beatWobbleStrength",
+                "posterBeatWobble",
             ]
         );
     }

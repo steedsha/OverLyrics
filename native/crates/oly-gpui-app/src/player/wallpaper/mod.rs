@@ -21,6 +21,7 @@ pub enum WallpaperCommand {
     SwitchToDesktopLyrics,
     ToggleShowCover,
     ToggleMotionCover,
+    ToggleFusionCover,
     SaveBarPos(f32, f32),
     ExitWallpaper,
 }

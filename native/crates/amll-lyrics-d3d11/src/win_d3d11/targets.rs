@@ -202,6 +202,7 @@ pub(super) struct SurfaceTargets {
     pub(super) height: u32,
     pub(super) dpi_scale: f32,
     pub(super) present: TexTarget,
+    pub(super) sharp_premul: Option<TexTarget>,
     pub(super) blur: Option<BlurTargets>,
     pub(super) bloom: Option<BloomTargets>,
 }
@@ -214,9 +215,22 @@ impl SurfaceTargets {
             height,
             dpi_scale,
             present,
+            sharp_premul: None,
             blur: None,
             bloom: None,
         })
+    }
+
+    pub(super) fn ensure_sharp_premul(&mut self, device: &ID3D11Device) -> Result<&TexTarget> {
+        if self.sharp_premul.is_none() {
+            self.sharp_premul = Some(TexTarget::new_bgra(
+                device,
+                self.width,
+                self.height,
+                "lyric sharp premul",
+            )?);
+        }
+        Ok(self.sharp_premul.as_ref().expect("ensured"))
     }
 
     pub(super) fn ensure_blur(&mut self, device: &ID3D11Device) -> Result<&BlurTargets> {

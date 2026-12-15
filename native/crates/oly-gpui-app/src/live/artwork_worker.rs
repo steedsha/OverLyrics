@@ -174,7 +174,9 @@ impl ArtworkWorker {
                     let smtc_min_dim = cover.as_ref().map_or(0, |c| c.width.min(c.height));
                     if worker_gen.load(std::sync::atomic::Ordering::Acquire) == generation {
                         *out.lock().unwrap_or_else(|e| e.into_inner()) = Some((generation, cover));
-                        if smtc_min_dim < 400 {
+                        // Fusion fills the full window height (1080p–4K), so upgrade any
+                        // sub-1000px SMTC thumbnail in the background when a crisper match exists.
+                        if smtc_min_dim < 1000 {
                             if let (Some(hd), Some(track)) = (&hd_for_worker, track) {
                                 let (lock, wake) = &**hd;
                                 lock.lock().unwrap_or_else(|e| e.into_inner()).job =

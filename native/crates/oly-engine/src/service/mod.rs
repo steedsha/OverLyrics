@@ -43,7 +43,7 @@ pub const PROBE_BUDGET_MS: u64 = 3500;
 /// Whole-round probe ceiling. Past this the list is delivered with the probe
 /// still running and `probed: false`.
 pub const PROBE_TOTAL_BUDGET_MS: u64 = 9000;
-pub const SEARCH_CACHE_MAX: usize = 240;
+pub const SEARCH_CACHE_MAX: usize = 96;
 pub const SEARCH_CACHE_TTL_MS: i64 = 10 * 60 * 1000;
 /// An empty result is only believed for 30 s: a cold song searched during a
 /// network wobble would otherwise poison the panel for ten minutes.
@@ -51,8 +51,8 @@ pub const SEARCH_CACHE_EMPTY_TTL_MS: i64 = 30 * 1000;
 pub const VARIANT_CANDIDATES_PER_SOURCE: usize = 6;
 pub const MAX_CANDIDATES: usize = 60;
 pub const LYRIC_RESPONSE_TTL_MS: i64 = 120_000;
-pub const LYRIC_RESPONSE_MAX: usize = 96;
-pub const LYRIC_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+pub const LYRIC_RESPONSE_MAX: usize = 48;
+pub const LYRIC_RESPONSE_BYTES: usize = 3 * 1024 * 1024;
 pub const LYRIC_RESPONSE_ITEM_BYTES: usize = 1024 * 1024;
 pub const SOURCE_MEMORY_MAX: usize = 400;
 

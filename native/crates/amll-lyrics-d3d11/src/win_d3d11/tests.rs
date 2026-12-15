@@ -571,3 +571,151 @@ fn overlyrics_shared_device_straight_alpha_hidpi_and_memory_fonts_contract() {
     assert_eq!(renderer.present_size(), (0, 0));
     assert_eq!(renderer.atlas_vram_bytes(), 0);
 }
+
+#[test]
+fn desktop_renderer_draws_horizontal_single_word_karaoke_and_vertical_mixed_script() {
+    let Ok(mut renderer) = LyricSurfaceRenderer::new_own() else {
+        return;
+    };
+    renderer.set_output_alpha_mode(OutputAlphaMode::Straight);
+    renderer
+        .resize_scaled(800, 144, 1.0)
+        .expect("resize horizontal desktop surface");
+
+    let doc = LyricDoc {
+        lines: vec![LyricLine {
+            start: Some(0),
+            end: Some(2400),
+            text: "Yeah".into(),
+            trans: "耶".into(),
+            words: vec![Word {
+                start: Some(200),
+                end: Some(2000),
+                text: "Yeah".into(),
+            }],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let style = LyricStyle::default();
+    let motion = MotionConfig::default();
+    let mut stage = LyricStage::new(style.clone(), motion);
+    stage.load_doc(&doc);
+
+    let row_state = stage
+        .build_row_render_state(0, 1100.0, true, false, true)
+        .expect("single-word row render state");
+    assert!(row_state.word_timed);
+    assert_eq!(row_state.words.len(), 1);
+    assert!(
+        row_state.words[0].fill_progress > 0.2 && row_state.words[0].fill_progress < 0.8,
+        "single-word line must progress smoothly mid-word, got {}",
+        row_state.words[0].fill_progress
+    );
+
+    let horiz_scene = super::DesktopLyricScene {
+        doc_rev: 1,
+        playhead_ms: 1100.0,
+        text_rgb: [1.0, 1.0, 1.0],
+        shadow: super::DesktopShadow::default(),
+        horiz_rows: vec![super::DesktopHorizRow {
+            row_id: 0,
+            row: row_state,
+            y: 36.0,
+            scale: 1.0,
+            alpha: 1.0,
+            unlit_alpha: 0.52,
+            trans_alpha: 0.85,
+            font_size: 36.0,
+            trans_font_size: 20.0,
+            align: LineAlign::Center,
+            origin_x: 24.0,
+            avail_w: 752.0,
+            scroll_x: 0.0,
+            trans_scroll_x: 0.0,
+            clip_x: None,
+            trans_clip_x: None,
+        }],
+        vert_cols: Vec::new(),
+        interlude: None,
+        fallback: None,
+    };
+    renderer
+        .render_desktop(&horiz_scene, &style, &motion)
+        .expect("render horizontal desktop scene");
+    let lit_horiz = count_visible_alpha_pixels(&renderer);
+    assert!(lit_horiz > 100, "horizontal desktop scene produced {lit_horiz} visible pixels");
+
+    let batches_after_first = renderer.atlas_d2d_batches();
+    renderer
+        .render_desktop(&horiz_scene, &style, &motion)
+        .expect("steady-state horizontal desktop re-render");
+    assert_eq!(
+        renderer.atlas_d2d_batches(),
+        batches_after_first,
+        "steady desktop playback should perform 0 D2D1 draws"
+    );
+
+    renderer
+        .resize_scaled(160, 600, 1.0)
+        .expect("resize vertical desktop surface");
+    let vert_scene = super::DesktopLyricScene {
+        doc_rev: 1,
+        playhead_ms: 1100.0,
+        text_rgb: [0.8, 0.92, 1.0],
+        shadow: super::DesktopShadow::default(),
+        horiz_rows: Vec::new(),
+        vert_cols: vec![super::DesktopVertCol {
+            col_cx: 80.0,
+            clip_left: 0.0,
+            clip_right: 160.0,
+            vis_top: 18.0,
+            vis_bottom: 582.0,
+            overflowing: false,
+            alpha: 1.0,
+            unlit_alpha: 0.52,
+            weight: 600,
+            tokens: vec![
+                super::DesktopVertToken {
+                    text: "爱".into(),
+                    rotated: false,
+                    cy: 120.0,
+                    font_size: 36.0,
+                    sweep_progress: 0.5,
+                    word_timed: true,
+                    scale: 1.05,
+                    lift_px: -2.0,
+                    glow_alpha: 0.6,
+                    edge_alpha: 1.0,
+                },
+                super::DesktopVertToken {
+                    text: "Yeah".into(),
+                    rotated: true,
+                    cy: 240.0,
+                    font_size: 33.0,
+                    sweep_progress: 0.5,
+                    word_timed: true,
+                    scale: 1.0,
+                    lift_px: 0.0,
+                    glow_alpha: 0.0,
+                    edge_alpha: 1.0,
+                },
+            ],
+        }],
+        interlude: Some(super::DesktopInterlude {
+            cx: 80.0,
+            cy: 420.0,
+            dot_d: 10.0,
+            dot_g: 7.0,
+            dot_opacities: [1.0, 0.6, 0.3],
+            opacity: 1.0,
+            vertical: true,
+        }),
+        fallback: None,
+    };
+    renderer
+        .render_desktop(&vert_scene, &style, &motion)
+        .expect("render vertical desktop scene");
+    let lit_vert = count_visible_alpha_pixels(&renderer);
+    assert!(lit_vert > 100, "vertical desktop scene produced {lit_vert} visible pixels");
+}

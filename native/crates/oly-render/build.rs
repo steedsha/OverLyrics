@@ -38,6 +38,7 @@ fn compile_hlsl(fxc: &Path, src: &Path, entry: &str, target: &str, out: &Path) -
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(oly_precompiled_shaders)");
     println!("cargo:rerun-if-changed=shaders/background.hlsl");
+    println!("cargo:rerun-if-changed=shaders/fusion.hlsl");
     println!("cargo:rerun-if-changed=shaders/video.hlsl");
 
     let Ok(out_dir) = env::var("OUT_DIR").map(PathBuf::from) else {
@@ -58,6 +59,9 @@ fn main() {
         ("shaders/background.hlsl", "copy_fragment", "ps_4_1", "bg_copy_ps.dxbc"),
         ("shaders/video.hlsl", "video_vertex", "vs_4_0", "video_vs.dxbc"),
         ("shaders/video.hlsl", "video_fragment", "ps_4_0", "video_ps.dxbc"),
+        ("shaders/fusion.hlsl", "vs_main", "vs_4_1", "fusion_vs.dxbc"),
+        ("shaders/fusion.hlsl", "ps_poster_blend", "ps_4_1", "fusion_ps.dxbc"),
+        ("shaders/fusion.hlsl", "ps_copy", "ps_4_1", "fusion_copy_ps.dxbc"),
     ];
 
     let all_ok = jobs.iter().all(|(src, entry, target, out)| {

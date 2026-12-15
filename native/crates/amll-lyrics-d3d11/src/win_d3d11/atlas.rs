@@ -32,8 +32,9 @@ use windows_numerics::{Matrix3x2, Vector2};
 
 /// Gutter in physical pixels between adjacent atlas slots so 4-tap area filters never bleed.
 const SLOT_GUTTER_PX: u32 = 2;
-/// Maximum mono pages before recycling (2 × 4 MB = 8 MB hard VRAM cap for all lyrics).
-const MAX_MONO_PAGES: usize = 2;
+/// Maximum mono pages before recycling (up to 4 × 4 MB = 16 MB worst-case lazy VRAM cap
+/// so dense wrapped lyrics at 2x–3x DPI never overflow within a single visible frame).
+const MAX_MONO_PAGES: usize = 4;
 
 const DRAW_TEXT_OPTS_MONO: D2D1_DRAW_TEXT_OPTIONS = D2D1_DRAW_TEXT_OPTIONS_NO_SNAP;
 const DRAW_TEXT_OPTS_COLOR: D2D1_DRAW_TEXT_OPTIONS = D2D1_DRAW_TEXT_OPTIONS(
@@ -47,6 +48,8 @@ pub(super) enum AtlasKey {
     RowRoma(usize),
     RowChar(usize, u32, u32),
     Credits(u64),
+    DesktopText(u64),
+    DesktopChar(u64, u32, u32),
 }
 
 /// Allocated region inside an atlas page.
@@ -288,15 +291,13 @@ impl RowAtlas {
         self.raster_scale
     }
 
-    /// Updates target supersampling scale & page dimensions (4096×1024 A8 = 4 MB for 4K wide lines,
-    /// 2048×1024 A8 = 2 MB for Window mode, 2048×2048 A8 = 4 MB for 1080p full-width).
+    /// Updates target supersampling scale & page dimensions (4096×2048 A8 for 4K wide lines,
+    /// 2048×2048 A8 for standard/Fusion lyric columns so dense wrapped verses never thrash).
     pub(super) fn configure(&mut self, dpi_scale: f32, logical_w: f32) {
         let target_scale = dpi_scale.max(2.0).clamp(1.0, 3.0);
         let max_line_px = (logical_w * target_scale).ceil() as u32 + 64;
         let (pw, ph) = if max_line_px > 2048 {
-            (4096, 1024)
-        } else if logical_w <= 900.0 {
-            (2048, 1024)
+            (4096, 2048)
         } else {
             (2048, 2048)
         };
@@ -353,8 +354,11 @@ impl RowAtlas {
     /// Rasterizes every pending job in `jobs`, grouping writes into at most ONE
     /// Direct2D `BeginDraw`/`EndDraw` call per touched atlas page.
     ///
-    /// Returns `Ok(true)` if the atlas ran out of room and cleared all pages,
-    /// signaling the caller to re-collect all visible rows for this frame.
+    /// When `allow_recycle` is true and the atlas runs out of room, clears all
+    /// pages and returns `Ok(true)` so the caller retries once with only the
+    /// currently visible rows. On the retry pass (`allow_recycle == false`), an
+    /// extreme overflow keeps every already-scheduled slot instead of wiping
+    /// the frame blank.
     pub(super) fn rasterize_jobs(
         &mut self,
         device: &ID3D11Device,
@@ -362,12 +366,13 @@ impl RowAtlas {
         normal_params: Option<&IDWriteRenderingParams>,
         outline_params: Option<&IDWriteRenderingParams>,
         jobs: &[RasterJob],
+        allow_recycle: bool,
     ) -> Result<bool> {
         if jobs.is_empty() {
             return Ok(false);
         }
 
-        // Phase A: allocate slots for all jobs; signal recycle on overflow.
+        // Phase A: allocate slots for all jobs; signal recycle on first-pass overflow.
         let mut scheduled: Vec<(usize, usize, AtlasSlot)> = Vec::with_capacity(jobs.len());
         for (ji, job) in jobs.iter().enumerate() {
             if self.slots.contains_key(&job.key) {
@@ -388,8 +393,11 @@ impl RowAtlas {
 
             let alloc = self.alloc_slot(device, d2d_factory, px_w, px_h, job.is_color)?;
             let Some((page_idx, px_x, px_y)) = alloc else {
-                self.clear_slots();
-                return Ok(true);
+                if allow_recycle {
+                    self.clear_slots();
+                    return Ok(true);
+                }
+                break;
             };
             let page = &self.pages[page_idx];
             let inv_w = 1.0 / page.width as f32;
@@ -530,7 +538,7 @@ impl RowAtlas {
             if color_count >= 1 {
                 return Ok(None);
             }
-            let mut page = AtlasPage::new(device, d2d_factory, 2048.min(self.page_w), 1024, false)?;
+            let mut page = AtlasPage::new(device, d2d_factory, 2048.min(self.page_w), 2048, false)?;
             let pos = page.try_alloc(px_w, px_h);
             let idx = self.pages.len();
             self.pages.push(page);
@@ -544,5 +552,20 @@ impl RowAtlas {
         let idx = self.pages.len();
         self.pages.push(page);
         Ok(pos.map(|(x, y)| (idx, x, y)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn configure_preserves_full_2048_page_height_for_fusion_and_4k_viewports() {
+        let mut atlas = RowAtlas::new();
+        atlas.configure(1.0, 820.0);
+        assert_eq!((atlas.page_w, atlas.page_h), (2048, 2048));
+        atlas.configure(2.0, 1280.0);
+        assert_eq!((atlas.page_w, atlas.page_h), (4096, 2048));
+        assert!(MAX_MONO_PAGES >= 4);
     }
 }

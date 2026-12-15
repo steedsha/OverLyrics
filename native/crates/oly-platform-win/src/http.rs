@@ -145,6 +145,16 @@ pub fn download_exe_verified(
     expected_sha256: Option<&str>,
     timeout_ms: u64,
 ) -> Result<u64, String> {
+    download_exe_verified_with_progress(url, dest, expected_sha256, timeout_ms, |_, _| {})
+}
+
+pub fn download_exe_verified_with_progress(
+    url: &str,
+    dest: &Path,
+    expected_sha256: Option<&str>,
+    timeout_ms: u64,
+    mut on_progress: impl FnMut(u64, Option<u64>),
+) -> Result<u64, String> {
     use sha2::{Digest, Sha256};
 
     let parsed = validate_url(url)?;
@@ -161,6 +171,8 @@ pub fn download_exe_verified(
     if !response.status().is_success() {
         return Err(format!("HTTP {}", response.status().as_u16()));
     }
+    let content_length = response.content_length();
+    on_progress(0, content_length);
     let write_result = (|| -> Result<u64, String> {
         let mut file = File::create(&tmp).map_err(|e| e.to_string())?;
         let mut hasher = Sha256::new();
@@ -184,6 +196,7 @@ pub fn download_exe_verified(
             }
             hasher.update(&buf[..n]);
             file.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+            on_progress(total, content_length);
         }
         if total < 64 * 1024 || head != *b"MZ" {
             return Err("下载文件不是有效的 Windows 可执行程序".into());

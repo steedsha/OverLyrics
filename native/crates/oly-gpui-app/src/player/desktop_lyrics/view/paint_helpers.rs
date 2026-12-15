@@ -61,7 +61,7 @@ impl DesktopLyricsView {
     }
 }
 
-pub(super) fn word_progress(pos_ms: f64, start_ms: f64, end_ms: f64) -> f32 {
+pub(in crate::player::desktop_lyrics) fn word_progress(pos_ms: f64, start_ms: f64, end_ms: f64) -> f32 {
     if !pos_ms.is_finite() || !start_ms.is_finite() || !end_ms.is_finite() {
         return 0.0;
     }

@@ -39,13 +39,18 @@ impl Render for PlayerView {
         // An offscreen capture pins the clock for one painted frame, then
         // reads that frame's scene back on the next pass.
         self.step_offscreen_capture(window, cx);
+        let has_any_cover = self.has_any_cover();
+        let effective_fusion = self.display.uses_fusion() && has_any_cover;
         let target_morph = if self.playing { 1.0 } else { 0.0 };
-        let target_cover_scale = if self.playing { 1.0 } else { 0.74 };
+        let target_cover_scale = if self.playing || effective_fusion { 1.0 } else { 0.74 };
         let target_cover_vis = if self.display.show_cover { 1.0 } else { 0.0 };
+        let target_fusion_mix = if effective_fusion { 1.0 } else { 0.0 };
         if self.frames <= 1 || (self.cfg.capture_rgba.is_some() && !self.playing) {
             self.play_morph = crate::player::interaction::state_icon_spring(target_morph);
             self.cover_scale_spring.set_position(target_cover_scale);
             self.cover_vis_spring.set_position(target_cover_vis);
+            self.fusion_mix_spring.set_position(target_fusion_mix);
+            self.fusion_enter_alpha = if render_mode == Mode::Window { 1.0 } else { 0.0 };
         } else {
             self.play_morph.set_target_position(target_morph);
             self.play_morph.update(dt / 1000.0);
@@ -53,6 +58,9 @@ impl Render for PlayerView {
             self.cover_scale_spring.update(dt / 1000.0);
             self.cover_vis_spring.set_target_position(target_cover_vis);
             self.cover_vis_spring.update(dt / 1000.0);
+            self.fusion_mix_spring.set_target_position(target_fusion_mix);
+            self.fusion_mix_spring.update(dt / 1000.0);
+            self.fusion_enter_alpha = if render_mode == Mode::Window { 1.0 } else { 0.0 };
         }
 
         // A bounded run writes its evidence and quits, so the harness reads
@@ -136,6 +144,65 @@ impl Render for PlayerView {
         } else {
             1.0
         };
+        let fusion_mix_raw = if render_mode == Mode::Window {
+            self.fusion_mix_spring.position().clamp(0.0, 1.0) as f32
+        } else {
+            0.0
+        };
+        if render_mode == Mode::Window
+            && fusion_mix_raw > 0.001
+            && fusion_mix_raw < 0.999
+            && self.display.immersion_background
+            && self.display.show_cover
+        {
+            let vp_size = window.viewport_size();
+            let (vw, vh) = (f32::from(vp_size.width), f32::from(vp_size.height));
+            let screen = cx
+                .primary_display()
+                .map(|d| {
+                    let b = d.bounds();
+                    (f32::from(b.size.width), f32::from(b.size.height))
+                })
+                .unwrap_or((vw, vh));
+            let mut d_classic = self.display;
+            d_classic.cover_layout = model::CoverLayout::Classic;
+            let mut d_fusion = self.display;
+            d_fusion.cover_layout = model::CoverLayout::Fusion;
+            let mc = model::metrics(vw, vh, screen, window.is_fullscreen(), &d_classic);
+            let mf = model::metrics(vw, vh, screen, window.is_fullscreen(), &d_fusion);
+            let t = fusion_mix_raw;
+            let lerp_f = |a: f32, b: f32| a + (b - a) * t;
+            let lerp_box = |a: Box4, b: Box4| {
+                Box4::new(
+                    lerp_f(a.x, b.x),
+                    lerp_f(a.y, b.y),
+                    lerp_f(a.w, b.w),
+                    lerp_f(a.h, b.h),
+                )
+            };
+            // Smoothly glide controls and lyrics between Classic and Fusion while
+            // keeping the Classic cover card square (interpolating toward a square
+            // anchor instead of Fusion's tall placeholder box prevents aspect warping)
+            // and keeping the target lyric wrap width steady (X-only slide).
+            m.wide_left = lerp_f(mc.wide_left, mf.wide_left);
+            m.column = lerp_f(mc.column, mf.column);
+            m.ui_scale = lerp_f(mc.ui_scale, mf.ui_scale);
+            let card_drift_x = (mf.wide_left - mc.wide_left) * 0.35 * t;
+            m.cover = Box4::new(mc.cover.x + card_drift_x, mc.cover.y, mc.cover.w, mc.cover.h);
+            m.art_height = mc.art_height;
+            m.cover_meta_top = lerp_f(mc.cover_meta_top, mf.cover_meta_top);
+            m.progress = lerp_box(mc.progress, mf.progress);
+            m.toolbar = lerp_box(mc.toolbar, mf.toolbar);
+            let target_lx = if effective_fusion {
+                mf.lyrics.x
+            } else {
+                mc.lyrics.x
+            };
+            let cur_lx = lerp_f(mc.lyrics.x, mf.lyrics.x);
+            let dx = cur_lx - target_lx;
+            m.lyric_viewport.x += dx;
+            m.lyrics.x += dx;
+        }
         if render_mode == Mode::Window && cover_vis > 0.001 && cover_vis < 0.999 {
             let vp_size = window.viewport_size();
             let (vw, vh) = (f32::from(vp_size.width), f32::from(vp_size.height));
@@ -232,10 +299,72 @@ impl Render for PlayerView {
             || (self.display.immersion_background
                 && (matches!(render_mode, Mode::Window) || self.display.immersion_compact));
         let render_bg = immersion && self.settings_host.is_none();
+        // Advance cover crossfade & motion fade BEFORE `scene.tick` so Fusion and
+        // Classic surfaces stay on the exact same frame with zero 1-frame lag pops.
+        self.sync_cover_surface(window, dt);
+        let dt_s = (dt.clamp(0.0, 100.0)) / 1000.0;
+        let motion_frame_ready_pre = self
+            .scene
+            .as_ref()
+            .is_some_and(PlayerScene::has_motion_frame);
+        let keep_motion_alive = self.display.motion_cover
+            && self.display.show_cover
+            && window.is_visible()
+            && !self.wp.sleeping;
+        if keep_motion_alive {
+            if motion_frame_ready_pre && render_mode != Mode::Lyrics && !self.motion_art.frozen_for_switch {
+                self.motion_art.fade = (self.motion_art.fade + (dt_s as f32) / 0.45).min(1.0);
+            }
+        } else if self.motion_surface.is_some()
+            && self.motion_art.fade > 0.0
+            && window.is_visible()
+            && !self.wp.sleeping
+            && self.cover_vis_spring.position() > 0.001
+        {
+            self.motion_art.fade = (self.motion_art.fade - (dt_s as f32) / 0.36).max(0.0);
+            if self.motion_art.fade <= 0.001 {
+                self.motion_art.fade = 0.0;
+                self.clear_motion_surface(window);
+                self.motion_art.dispatched = None;
+                self.motion_art.debounce_deadline_ms = None;
+                self.motion_art.frozen_for_switch = false;
+            }
+        } else {
+            self.motion_art.fade = 0.0;
+            self.motion_art.frozen_for_switch = false;
+            if self.motion_surface.is_some()
+                || self.scene.as_ref().is_some_and(PlayerScene::has_motion)
+            {
+                self.clear_motion_surface(window);
+                self.motion_art.dispatched = None;
+                self.motion_art.debounce_deadline_ms = None;
+            }
+        }
+        let motion_alpha = {
+            let s = self.motion_art.fade.clamp(0.0, 1.0);
+            s * s * (3.0 - 2.0 * s)
+        };
+        let fusion_enter_t = if render_mode == Mode::Window && render_bg {
+            (content_alpha.clamp(0.0, 1.0) * cover_vis).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let fusion_active_now =
+            render_mode == Mode::Window && render_bg && fusion_mix_raw > 0.001 && fusion_enter_t > 0.001;
+        let mut hevc_open_failed_path: Option<PathBuf> = None;
         if let Some(scene) = self.scene.as_mut() {
             if let Some(path) = motion_path {
                 if let Err(error) = scene.open_motion_looped(&path) {
                     log::warn!("live motion cover {}: {error:#}", path.display());
+                    if path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.ends_with("_hevc.mp4"))
+                    {
+                        hevc_open_failed_path = Some(path);
+                    }
+                } else {
+                    self.motion_art.frozen_for_switch = false;
                 }
             }
             scene.set_beat(crate::player::scene::BeatConfig {
@@ -248,7 +377,8 @@ impl Render for PlayerView {
             });
             if render_bg && window.is_visible() && !self.wp.sleeping {
                 // Cap blurred immersion background target to 1280px longest edge
-                // to save up to 9x VRAM & fragment work on 2K/4K displays.
+                // to save up to 9x VRAM & fragment work on 2K/4K displays;
+                // Fusion's composite target still runs at full `phys` resolution.
                 let max_edge = phys.0.max(phys.1);
                 let (bg_w, bg_h) = if max_edge > 1280 {
                     let s = 1280.0 / max_edge as f32;
@@ -266,8 +396,33 @@ impl Render for PlayerView {
                 scene.resize(1, 1);
             }
             if window.is_visible() && !self.wp.sleeping {
-                if let Err(error) = scene.tick(now, self.position_ms, tick_playing, render_bg) {log::warn!("scene tick: {error:#}");}
+                let fusion_cfg = crate::player::scene::FusionFrame {
+                    enabled: fusion_active_now,
+                    output_size: phys,
+                    fusion_mix: fusion_mix_raw,
+                    enter_alpha: fusion_enter_t,
+                    pump_motion: render_mode != Mode::Lyrics && !self.motion_art.frozen_for_switch,
+                    lyrics_x_norm: (m.lyric_viewport.x / m.win_w.max(1.0)).clamp(0.42, 0.65),
+                    center_t,
+                    poster_beat_wobble: self.display.poster_beat_wobble,
+                    cover_fade: self.motion_art.cover_fade,
+                    motion_alpha,
+                };
+                if let Err(error) = scene.tick(now, self.position_ms, tick_playing, render_bg, fusion_cfg) {
+                    log::warn!("scene tick: {error:#}");
+                }
+            } else {
+                // Reclaim full-resolution Fusion output target (~33 MB at 4K) while
+                // the window is hidden or wallpaper-sleeping.
+                scene.reclaim_fusion_output();
             }
+        }
+        if let Some(bad_hevc) = hevc_open_failed_path {
+            let _ = std::fs::remove_file(&bad_hevc);
+            self.motion_art.dispatched = None;
+            self.motion_art.debounce_deadline_ms = None;
+            self.change_setting("motionUltraHevc", serde_json::json!(false));
+            self.show_toast("系统缺少 HEVC 解码扩展，已自动回退高清 H.264");
         }
         self.sync_background(window, scale, render_bg && window.is_visible());
         if self.settings_host.is_none() && self.native_background!=Some(immersion){
@@ -296,7 +451,6 @@ impl Render for PlayerView {
             }
         }
         self.sync_motion(window);
-        self.sync_cover_surface(window, dt);
 
         // Rows first: laying them out is what gives the scroll engine its
         // bounds, and the lyric scrollbar's thumb is a function of those bounds.
@@ -965,7 +1119,7 @@ impl Render for PlayerView {
             let size = if is_cover {
                 (
                     268.0_f64.min(viewport.0 - 16.0),
-                    (VERSION_HEADER as f64 + 2.0 * COVER_SWITCH_ROW as f64 + 8.0).min(viewport.1 - 16.0),
+                    (VERSION_HEADER as f64 + 3.0 * COVER_SWITCH_ROW as f64 + 8.0).min(viewport.1 - 16.0),
                 )
             } else {
                 (
@@ -1013,7 +1167,7 @@ impl Render for PlayerView {
                 );
                 if picker_open {
                     if is_cover {
-                        for i in 0..2u8 {
+                        for i in 0..3u8 {
                             hot.push((
                                 Hot::CoverSwitch(i),
                                 cover_switch_row_rect(rect.left as f32, rect.top as f32, rect.width as f32, i),
@@ -1761,48 +1915,6 @@ impl Render for PlayerView {
                 .as_ref()
                 .and_then(|l| l.model.packet.as_ref())
                 .is_some_and(|p| !p.idle && !p.app.trim().is_empty());
-        let dt_s = (dt.clamp(0.0, 100.0)) / 1000.0;
-        let motion_frame_ready = self.motion_surface.is_some()
-            && self
-                .scene
-                .as_ref()
-                .is_some_and(PlayerScene::has_motion_frame);
-        let want_motion = self.display.motion_cover
-            && self.display.show_cover
-            && render_mode != Mode::Lyrics
-            && window.is_visible()
-            && !self.wp.sleeping;
-        if want_motion {
-            if motion_frame_ready {
-                self.motion_art.fade = (self.motion_art.fade + (dt_s as f32) / 0.45).min(1.0);
-            }
-        } else if self.motion_surface.is_some()
-            && self.motion_art.fade > 0.0
-            && window.is_visible()
-            && !self.wp.sleeping
-            && self.cover_vis_spring.position() > 0.001
-        {
-            self.motion_art.fade = (self.motion_art.fade - (dt_s as f32) / 0.36).max(0.0);
-            if self.motion_art.fade <= 0.001 {
-                self.motion_art.fade = 0.0;
-                self.clear_motion_surface(window);
-                self.motion_art.dispatched = None;
-                self.motion_art.debounce_deadline_ms = None;
-            }
-        } else {
-            self.motion_art.fade = 0.0;
-            if self.motion_surface.is_some()
-                || self.scene.as_ref().is_some_and(PlayerScene::has_motion)
-            {
-                self.clear_motion_surface(window);
-                self.motion_art.dispatched = None;
-                self.motion_art.debounce_deadline_ms = None;
-            }
-        }
-        let motion_alpha = {
-            let s = self.motion_art.fade.clamp(0.0, 1.0);
-            s * s * (3.0 - 2.0 * s)
-        };
         let empty_notice = if render_mode == Mode::Window
             && self.rows.is_empty()
             && !self.lyrics_hidden()
@@ -1830,18 +1942,17 @@ impl Render for PlayerView {
         let mut cover_switch_fractions = [
             if self.settings.value(oly_core::config::keys::SHOW_COVER).as_bool().unwrap_or(true) { 1.0 } else { 0.0 },
             if self.settings.value(oly_core::config::keys::MOTION_COVER).as_bool().unwrap_or(true) { 1.0 } else { 0.0 },
+            if self.display.cover_layout == model::CoverLayout::Fusion { 1.0 } else { 0.0 },
         ];
         if self.panel_motion[2].visible() {
             let sw_rate = 1.0 - (-dt as f32 / 55.0).exp();
             if self.picker_kind == PickerKind::Cover {
-                for (idx, (spring_key, setting_key)) in [
-                    ("cover:showCover", "showCover"),
-                    ("cover:motionCover", "motionCover"),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    let on = self.settings.value(setting_key).as_bool().unwrap_or(true);
+                let targets = [
+                    ("cover:showCover", self.settings.value("showCover").as_bool().unwrap_or(true)),
+                    ("cover:motionCover", self.settings.value("motionCover").as_bool().unwrap_or(true)),
+                    ("cover:fusionCover", self.display.cover_layout == model::CoverLayout::Fusion),
+                ];
+                for (idx, (spring_key, on)) in targets.into_iter().enumerate() {
                     let target = if on { 1.0_f32 } else { 0.0 };
                     let frac = self.smart_switch_fracs.entry(spring_key.to_string()).or_insert(target);
                     *frac += (target - *frac) * sw_rate;
@@ -1951,139 +2062,18 @@ impl Render for PlayerView {
             if let Some(mut old) = self.glass.tab_lens.take() { old.destroy(window); }
         }
         self.last_fullscreen = window.is_fullscreen();
-        // Progress bar hover/drag time preview bubble
-        let seek_preview_tip = if !self.wp.active
-            && self.settings_host.is_none()
-            && !self.settings.open
-            && !self.tool.panels().any_open()
-            && self.duration_ms > 0.0
-            && chrome.progress.w > 20.0
-        {
-            let prog_fb = self
-                .feedback
-                .iter()
-                .find(|(k, _)| *k == Hot::Progress)
-                .map(|(_, f)| *f)
-                .unwrap_or_default();
-            let dragging = self.pressed == Some(Hot::Progress);
-            let hovered = self
-                .cursor
-                .is_some_and(|(mx, my)| chrome.progress.contains(mx, my));
-            if dragging || hovered {
-                let frac = if dragging {
-                    (self.seek_preview_ms.unwrap_or(self.position_ms) / self.duration_ms).clamp(0.0, 1.0) as f32
-                } else {
-                    let mx = self.cursor.map(|(x, _)| x).unwrap_or(chrome.progress.x);
-                    ((mx - chrome.progress.x) / chrome.progress.w.max(1.0)).clamp(0.0, 1.0)
-                };
-                let tip_a = if dragging { 1.0 } else { prog_fb.hover.clamp(0.0, 1.0) };
-                if tip_a > 0.04 {
-                    let ax = chrome.progress.x + chrome.progress.w * frac;
-                    Some((
-                        chrome::format_time_mmss(frac as f64 * self.duration_ms),
-                        Box4::new(ax - 1.0, chrome.progress.y - 2.0, 2.0, chrome.progress.h),
-                        tip_a,
-                    ))
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-
-        // Main-window icon-only button hover tooltip (450ms delay, smooth fade)
-        let tip_hit = if !self.wp.active
-            && self.settings_host.is_none()
-            && !self.settings.open
-            && !self.tool.panels().any_open()
-            && self.pressed.is_none()
-        {
-            self.cursor
-                .and_then(|(mx, my)| pointer_hit(&self.hot, &self.panel_bounds, mx, my))
-                .filter(|h| {
-                    matches!(
-                        h,
-                        Hot::WindowPin
-                            | Hot::AlbumReturn
-                            | Hot::LyricsToggle
-                            | Hot::Fold
-                    )
-                })
-        } else {
-            None
-        };
-        let mut tooltip_wait_ms: Option<u64> = None;
-        let tip_ready = match tip_hit {
-            Some(h) => {
-                let since = match self.tooltip_hover {
-                    Some((prev, t)) if prev == h => t,
-                    _ => {
-                        self.tooltip_hover = Some((h, now));
-                        now
-                    }
-                };
-                if now - since >= 450.0 {
-                    true
-                } else {
-                    tooltip_wait_ms = Some(((460.0 - (now - since)).clamp(30.0, 460.0)) as u64);
-                    false
-                }
-            }
-            None => {
-                self.tooltip_hover = None;
-                false
-            }
-        };
-        let tip_target = if tip_ready { 1.0 } else { 0.0 };
-        self.tooltip_alpha = model::step_opacity(
-            self.tooltip_alpha,
-            tip_target,
-            dt,
-            if tip_target > 0.5 { 140.0 } else { 100.0 },
-            false,
-        );
-        let tooltip_animating = (self.tooltip_alpha - tip_target).abs() > 0.005;
-        let tooltip = if self.tooltip_alpha > 0.01 {
-            tip_hit.and_then(|h| {
-                let rect = self.hot.iter().find(|(k, _)| *k == h).map(|(_, r)| *r)?;
-                let label = match h {
-                    Hot::WindowPin => if self.always_on_top { "取消置顶" } else { "窗口置顶" },
-                    Hot::AlbumReturn => "返回歌词",
-                    Hot::LyricsToggle => if self.lyrics_hidden() { "显示歌词" } else { "隐藏歌词" },
-                    Hot::Fold => if render_mode == Mode::Mini { "展开歌词" } else { "收起为迷你模式" },
-                    _ => return None,
-                };
-                Some((label.to_string(), rect, self.tooltip_alpha))
-            })
-        } else {
-            None
-        };
-
-        // Main-window refined toast lifecycle
-        let toast_active = self.toast.as_ref().is_some_and(|(_, until)| now < *until);
-        let toast_target = if toast_active { 1.0 } else { 0.0 };
-        self.toast_alpha = model::step_opacity(
-            self.toast_alpha,
-            toast_target,
-            dt,
-            if toast_target > 0.5 { 140.0 } else { 240.0 },
-            false,
-        );
-        if !toast_active && self.toast_alpha <= 0.004 {
-            self.toast = None;
-        }
-        let toast_animating = (self.toast_alpha - toast_target).abs() > 0.004 || toast_active;
-        let toast = self
-            .toast
-            .as_ref()
-            .filter(|_| self.toast_alpha > 0.008 && !self.wp.active && self.settings_host.is_none())
-            .map(|(msg, _)| (msg.clone(), self.toast_alpha));
+        let render_overlays::FrameOverlays {
+            seek_preview_tip,
+            tooltip,
+            toast,
+            tooltip_wait_ms,
+            tooltip_animating,
+            toast_animating,
+        } = self.compute_frame_overlays(render_mode, &chrome, now, dt);
 
         let plan = Plan {settings_only:self.settings_host.is_some(),
             immersion,
+            fusion_mix: if render_mode == Mode::Window && render_bg { fusion_mix_raw } else { 0.0 },
             metrics: m.clone(),
             chrome: chrome.clone(),
             bg: if !immersion || !self.scene.as_ref().is_some_and(PlayerScene::has_background) { None } else { self.bg_surface },
@@ -2216,6 +2206,8 @@ impl Render for PlayerView {
             || (self.lyrics_reveal_alpha > 0.001 && self.lyrics_reveal_alpha < 0.999)
             || !self.cover_scale_spring.arrived()
             || !self.cover_vis_spring.arrived()
+            || !self.fusion_mix_spring.arrived()
+            || (render_mode == Mode::Window && self.fusion_enter_alpha < 0.999)
             || self.mode_lens.pending()
             || self.staged_mode.is_some()
             || self.pending_mode.is_some()
@@ -2325,7 +2317,9 @@ impl Render for PlayerView {
                     }).detach();
                 }
             }
-            if self.source == Source::Live && !self.live_poll_pending {
+            if (self.source == Source::Live || crate::updater::global().is_busy())
+                && !self.live_poll_pending
+            {
                 self.live_poll_pending = true;
                 let poll_ms = if window.is_visible() && !self.wp.sleeping { 120 } else { 250 };
                 let timer = cx.background_executor().timer(std::time::Duration::from_millis(poll_ms));

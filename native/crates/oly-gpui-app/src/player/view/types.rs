@@ -421,6 +421,7 @@ pub(super) fn album_return_rect() -> Box4 {
 pub(super) struct Plan {
     pub(super) settings_only: bool,
     pub(super) immersion: bool,
+    pub(super) fusion_mix: f32,
     pub(super) metrics: Metrics,
     pub(super) chrome: Chrome,
     pub(super) bg: Option<CustomSurfaceHandle>,
@@ -485,7 +486,7 @@ pub(super) struct Plan {
     pub(super) lyrics_visible: bool,
     pub(super) lyrics_alpha: f32,
     pub(super) smart_switch_fractions: Vec<(String, f32)>,
-    pub(super) cover_switch_fractions: [f32; 2],
+    pub(super) cover_switch_fractions: [f32; 3],
     pub(super) empty_notice: Option<String>,
     pub(super) island: Option<(Box4, f32)>,
     pub(super) island_glass_panel: Option<PlanPanel>,

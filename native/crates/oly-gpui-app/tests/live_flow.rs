@@ -450,6 +450,7 @@ fn motion_worker_disabled_and_cancel_behave_cleanly() {
         "1989".into(),
         false,
         500,
+        oly_engine::motion_cover::MotionQuality::HighH264,
     );
     let deadline = Instant::now() + Duration::from_secs(2);
     let mut answer = None;

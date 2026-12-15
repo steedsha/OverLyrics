@@ -33,9 +33,9 @@ const MAX_LIVE_TEXTURES: u64 = 3 * TEXTURES_PER_SCENE;
 const WARM_FRAMES: u32 = 30;
 /// The acceptance plan's switch count.
 const SWITCHES: u8 = 20;
-/// Scratch bitmaps one preparation pass allocates: probe, padded canvas,
-/// artwork square, downscale, blur.
-const SCRATCH_PER_PREPARATION: u64 = 5;
+/// Scratch bitmaps one preparation pass allocates: probe, working padded canvas
+/// (290x290), working artwork square (200x200), blur output (290x290).
+const SCRATCH_PER_PREPARATION: u64 = 4;
 
 /// A framed cover that changes with the switch index.
 ///
@@ -218,40 +218,32 @@ fn twenty_preparations_leave_no_scratch_bitmaps_behind() {
 
 #[test]
 fn the_scratch_peak_stays_under_its_budget() {
-    // The documented peak is the padded canvas plus the artwork square, and
-    // the square is 400 or 800 px depending on the framed probe. Asserting
-    // against `prepared.inner` keeps the bound tied to the cover actually
-    // measured rather than to one of the two branches.
+    // Working directly at 290x290 keeps peak scratch at two 290x290 buffers
+    // (672,800 bytes), well below the 1 MB budget.
     let mut ledger = BitmapLedger::default();
-    let prepared = prepare_artwork_tracked(&cover(0), &mut ledger);
-    let canvas = 1_160u64 * 1_160 * 4;
-    let square = u64::from(prepared.inner) * u64::from(prepared.inner) * 4;
+    let _prepared = prepare_artwork_tracked(&cover(0), &mut ledger);
+    let shrunk = 290u64 * 290 * 4;
     assert_eq!(
         ledger.peak_bytes(),
-        canvas + square,
-        "peak should be the padded canvas plus the {}px artwork square",
-        prepared.inner
+        shrunk * 2,
+        "peak should be the 290x290 working canvas plus its blur buffer"
     );
     assert!(ledger.peak_bytes() < SCRATCH_PEAK_BUDGET);
 }
 
 #[test]
 fn a_full_bleed_cover_holds_the_larger_scratch_square() {
-    // The framed branch composes a 400px square, the full-bleed branch an 800px
-    // one. Only this test reaches the 800px peak, which is the number the
-    // budget in `SCRATCH_PEAK_BUDGET` is set against.
     let mut ledger = BitmapLedger::default();
     let prepared = prepare_artwork_tracked(&full_bleed_cover(), &mut ledger);
 
     assert!(!prepared.framed, "a split border cannot read as framed");
     assert_eq!(prepared.inner, 800);
 
-    let canvas = 1_160u64 * 1_160 * 4;
-    let square = 800u64 * 800 * 4;
+    let shrunk = 290u64 * 290 * 4;
     assert_eq!(
         ledger.peak_bytes(),
-        canvas + square,
-        "peak should be the padded canvas plus the 800px artwork square"
+        shrunk * 2,
+        "peak should stay capped at two 290x290 working buffers"
     );
     assert!(
         ledger.peak_bytes() < SCRATCH_PEAK_BUDGET,

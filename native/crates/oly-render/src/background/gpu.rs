@@ -264,6 +264,7 @@ pub struct BackgroundRenderer {
 
     present_texture: ID3D11Texture2D,
     present_rtv: ID3D11RenderTargetView,
+    present_srv: ID3D11ShaderResourceView,
     present_size: (u32, u32),
     needs_present: bool,
 }
@@ -309,6 +310,7 @@ impl BackgroundRenderer {
         let blend_alpha = create_blend(&device, true)?;
         let raster = create_rasterizer(&device)?;
         let (present_texture, present_rtv) = create_target_rgba8(&device, 1272, 843)?;
+        let present_srv = create_srv(&device, &present_texture)?;
         Ok(Self {
             device,
             context,
@@ -325,6 +327,7 @@ impl BackgroundRenderer {
             pending: None,
             present_texture,
             present_rtv,
+            present_srv,
             present_size: (1272, 843),
             needs_present: false,
         })
@@ -338,8 +341,10 @@ impl BackgroundRenderer {
             return Ok(());
         }
         let (texture, rtv) = create_target_rgba8(&self.device, width, height)?;
+        let srv = create_srv(&self.device, &texture)?;
         self.present_texture = texture;
         self.present_rtv = rtv;
+        self.present_srv = srv;
         self.present_size = (width, height);
         self.needs_present = self.current.is_some();
         Ok(())
@@ -356,6 +361,12 @@ impl BackgroundRenderer {
     /// clears registered surfaces when its device is rebuilt).
     pub fn present_texture_handle(&self) -> &ID3D11Texture2D {
         &self.present_texture
+    }
+
+    /// Cached SRV of [`Self::present_texture_handle`] for zero-copy shader sampling
+    /// (e.g. `FusionCompositor`).
+    pub fn present_srv(&self) -> &ID3D11ShaderResourceView {
+        &self.present_srv
     }
 
     /// Installs a cover. Any earlier pending cover is released, exactly as

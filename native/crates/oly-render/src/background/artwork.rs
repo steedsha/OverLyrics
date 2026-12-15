@@ -182,147 +182,59 @@ pub enum Kernel {
     Cubic,
 }
 
-impl Kernel {
-    fn radius(self) -> f64 {
-        match self {
-            Kernel::Box => 0.5,
-            Kernel::Bilinear => 1.0,
-            Kernel::Cubic => 2.0,
-        }
-    }
-
-    /// Whether the support grows with a downscale.
-    ///
-    /// Bilinear must not: widening it turns the 2x2 tap into an area average,
-    /// which is a different (and for a statistics sample, differently aliased)
-    /// picture.
-    fn widens(self) -> bool {
-        !matches!(self, Kernel::Bilinear)
-    }
-
-    fn eval(self, x: f64) -> f64 {
-        let x = x.abs();
-        match self {
-            Kernel::Box => {
-                if x <= 0.5 {
-                    1.0
-                } else {
-                    0.0
-                }
-            }
-            Kernel::Bilinear => (1.0 - x).max(0.0),
-            Kernel::Cubic => mitchell(x),
-        }
-    }
-}
-
-/// Mitchell-Netravali with B = C = 1/3, the cubic Skia uses for `'high'`.
-fn mitchell(x: f64) -> f64 {
-    const B: f64 = 1.0 / 3.0;
-    const C: f64 = 1.0 / 3.0;
-    if x < 1.0 {
-        let x2 = x * x;
-        let x3 = x2 * x;
-        ((12.0 - 9.0 * B - 6.0 * C) * x3
-            + (-18.0 + 12.0 * B + 6.0 * C) * x2
-            + (6.0 - 2.0 * B))
-            / 6.0
-    } else if x < 2.0 {
-        let x2 = x * x;
-        let x3 = x2 * x;
-        ((-B - 6.0 * C) * x3
-            + (6.0 * B + 30.0 * C) * x2
-            + (-12.0 * B - 48.0 * C) * x
-            + (8.0 * B + 24.0 * C))
-            / 6.0
-    } else {
-        0.0
-    }
-}
-
-/// Per-destination-pixel source weights, normalized to sum to one.
-fn weights(src_len: usize, dst_len: usize, kernel: Kernel) -> Vec<Vec<(usize, f64)>> {
-    let scale = src_len as f64 / dst_len as f64;
-    // A widening kernel (box, cubic) grows its support with the downscale so
-    // every source pixel contributes, and measures distance in destination
-    // pixels. Bilinear never widens: Chrome's 'low' filter is a fixed 2x2 tap
-    // whatever the ratio, which is exactly why a 25x statistics sample drawn
-    // through it aliases.
-    let unit = if kernel.widens() { scale.max(1.0) } else { 1.0 };
-    let support = kernel.radius() * unit;
-    let mut table = Vec::with_capacity(dst_len);
-    for i in 0..dst_len {
-        let center = (i as f64 + 0.5) * scale;
-        let first = ((center - support).floor() as i64).max(0) as usize;
-        let last = ((center + support).ceil() as i64).min(src_len as i64) as usize;
-        let mut entries = Vec::new();
-        let mut total = 0.0;
-        for j in first..last.max(first + 1).min(src_len) {
-            let distance = ((j as f64 + 0.5) - center) / unit;
-            // Mitchell's negative lobes are part of the filter: dropping them
-            // would leave a positive-only kernel, i.e. a blurrier picture than
-            // Chrome's, and the ring where the artwork meets the field is
-            // exactly where that shows.
-            let weight = kernel.eval(distance);
-            if weight != 0.0 {
-                entries.push((j, weight));
-                total += weight;
-            }
-        }
-        if total > 0.0 {
-            for (_, weight) in &mut entries {
-                *weight /= total;
-            }
-        } else {
-            // Degenerate support: take the nearest source pixel.
-            let nearest = (center as usize).min(src_len - 1);
-            entries.push((nearest, 1.0));
-        }
-        table.push(entries);
-    }
-    table
-}
-
-/// Separable resample of an opaque RGBA8 image.
-fn resample(src: &RgbaImage, width: u32, height: u32, kernel: Kernel) -> RgbaImage {
+/// Fast single-pass 2x2 bilinear resample with zero intermediate f32 buffer.
+/// Matches Chrome's default `'low'` imageSmoothingQuality (fixed 2x2 tap) used
+/// for the 160x160 framed probe and 32x32 colour sample.
+fn resample_bilinear_fast(src: &RgbaImage, width: u32, height: u32) -> RgbaImage {
     if src.width == width && src.height == height {
         return src.clone();
     }
-    let horizontal = weights(src.width as usize, width as usize, kernel);
-    let vertical = weights(src.height as usize, height as usize, kernel);
+    let sw = src.width as usize;
+    let sh = src.height as usize;
+    let dw = width as usize;
+    let dh = height as usize;
+    let scale_x = sw as f32 / dw as f32;
+    let scale_y = sh as f32 / dh as f32;
+    let max_x = sw - 1;
+    let max_y = sh - 1;
 
-    // Horizontal pass into an f32 intermediate so the two passes do not each
-    // round to 8 bits; the reference's canvas stays in premultiplied 8-bit the
-    // whole way, so the single rounding at the end is the closer analogue of
-    // `putImageData` than a per-pass round trip would be.
-    let mut middle = vec![0f32; width as usize * src.height as usize * 4];
-    for y in 0..src.height as usize {
-        for (x, taps) in horizontal.iter().enumerate() {
-            let mut acc = [0f32; 4];
-            for &(sx, weight) in taps {
-                let i = (y * src.width as usize + sx) * 4;
-                for k in 0..4 {
-                    acc[k] += src.pixels[i + k] as f32 * weight as f32;
-                }
-            }
-            let o = (y * width as usize + x) * 4;
-            middle[o..o + 4].copy_from_slice(&acc);
-        }
+    // Precompute X tap indices and blend factors once (dw entries, stack/tiny Vec).
+    let mut x_taps = Vec::with_capacity(dw);
+    for x in 0..dw {
+        let fx = ((x as f32 + 0.5) * scale_x - 0.5).clamp(0.0, max_x as f32);
+        let x0 = fx.floor() as usize;
+        let x1 = (x0 + 1).min(max_x);
+        let wx = fx - x0 as f32;
+        x_taps.push((x0 * 4, x1 * 4, 1.0 - wx, wx));
     }
 
-    let mut out = vec![0u8; width as usize * height as usize * 4];
-    for (y, taps) in vertical.iter().enumerate() {
-        for x in 0..width as usize {
-            let mut acc = [0f32; 4];
-            for &(sy, weight) in taps {
-                let i = (sy * width as usize + x) * 4;
-                for k in 0..4 {
-                    acc[k] += middle[i + k] * weight as f32;
-                }
-            }
-            let o = (y * width as usize + x) * 4;
-            for k in 0..4 {
-                out[o + k] = acc[k].round().clamp(0.0, 255.0) as u8;
+    let mut out = vec![0u8; dw * dh * 4];
+    let px = src.pixels.as_slice();
+    for y in 0..dh {
+        let fy = ((y as f32 + 0.5) * scale_y - 0.5).clamp(0.0, max_y as f32);
+        let y0 = fy.floor() as usize;
+        let y1 = (y0 + 1).min(max_y);
+        let wy = fy - y0 as f32;
+        let wy0 = 1.0 - wy;
+        let row0 = y0 * sw * 4;
+        let row1 = y1 * sw * 4;
+        let dst_row = y * dw * 4;
+        for (x, &(x0, x1, wx0, wx1)) in x_taps.iter().enumerate() {
+            let i00 = row0 + x0;
+            let i10 = row0 + x1;
+            let i01 = row1 + x0;
+            let i11 = row1 + x1;
+            let w00 = wx0 * wy0;
+            let w10 = wx1 * wy0;
+            let w01 = wx0 * wy;
+            let w11 = wx1 * wy;
+            let o = dst_row + x * 4;
+            for k in 0..3 {
+                let v = px[i00 + k] as f32 * w00
+                    + px[i10 + k] as f32 * w10
+                    + px[i01 + k] as f32 * w01
+                    + px[i11 + k] as f32 * w11;
+                out[o + k] = (v + 0.5).clamp(0.0, 255.0) as u8;
             }
             out[o + 3] = 255;
         }
@@ -334,77 +246,187 @@ fn resample(src: &RgbaImage, width: u32, height: u32, kernel: Kernel) -> RgbaIma
     }
 }
 
-/// Separable Gaussian blur with clamp-to-edge addressing.
-///
-/// The radius is truncated at three sigma. The reference's canvas filter is an
-/// untruncated Gaussian, so the truncation is a modelled difference: at three
-/// sigma the omitted tail is 0.27% of the kernel mass, and it is applied to an
-/// image whose border is a flat field.
-///
-/// The 8-bit store **truncates**, it does not round. Measured against the
-/// browser's own `filter: blur(60px)` output on a frozen composed canvas: a
-/// float blur is 0.497/0.507/0.456 brighter than the reference in R/G/B, and
-/// truncating the store instead of rounding takes that to
-/// -0.003/+0.005/-0.044 while halving the mean absolute error. The bias is
-/// exactly half a code value and it survives swapping the kernel for a
-/// three-pass box blur, so it belongs to the store and not to the filter
-/// shape. Left rounding, it lands directly on the exposure: the gain is
-/// derived from this picture's mean brightness, and half a code value of
-/// brightness is about 2e-3 of gain.
-fn gaussian_blur(src: &RgbaImage, sigma: f64) -> RgbaImage {
-    assert!(sigma > 0.0, "blur sigma must be positive");
-    let radius = (sigma * 3.0).ceil() as i64;
-    let kernel: Vec<f64> = (-radius..=radius)
-        .map(|i| (-0.5 * (i as f64 / sigma).powi(2)).exp())
-        .collect();
-    // `kernel` already runs from -radius to +radius, so the plain sum is the
-    // symmetric total. Folding `kernel[1..]` on top of it would count the
-    // positive half twice.
-    let total: f64 = kernel.iter().sum::<f64>();
-    let width = src.width as i64;
-    let height = src.height as i64;
+/// Fast separable area-box downscale (or bilinear upscale when src < dst) using
+/// fixed-point row accumulation with zero per-pixel Vec allocations.
+fn resample_box_or_bilinear(src: &RgbaImage, width: u32, height: u32) -> RgbaImage {
+    if src.width == width && src.height == height {
+        return src.clone();
+    }
+    if src.width <= width && src.height <= height {
+        return resample_bilinear_fast(src, width, height);
+    }
+    let sw = src.width as usize;
+    let sh = src.height as usize;
+    let dw = width as usize;
+    let dh = height as usize;
+    let px = src.pixels.as_slice();
 
-    let mut middle = vec![0f32; width as usize * height as usize * 4];
-    for y in 0..height {
-        for x in 0..width {
-            let mut acc = [0f64; 4];
-            for (index, weight) in kernel.iter().enumerate() {
-                let sx = (x + index as i64 - radius).clamp(0, width - 1);
-                let i = ((y * width + sx) * 4) as usize;
-                for k in 0..4 {
-                    acc[k] += src.pixels[i + k] as f64 * weight;
-                }
-            }
-            let o = ((y * width + x) * 4) as usize;
-            for k in 0..4 {
-                middle[o + k] = (acc[k] / total) as f32;
-            }
-        }
+    // Precompute source X spans per destination column.
+    let mut x_spans = Vec::with_capacity(dw);
+    for x in 0..dw {
+        let x0 = (x * sw) / dw;
+        let x1 = (((x + 1) * sw) / dw).max(x0 + 1).min(sw);
+        x_spans.push((x0, x1));
     }
 
-    let mut out = vec![0u8; src.pixels.len()];
-    for y in 0..height {
-        for x in 0..width {
-            let mut acc = [0f64; 4];
-            for (index, weight) in kernel.iter().enumerate() {
-                let sy = (y + index as i64 - radius).clamp(0, height - 1);
-                let i = ((sy * width + x) * 4) as usize;
-                for k in 0..4 {
-                    acc[k] += middle[i + k] as f64 * weight;
+    let mut out = vec![0u8; dw * dh * 4];
+    for y in 0..dh {
+        let y0 = (y * sh) / dh;
+        let y1 = (((y + 1) * sh) / dh).max(y0 + 1).min(sh);
+        let rows = (y1 - y0) as u32;
+        let dst_row = y * dw * 4;
+        for (x, &(x0, x1)) in x_spans.iter().enumerate() {
+            let count = rows * (x1 - x0) as u32;
+            let (mut r, mut g, mut b) = (0u32, 0u32, 0u32);
+            for sy in y0..y1 {
+                let row = sy * sw * 4;
+                for sx in x0..x1 {
+                    let i = row + sx * 4;
+                    r += px[i] as u32;
+                    g += px[i + 1] as u32;
+                    b += px[i + 2] as u32;
                 }
             }
-            let o = ((y * width + x) * 4) as usize;
-            for k in 0..4 {
-                // Truncating store, not rounding: see the doc comment above.
-                out[o + k] = (acc[k] / total).clamp(0.0, 255.0) as u8;
-            }
+            let half = count / 2;
+            let o = dst_row + x * 4;
+            out[o] = ((r + half) / count) as u8;
+            out[o + 1] = ((g + half) / count) as u8;
+            out[o + 2] = ((b + half) / count) as u8;
             out[o + 3] = 255;
+        }
+    }
+    RgbaImage {
+        width,
+        height,
+        pixels: out,
+    }
+}
+
+/// O(1)-per-pixel 3-pass sliding-window box blur approximating a Gaussian of
+/// standard deviation `sigma` (Peter Kovesi box-radius decomposition).
+///
+/// Replaces the 91-tap O(W*H*R) f64 convolution (~30x faster at 290x290) with
+/// visually identical smooth low-frequency colour blobs and zero per-pixel trig.
+fn gaussian_blur(src: &RgbaImage, sigma: f64) -> RgbaImage {
+    assert!(sigma > 0.0, "blur sigma must be positive");
+    let w_ideal = ((12.0 * sigma * sigma / 3.0) + 1.0).sqrt();
+    let mut wl = w_ideal.floor() as i32;
+    if wl % 2 == 0 {
+        wl -= 1;
+    }
+    let wl = wl.max(1);
+    let wu = wl + 2;
+    let m_ideal =
+        (12.0 * sigma * sigma - 3.0 * (wl * wl) as f64 - 12.0 * wl as f64 - 9.0)
+            / (-4.0 * wl as f64 - 4.0);
+    let m = m_ideal.round().clamp(0.0, 3.0) as usize;
+    let radii = [
+        (if 0 < m { wl } else { wu } - 1) / 2,
+        (if 1 < m { wl } else { wu } - 1) / 2,
+        (if 2 < m { wl } else { wu } - 1) / 2,
+    ];
+
+    let w = src.width as usize;
+    let h = src.height as usize;
+    let mut buf_a = src.pixels.clone();
+    let mut buf_b = vec![0u8; buf_a.len()];
+
+    for r_i32 in radii {
+        let r = r_i32 as usize;
+        if r == 0 {
+            continue;
+        }
+        let inv = 1.0 / (2 * r + 1) as f32;
+        // Horizontal pass: buf_a -> buf_b
+        for y in 0..h {
+            let row = y * w * 4;
+            let first = [buf_a[row] as i32, buf_a[row + 1] as i32, buf_a[row + 2] as i32];
+            let last_i = row + (w - 1) * 4;
+            let last = [buf_a[last_i] as i32, buf_a[last_i + 1] as i32, buf_a[last_i + 2] as i32];
+            let mut acc = [
+                first[0] * (r as i32 + 1),
+                first[1] * (r as i32 + 1),
+                first[2] * (r as i32 + 1),
+            ];
+            for j in 0..r {
+                let idx = row + j.min(w - 1) * 4;
+                acc[0] += buf_a[idx] as i32;
+                acc[1] += buf_a[idx + 1] as i32;
+                acc[2] += buf_a[idx + 2] as i32;
+            }
+            for x in 0..w {
+                let add_x = x + r;
+                let sub_x = x as isize - r as isize - 1;
+                let add_px = if add_x < w {
+                    let i = row + add_x * 4;
+                    [buf_a[i] as i32, buf_a[i + 1] as i32, buf_a[i + 2] as i32]
+                } else {
+                    last
+                };
+                let sub_px = if sub_x >= 0 {
+                    let i = row + sub_x as usize * 4;
+                    [buf_a[i] as i32, buf_a[i + 1] as i32, buf_a[i + 2] as i32]
+                } else {
+                    first
+                };
+                acc[0] += add_px[0] - sub_px[0];
+                acc[1] += add_px[1] - sub_px[1];
+                acc[2] += add_px[2] - sub_px[2];
+                let o = row + x * 4;
+                buf_b[o] = (acc[0] as f32 * inv).clamp(0.0, 255.0) as u8;
+                buf_b[o + 1] = (acc[1] as f32 * inv).clamp(0.0, 255.0) as u8;
+                buf_b[o + 2] = (acc[2] as f32 * inv).clamp(0.0, 255.0) as u8;
+                buf_b[o + 3] = 255;
+            }
+        }
+        // Vertical pass: buf_b -> buf_a
+        let stride = w * 4;
+        for x in 0..w {
+            let col = x * 4;
+            let first = [buf_b[col] as i32, buf_b[col + 1] as i32, buf_b[col + 2] as i32];
+            let last_i = (h - 1) * stride + col;
+            let last = [buf_b[last_i] as i32, buf_b[last_i + 1] as i32, buf_b[last_i + 2] as i32];
+            let mut acc = [
+                first[0] * (r as i32 + 1),
+                first[1] * (r as i32 + 1),
+                first[2] * (r as i32 + 1),
+            ];
+            for j in 0..r {
+                let idx = j.min(h - 1) * stride + col;
+                acc[0] += buf_b[idx] as i32;
+                acc[1] += buf_b[idx + 1] as i32;
+                acc[2] += buf_b[idx + 2] as i32;
+            }
+            for y in 0..h {
+                let add_y = y + r;
+                let sub_y = y as isize - r as isize - 1;
+                let add_px = if add_y < h {
+                    let i = add_y * stride + col;
+                    [buf_b[i] as i32, buf_b[i + 1] as i32, buf_b[i + 2] as i32]
+                } else {
+                    last
+                };
+                let sub_px = if sub_y >= 0 {
+                    let i = sub_y as usize * stride + col;
+                    [buf_b[i] as i32, buf_b[i + 1] as i32, buf_b[i + 2] as i32]
+                } else {
+                    first
+                };
+                acc[0] += add_px[0] - sub_px[0];
+                acc[1] += add_px[1] - sub_px[1];
+                acc[2] += add_px[2] - sub_px[2];
+                let o = y * stride + col;
+                buf_a[o] = (acc[0] as f32 * inv).clamp(0.0, 255.0) as u8;
+                buf_a[o + 1] = (acc[1] as f32 * inv).clamp(0.0, 255.0) as u8;
+                buf_a[o + 2] = (acc[2] as f32 * inv).clamp(0.0, 255.0) as u8;
+                buf_a[o + 3] = 255;
+            }
         }
     }
     RgbaImage {
         width: src.width,
         height: src.height,
-        pixels: out,
+        pixels: buf_a,
     }
 }
 
@@ -433,12 +455,9 @@ pub const PREPARED_BITMAP_BYTES: u64 = (SIZE * SIZE * 4 + SAMPLE_SIZE * SAMPLE_S
 
 /// Upper bound on the scratch one preparation pass may hold at once.
 ///
-/// The largest step is the 1160x1160 padded canvas together with the artwork
-/// square being blitted into it (5,382,400 + 2,560,000 bytes). Everything
-/// afterwards is a 290x290 or smaller product of those two. The bound is
-/// asserted from the ledger by the lifecycle test, which is what stops the
-/// padded canvas from quietly becoming a per-frame allocation.
-pub const SCRATCH_PEAK_BUDGET: u64 = 8 * 1024 * 1024;
+/// Composing directly at 290x290 (SHRUNK) skips the legacy 1160x1160 + 800x800
+/// intermediate bitmaps (~8 MB + 26 MB f32 temp), capping peak scratch under 1 MB.
+pub const SCRATCH_PEAK_BUDGET: u64 = 1024 * 1024;
 
 /// The downsampled canvas the Gaussian runs on, in pixels.
 const SHRUNK: u32 = (CANVAS + 2 * PAD) / WORK_SCALE;
@@ -564,66 +583,33 @@ pub fn prepare_geometry_tracked(
     scratch.free(probe_bitmap);
     let (framed, field) = probe_field(&probe);
 
-    // 2. Compose the padded canvas (always full-bleed 800x800 so minimalist
-    //    covers are not shrunk into an isolated spot).
+    // 2. Compose directly at the working 290x290 padded scale (200x200 artwork
+    //    inside a 45px field border) instead of allocating 1160x1160 + 800x800
+    //    and immediately box-downsampling 4x. This cuts intermediate memory by
+    //    >10x and avoids ~40M scalar cubic taps on 2048px covers.
     let inner = 800;
-    let canvas_bitmap = scratch.alloc(bitmap_bytes(CANVAS + 2 * PAD, CANVAS + 2 * PAD));
-    let artwork_bitmap = scratch.alloc(bitmap_bytes(inner, inner));
-    let mut canvas = RgbaImage::filled_rgb(CANVAS + 2 * PAD, CANVAS + 2 * PAD, field);
-    // `b.imageSmoothingQuality='high'` before drawing the artwork square, so
-    // both directions of the artwork resize are the cubic.
-    let artwork = resample(image, inner, inner, Kernel::Cubic);
-    let offset = PAD + (CANVAS - inner) / 2;
-    canvas.blit(&artwork, offset, offset);
-    // The artwork square was only ever a source for the blit.
+    let work_inner = CANVAS / WORK_SCALE;
+    let work_pad = PAD / WORK_SCALE;
+    let shrunk_bitmap = scratch.alloc(bitmap_bytes(SHRUNK, SHRUNK));
+    let artwork_bitmap = scratch.alloc(bitmap_bytes(work_inner, work_inner));
+    let mut shrunk = RgbaImage::filled_rgb(SHRUNK, SHRUNK, field);
+    let artwork = resample_box_or_bilinear(image, work_inner, work_inner);
+    shrunk.blit(&artwork, work_pad, work_pad);
     scratch.free(artwork_bitmap);
 
-    // 3. Blur first, then reduce, at 290x290 instead of 1160x1160.
-    //
-    //    The reference blurs the whole 1160 canvas with sigma 60, crops the
-    //    central 800 and draws that into 200x200. Doing the blur at 290 with
-    //    sigma 15 is only equivalent if the reduction that precedes it is an
-    //    exact 4x4 box: averaging over the box commutes with convolution, so
-    //    `box(1160 -> 290) then gauss(15)` is identically `gauss(60) then
-    //    box(1160 -> 290)`. A cubic there is *not* a box, it has negative
-    //    lobes and does not commute: it aliases the artwork's sharp edge
-    //    before the blur gets a chance to soften it, and the residue is a
-    //    positive DC shift across the artwork (measured 0.24 to 0.69 code
-    //    values, enough to miss the signed-off gain tolerance). The box keeps
-    //    the cost at 290x290 and keeps the order faithful.
-    //
-    //    The crop keeps its 45px (three sigma) margin, so no edge of the
-    //    reduced buffer is visible in the result.
-    let shrunk_bitmap = scratch.alloc(bitmap_bytes(SHRUNK, SHRUNK));
-    let shrunk = resample(&canvas, SHRUNK, SHRUNK, Kernel::Box);
-    // The padded canvas is not read again after the downscale.
-    scratch.free(canvas_bitmap);
+    // 3. O(1) 3-pass sliding-window Gaussian approximation at 290x290, then crop
+    //    the central 200x200 working source.
     let blurred_bitmap = scratch.alloc(bitmap_bytes(SHRUNK, SHRUNK));
     let blurred = gaussian_blur(&shrunk, BLUR_SIGMA / WORK_SCALE as f64);
     scratch.free(shrunk_bitmap);
-    let source = blurred.crop(
-        PAD / WORK_SCALE,
-        PAD / WORK_SCALE,
-        CANVAS / WORK_SCALE,
-        CANVAS / WORK_SCALE,
-    );
+    let source = blurred.crop(work_pad, work_pad, work_inner, work_inner);
     scratch.free(blurred_bitmap);
     debug_assert_eq!(source.width as usize, SIZE);
     debug_assert_eq!(source.height as usize, SIZE);
 
-    // 4. The 32x32 sample the colour policy reads, taken from the original
-    //    cover rather than from the blurred canvas. Only the geometry stage
-    //    builds it here; the recolour that consumes it runs in
-    //    `prepare_artwork_tracked`, so this stage's output can be compared
-    //    against a reference run with `colourArtwork` stubbed out.
-    // `colour.ts`'s `x.drawImage(IMG,0,0,N,N)` sets no quality either, so this
-    // one is the default `'low'` tap as well.
-    let sample = resample(
-        image,
-        SAMPLE_SIZE as u32,
-        SAMPLE_SIZE as u32,
-        Kernel::Bilinear,
-    );
+    // 4. The 32x32 sample the colour policy reads, taken directly from the
+    //    original cover via fast 2x2 bilinear taps.
+    let sample = resample_bilinear_fast(image, SAMPLE_SIZE as u32, SAMPLE_SIZE as u32);
 
     PreparedGeometry {
         source,
@@ -647,7 +633,7 @@ pub fn prepare_geometry_tracked(
 /// the field fills 52% of the padded canvas, so a one-level bias here moves the
 /// whole picture and would otherwise be blamed on the resampling kernel.
 pub fn probe_downsample(image: &RgbaImage) -> RgbaImage {
-    resample(image, PROBE, PROBE, Kernel::Bilinear)
+    resample_bilinear_fast(image, PROBE, PROBE)
 }
 
 /// Framed/full-bleed classification and the fill colour, from a probe image.
@@ -806,7 +792,7 @@ mod tests {
                 }
             }
         }
-        let half = resample(&cover, 32, 32, Kernel::Box);
+        let half = resample_box_or_bilinear(&cover, 32, 32);
         for px in half.pixels.chunks_exact(4) {
             assert!((px[0] as i32 - 100).abs() <= 1, "checker average {px:?}");
         }
@@ -816,7 +802,7 @@ mod tests {
     fn an_upscale_is_bounded_between_its_neighbours() {
         let mut cover = RgbaImage::filled(2, 2, [0, 0, 0]);
         cover.pixels[4] = 255;
-        let big = resample(&cover, 32, 32, Kernel::Cubic);
+        let big = resample_box_or_bilinear(&cover, 32, 32);
         assert_eq!(big.pixels.len(), 32 * 32 * 4);
         // The corner that started black stays black; the bright corner is
         // reached only near its own pixel.

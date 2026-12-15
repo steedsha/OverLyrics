@@ -185,7 +185,7 @@ pub(super) struct CompositeParams {
     pub(super) enable_blur: u32,
     pub(super) has_bloom: u32,
     pub(super) output_straight_alpha: u32,
-    pub(super) _pad0: u32,
+    pub(super) has_sharp_tex: u32,
 }
 
 #[repr(C)]

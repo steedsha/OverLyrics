@@ -98,8 +98,8 @@ impl ParsedLyrics {
 }
 
 /// One row of a delivered lyric document. The builder emits only the keys the
-/// source actually had — a line with a single word carries no `words` array at
-/// all, so the renderer falls back to whole-line highlighting.
+/// source actually had — word-timed lines (including single-word lines) keep
+/// their `words` array, while line-timed sources omit `words`.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DocLine {

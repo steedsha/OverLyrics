@@ -416,7 +416,7 @@ impl DesktopLyricsView {
             return;
         }
         let card_w = 252.0_f32;
-        let card_h = 160.0_f32;
+        let card_h = 196.0_f32;
         let pw = card_w + POPOVER_ELASTIC_PAD * 2.0;
         let ph = card_h + POPOVER_ELASTIC_PAD * 2.0;
         let pref_l2: i8 = window

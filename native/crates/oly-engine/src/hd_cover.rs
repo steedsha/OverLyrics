@@ -411,8 +411,10 @@ fn fetch_qq(
         }
     }
     let (_, albummid) = best?;
-    let pic_url = format!("https://y.gtimg.cn/music/photo_new/T002R800x800M000{albummid}.jpg");
-    let bytes = fetch_image(&pic_url, Some("https://y.qq.com/"), transport)?;
+    let hd_url = format!("https://y.gtimg.cn/music/photo_new/T002R1500x1500M000{albummid}.jpg");
+    let fallback_url = format!("https://y.gtimg.cn/music/photo_new/T002R800x800M000{albummid}.jpg");
+    let bytes = fetch_image(&hd_url, Some("https://y.qq.com/"), transport)
+        .or_else(|| fetch_image(&fallback_url, Some("https://y.qq.com/"), transport))?;
     Some(("qq", bytes))
 }
 
@@ -500,7 +502,7 @@ fn fetch_netease(
     let hd_url = if pic_url.contains('?') {
         pic_url.to_string()
     } else {
-        format!("{pic_url}?param=1000y1000")
+        format!("{pic_url}?param=1600y1600")
     };
     let bytes = fetch_image(&hd_url, Some("https://music.163.com/"), transport)?;
     Some(("netease", bytes))
@@ -559,8 +561,10 @@ fn fetch_itunes(
         }
     }
     let (_, art100) = best?;
-    let hd_url = art100.replace("100x100bb", "1000x1000bb");
-    let bytes = fetch_image(&hd_url, None, transport)?;
+    let hd_url = art100.replace("100x100bb", "2000x2000bb");
+    let fallback_url = art100.replace("100x100bb", "1000x1000bb");
+    let bytes = fetch_image(&hd_url, None, transport)
+        .or_else(|| fetch_image(&fallback_url, None, transport))?;
     Some(("itunes", bytes))
 }
 

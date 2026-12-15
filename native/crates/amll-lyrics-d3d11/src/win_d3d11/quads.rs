@@ -809,7 +809,7 @@ pub(super) fn tint_rgb(base: [f32; 3], scale: [f32; 3]) -> [f32; 3] {
     ]
 }
 
-fn make_sweep(
+pub(super) fn make_sweep(
     grad_start_x: f32,
     grad_end_x: f32,
     left: f32,
@@ -846,7 +846,7 @@ fn smoothstep01(x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-fn scale_and_translate_about(
+pub(super) fn scale_and_translate_about(
     scale: f32,
     pivot_x: f32,
     pivot_y: f32,
@@ -863,7 +863,7 @@ fn scale_and_translate_about(
     }
 }
 
-fn mul_matrix(a: Matrix3x2, b: Matrix3x2) -> Matrix3x2 {
+pub(super) fn mul_matrix(a: Matrix3x2, b: Matrix3x2) -> Matrix3x2 {
     Matrix3x2 {
         M11: a.M11 * b.M11 + a.M12 * b.M21,
         M12: a.M11 * b.M12 + a.M12 * b.M22,
@@ -874,10 +874,10 @@ fn mul_matrix(a: Matrix3x2, b: Matrix3x2) -> Matrix3x2 {
     }
 }
 
-fn mat_row0(m: Matrix3x2) -> [f32; 4] {
+pub(super) fn mat_row0(m: Matrix3x2) -> [f32; 4] {
     [m.M11, m.M21, m.M31, 0.0]
 }
 
-fn mat_row1(m: Matrix3x2) -> [f32; 4] {
+pub(super) fn mat_row1(m: Matrix3x2) -> [f32; 4] {
     [m.M12, m.M22, m.M32, 0.0]
 }

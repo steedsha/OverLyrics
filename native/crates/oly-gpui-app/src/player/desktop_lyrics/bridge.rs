@@ -12,6 +12,8 @@ pub(in crate::player) struct DesktopSnapshot {
     pub active_row: Option<Row>,
     pub active_row_index: Option<usize>,
     pub rows: Arc<Vec<Row>>,
+    pub doc_rev: u64,
+    pub rows_rev: u64,
     pub interlude_range: Option<(f64, f64)>,
     pub sync_offset_ms: i64,
     pub volume_pct: f64,
@@ -35,6 +37,8 @@ impl Default for DesktopSnapshot {
             active_row: None,
             active_row_index: None,
             rows: Arc::new(Vec::new()),
+            doc_rev: 0,
+            rows_rev: 0,
             interlude_range: None,
             sync_offset_ms: 0,
             volume_pct: 100.0,
@@ -65,6 +69,7 @@ pub enum DesktopCommand {
     ReturnToMain,
     Close,
     SaveConfig(DesktopLyricsConfig),
+    SetLyricEngine(crate::player::model::LyricEngine),
 }
 
 #[derive(Clone, Debug)]

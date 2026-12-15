@@ -115,9 +115,9 @@ pub(super) enum ConfigPath<'a> {
 pub(super) fn config_path(key: &str) -> ConfigPath<'_> {
     if key.contains('.') { return ConfigPath::Document(key); }
     if matches!(key, "showCover" | "showProgress" | "uiAccentColor" | "coverRadius"
-        | "cornerRadius" | "motionCover" | "motionCoverCacheMB" | "windowBackground"
+        | "coverLayout" | "cornerRadius" | "motionCover" | "motionUltraHevc" | "motionCoverCacheMB" | "windowBackground"
         | "immersionCompact" | "desktopRefraction" | "beatFollow" | "beatFlashThreshold" | "beatFlashStrength"
-        | "beatWobbleThreshold" | "beatWobbleStrength" | "backdropStyle" | "themeMode"
+        | "beatWobbleThreshold" | "beatWobbleStrength" | "posterBeatWobble" | "backdropStyle" | "themeMode"
         | "glassPreset" | "panelGlassPreset" | "lyricEngine") {
         ConfigPath::Display(key)
     } else { ConfigPath::Profile(key) }
@@ -185,7 +185,9 @@ pub(super) fn application_items(page: usize) -> Vec<Item> {
             toggle("desktopRefraction", "实时桌面折射（实验性，截屏不可见）"),
             toggle("beatFollow", "沉浸背景跟随鼓点"),
             toggle("showCover", "显示封面"),
+            segmented("coverLayout", "封面布局", &[("classic", "经典"), ("fusion", "融入背景")]),
             toggle("motionCover", "动态封面"),
+            toggle("motionUltraHevc", "动态封面超清 HEVC"),
             slider("coverRadius", "封面圆角", 0., 48., 1.),
         ],
         1 => vec![

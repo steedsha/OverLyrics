@@ -43,6 +43,7 @@ pub enum UpdateState {
     Available(ReleaseInfo),
     Downloading {
         version: String,
+        progress: Option<u8>,
     },
     ReadyToRestart {
         version: String,
@@ -105,9 +106,10 @@ impl UpdateManager {
             UpdateState::Available(info) => {
                 format!("{base_version} · 新版本 v{}", normalize_version(&info.version))
             }
-            UpdateState::Downloading { version } => {
-                format!("{base_version} · 下载 v{}…", normalize_version(&version))
-            }
+            UpdateState::Downloading { version, progress } => match progress {
+                Some(pct) => format!("{base_version} · 下载 v{} ({pct}%)", normalize_version(&version)),
+                None => format!("{base_version} · 下载 v{}…", normalize_version(&version)),
+            },
             UpdateState::ReadyToRestart { version } => {
                 format!("{base_version} · 即将重启至 v{}", normalize_version(&version))
             }
@@ -118,12 +120,18 @@ impl UpdateManager {
     pub fn button_label(&self) -> String {
         match self.state() {
             UpdateState::Idle | UpdateState::UpToDate => "最新".into(),
-            UpdateState::Checking
-            | UpdateState::Downloading { .. }
-            | UpdateState::ReadyToRestart { .. } => "…".into(),
+            UpdateState::Checking | UpdateState::ReadyToRestart { .. } => "…".into(),
+            UpdateState::Downloading { progress, .. } => match progress {
+                Some(pct) => format!("{pct}%"),
+                None => "0%".into(),
+            },
             UpdateState::Available(_) => "更新".into(),
             UpdateState::Error(_) => "重试".into(),
         }
+    }
+
+    pub fn is_busy(&self) -> bool {
+        self.busy.load(Ordering::SeqCst)
     }
 
     pub fn is_update_available(&self) -> bool {
@@ -191,12 +199,27 @@ impl UpdateManager {
         let ver = normalize_version(&info.version).to_string();
         *self.state.lock().unwrap_or_else(|e| e.into_inner()) = UpdateState::Downloading {
             version: ver.clone(),
+            progress: Some(0),
         };
         let mgr = Arc::clone(self);
         let _ = std::thread::Builder::new()
             .name("oly-update-install".into())
             .spawn(move || {
-                match download_and_apply_sync(&info) {
+                let mut last_pct: Option<u8> = Some(0);
+                let res = download_and_apply_sync(&info, |downloaded, total| {
+                    let next_pct = total
+                        .filter(|&t| t > 0)
+                        .map(|t| ((downloaded.saturating_mul(100)) / t).min(100) as u8);
+                    if next_pct != last_pct {
+                        last_pct = next_pct;
+                        *mgr.state.lock().unwrap_or_else(|e| e.into_inner()) =
+                            UpdateState::Downloading {
+                                version: ver.clone(),
+                                progress: next_pct,
+                            };
+                    }
+                });
+                match res {
                     Ok(()) => {
                         *mgr.state.lock().unwrap_or_else(|e| e.into_inner()) =
                             UpdateState::ReadyToRestart { version: ver };
@@ -465,7 +488,10 @@ fn dir_is_writable(dir: &Path) -> bool {
     }
 }
 
-pub fn download_and_apply_sync(info: &ReleaseInfo) -> Result<(), String> {
+pub fn download_and_apply_sync(
+    info: &ReleaseInfo,
+    on_progress: impl FnMut(u64, Option<u64>),
+) -> Result<(), String> {
     let Some(download_url) = info.download_url.as_deref() else {
         return Err("当前版本未提供自动更新包，请点击「官网」手动下载".into());
     };
@@ -507,11 +533,12 @@ pub fn download_and_apply_sync(info: &ReleaseInfo) -> Result<(), String> {
     };
 
     let staged = PathBuf::from(format!("{}.new", current_exe.display()));
-    oly_platform_win::http::download_exe_verified(
+    oly_platform_win::http::download_exe_verified_with_progress(
         download_url,
         &staged,
         expected_sha256.as_deref(),
         120_000,
+        on_progress,
     )
     .map_err(|e| format!("下载失败({e})，可点击「官网」手动下载"))?;
 
@@ -695,5 +722,21 @@ mod tests {
         mgr.queue_tray_update_once("v1.2.4");
         assert_eq!(mgr.take_tray_update_version().as_deref(), Some("1.2.3"));
         assert_eq!(mgr.take_tray_update_version(), None);
+    }
+
+    #[test]
+    fn downloading_button_label_shows_percentage() {
+        let mgr = UpdateManager::new();
+        *mgr.state.lock().unwrap() = UpdateState::Downloading {
+            version: "1.2.4".into(),
+            progress: Some(42),
+        };
+        assert_eq!(mgr.button_label(), "42%");
+        assert_eq!(mgr.version_badge("v1.2.3"), "v1.2.3 · 下载 v1.2.4 (42%)");
+        *mgr.state.lock().unwrap() = UpdateState::Downloading {
+            version: "1.2.4".into(),
+            progress: Some(100),
+        };
+        assert_eq!(mgr.button_label(), "100%");
     }
 }

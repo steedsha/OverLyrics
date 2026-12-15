@@ -392,7 +392,7 @@ pub fn build_doc(scored: &ScoredCandidate, ly: &RawLyrics) -> Option<BuiltDoc> {
             singer: l.singer.clone(),
             bg_words: l.bg_words.clone(),
             bg_trans: l.bg_trans.clone(),
-            words: if l.words.len() > 1 {
+            words: if !l.words.is_empty() {
                 Some(l.words.clone())
             } else {
                 None
@@ -704,7 +704,7 @@ pub fn attach_words(base: &mut BuiltDoc, other: &BuiltDoc) {
     let pool: Vec<&DocLine> = other
         .lines
         .iter()
-        .filter(|l| l.words.as_ref().is_some_and(|w| w.len() > 1))
+        .filter(|l| l.words.as_ref().is_some_and(|w| !w.is_empty()))
         .collect();
     if pool.is_empty() {
         return;
@@ -712,7 +712,7 @@ pub fn attach_words(base: &mut BuiltDoc, other: &BuiltDoc) {
     let pool_norm: Vec<String> = pool.iter().map(|o| norm_text(&o.text)).collect();
     let mut used = vec![false; pool.len()];
     for line in &mut base.lines {
-        if line.words.as_ref().is_some_and(|w| w.len() > 1) {
+        if line.words.as_ref().is_some_and(|w| !w.is_empty()) {
             continue;
         }
         let bt = norm_text(&line.text);
@@ -1051,7 +1051,7 @@ pub fn compose(
         }
         if !base.has_word_level && other.has_word_level {
             attach_words(&mut base, other);
-            if base.lines.iter().any(|l| l.words.as_ref().is_some_and(|w| w.len() > 1)) {
+            if base.lines.iter().any(|l| l.words.as_ref().is_some_and(|w| !w.is_empty())) {
                 base.has_word_level = true;
             }
         }
@@ -1121,5 +1121,29 @@ mod translation_threshold_tests {
         assert!(has_substantial_translation(34, 34));
         assert!(has_substantial_translation(3, 1));
         assert!(!has_substantial_translation(3, 0));
+    }
+
+    #[test]
+    fn build_doc_preserves_single_word_karaoke_timings() {
+        let scored = ScoredCandidate {
+            id: "amll".into(),
+            best: Candidate {
+                source: "amll".into(),
+                id: "t1".into(),
+                title: "Test".into(),
+                percent: Some(100.0),
+                ..Default::default()
+            },
+        };
+        let raw = RawLyrics {
+            raw: r#"<tt xmlns="http://www.w3.org/ns/ttml"><body><div><p begin="1.000s" end="4.000s"><span begin="1.200s" end="2.800s">Yeah</span></p></div></body></tt>"#.into(),
+            ..Default::default()
+        };
+        let doc = build_doc(&scored, &raw).expect("built doc");
+        assert!(doc.has_word_level);
+        let words = doc.lines[0].words.as_ref().expect("single word kept");
+        assert_eq!(words.len(), 1);
+        assert_eq!(words[0].start, Some(1200));
+        assert_eq!(words[0].end, Some(2800));
     }
 }

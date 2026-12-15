@@ -791,11 +791,17 @@ impl Render for WallpaperControlBar {
                                     progress_fb,
                                 );
                                 if let Some((ref label, anchor, ta)) = seek_preview_tip {
-                                    chrome::paint_tooltip_pill(
+                                    let time_sample = if label.matches(':').count() >= 2 {
+                                        "8:88:88"
+                                    } else {
+                                        "88:88"
+                                    };
+                                    chrome::paint_tooltip_pill_sized(
                                         window,
                                         anchor,
                                         Box4::new(0.0, 0.0, win_w, win_h),
                                         label,
+                                        Some(time_sample),
                                         ta * btn_alpha,
                                     );
                                 }

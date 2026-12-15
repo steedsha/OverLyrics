@@ -119,11 +119,14 @@ impl VolumeSyncState {
 pub(super) struct MotionSurfaceState {
     pub(super) pending_path: Option<(u64, PathBuf)>,
     pub(super) debounce_deadline_ms: Option<(u64, f64)>,
-    pub(super) dispatched: Option<(u64, String, String)>,
+    pub(super) dispatched: Option<(u64, String, String, bool)>,
     pub(super) needs_clear: bool,
+    pub(super) frozen_for_switch: bool,
     pub(super) last_enabled: bool,
+    pub(super) last_ultra_hevc: bool,
     pub(super) fade: f32,
     pub(super) bg_cover_hash: Option<(usize, u64)>,
+    pub(super) bg_cover_gen: Option<u64>,
     pub(super) cover_fade: f32,
 }
 
@@ -134,9 +137,12 @@ impl Default for MotionSurfaceState {
             debounce_deadline_ms: None,
             dispatched: None,
             needs_clear: false,
+            frozen_for_switch: false,
             last_enabled: true,
+            last_ultra_hevc: false,
             fade: 0.0,
             bg_cover_hash: None,
+            bg_cover_gen: None,
             cover_fade: 1.0,
         }
     }

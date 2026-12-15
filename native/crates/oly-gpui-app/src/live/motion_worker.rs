@@ -19,6 +19,7 @@ struct MotionJob {
     album: String,
     enabled: bool,
     max_cache_mb: u64,
+    quality: oly_engine::motion_cover::MotionQuality,
 }
 
 #[derive(Default)]
@@ -104,10 +105,11 @@ impl MotionWorker {
                         artist: job.artist,
                         album: job.album,
                     };
-                    let resolved = resolver.resolve(
+                    let resolved = resolver.resolve_with_quality(
                         &input,
                         job.enabled,
                         job.max_cache_mb.max(50),
+                        job.quality,
                         &transport,
                     );
                     let current = gen_ref.load(std::sync::atomic::Ordering::Acquire);
@@ -130,6 +132,7 @@ impl MotionWorker {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn request(
         &self,
         generation: u64,
@@ -139,6 +142,7 @@ impl MotionWorker {
         album: String,
         enabled: bool,
         max_cache_mb: u64,
+        quality: oly_engine::motion_cover::MotionQuality,
     ) {
         self.latest_gen
             .store(generation, std::sync::atomic::Ordering::Release);
@@ -152,6 +156,7 @@ impl MotionWorker {
             album,
             enabled,
             max_cache_mb,
+            quality,
         });
         wake.notify_one();
     }

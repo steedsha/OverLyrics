@@ -25,5 +25,7 @@ mod win_d3d11;
 
 #[cfg(target_os = "windows")]
 pub use win_d3d11::{
-    LyricSurfaceRenderer, OutputAlphaMode, ShaderBundle, compile_builtin_shaders,
+    DesktopFallback, DesktopHorizRow, DesktopInterlude, DesktopLyricScene, DesktopShadow,
+    DesktopVertCol, DesktopVertToken, LyricSurfaceRenderer, OutputAlphaMode, ShaderBundle,
+    compile_builtin_shaders,
 };

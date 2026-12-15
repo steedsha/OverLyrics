@@ -305,6 +305,9 @@ fn merge_same_timestamp_bilingual(lines: Vec<ParsedLine>) -> (Vec<ParsedLine>, b
             out.extend(g);
             continue;
         }
+        if g.len() == 2 && g[0].words.is_empty() && !g[1].words.is_empty() {
+            g.swap(0, 1);
+        }
         let mut primary = g.remove(0);
         if g.len() == 1 {
             primary.trans = Some(g.remove(0).text);
@@ -334,6 +337,82 @@ fn merge_same_timestamp_bilingual(lines: Vec<ParsedLine>) -> (Vec<ParsedLine>, b
         out.push(primary);
     }
     (out, has_trans, has_roma)
+}
+
+fn has_uniform_word_timing(words: &[Word]) -> bool {
+    if words.len() < 2 {
+        return false;
+    }
+    let mut min_d = i64::MAX;
+    let mut max_d = i64::MIN;
+    let mut count = 0usize;
+    for w in words {
+        let (Some(s), Some(e)) = (w.start, w.end) else {
+            return false;
+        };
+        let d = (e - s).max(0);
+        min_d = min_d.min(d);
+        max_d = max_d.max(d);
+        count += 1;
+    }
+    count >= 2 && (max_d - min_d) <= 2
+}
+
+fn is_gap_stuffed_translation_pair(orig: &ParsedLine, cand: &ParsedLine) -> bool {
+    let (Some(os), Some(oe), Some(cs)) = (orig.start, orig.end, cand.start) else {
+        return false;
+    };
+    if os <= 0 || oe <= os || (cs - oe).abs() > 200 {
+        return false;
+    }
+    if !is_cross_script_pair(&orig.text, &cand.text) {
+        return false;
+    }
+    let (_, ch, ck, chg) = script_signature(&cand.text);
+    if !(ch && !ck && !chg) {
+        return false;
+    }
+    let orig_dur = oe - os;
+    let cand_dur = cand.end.map(|ce| (ce - cs).max(0)).unwrap_or(0);
+    has_uniform_word_timing(&cand.words)
+        || (cand.words.is_empty() && !orig.words.is_empty())
+        || cand_dur <= 600
+        || (cand_dur > 0 && cand_dur * 2 <= orig_dur)
+}
+
+/// Merge QQ/Kugou "gap-stuffed" interleaved bilingual lyrics where each foreign
+/// sung line `[s, e]` is immediately followed by its Chinese translation line
+/// stuffed into the silence gap `[e, next_s]` with uniform synthetic char timings.
+fn merge_interleaved_bilingual(lines: Vec<ParsedLine>) -> (Vec<ParsedLine>, bool) {
+    let non_zero = lines.iter().filter(|l| l.start.is_some_and(|s| s > 0)).count();
+    if non_zero < 6 {
+        return (lines, false);
+    }
+    let mut matched_pairs = 0usize;
+    let mut i = 0usize;
+    while i + 1 < lines.len() {
+        if is_gap_stuffed_translation_pair(&lines[i], &lines[i + 1]) {
+            matched_pairs += 1;
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    if matched_pairs < 3 || matched_pairs * 2 * 10 < non_zero * 7 {
+        return (lines, false);
+    }
+    let mut out = Vec::with_capacity(lines.len().saturating_sub(matched_pairs));
+    let mut iter = lines.into_iter().peekable();
+    while let Some(mut line) = iter.next() {
+        if let Some(next) = iter.peek() {
+            if is_gap_stuffed_translation_pair(&line, next) {
+                let trans = iter.next().expect("peeked translation line");
+                line.trans = Some(trans.text);
+            }
+        }
+        out.push(line);
+    }
+    (out, true)
 }
 
 fn apply_end_markers(lines: &mut [ParsedLine], end_markers: &mut Vec<i64>) {
@@ -519,7 +598,7 @@ pub fn parse_lrc(raw: &str) -> Option<ParsedLyrics> {
     apply_end_markers(&mut lines, &mut end_markers);
     fill_gaps(&mut lines);
 
-    let word_lines = lines.iter().filter(|l| l.words.len() > 1).count();
+    let word_lines = lines.iter().filter(|l| !l.words.is_empty()).count();
     close_words(&mut lines);
     let count = lines.len();
 
@@ -656,20 +735,27 @@ pub fn parse_qrc(raw: &str) -> Option<ParsedLyrics> {
         return None;
     }
     lines.sort_by_key(|l| l.start.unwrap_or(i64::MIN));
+    let lines = dedupe(lines);
+    let (mut lines, mut has_translation, has_romanization) = merge_same_timestamp_bilingual(lines);
+    if !has_translation {
+        let (merged, found) = merge_interleaved_bilingual(lines);
+        lines = merged;
+        has_translation = found;
+    }
     fill_gaps(&mut lines);
-    let word_lines = lines.iter().filter(|l| l.words.len() > 1).count();
+    let word_lines = lines.iter().filter(|l| !l.words.is_empty()).count();
     close_words(&mut lines);
 
     Some(ParsedLyrics {
         format: "qrc".to_string(),
         timing: Some(if word_lines > 0 { "Word" } else { "Line" }.to_string()),
         lang: Some(String::new()),
-        lines: dedupe(lines),
+        lines,
         has_word_level: word_lines > 0,
-        has_translation: false,
+        has_translation,
         meta: Some(meta),
         plain_only: false,
-        has_romanization: None,
+        has_romanization: has_romanization.then_some(true),
         has_background: None,
         duet: None,
         credits: None,
@@ -757,8 +843,15 @@ pub fn parse_krc(raw: &str) -> Option<ParsedLyrics> {
         return None;
     }
     lines.sort_by_key(|l| l.start.unwrap_or(i64::MIN));
+    let lines = dedupe(lines);
+    let (mut lines, mut has_translation, has_romanization) = merge_same_timestamp_bilingual(lines);
+    if !has_translation {
+        let (merged, found) = merge_interleaved_bilingual(lines);
+        lines = merged;
+        has_translation = found;
+    }
     fill_gaps(&mut lines);
-    let word_lines = lines.iter().filter(|l| l.words.len() > 1).count();
+    let word_lines = lines.iter().filter(|l| !l.words.is_empty()).count();
     close_words(&mut lines);
     for l in &mut lines {
         if let (Some(line_start), Some(last_end)) = (
@@ -779,12 +872,12 @@ pub fn parse_krc(raw: &str) -> Option<ParsedLyrics> {
         format: "krc".to_string(),
         timing: Some(if word_lines > 0 { "Word" } else { "Line" }.to_string()),
         lang: Some(String::new()),
-        lines: dedupe(lines),
+        lines,
         has_word_level: word_lines > 0,
-        has_translation: false,
+        has_translation,
         meta: Some(meta),
         plain_only: false,
-        has_romanization: None,
+        has_romanization: has_romanization.then_some(true),
         has_background: None,
         duet: None,
         credits: None,
@@ -1136,7 +1229,7 @@ pub fn parse_ttml(raw: &str) -> Option<ParsedLyrics> {
                         inner_pos = inner_block.end;
                     }
                     bg = Some(collapse_ws(&bg_text));
-                    if bws.len() > 1 {
+                    if !bws.is_empty() {
                         bg_words = Some(bws);
                     }
                     bg_trans = btr;
@@ -1181,7 +1274,10 @@ pub fn parse_ttml(raw: &str) -> Option<ParsedLyrics> {
     lines.sort_by_key(|l| l.start.unwrap_or(i64::MIN));
     fill_gaps(&mut lines);
 
-    let word_lines = lines.iter().filter(|l| l.words.len() > 1).count();
+    let word_lines = lines
+        .iter()
+        .filter(|l| !l.words.is_empty() || l.bg_words.as_ref().is_some_and(|w| !w.is_empty()))
+        .count();
     for line in lines.iter_mut() {
         let line_end = line.end;
         for i in 0..line.words.len() {
@@ -1271,7 +1367,6 @@ pub fn parse_yrc(raw: &str) -> Option<ParsedLyrics> {
     }
 
     let mut lines: Vec<ParsedLine> = Vec::new();
-    let mut has_words = false;
 
     for raw_line in raw.lines() {
         let trimmed = raw_line.trim();
@@ -1309,9 +1404,6 @@ pub fn parse_yrc(raw: &str) -> Option<ParsedLyrics> {
         if plain.trim().is_empty() {
             continue;
         }
-        if !words.is_empty() {
-            has_words = true;
-        }
         lines.push(ParsedLine {
             start: Some(start),
             end,
@@ -1329,16 +1421,25 @@ pub fn parse_yrc(raw: &str) -> Option<ParsedLyrics> {
     if lines.is_empty() {
         return None;
     }
+    lines.sort_by_key(|l| l.start.unwrap_or(i64::MIN));
+    let lines = dedupe(lines);
+    let (mut lines, mut has_translation, has_romanization) = merge_same_timestamp_bilingual(lines);
+    if !has_translation {
+        let (merged, found) = merge_interleaved_bilingual(lines);
+        lines = merged;
+        has_translation = found;
+    }
+    let has_words = lines.iter().any(|l| !l.words.is_empty());
     Some(ParsedLyrics {
         format: "yrc".to_string(),
         timing: Some(if has_words { "Word" } else { "Line" }.to_string()),
         lang: Some(String::new()),
         lines,
         has_word_level: has_words,
-        has_translation: false,
+        has_translation,
         meta: Some(BTreeMap::new()),
         plain_only: false,
-        has_romanization: None,
+        has_romanization: has_romanization.then_some(true),
         has_background: None,
         duet: None,
         credits: None,
@@ -1527,5 +1628,79 @@ mod krc_word_duration_tests {
         // GB18030 / GBK
         let (gbk, _, _) = encoding_rs::GB18030.encode(text);
         assert_eq!(decode_lyric_bytes(&gbk), text);
+    }
+
+    #[test]
+    fn single_word_lines_preserve_word_timings_while_plain_lrc_stays_line_timed() {
+        let ttml = r#"<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata"><body><div>
+            <p begin="1.000s" end="3.500s"><span begin="1.200s" end="2.800s">Yeah</span><span ttm:role="x-bg"><span begin="2.900s" end="3.400s">Ooh</span></span></p>
+        </div></body></tt>"#;
+        let parsed = parse_ttml(ttml).expect("single-word ttml");
+        assert!(parsed.has_word_level);
+        assert_eq!(parsed.lines[0].words.len(), 1);
+        assert_eq!(parsed.lines[0].words[0].start, Some(1200));
+        assert_eq!(parsed.lines[0].words[0].end, Some(2800));
+        assert_eq!(parsed.lines[0].bg_words.as_ref().map(Vec::len), Some(1));
+
+        let qrc = "[1000,2000]Always(1100,1500)\n";
+        let pq = parse_qrc(qrc).expect("single-word qrc");
+        assert!(pq.has_word_level);
+        assert_eq!(pq.lines[0].words.len(), 1);
+
+        let krc = "[1000,2000]<100,1500,0>Always\n";
+        let pk = parse_krc(krc).expect("single-word krc");
+        assert!(pk.has_word_level);
+        assert_eq!(pk.lines[0].words.len(), 1);
+
+        let plain_lrc = "[00:01.00]Always\n[00:03.00]Here\n";
+        let pl = parse_lrc(plain_lrc).expect("plain lrc");
+        assert!(!pl.has_word_level);
+        assert!(pl.lines[0].words.is_empty());
+    }
+
+    #[test]
+    fn qrc_and_krc_merge_embedded_bilingual_lines() {
+        let qrc = "[47000,3000]You(47000,500) say(47500,500) they(48000,500) love(48500,500) me,(49000,1000)\n\
+                   [47000,3000]你说他们爱我，\n\
+                   [50000,3000]But(50000,500) I'm(50500,500) not(51000,500) magic,(51500,1500)\n\
+                   [50000,3000]可我并非魔力，\n";
+        let pq = parse_qrc(qrc).expect("bilingual qrc");
+        assert!(pq.has_translation);
+        assert!(pq.has_word_level);
+        assert_eq!(pq.lines.len(), 2);
+        assert_eq!(pq.lines[0].text, "You say they love me,");
+        assert_eq!(pq.lines[0].trans.as_deref(), Some("你说他们爱我，"));
+        assert_eq!(pq.lines[0].words.len(), 5);
+        assert_eq!(pq.lines[1].trans.as_deref(), Some("可我并非魔力，"));
+
+        let krc = "[47000,3000]<0,500,0>You <500,500,0>say\n\
+                   [47000,3000]你说\n";
+        let pk = parse_krc(krc).expect("bilingual krc");
+        assert!(pk.has_translation);
+        assert!(pk.has_word_level);
+        assert_eq!(pk.lines.len(), 1);
+        assert_eq!(pk.lines[0].trans.as_deref(), Some("你说"));
+    }
+
+    #[test]
+    fn qrc_and_krc_merge_gap_stuffed_interleaved_bilingual_lines() {
+        // Real QQ/Kugou gap-stuffed format (including a 20ms translation gap right before next English line).
+        let qrc = "\
+[1584,3950]Let(1584,1490) (3074,30)me(3104,290) (3394,0)down(3394,2140)，(5534,0)\n\
+[5534,780]让(5534,156)我(5690,156)失(5846,156)望(6002,156)，(6158,156)\n\
+[21144,4780]And(21144,310) (21454,0)gone(25464,460)，(25924,0)\n\
+[25924,20]而(25924,5)如(25929,5)果(25934,5)你(25939,5)\n\
+[25944,2000]I(25944,500) (26444,0)see(26444,1500)\n\
+[27944,400]我(27944,100)看(28044,100)清(28144,100)了(28244,100)\n";
+        let pq = parse_qrc(qrc).expect("gap-stuffed qrc");
+        assert!(pq.has_translation);
+        assert!(pq.has_word_level);
+        assert_eq!(pq.lines.len(), 3);
+        assert_eq!(pq.lines[0].text, "Let me down，");
+        assert_eq!(pq.lines[0].trans.as_deref(), Some("让我失望，"));
+        assert_eq!(pq.lines[1].text, "And gone，");
+        assert_eq!(pq.lines[1].trans.as_deref(), Some("而如果你"));
+        assert_eq!(pq.lines[2].text, "I see");
+        assert_eq!(pq.lines[2].trans.as_deref(), Some("我看清了"));
     }
 }

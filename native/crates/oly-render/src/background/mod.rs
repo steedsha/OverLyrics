@@ -23,6 +23,8 @@
 
 pub mod artwork;
 pub mod colour;
+pub mod fusion;
+pub mod fusion_gpu;
 pub mod gpu;
 pub mod lifecycle;
 pub mod presentation;

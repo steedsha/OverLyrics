@@ -42,6 +42,7 @@ use windows::Win32::Media::MediaFoundation::{
     IMFSample, IMFSourceReader, MFCreateAttributes, MFCreateDXGIDeviceManager,
     MFCreateMediaType, MFCreateSourceReaderFromURL, MFStartup, MFShutdown, MFNominalRange_0_255,
     MFNominalRange_Unknown, MF_PD_DURATION, MF_SOURCE_READERF_ENDOFSTREAM,
+    MF_SOURCE_READERF_ERROR,
     MF_SOURCE_READER_D3D_MANAGER, MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_LOW_LATENCY,
     MF_SOURCE_READER_MEDIASOURCE,
     MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_MT_TRANSFER_FUNCTION,
@@ -729,53 +730,62 @@ impl VideoDecoder {
             .clone()
             .ok_or_else(|| anyhow!("cannot decode before open"))?;
 
-        let mut flags: u32 = 0;
-        let mut timestamp_100ns: i64 = 0;
-        let mut sample_opt: Option<IMFSample> = None;
-        unsafe {
-            reader
-                .ReadSample(
-                    MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
-                    0,
-                    None,
-                    Some(&mut flags),
-                    Some(&mut timestamp_100ns),
-                    Some(&mut sample_opt),
-                )
-                .context("ReadSample failed")?;
-        }
-
-        let end_of_stream = (flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0;
-        let Some(sample) = sample_opt else {
-            if end_of_stream {
-                return Ok(None);
+        // Media Foundation commonly emits non-EOS notification reads with no
+        // sample (e.g. STREAMTICK or CURRENTMEDIATYPECHANGED) right after a
+        // seek/loop on fragmented MP4s; skip those instead of aborting playback.
+        for _ in 0..16 {
+            let mut flags: u32 = 0;
+            let mut timestamp_100ns: i64 = 0;
+            let mut sample_opt: Option<IMFSample> = None;
+            unsafe {
+                reader
+                    .ReadSample(
+                        MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
+                        0,
+                        None,
+                        Some(&mut flags),
+                        Some(&mut timestamp_100ns),
+                        Some(&mut sample_opt),
+                    )
+                    .context("ReadSample failed")?;
             }
-            return Err(anyhow!("ReadSample returned no sample without EOS"));
-        };
 
-        // MR_BUFFER_SERVICE -> IMFDXGIBuffer -> ID3D11Texture2D. With the DXGI
-        // device manager wired at creation the decoded texture lives on OUR
-        // device (as an array slice), so a same-device GPU copy suffices —
-        // no shared handles, no CPU round trip.
-        let pooled = self.acquire_pooled_texture(info.width, info.height);
-        let texture = unsafe {
-            Self::texture_from_sample(&sample, &info, &self.device, &self.context, pooled)?
-        };
+            if (flags & MF_SOURCE_READERF_ERROR.0 as u32) != 0 {
+                return Err(anyhow!("ReadSample reported stream error (flags={flags:#x})"));
+            }
+            let end_of_stream = (flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0;
+            let Some(sample) = sample_opt else {
+                if end_of_stream {
+                    return Ok(None);
+                }
+                continue;
+            };
 
-        #[cfg(test)]
-        eprintln!(
-            "[diag] plltimestamp={} GetSampleTime={:?}",
-            timestamp_100ns,
-            unsafe { sample.GetSampleTime() }
-        );
-        let pts_ms = MediaMs::from_millis(timestamp_100ns / 10_000);
-        Ok(Some(VideoSample {
-            texture,
-            pts_ms,
-            width: info.width,
-            height: info.height,
-            bytes: video_nv12_bytes(info.width, info.height),
-        }))
+            // MR_BUFFER_SERVICE -> IMFDXGIBuffer -> ID3D11Texture2D. With the DXGI
+            // device manager wired at creation the decoded texture lives on OUR
+            // device (as an array slice), so a same-device GPU copy suffices —
+            // no shared handles, no CPU round trip.
+            let pooled = self.acquire_pooled_texture(info.width, info.height);
+            let texture = unsafe {
+                Self::texture_from_sample(&sample, &info, &self.device, &self.context, pooled)?
+            };
+
+            #[cfg(test)]
+            eprintln!(
+                "[diag] plltimestamp={} GetSampleTime={:?}",
+                timestamp_100ns,
+                unsafe { sample.GetSampleTime() }
+            );
+            let pts_ms = MediaMs::from_millis(timestamp_100ns / 10_000);
+            return Ok(Some(VideoSample {
+                texture,
+                pts_ms,
+                width: info.width,
+                height: info.height,
+                bytes: video_nv12_bytes(info.width, info.height),
+            }));
+        }
+        Err(anyhow!("ReadSample yielded no video frame after 16 notifications"))
     }
 
     /// Resolves the D3D11 texture behind an MF buffer: a same-device GPU copy

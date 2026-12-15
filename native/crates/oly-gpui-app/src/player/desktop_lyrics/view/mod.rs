@@ -8,6 +8,9 @@ mod render;
 pub(crate) use geometry::snap_and_clamp_drag;
 pub use geometry::{clamp_origin, default_origin_for, resolve_restored_origin};
 pub use paint_helpers::compute_vertical_scroll_target;
+pub(in crate::player::desktop_lyrics) use paint_helpers::word_progress;
+
+use super::amll_bridge::{DesktopAmllBridge, build_desktop_vert_col, rgb_u32_to_f32};
 
 use geometry::{DragState, ResizeEdges, ResizeState};
 use paint_helpers::{
@@ -50,6 +53,7 @@ pub struct DesktopLyricsView {
     parent: WeakEntity<crate::player::view::PlayerView>,
     cfg: DesktopLyricsConfig,
     shaper: Shaper,
+    amll: DesktopAmllBridge,
     interlude_dots: InterludeDots,
     last_interlude: Option<(f64, f64)>,
     hotkey: LockHotkeyListener,
@@ -157,6 +161,7 @@ impl DesktopLyricsView {
                     dl.bridge.set_cfg(dl.cfg.clone());
                     let saved_cfg = dl.cfg.clone();
                     dl.close_popovers(cx);
+                    dl.amll.release_gpu(w);
                     if let Some(parent) = dl.parent.upgrade() {
                         parent.update(cx, |pv, cx| {
                             pv.save_desktop_lyrics_cfg(&saved_cfg);
@@ -173,6 +178,7 @@ impl DesktopLyricsView {
             parent,
             cfg,
             shaper: Shaper::new(text_system, 32),
+            amll: DesktopAmllBridge::new(),
             interlude_dots: InterludeDots::new(),
             last_interlude: None,
             hotkey,

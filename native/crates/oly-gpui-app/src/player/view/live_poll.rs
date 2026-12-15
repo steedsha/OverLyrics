@@ -1,0 +1,673 @@
+//! Live SMTC/worker polling, track transitions, cover installation, and volume sync.
+
+use super::*;
+
+impl PlayerView {
+    pub(super) fn next_volume_req_id(&mut self) -> i64 {
+        self.vol_sync.next_req_id()
+    }
+
+    pub(super) fn send_volume_write(&mut self, write: VolumeWrite) {
+        if write.app.trim().is_empty() {
+            return;
+        }
+        let app_key = write.app.clone();
+        self.vol_sync.cached = Some((app_key, write.value));
+        if self.source != Source::Live {
+            return;
+        }
+        let request_id = self.next_volume_req_id();
+        let mode = match write.source {
+            VolumeSource::Internal => "player".to_string(),
+            VolumeSource::AppMixer => "mixer".to_string(),
+        };
+        let value = (write.value / 100.0).clamp(0.0, 1.0) as f32;
+        if let Some(live) = self.live.as_ref() {
+            let _ = live.host.dispatch(crate::commands::HostCommand::VolumeSet {
+                app: write.app,
+                value,
+                mode,
+                request_id,
+            });
+        }
+    }
+
+    pub(super) fn close_volume_panel(&mut self) {
+        self.vol_sync.clear_read();
+        if self.volume.status().is_editable() && !self.volume.app().trim().is_empty() {
+            self.vol_sync.cached = Some((self.volume.app().to_string(), self.volume.value()));
+        }
+        if let Some(write) = self.volume.flush_on_close() {
+            self.send_volume_write(write);
+        }
+        self.tool.set_volume_open(false);
+    }
+
+    pub(super) fn open_live_volume(&mut self, mono_now: f64) {
+        let app = self
+            .live
+            .as_ref()
+            .and_then(|l| l.model.packet.as_ref())
+            .filter(|p| !p.idle && !p.app.trim().is_empty())
+            .map(|p| p.app.clone())
+            .unwrap_or_default();
+        if app.is_empty() {
+            self.vol_sync.clear_read();
+            self.volume = VolumePanel::open("", None, VolumeSource::Internal);
+            self.volume.on_error();
+            return;
+        }
+        let cached = self
+            .vol_sync
+            .cached
+            .as_ref()
+            .filter(|(a, _)| a == &app)
+            .map(|(_, v)| *v);
+        self.volume = VolumePanel::open(&app, cached, VolumeSource::Internal);
+        let req_id = self.next_volume_req_id();
+        self.vol_sync.read_id = Some(req_id);
+        self.vol_sync.read_deadline_ms = Some(mono_now + 4000.0);
+        if let Some(live) = self.live.as_ref() {
+            let _ = live.host.dispatch(crate::commands::HostCommand::VolumeGet {
+                app,
+                mode: "auto".into(),
+                request_id: req_id,
+            });
+        }
+    }
+
+    pub(super) fn clear_motion_surface(&mut self, window: &mut Window) {
+        if let Some(scene) = self.scene.as_mut() {
+            scene.clear_motion();
+        }
+        if let Some(old) = self.motion_surface.take() {
+            window.destroy_custom_surface(old);
+        }
+        self.motion_size = (0, 0);
+        self.motion_art.pending_path = None;
+    }
+
+    pub(super) fn poll_live(&mut self, mono_now: f64, live_now: f64) {
+        use crate::commands::UiEvent;
+        let mut vol_events = Vec::new();
+        let mut reset = false;
+        let mut idle_reset = false;
+        let mut seek_rejected = false;
+        let (prev_gen, after_gen, active_app, track_meta, answer, artwork, motion_answer, seek_timed_out) = {
+            let Some(live) = self.live.as_mut() else { return; };
+            let prev_gen = live.model.generation();
+            let events = live.inbox.lock().unwrap_or_else(|e| e.into_inner()).drain();
+            for event in events {
+                match event {
+                    UiEvent::State(packet) => {
+                        if live.model.packet.as_ref().map(|p|p.is_playing()) != Some(packet.is_playing()) { log::info!("[ui-state] playing={}",packet.is_playing()); }
+                        live.host.follow(&packet.app);
+                        let idle = packet.is_idle_state();
+                        let same_song = !idle
+                            && live.model.packet.as_ref().is_some_and(|old| {
+                                !old.is_idle_state() && old.track_key() == packet.track_key()
+                            });
+                        if let Some(track) = live.model.feed(packet, live_now) {
+                            live.search.request(live.model.generation(), track.clone(), None);
+                            live.track = Some(track);
+                            if !same_song {
+                                live.candidates.clear();
+                                live.status = "正在搜索歌词…".into();
+                                reset = true;
+                                idle_reset = false;
+                            }
+                        } else if idle {
+                            live.search.cancel(); live.track = None; live.candidates.clear();
+                            live.status = "等待播放器…".into(); reset = true; idle_reset = true;
+                        }
+                    }
+                    UiEvent::Idle => {
+                        live.model.idle(); live.search.cancel(); live.track = None;
+                        live.candidates.clear(); live.status = "等待播放器…".into(); reset = true; idle_reset = true;
+                    }
+                    UiEvent::Control(answer) => {
+                        if let Some(accepted) = live.model.seek_result(answer.request_id, answer.accepted) {
+                            if !accepted {
+                                seek_rejected = true;
+                            }
+                        } else if let Some(accepted) = live.model.control_result(answer.request_id, answer.accepted) {
+                            live.status = if accepted { String::new() } else { "播放器未响应此操作".into() };
+                        }
+                    }
+                    UiEvent::Volume(ev) => vol_events.push(ev),
+                    UiEvent::Sessions(sessions) => {
+                        live.media_sessions = sessions;
+                    }
+                }
+            }
+            if self.picker_open
+                && self.picker_kind == PickerKind::Media
+                && live.media_sessions.len() <= 1
+            {
+                self.picker_open = false;
+                self.picker_kind = PickerKind::Lyrics;
+            }
+            live.model.tick(live_now);
+            let seek_timed_out = live.model.take_seek_timed_out();
+            self.position_ms = live.model.position(live_now);
+            self.playing = live.model.effective_playing();
+            self.duration_ms = live.model.packet.as_ref().map(|p| p.duration_ms).unwrap_or(0.0);
+            let answer = live.search.take().filter(|a| live.model.accepts(a.generation));
+            live.request_artwork();
+            let after_gen = live.model.generation();
+            let artwork = live.artwork.take().filter(|(g, _)| *g == after_gen);
+            let motion_answer = live.motion.take().filter(|a| a.generation == after_gen);
+            let active_app = live
+                .model
+                .packet
+                .as_ref()
+                .filter(|p| !p.idle)
+                .map(|p| p.app.clone())
+                .unwrap_or_default();
+            let track_meta = live
+                .model
+                .packet
+                .as_ref()
+                .filter(|p| !p.idle && !p.title.trim().is_empty())
+                .map(|p| {
+                    (
+                        after_gen,
+                        p.track_key(),
+                        p.title.clone(),
+                        p.artist.clone(),
+                        p.album.trim().to_string(),
+                    )
+                });
+            (
+                prev_gen,
+                after_gen,
+                active_app,
+                track_meta,
+                answer,
+                artwork,
+                motion_answer,
+                seek_timed_out,
+            )
+        };
+        if seek_rejected {
+            self.show_toast("当前播放器不支持歌词跳转");
+            self.pending_seek = true;
+            self.lyric_prepare_smooth_seek();
+        } else if seek_timed_out {
+            self.show_toast("播放器未响应跳转");
+            self.pending_seek = true;
+            self.lyric_prepare_smooth_seek();
+        }
+        if self.settings.active_player != active_app {
+            self.settings.active_player = active_app.clone();
+            let player_offset = self.player_base_offset_ms();
+            if (player_offset - self.prev_player_offset_ms).abs() > 1e-3 {
+                self.prev_player_offset_ms = player_offset;
+                self.pending_seek = true;
+            }
+        }
+        if reset {
+            self.picker_refresh_active = false;
+            self.picker_locked_rows = None;
+            self.doc = None; self.doc_provider.clear();self.doc_identity=None; self.doc_auto_picked=false; self.auto_pick_persisted=false; self.lines.clear(); self.rows.clear(); self.trans.rows_rev = self.trans.rows_rev.wrapping_add(1); self.amll_doc_rev = self.amll_doc_rev.wrapping_add(1); self.children.desktop_rows_cache = Arc::new(Vec::new());
+            self.lyrics_auto_hidden = idle_reset;
+            self.lyrics_user_force_shown = false;
+            self.bottom_text.clear(); self.focus_controller.reset();
+            self.interlude_dots.clear_interlude(true);
+            self.bottom_motion = None; self.bottom_alpha = 0.2; self.bottom_target_alpha = 0.2;
+            self.browse_state = None;
+            self.scroll = ScrollSurface::new(); self.follow = model::FollowMotion::default();
+            self.group_motion.clear(); self.group_bg_slide.clear(); self.group_bg_alpha.clear(); self.group_passed_alpha.clear();
+            self.main_scale.clear(); self.bg_scale.clear(); self.picked = usize::MAX;
+            // Local-first 0ms display: if local custom or scanned folder lyrics match this track,
+            // render immediately without waiting for online providers.
+            if !idle_reset {
+                let custom_enabled = self
+                    .settings
+                    .config
+                    .pointer("/lyrics/enabledSources/custom")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                if custom_enabled {
+                    let threshold = self
+                        .settings
+                        .config
+                        .pointer("/lyrics/matchThreshold")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(70.0);
+                    let local_hit = self.live.as_ref().and_then(|live| {
+                        let tk = live.model.packet.as_ref().map(|p| p.track_key()).unwrap_or_default();
+                        if let Some(entry) = live.custom_lyrics.entries_for(&tk).first() {
+                            return Some((entry.id.clone(), entry.doc()));
+                        }
+                        if let Some(track) = live.track.as_ref() {
+                            if let Some(m) = live.local_folder.matches_for(track, threshold).into_iter().next() {
+                                return Some((m.id, m.doc));
+                            }
+                        }
+                        None
+                    });
+                    if let Some((id, doc)) = local_hit {
+                        self.doc_auto_picked = false;
+                        self.auto_pick_persisted = false;
+                        self.doc_identity = Some(("custom".into(), id));
+                        self.doc_provider = "custom".into();
+                        self.lyrics_auto_hidden = doc.instrumental;
+                        self.install_document(doc, false);
+                    }
+                }
+            }
+        }
+        if let Some(answer) = answer {
+            let defer_refresh_update = self.picker_refresh_active && answer.searching;
+            if !answer.searching {
+                self.picker_refresh_active = false;
+                self.picker_locked_rows = None;
+            }
+            if !defer_refresh_update {
+                let no_candidates = answer.candidates.is_empty()
+                    && self.live.as_ref().is_none_or(|l| l.candidates.is_empty());
+                if let Some(live) = self.live.as_mut() {
+                    if !answer.manual {
+                        if !answer.candidates.is_empty() || !answer.searching {
+                            live.candidates = answer.candidates;
+                        }
+                    } else if let Some((source, id)) = &answer.selected {
+                        if let Some(kept) = answer
+                            .candidates
+                            .into_iter()
+                            .find(|c| &c.source == source && &c.id == id)
+                        {
+                            if let Some(existing) = live
+                                .candidates
+                                .iter_mut()
+                                .find(|c| &c.source == source && &c.id == id)
+                            {
+                                if kept.verified.is_some() {
+                                    existing.verified = kept.verified;
+                                    existing.probe_failed = None;
+                                    existing.probe_timed_out = None;
+                                    existing.probe_error = None;
+                                }
+                            } else {
+                                live.candidates.push(kept);
+                            }
+                        }
+                    } else if let Some((source, id)) = &answer.failed_pick {
+                        if let Some(existing) = live
+                            .candidates
+                            .iter_mut()
+                            .find(|c| &c.source == source && &c.id == id)
+                        {
+                            existing.probe_failed = Some(true);
+                            existing.probe_timed_out = None;
+                            if !answer.error.is_empty() {
+                                existing.probe_error = Some(answer.error.clone());
+                            }
+                        }
+                    }
+                    live.status = answer.error.clone();
+                }
+                if let Some(doc) = answer.doc {
+                    let keep_local = answer.auto_picked
+                        && !answer.manual
+                        && self.doc.is_some()
+                        && self.doc_provider == "custom"
+                        && answer.provider != "custom"
+                        && lyric_source_rank(&self.settings.config, "custom")
+                            <= lyric_source_rank(&self.settings.config, &answer.provider);
+                    if keep_local {
+                        log::info!(
+                            "live lyrics kept local custom over auto online provider={}",
+                            answer.provider
+                        );
+                    } else {
+                        log::info!("live lyrics installed: provider={} selected={:?} rows={}",answer.provider,answer.selected,doc.lines.len());
+                        self.picked = self
+                            .live
+                            .as_ref()
+                            .and_then(|live| {
+                                answer.selected.as_ref().and_then(|(source, id)| {
+                                    live.candidates.iter().position(|c| &c.source == source && &c.id == id)
+                                })
+                            })
+                            .unwrap_or(usize::MAX);
+                        let unchanged=self.doc_identity.is_some() && self.doc_identity==answer.selected;
+                        self.doc_auto_picked = answer.auto_picked;
+                        if !unchanged {
+                            self.auto_pick_persisted = false;
+                        }
+                        self.doc_identity=answer.selected;
+                        self.doc_provider=answer.provider;
+                        self.lyrics_auto_hidden = doc.instrumental;
+                        if !unchanged{self.install_document(doc, false);}
+                    }
+                } else if (no_candidates
+                    || answer.error == "未找到匹配歌词"
+                    || answer.error == "离线模式"
+                    || answer.error == "当前无网络或未找到匹配歌词"
+                    || !any_lyric_source_enabled(&self.settings.config))
+                    && self.doc.is_none()
+                {
+                    self.lyrics_auto_hidden = true;
+                }
+            }
+        }
+        // When background local folder scan completes, immediately try matching the current track.
+        let scan_ver = self
+            .live
+            .as_ref()
+            .map(|l| l.local_folder.scan_version())
+            .unwrap_or(0);
+        if scan_ver != self.last_local_scan_version {
+            self.last_local_scan_version = scan_ver;
+            let custom_enabled = self
+                .settings
+                .config
+                .pointer("/lyrics/enabledSources/custom")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            let can_upgrade_to_local = self.doc.is_none()
+                || (self.doc_auto_picked
+                    && self.doc_provider != "custom"
+                    && lyric_source_rank(&self.settings.config, "custom")
+                        <= lyric_source_rank(&self.settings.config, &self.doc_provider));
+            if custom_enabled && can_upgrade_to_local {
+                let threshold = self
+                    .settings
+                    .config
+                    .pointer("/lyrics/matchThreshold")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(70.0);
+                let matched = self.live.as_ref().and_then(|live| {
+                    let track = live.track.as_ref()?;
+                    live.local_folder
+                        .matches_for(track, threshold)
+                        .into_iter()
+                        .next()
+                });
+                if let Some(m) = matched {
+                    self.doc_auto_picked = false;
+                    self.auto_pick_persisted = false;
+                    self.doc_identity = Some(("custom".into(), m.id));
+                    self.doc_provider = "custom".into();
+                    self.lyrics_auto_hidden = m.doc.instrumental;
+                    self.install_document(m.doc, false);
+                }
+            }
+        }
+        if self.playing
+            && self.doc.is_some()
+            && self.doc_auto_picked
+            && self.doc_provider != "custom"
+            && !self.auto_pick_persisted
+            && self.duration_ms > 5_000.0
+        {
+            if let (Some(live), Some((source, id))) = (self.live.as_ref(), self.doc_identity.as_ref()) {
+                let media_pos = live.model.media_position(live_now);
+                if media_pos >= self.duration_ms * 0.5 {
+                    if let Some(track) = live.track.clone() {
+                        live.search.promote_pick(track, source.clone(), id.clone());
+                        self.auto_pick_persisted = true;
+                        self.doc_auto_picked = false;
+                    }
+                }
+            }
+        }
+        if let Some((_, Some(cover))) = artwork {
+            let is_same_track_hd_upgrade = self.motion_art.bg_cover_gen == Some(after_gen)
+                && self.scene.as_ref().is_some_and(PlayerScene::has_background);
+            self.install_cover(&cover, Some(after_gen), !is_same_track_hd_upgrade);
+        }
+        if track_meta.is_none()
+            && (self.cover.is_some()
+                || self.cover_surface.is_some()
+                || self.motion_art.bg_cover_hash.is_some())
+        {
+            self.cover = None;
+            self.cover_accent_hex = None;
+            self.motion_art.bg_cover_hash = None;
+            self.motion_art.bg_cover_gen = None;
+            self.motion_art.cover_fade = 1.0;
+            self.motion_art.frozen_for_switch = false;
+            self.cover_dirty = true;
+            if let Some(scene) = self.scene.as_mut() {
+                scene.clear_cover();
+            }
+        }
+        if (after_gen != prev_gen || (reset && !idle_reset)) && track_meta.is_some() {
+            self.island_wake_ms = self.now_ms();
+        }
+        if track_meta.is_none() {
+            if let Some(live) = self.live.as_ref() {
+                live.motion.cancel();
+            }
+            self.motion_art.pending_path = None;
+            self.motion_art.debounce_deadline_ms = None;
+            self.motion_art.dispatched = None;
+            self.motion_art.fade = 0.0;
+            self.motion_art.frozen_for_switch = false;
+            self.motion_art.needs_clear = true;
+        } else if after_gen != prev_gen {
+            if let Some(live) = self.live.as_ref() {
+                live.motion.cancel();
+            }
+            self.motion_art.pending_path = None;
+            self.motion_art.debounce_deadline_ms = None;
+            self.motion_art.dispatched = None;
+            // Freeze the outgoing motion cover's final frame until the incoming track's
+            // cover arrives so switching tracks never flashes back to the previous static art.
+            let has_visible_motion = self.motion_art.fade > 0.05
+                && self.scene.as_ref().is_some_and(PlayerScene::has_motion_frame);
+            if has_visible_motion {
+                self.motion_art.frozen_for_switch = true;
+            } else {
+                self.motion_art.fade = 0.0;
+                self.motion_art.frozen_for_switch = false;
+                self.motion_art.needs_clear = true;
+            }
+        } else if !self.display.motion_cover && self.motion_art.last_enabled {
+            if let Some(live) = self.live.as_ref() {
+                live.motion.cancel();
+            }
+            self.motion_art.pending_path = None;
+            self.motion_art.debounce_deadline_ms = None;
+            self.motion_art.dispatched = None;
+            self.motion_art.frozen_for_switch = false;
+        } else if self.display.motion_ultra_hevc != self.motion_art.last_ultra_hevc {
+            if let Some(live) = self.live.as_ref() {
+                live.motion.cancel();
+            }
+            self.motion_art.pending_path = None;
+            self.motion_art.debounce_deadline_ms = None;
+            self.motion_art.dispatched = None;
+            self.motion_art.frozen_for_switch = false;
+            self.motion_art.needs_clear = true;
+        }
+        self.motion_art.last_enabled = self.display.motion_cover;
+        self.motion_art.last_ultra_hevc = self.display.motion_ultra_hevc;
+        // Keep the current track's motion cover alive across compact modes (including
+        // Mode::Lyrics, where frame pumping simply pauses) so returning to Window mode
+        // never flashes static artwork waiting for a 700ms debounce + decoder reopen.
+        let motion_wanted_now =
+            self.display.motion_cover && self.display.show_cover && !self.wp.sleeping;
+        if motion_wanted_now {
+            if let Some((generation, tk, title, artist, album)) = track_meta {
+                let target_key = (generation, tk.clone(), album.clone(), self.display.motion_ultra_hevc);
+                if self.motion_art.dispatched.as_ref() != Some(&target_key) {
+                    match self.motion_art.debounce_deadline_ms {
+                        Some((g, deadline)) if g == generation => {
+                            if mono_now >= deadline {
+                                self.motion_art.debounce_deadline_ms = None;
+                                self.motion_art.dispatched = Some(target_key);
+                                let quality = if self.display.motion_ultra_hevc {
+                                    oly_engine::motion_cover::MotionQuality::UltraHevc
+                                } else {
+                                    oly_engine::motion_cover::MotionQuality::HighH264
+                                };
+                                if let Some(live) = self.live.as_ref() {
+                                    live.motion.request(
+                                        generation,
+                                        tk,
+                                        title,
+                                        artist,
+                                        album,
+                                        true,
+                                        self.display.motion_cache_mb,
+                                        quality,
+                                    );
+                                }
+                            }
+                        }
+                        _ => {
+                            self.motion_art.debounce_deadline_ms = Some((generation, mono_now + 700.0));
+                        }
+                    }
+                }
+                if let Some(ans) = motion_answer {
+                    if let Some(path) = ans.file {
+                        self.motion_art.pending_path = Some((ans.generation, path));
+                    }
+                }
+            }
+        }
+        if let Some(rx) = self.pending_import_rx.take() {
+            match rx.try_recv() {
+                Ok(Some(path)) => {
+                    self.import_lyric_file(&path, false);
+                }
+                Ok(None) => {}
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    self.pending_import_rx = Some(rx);
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+            }
+        }
+        if let Some(rx) = self.pending_folder_rx.take() {
+            match rx.try_recv() {
+                Ok(Some(dir)) => {
+                    let dir_str = dir.to_string_lossy().to_string();
+                    self.change_setting(oly_core::config::keys::LYRICS_CUSTOM_DIR, serde_json::json!(dir_str));
+                    if let Some(live) = self.live.as_ref() {
+                        live.local_folder.set_dir(Some(dir));
+                    }
+                    self.settings.status = "已设置本地歌词扫描目录，正在后台建立索引…".into();
+                }
+                Ok(None) => {}
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    self.pending_folder_rx = Some(rx);
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+            }
+        }
+        let desktop_vol_active = self.children.desktop_child.is_some() || self.wp.active;
+        if self.tool.panels().volume_open || desktop_vol_active {
+            if !self.volume.app().is_empty() && active_app != self.volume.app() {
+                if self.tool.panels().volume_open {
+                    self.close_volume_panel();
+                } else if !active_app.is_empty() {
+                    self.open_live_volume(mono_now);
+                } else {
+                    self.vol_sync.read_id = None;
+                    self.vol_sync.read_deadline_ms = None;
+                    self.volume = VolumePanel::open("", None, VolumeSource::Internal);
+                    self.volume.on_error();
+                }
+            } else {
+                for ev in vol_events {
+                    if self.vol_sync.read_id == Some(ev.request_id) {
+                        self.vol_sync.read_id = None;
+                        self.vol_sync.read_deadline_ms = None;
+                        let src = if ev.mode == "player" {
+                            VolumeSource::Internal
+                        } else {
+                            VolumeSource::AppMixer
+                        };
+                        if ev.available {
+                            if let Some(frac) = ev.value {
+                                let pct = (f64::from(frac) * 100.0).clamp(0.0, 100.0);
+                                self.volume.on_read(Some(pct), src);
+                                if !ev.app.trim().is_empty() {
+                                    self.vol_sync.cached = Some((ev.app, pct));
+                                }
+                            } else {
+                                self.volume.on_error();
+                            }
+                        } else {
+                            self.volume.on_error();
+                        }
+                    }
+                }
+                if self.vol_sync.is_read_timed_out(mono_now) {
+                    self.vol_sync.clear_read();
+                    self.volume.on_timeout();
+                }
+                if let Some(write) = self.volume.tick(mono_now) {
+                    self.send_volume_write(write);
+                }
+            }
+        }
+    }
+
+    pub(super) fn has_any_cover(&self) -> bool {
+        self.cover_surface.is_some()
+            || self.cover.is_some()
+            || self
+                .scene
+                .as_ref()
+                .is_some_and(|s| s.has_static_cover() || s.has_motion_frame())
+    }
+
+    pub(super) fn install_cover(&mut self, cover: &Cover, track_gen: Option<u64>, update_background: bool) {
+        if self.motion_art.bg_cover_hash == Some(cover.sig) {
+            return;
+        }
+        let had_visible = self.cover_surface.is_some()
+            || self
+                .scene
+                .as_ref()
+                .is_some_and(|s| s.has_static_cover() || s.has_motion_frame());
+        self.motion_art.cover_fade = if had_visible { 0.0 } else { 1.0 };
+        self.motion_art.bg_cover_hash = Some(cover.sig);
+        if track_gen.is_some() {
+            self.motion_art.bg_cover_gen = track_gen;
+        }
+        if update_background && self.motion_art.frozen_for_switch {
+            self.motion_art.fade = 0.0;
+            self.motion_art.frozen_for_switch = false;
+            self.motion_art.needs_clear = false;
+        }
+        let Some(scene) = self.scene.as_mut() else {
+            return;
+        };
+        if let Err(error) = scene.set_cover_with_options(cover, update_background) {
+            log::warn!("background artwork: {error:#}");
+        }
+        self.cover_dirty = true;
+        self.cover_accent_hex = cover.accent_hex;
+        self.cover = Some(cover.clone());
+    }
+
+    /// Advances the replay clock. A live source would feed the same fields from
+    /// the shell; the view never branches on where they came from.
+    pub(super) fn advance(&mut self, now_ms: f64, live_now_ms: f64) {
+        if self.source == Source::Live {
+            self.poll_live(now_ms, live_now_ms);
+            self.sync_smart_translation();
+            self.last_ms = now_ms;
+            return;
+        }
+        let dt = if self.last_ms <= 0.0 {
+            0.0
+        } else {
+            (now_ms - self.last_ms).clamp(0.0, 250.0)
+        };
+        self.last_ms = now_ms;
+        if self.playing {
+            self.position_ms += dt;
+            if self.duration_ms > 0.0 && self.position_ms > self.duration_ms {
+                self.position_ms = 0.0;
+            }
+        }
+    }
+}

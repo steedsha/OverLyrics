@@ -17,6 +17,7 @@ enum DisplayHit {
     ColorPill,
     LinesPill,
     AutoScroll,
+    LyricEngine,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -723,6 +724,10 @@ impl Render for DesktopDisplayPopover {
         self.lines_row_center_y = lines_row.centre().1;
         let scroll_row = Box4::new(row_x, cy0 + 116.0, row_w, row_h);
         let scroll_track = Box4::new(cx0 + card_w - 46.0, scroll_row.centre().1 - 10.0, 36.0, 20.0);
+        let engine_row = Box4::new(row_x, cy0 + 152.0, row_w, row_h);
+        let engine_pill = Box4::new(cx0 + card_w - 86.0, engine_row.y + (row_h - 24.0) * 0.5, 78.0, 24.0);
+        let is_amll_engine =
+            snap.display.lyric_engine == crate::player::model::LyricEngine::Amll;
         self.auto_scroll_spring
             .set_target_position(if cfg.auto_scroll { 1.0 } else { 0.0 });
         self.auto_scroll_spring.update(dt / 1000.0);
@@ -734,6 +739,7 @@ impl Render for DesktopDisplayPopover {
             (DisplayHit::ColorPill, color_row),
             (DisplayHit::LinesPill, lines_row),
             (DisplayHit::AutoScroll, scroll_row),
+            (DisplayHit::LyricEngine, engine_row),
         ];
         self.hits = hits.clone();
 
@@ -933,6 +939,18 @@ impl Render for DesktopDisplayPopover {
                             }
                         }
                         DisplayHit::AutoScroll => this.bridge.push_popover(PopoverAction::ToggleAutoScroll),
+                        DisplayHit::LyricEngine => {
+                            let cur = this.bridge.read_snapshot().display.lyric_engine;
+                            let next = match cur {
+                                crate::player::model::LyricEngine::Amll => {
+                                    crate::player::model::LyricEngine::Classic
+                                }
+                                crate::player::model::LyricEngine::Classic => {
+                                    crate::player::model::LyricEngine::Amll
+                                }
+                            };
+                            this.bridge.push(DesktopCommand::SetLyricEngine(next));
+                        }
                         DisplayHit::ColorPill => {
                             let row_cy = f32::from(wb.origin.y) + this.color_row_center_y;
                             this.bridge.push_popover(PopoverAction::OpenColorPopover(card_screen, row_cy, true));
@@ -1115,6 +1133,44 @@ impl Render for DesktopDisplayPopover {
                             sf,
                             accent_hex,
                             cont_a,
+                        );
+
+                        // 5. 歌词渲染引擎（全局联动切换：经典 / 新引擎）
+                        let ef = fb(DisplayHit::LyricEngine);
+                        chrome::paint_menu_row(
+                            window,
+                            engine_row,
+                            "渲染引擎",
+                            ef,
+                            accent_hex,
+                            cont_a,
+                            chrome::MenuRowStyle {
+                                radius: 13.5,
+                                icon_size: 16.0,
+                                icon_inset: cx0 + 14.0 - engine_row.x,
+                                label_inset: cx0 + 38.0 - engine_row.x,
+                                ..Default::default()
+                            },
+                            |window, icon_r, icon_col| {
+                                icons::paint(window, cx, Icon::Settings, icon_r, icon_col);
+                            },
+                        );
+                        let engine_label = if is_amll_engine { "新引擎" } else { "经典" };
+                        chrome::control_surface_alpha_radius(
+                            window,
+                            engine_pill,
+                            ef,
+                            is_amll_engine,
+                            cont_a,
+                            12.0,
+                        );
+                        chrome::paint_text_box_centred(
+                            window,
+                            engine_label,
+                            engine_pill,
+                            11.5,
+                            500.0,
+                            text(if is_amll_engine { 0.94 } else { 0.78 }),
                         );
                         });
                     },
