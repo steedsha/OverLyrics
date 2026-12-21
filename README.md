@@ -18,17 +18,27 @@
 ## 界面预览
 
 <p align="center">
-  <img src="docs/images/preview-1.png" width="49%" alt="OverLyrics 界面预览 1" />
-  <img src="docs/images/preview-2.png" width="49%" alt="OverLyrics 界面预览 2" />
+  <img src="docs/images/preview-1.png" width="49%" alt="OverLyrics 融合延伸背景（黑白封面）" />
+  <img src="docs/images/preview-2.png" width="49%" alt="OverLyrics 融合延伸背景（蓝色封面）" />
 </p>
 <p align="center">
-  <img src="docs/images/preview-3.png" width="49%" alt="OverLyrics 界面预览 3" />
-  <img src="docs/images/preview-4.png" width="49%" alt="OverLyrics 界面预览 4" />
+  <img src="docs/images/preview-3.png" width="49%" alt="OverLyrics 经典沉浸背景与 2+3+2 控制栏" />
+  <img src="docs/images/preview-4.png" width="49%" alt="OverLyrics 经典沉浸背景与间奏效果" />
 </p>
 
 <p align="center">
   ▶ 效果演示：<a href="https://www.bilibili.com/video/BV1P6UAzWEzJ/" target="_blank" rel="noopener noreferrer"><strong>Blinding Lights - OverLyrics歌词效果演示（哔哩哔哩）</strong></a>
 </p>
+
+## 最新更新（v1.2.8）
+
+- **任务栏歌词模式**：新增贴合 Windows 任务栏的专属歌词模式，自动跟随任务栏显隐，点击任务栏不再遮挡歌词。
+- **融合 / 延伸背景与画质升级**：融合封面新增「融合 / 延伸」双风格（默认「延伸」）与专属图标；消除暗部与黑白封面渐变波痕，修复 HDR 下经典沉浸背景过曝。
+- **液体玻璃与界面细节**：统一四档玻璃质感选择器，优化浅色主题浮层清晰度与无封面悬浮岛对比度；封面升级为 3 层物理立体阴影，主窗口改用 `2+3+2` 控制栏（含译文开关）并支持自动隐藏控制栏与歌名居中过渡。
+- **设置重组与实验功能**：设置重组为 8 大分类，新增开机自启多模式、忽略浏览器媒体控制、更新代理与选词策略；「实验」页新增 HDR 输出、实时桌面折射（DDA）与独立 NLE 歌词编辑器（支持导出 TTML / LRC）。
+- **歌词与封面稳定性**：修复 AMLL 多行卡拉 OK 弹簧波浪滚动、Apple Music 长音节整词发光及和声翻译；延长 SMTC 异步封面重试并隔离背景状态，减少切歌封面残留与翻译误报。
+
+> 完整更新记录见 <a href="https://github.com/steedsha/OverLyrics/releases/tag/v1.2.8" target="_blank" rel="noopener noreferrer"><strong>GitHub Releases (v1.2.8)</strong></a>。
 
 ## 核心特性
 
@@ -92,7 +102,7 @@ OverLyrics 通过 Windows 系统媒体传输控制（**SMTC**）获取当前播�
 不同音源或歌词版本（如专辑版、单曲版、前奏长短差异）的原始时间轴可能存在偏差，可通过以下方式手动微调：
 - 点击底部 **更多 → 歌词同步** 调整当前歌曲偏移；
 - 在 **更多 → 歌词版本** 中切换其他词源版本；
-- 若某一播放器整体存在固定延迟，可在 **设置 → 全局** 中调整对应播放器的全局同步偏移。
+- 若某一播放器整体存在固定延迟，可在 **设置 → 程序** 中调整对应播放器的全局同步偏移。
 
 </details>
 

@@ -18,17 +18,27 @@
 ## Preview
 
 <p align="center">
-  <img src="docs/images/preview-1.png" width="49%" alt="OverLyrics Preview 1" />
-  <img src="docs/images/preview-2.png" width="49%" alt="OverLyrics Preview 2" />
+  <img src="docs/images/preview-1.png" width="49%" alt="OverLyrics extended fusion backdrop (monochrome cover)" />
+  <img src="docs/images/preview-2.png" width="49%" alt="OverLyrics extended fusion backdrop (blue cover)" />
 </p>
 <p align="center">
-  <img src="docs/images/preview-3.png" width="49%" alt="OverLyrics Preview 3" />
-  <img src="docs/images/preview-4.png" width="49%" alt="OverLyrics Preview 4" />
+  <img src="docs/images/preview-3.png" width="49%" alt="OverLyrics classic immersion backdrop and 2+3+2 control bar" />
+  <img src="docs/images/preview-4.png" width="49%" alt="OverLyrics classic immersion backdrop and interlude dots" />
 </p>
 
 <p align="center">
   ▶ Demo Video: <a href="https://www.bilibili.com/video/BV1P6UAzWEzJ/" target="_blank" rel="noopener noreferrer"><strong>Blinding Lights - OverLyrics Lyrics Demo (Bilibili)</strong></a>
 </p>
+
+## Latest Updates (v1.2.8)
+
+- **Taskbar Lyrics Mode**: Added a Windows taskbar-docked lyrics mode that follows taskbar visibility and stays visible when clicking the taskbar.
+- **Fusion / Extended Backdrop & Image Quality**: Added `Fusion` / `Extended` cover styles (defaulting to `Extended`) with a dedicated icon; eliminated dark-gradient banding and fixed HDR overexposure on classic immersion backdrops.
+- **Liquid Glass & UI Polish**: Unified the 4-preset glass style selector, improved Light-theme popover clarity and no-cover island contrast, upgraded artwork to 3-layer physical shadows, and refined the `2+3+2` control bar with a translation toggle and auto-hide metadata glide.
+- **Settings Overhaul & Experimental Tools**: Reorganized settings into 8 pages with multi-mode autostart, browser SMTC ignore, update proxy, and lyric selection strategy; added HDR output, real-time desktop refraction (DDA), and a standalone NLE lyric editor (TTML / LRC export) under `Experimental`.
+- **Lyrics & Artwork Stability**: Fixed AMLL multi-line karaoke spring wave scrolling, Apple Music whole-word long-syllable emphasis, and harmony translation; extended SMTC cover retries and isolated backdrop state to reduce stale covers and noisy translation alerts.
+
+> See full release notes on <a href="https://github.com/steedsha/OverLyrics/releases/tag/v1.2.8" target="_blank" rel="noopener noreferrer"><strong>GitHub Releases (v1.2.8)</strong></a>.
 
 ## Features
 
@@ -92,7 +102,7 @@ OverLyrics reads playback state via Windows System Media Transport Controls (**S
 Due to differences across audio releases and lyric sources (such as intro lengths or album vs. single edits), some tracks may naturally have timing offsets. You can adjust them manually:
 - Open **More → Lyrics Sync** (`更多 → 歌词同步`) to nudge the offset for the current track;
 - Switch to another candidate in **More → Lyrics Version** (`更多 → 歌词版本`);
-- Adjust the global player offset under **Settings → Global** (`设置 → 全局`) if a specific player has a consistent delay.
+- Adjust the global player offset under **Settings → App** (`设置 → 程序`) if a specific player has a consistent delay.
 
 </details>
 
