@@ -1513,6 +1513,12 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
         anyhow::bail!("gpu surface registration is not implemented for this platform")
     }
 
+    /// Configures optional scRGB 16-bit floating-point HDR output for this window (Windows DirectX).
+    /// Returns whether scRGB 16F presentation is actually active after any driver fallback.
+    fn set_hdr_output(&self, _enabled: bool, _sdr_white_nits: f32, _peak_boost: f32) -> bool {
+        false
+    }
+
     fn update_ime_position(&self, _bounds: Bounds<Pixels>);
 
     // Mobile platform methods.

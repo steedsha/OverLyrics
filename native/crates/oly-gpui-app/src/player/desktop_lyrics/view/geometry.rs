@@ -51,7 +51,7 @@ pub(super) struct ResizeState {
 impl DesktopLyricsView {
     /// Coalesces window move/resize onto the next foreground executor tick so
     /// Win32 `SetWindowPos` -> `WM_SIZE`/`WM_MOVE` never re-enters `Window::draw`.
-    fn schedule_window_rect_phys(
+    pub(super) fn schedule_window_rect_phys(
         &self,
         hwnd: isize,
         x: i32,
@@ -84,13 +84,19 @@ impl DesktopLyricsView {
     }
 
 
-    pub(super) fn hit_resize_edges(x: f32, y: f32, win_w: f32, win_h: f32) -> ResizeEdges {
+    pub(super) fn hit_resize_edges(
+        x: f32,
+        y: f32,
+        win_w: f32,
+        win_h: f32,
+        taskbar: bool,
+    ) -> ResizeEdges {
         let m = 10.0_f32;
         ResizeEdges {
             left: x <= m,
             right: x >= win_w - m,
-            top: y <= m,
-            bottom: y >= win_h - m,
+            top: !taskbar && y <= m,
+            bottom: !taskbar && y >= win_h - m,
         }
     }
 
@@ -181,17 +187,34 @@ impl DesktopLyricsView {
                     let dx = (cx_p - drag.start_cursor_phys.0) as f32 / sf;
                     let dy = (cy_p - drag.start_cursor_phys.1) as f32 / sf;
                     let raw_x = drag.start_origin_logical.0 + dx;
-                    let raw_y = drag.start_origin_logical.1 + dy;
-                    let (nx, ny, sx, sy) = snap_and_clamp_drag(
-                        raw_x,
-                        raw_y,
-                        win_w,
-                        win_h,
-                        drag.snapped_x,
-                        drag.snapped_y,
-                        window,
-                        cx,
-                    );
+                    let (nx, ny, sx, sy) = if self.cfg.orientation.is_taskbar() {
+                        let (min_x, max_x, locked_y) = self
+                            .last_taskbar_rect_phys
+                            .map(|(tx, ty, tw, _)| {
+                                let tx_l = tx as f32 / sf;
+                                let tw_l = tw as f32 / sf;
+                                let ty_l = ty as f32 / sf;
+                                (
+                                    tx_l - win_w * 0.5,
+                                    tx_l + tw_l - win_w * 0.5,
+                                    ty_l,
+                                )
+                            })
+                            .unwrap_or((0.0, 4000.0, drag.start_origin_logical.1));
+                        (raw_x.clamp(min_x, max_x), locked_y, false, false)
+                    } else {
+                        let raw_y = drag.start_origin_logical.1 + dy;
+                        snap_and_clamp_drag(
+                            raw_x,
+                            raw_y,
+                            win_w,
+                            win_h,
+                            drag.snapped_x,
+                            drag.snapped_y,
+                            window,
+                            cx,
+                        )
+                    };
                     drag.snapped_x = sx;
                     drag.snapped_y = sy;
                     snap_guide_x = sx;
@@ -247,7 +270,36 @@ pub fn default_origin_for(
     match orientation {
         DesktopOrientation::Horizontal => (dx + (dw - w) * 0.5, dy + dh - h - 72.0),
         DesktopOrientation::Vertical => (dx + dw - w - 28.0, dy + (dh - h) * 0.5),
+        DesktopOrientation::Taskbar => (dx + 16.0, dy + dh - h),
     }
+}
+
+/// Computes the logical taskbar-docked rectangle `(x, y, w, h, visible)` from live Win32 taskbar metrics.
+/// When taskbar icons are centered (Win11 default), defaults to the open left zone; when left-aligned
+/// (Win10 or Win11 left-aligned), defaults to the open center zone.
+pub fn taskbar_target_rect_logical(
+    saved_x: Option<f32>,
+    saved_w: Option<f32>,
+    sf: f32,
+    self_hwnd: isize,
+) -> Option<(f32, f32, f32, f32, bool)> {
+    let m = win32_window::query_taskbar_metrics(self_hwnd)?;
+    let s = sf.max(0.5);
+    let tx = m.rect_phys.0 as f32 / s;
+    let ty = m.rect_phys.1 as f32 / s;
+    let tw = (m.rect_phys.2 as f32 / s).max(TASKBAR_MIN_W);
+    let th = (m.rect_phys.3 as f32 / s).clamp(TASKBAR_MIN_H, TASKBAR_MAX_H);
+    let max_w = (tw * 0.45).max(TASKBAR_MIN_W).min(TASKBAR_MAX_W);
+    let w = saved_w.unwrap_or(TASKBAR_DEFAULT_W).clamp(TASKBAR_MIN_W, max_w);
+    let def_x = if m.centered_icons {
+        tx + 16.0
+    } else {
+        tx + (tw - w) * 0.5
+    };
+    let min_x = tx - w * 0.5;
+    let max_x = tx + tw - w * 0.5;
+    let x = saved_x.unwrap_or(def_x).clamp(min_x, max_x);
+    Some((x, ty, w, th, m.visible))
 }
 
 pub fn clamp_origin(
@@ -280,6 +332,15 @@ pub fn resolve_restored_origin(
     window: &Window,
     cx: &App,
 ) -> ((f32, f32), Option<DisplayId>) {
+    if orientation.is_taskbar() {
+        let sf = window.scale_factor().max(0.5);
+        let hwnd = win32_window::hwnd_from_window(window).unwrap_or(0);
+        if let Some((tx, ty, _, _, _)) =
+            taskbar_target_rect_logical(saved.map(|p| p.0), Some(w), sf, hwnd)
+        {
+            return ((tx, ty), cx.primary_display().map(|d| d.id()));
+        }
+    }
     let displays = cx.displays();
     if let Some((sx, sy)) = saved {
         let mut best: Option<(f32, (f32, f32), DisplayId)> = None;
@@ -293,9 +354,15 @@ pub fn resolve_restored_origin(
             let oy = (sy + h).min(dy + dh) - sy.max(dy);
             if ox >= 48.0 && oy >= 32.0 {
                 let area = ox * oy;
-                let max_x = (dx + dw - w).max(dx);
-                let max_y = (dy + dh - h).max(dy);
-                let clamped = (sx.clamp(dx, max_x), sy.clamp(dy, max_y));
+                // Keep the same 64px reachable margin used by `snap_axis` so partially
+                // off-screen positions restore accurately instead of jumping back inside.
+                let min_x = dx - w + 64.0;
+                let max_x = dx + dw - 64.0;
+                let min_y = dy - h + 64.0;
+                let max_y = dy + dh - 64.0;
+                let cx_pos = if min_x <= max_x { sx.clamp(min_x, max_x) } else { dx };
+                let cy_pos = if min_y <= max_y { sy.clamp(min_y, max_y) } else { dy };
+                let clamped = (cx_pos, cy_pos);
                 if best.is_none_or(|(best_area, _, _)| area > best_area) {
                     best = Some((area, clamped, d.id()));
                 }
@@ -314,6 +381,7 @@ pub fn resolve_restored_origin(
         let (def_x, def_y) = match orientation {
             DesktopOrientation::Horizontal => (dx + (dw - w) * 0.5, dy + dh - h - 48.0),
             DesktopOrientation::Vertical => (dx + dw - w - 28.0, dy + (dh - h) * 0.5),
+            DesktopOrientation::Taskbar => (dx + 16.0, dy + dh - h),
         };
         let max_x = (dx + dw - w).max(dx);
         let max_y = (dy + dh - h).max(dy);
@@ -384,15 +452,18 @@ mod tests {
 
     #[test]
     fn hit_resize_edges_detects_corners_sides_and_interior() {
-        let tl = DesktopLyricsView::hit_resize_edges(4.0, 5.0, 600.0, 120.0);
+        let tl = DesktopLyricsView::hit_resize_edges(4.0, 5.0, 600.0, 120.0, false);
         assert!(tl.left && tl.top && !tl.right && !tl.bottom && tl.any());
         assert!(tl.cursor_style().is_some());
 
-        let right = DesktopLyricsView::hit_resize_edges(596.0, 60.0, 600.0, 120.0);
+        let tb_tl = DesktopLyricsView::hit_resize_edges(4.0, 5.0, 600.0, 48.0, true);
+        assert!(tb_tl.left && !tb_tl.top && !tb_tl.right && !tb_tl.bottom && tb_tl.any());
+
+        let right = DesktopLyricsView::hit_resize_edges(596.0, 60.0, 600.0, 120.0, false);
         assert!(right.right && !right.left && !right.top && !right.bottom && right.any());
         assert!(right.cursor_style().is_some());
 
-        let mid = DesktopLyricsView::hit_resize_edges(300.0, 60.0, 600.0, 120.0);
+        let mid = DesktopLyricsView::hit_resize_edges(300.0, 60.0, 600.0, 120.0, false);
         assert!(!mid.any());
         assert!(mid.cursor_style().is_none());
     }

@@ -649,6 +649,7 @@ fn verified_from_built_doc(doc: &crate::types::BuiltDoc) -> Verified {
             timeline: Some(true),
             first_ms: Some(0.0),
             foreign: Some(false),
+            script: None,
         };
     }
     let first_ms = doc.lines.first().map(|line| line.start as f64).unwrap_or(0.0);
@@ -656,6 +657,7 @@ fn verified_from_built_doc(doc: &crate::types::BuiltDoc) -> Verified {
         || doc.lines.iter().any(|l| {
             l.bg.is_some() || l.bg_words.as_ref().is_some_and(|w| !w.is_empty())
         });
+    let texts: Vec<String> = doc.lines.iter().map(|l| l.text.clone()).collect();
     Verified {
         word: Some(doc.has_word_level),
         trans: Some(doc.has_translation),
@@ -663,9 +665,8 @@ fn verified_from_built_doc(doc: &crate::types::BuiltDoc) -> Verified {
         lines: Some(doc.lines.len() as i64),
         timeline: Some(true),
         first_ms: Some(first_ms),
-        foreign: Some(has_foreign_lyrics(
-            &doc.lines.iter().map(|l| l.text.clone()).collect::<Vec<_>>(),
-        )),
+        foreign: Some(has_foreign_lyrics(&texts)),
+        script: crate::crosslang::detect_lyrics_script(&texts).map(str::to_string),
     }
 }
 

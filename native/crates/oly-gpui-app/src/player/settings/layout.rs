@@ -113,20 +113,17 @@ impl Settings {
         match key {
             "themeMode" => Some("窗口与主题"),
             "windowBackground" => Some("背景"),
-            "showCover" => Some("封面"),
-            "fontFamily" => Some("字体与字号"),
-            "align" => Some("布局与间距"),
-            "showTranslation" => Some("辅助显示"),
-            "enableSpring" => Some("滚动与动效"),
-            "hidePassedLines" => Some("层次与亮度"),
+            "hdCoverUpgrade" => Some("封面"),
+            "lyricEngine" => Some("渲染与动效"),
+            "fontFamily" => Some("字体与排版"),
+            "idleLineOpacity" => Some("亮度"),
             "lyrics.enabledSources.kugou" => Some("歌词来源"),
             "lyrics.tierPreference" => Some("匹配策略"),
             "lyrics.autoTranslate" => Some("基础设置"),
             "lyrics.aiPreset" => Some("AI 服务配置"),
-            "window.closeAction" => Some("窗口与壁纸"),
-            "lyrics.playerSyncOffsets.apple" => Some("播放器同步"),
-            "lyrics.lyricsCacheMB" => Some("存储与清理"),
-            "action.resetDefaults" => Some("重置"),
+            "window.closeAction" => Some("运行与行为"),
+            "lyrics.playerSyncOffsets.apple" => Some("存储与重置"),
+            "desktopRefraction" => Some("实验性功能"),
             "about.author" => Some("关于 OverLyrics"),
             "action.privacyPolicy" => Some("法律与隐私"),
             _ => None,
@@ -154,7 +151,7 @@ impl Settings {
             {
                 if !has_sync_header {
                     has_sync_header = true;
-                    Some("播放器同步")
+                    Some("存储与重置")
                 } else {
                     None
                 }

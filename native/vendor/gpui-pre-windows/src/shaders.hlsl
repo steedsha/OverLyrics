@@ -929,11 +929,12 @@ float4 shadow_fragment(ShadowFragmentInput input): SV_TARGET {
         float start = clamp(-3. * shadow.blur_radius, low, high);
         float end = clamp(3. * shadow.blur_radius, low, high);
 
-        // Accumulate samples for smooth soft cover shadows without horizontal banding
-        float step = (end - start) / 8.;
+        // Adaptive vertical Gaussian sampling keeps wide soft cover shadows silky smooth.
+        int steps = clamp((int)ceil(shadow.blur_radius * 0.5), 8, 28);
+        float step = (end - start) / (float)steps;
         float y = start + step * 0.5;
         alpha = 0.;
-        for (int i = 0; i < 8; i++) {
+        for (int i = 0; i < steps; i++) {
             alpha += blur_along_x(point0.x, point0.y - y, shadow.blur_radius,
                                 corner_radius, half_size) *
                     gaussian(y, shadow.blur_radius) * step;
@@ -1194,21 +1195,23 @@ MonochromeSpriteVertexOutput monochrome_sprite_vertex(uint vertex_id: SV_VertexI
 }
 
 float4 monochrome_sprite_fragment(MonochromeSpriteFragmentInput input): SV_Target {
-    float sample = t_sprite.Sample(s_sprite, input.tile_position).r;
+    // Half-texel clamp prevents bilinear bleed from neighboring atlas tiles when icons bounce/transform.
+    float2 texture_size;
+    t_sprite.GetDimensions(texture_size.x, texture_size.y);
+    float2 guard = 0.5 / max(texture_size, float2(1.0, 1.0));
+    float2 lo = input.lyric_sample_bounds.xy + guard;
+    float2 hi = max(input.lyric_sample_bounds.zw - guard, lo);
+    float2 clamped_uv = clamp(input.tile_position, lo, hi);
+    float sample = t_sprite.Sample(s_sprite, clamped_uv).r;
     if (input.lyric_mask.x > 0.5) {
         // A high-density glyph may cover >1 atlas texel per screen pixel.
         // Bilinear point reconstruction alone skips coverage as a line moves
         // or scales. Integrate four screen-space subpixels before gamma/contrast.
-        float2 texture_size;
-        t_sprite.GetDimensions(texture_size.x, texture_size.y);
         float2 dx = ddx(input.tile_position);
         float2 dy = ddy(input.tile_position);
         float footprint = max(length(dx * texture_size), length(dy * texture_size));
         float filter_weight = saturate((footprint - 1.0) * 2.0);
         if (filter_weight > 0.0) {
-            float2 guard = 0.5 / texture_size;
-            float2 lo = input.lyric_sample_bounds.xy + guard;
-            float2 hi = input.lyric_sample_bounds.zw - guard;
             float2 ox = dx * 0.25;
             float2 oy = dy * 0.25;
             float coverage = (
@@ -1375,6 +1378,6 @@ float4 surface_fragment(SurfaceFragmentInput input): SV_Target {
         float sdf = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
         color.a *= saturate(0.5 - sdf);
     }
-    color.a *= saturate(input.size_and_radius.w);
+    color.a = saturate(color.a) * saturate(input.size_and_radius.w);
     return color;
 }

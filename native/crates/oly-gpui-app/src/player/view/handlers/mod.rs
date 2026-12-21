@@ -280,6 +280,7 @@ impl PlayerView {
                     match_badge: String::new(),
                     timing_badge: None,
                     has_translation: false,
+                    language_mismatch: false,
                     smart_translation: false,
                     smart_translation_key: String::new(),
                     path: PathBuf::new(),
@@ -301,6 +302,7 @@ impl PlayerView {
                         match_badge: String::new(),
                         timing_badge: Some(status_label),
                         has_translation: false,
+                        language_mismatch: false,
                         smart_translation: false,
                         smart_translation_key: String::new(),
                         path: PathBuf::new(),
@@ -339,6 +341,7 @@ impl PlayerView {
                             match_badge: String::new(),
                             timing_badge: entry.word_timed.then_some("逐字"),
                             has_translation: entry.has_translation,
+                            language_mismatch: false,
                             smart_translation: false,
                             smart_translation_key: String::new(),
                             path: PathBuf::new(),
@@ -363,6 +366,7 @@ impl PlayerView {
                                 match_badge: format!("{}%", m.percent.round() as i32),
                                 timing_badge: m.word_timed.then_some("逐字"),
                                 has_translation: m.has_translation,
+                                language_mismatch: false,
                                 smart_translation: false,
                                 smart_translation_key: String::new(),
                                 path: m.path,
@@ -380,7 +384,7 @@ impl PlayerView {
                 let smart_translation_key=if track_key.is_empty(){String::new()}else{oly_contracts::config::candidate_translation_key(&track_key,&r.source,&r.id)};
                 let smart_translation=!smart_translation_key.is_empty() && crate::player::translation::translation_enabled(&self.settings.config,&smart_translation_key);
                 let match_badge = r.detail.strip_prefix("匹配 ").unwrap_or(&r.detail).to_owned();
-                PickerEntry{title:r.title,subtitle:r.subtitle,match_badge,timing_badge:r.timing_badge,has_translation:r.has_translation,smart_translation,smart_translation_key,path:PathBuf::new(),source:r.source,id:r.id,candidate_index:r.candidate_index,selected:r.selected}}).collect();
+                PickerEntry{title:r.title,subtitle:r.subtitle,match_badge,timing_badge:r.timing_badge,has_translation:r.has_translation,language_mismatch:r.language_mismatch,smart_translation,smart_translation_key,path:PathBuf::new(),source:r.source,id:r.id,candidate_index:r.candidate_index,selected:r.selected}}).collect();
             if custom_rows.is_empty() {
                 out = online_rows;
             } else {
@@ -408,7 +412,7 @@ impl PlayerView {
         if let Ok(entries)=std::fs::read_dir(dir){for entry in entries.flatten(){
             let p=entry.path();if p.extension().and_then(|v|v.to_str())!=Some("json"){continue;}
             let name=p.file_stem().and_then(|v|v.to_str()).unwrap_or("?").to_string();
-            out.push(PickerEntry{title:name,subtitle:"本地回放样例".into(),match_badge:String::new(),timing_badge:None,has_translation:true,smart_translation:false,smart_translation_key:String::new(),selected:p==*path,path:p,source:"fixture".into(),id:String::new(),candidate_index:0});
+            out.push(PickerEntry{title:name,subtitle:"本地回放样例".into(),match_badge:String::new(),timing_badge:None,has_translation:true,language_mismatch:false,smart_translation:false,smart_translation_key:String::new(),selected:p==*path,path:p,source:"fixture".into(),id:String::new(),candidate_index:0});
         }}
         out.sort_by(|a,b|a.title.cmp(&b.title));out
     }
@@ -417,6 +421,121 @@ impl PlayerView {
     /// it, so both live under the same anchor.
     pub(super) fn more_open_sub(&self) -> bool {
         self.picker_open
+    }
+
+    pub(super) fn manual_search_input_active(&self) -> bool {
+        self.picker_open
+            && self.picker_kind == PickerKind::Lyrics
+            && self.manual_search_open
+            && self.manual_search_focused
+    }
+
+    pub(super) fn manual_search_entries(&self) -> Vec<PickerEntry> {
+        let identity = self
+            .doc_identity
+            .as_ref()
+            .map(|(s, i)| (s.as_str(), i.as_str()));
+        crate::player::versions::raw_search_rows(&self.manual_search_candidates, identity)
+            .into_iter()
+            .map(|r| PickerEntry {
+                title: r.title,
+                subtitle: r.subtitle,
+                match_badge: r.detail,
+                timing_badge: r.timing_badge,
+                has_translation: r.has_translation,
+                language_mismatch: r.language_mismatch,
+                smart_translation: false,
+                smart_translation_key: String::new(),
+                path: PathBuf::new(),
+                source: r.source,
+                id: r.id,
+                candidate_index: r.candidate_index,
+                selected: r.selected,
+            })
+            .collect()
+    }
+
+    pub(super) fn open_manual_search_page(&mut self) {
+        let prefill = self
+            .live
+            .as_ref()
+            .and_then(|l| l.track.as_ref())
+            .map(|t| {
+                let raw_a = t.artist.as_deref().unwrap_or("");
+                let (clean_a, _) = oly_engine::motion_cover::split_smtc_artist_album(raw_a, "");
+                [t.title.trim(), clean_a.trim()]
+                    .into_iter()
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .or_else(|| {
+                self.doc.as_ref().map(|d| {
+                    [d.title.trim(), d.artist.trim()]
+                        .into_iter()
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+            })
+            .unwrap_or_default();
+        self.manual_search_open = true;
+        self.manual_search_field = oly_ui::text_input::TextFieldState::new(prefill);
+        self.manual_search_prefill_untouched = !self.manual_search_field.is_empty();
+        self.manual_search_focused = false;
+        self.manual_search_searching = false;
+        self.manual_search_submitted = false;
+        self.manual_search_candidates.clear();
+        self.manual_search_scroll_spring.set_position(0.0);
+        self.manual_search_scroll_spring.set_target_position(0.0);
+    }
+
+    pub(super) fn close_manual_search_page(&mut self) {
+        self.manual_search_open = false;
+        self.manual_search_focused = false;
+        self.manual_search_searching = false;
+        self.manual_search_prefill_untouched = false;
+    }
+
+    pub(super) fn submit_manual_search(&mut self) {
+        let query = self.manual_search_field.text.trim().to_string();
+        if query.is_empty() {
+            self.show_toast("请输入搜索关键词");
+            return;
+        }
+        let Some(live) = self.live.as_mut() else {
+            self.show_toast("当前无播放会话");
+            return;
+        };
+        let Some(real_track) = live.track.clone() else {
+            self.show_toast("当前未在播放");
+            return;
+        };
+        self.manual_search_submitted = true;
+        self.manual_search_searching = true;
+        self.manual_search_candidates.clear();
+        self.manual_search_scroll_spring.set_position(0.0);
+        self.manual_search_scroll_spring.set_target_position(0.0);
+        live.search
+            .request_raw_search(live.model.generation(), real_track, query);
+    }
+
+    pub(super) fn pick_manual_search_candidate_at(&mut self, i: usize) {
+        let Some(candidate) = self.manual_search_candidates.get(i).cloned() else {
+            return;
+        };
+        let Some(live) = self.live.as_mut() else {
+            return;
+        };
+        if let Some(real_track) = live.track.clone() {
+            live.search
+                .request(live.model.generation(), real_track, Some(candidate));
+            live.status = "正在加载歌词…".into();
+            self.close_manual_search_page();
+            self.picker_open = false;
+            self.picker_locked = false;
+            self.show_toast("正在切换歌词");
+        }
     }
 
     pub(super) fn player_base_offset_ms(&self) -> f64 {
@@ -599,6 +718,17 @@ impl PlayerView {
                 }
             }
         }
+        if let Some(Hot::LyricRow(idx)) = hit {
+            if self
+                .settings
+                .value("lyricEditorEnabled")
+                .as_bool()
+                .unwrap_or(false)
+            {
+                self.children.pending_editor_row = Some(idx);
+                return;
+            }
+        }
         let Some(Hot::Candidate(i)) = hit else {
             return;
         };
@@ -774,7 +904,6 @@ impl PlayerView {
             lens_box.w,
             lens_box.h,
             scale,
-            self.display.panel_glass_preset,
             self.display.theme_mode.to_ui(),
             lens_alpha,
         )?;
@@ -789,9 +918,7 @@ impl PlayerView {
                 width: bw as f64,
                 height: bh as f64,
             },
-            surface: handle.surface,
-            snapshot: handle.snapshot,
-            hook: handle.hook,
+            glass: Some(handle),
         })
     }
 

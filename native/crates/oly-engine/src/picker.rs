@@ -18,18 +18,22 @@ use crate::types::Candidate;
 /// Default source priority order (index 0 = highest): AMLL > QQ > Kugou > Netease > LRCLIB.
 pub const DEFAULT_SOURCE_ORDER: [&str; 5] = ["amlldb", "qq", "kugou", "netease", "lrclib"];
 
-/// Preference when comparing single-badge tiers (`逐行+译文` vs `仅逐字`).
+/// Automatic selection & single-badge tier preference.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TierPreference {
     #[default]
     TransFirst,
     WordFirst,
+    /// Strictly pick by the configured source priority order (after usability,
+    /// identity, threshold, and duration guards).
+    SourceOrder,
 }
 
 impl TierPreference {
     pub fn from_str_opt(value: Option<&str>) -> Self {
         match value {
             Some("word") => Self::WordFirst,
+            Some("source") => Self::SourceOrder,
             _ => Self::TransFirst,
         }
     }
@@ -152,7 +156,15 @@ impl SortPolicy {
                     .collect()
             })
             .unwrap_or_default();
-        let source_order = Self::normalize_source_order(&raw_order);
+        let has_apple = raw_order
+            .iter()
+            .any(|id| canonical_source_id(id.as_str()) == "applemusic");
+        let mut source_order = Self::normalize_source_order(&raw_order);
+        // Keep engine ranking aligned with Settings UI when Apple Music is logged in
+        // even if an older config.json has not yet persisted `"applemusic"` in `sourceOrder`.
+        if crate::apple_music::is_logged_in() && !has_apple {
+            source_order = Self::insert_apple_music_into_order(&source_order);
+        }
         let tier_preference = TierPreference::from_str_opt(
             config.pointer("/lyrics/tierPreference").and_then(|v| v.as_str()),
         );
@@ -190,11 +202,11 @@ pub fn group_order_with(c: &Candidate, pref: TierPreference) -> u8 {
         "both_bg" => 0,
         "both" => 1,
         "trans" => match pref {
-            TierPreference::TransFirst => 2,
+            TierPreference::TransFirst | TierPreference::SourceOrder => 2,
             TierPreference::WordFirst => 3,
         },
         "word" => match pref {
-            TierPreference::TransFirst => 3,
+            TierPreference::TransFirst | TierPreference::SourceOrder => 3,
             TierPreference::WordFirst => 2,
         },
         "line" => 4,
@@ -315,12 +327,26 @@ fn availability_tier(c: &Candidate) -> u8 {
 }
 
 /// Policy-aware ordering function shared by the picker panel and automatic
-/// source selection: verified availability > high-match band > badge tier > source order > score.
+/// source selection:
+/// - `SourceOrder`: verified availability > source order > high-match band > badge tier > score.
+/// - `TransFirst` / `WordFirst`: verified availability > high-match band > badge tier > source order > score.
 pub fn cand_sort_with(a: &Candidate, b: &Candidate, policy: &SortPolicy) -> Ordering {
+    let ma = a.language_mismatch == Some(true);
+    let mb = b.language_mismatch == Some(true);
+    if ma != mb {
+        return ma.cmp(&mb);
+    }
     let aa = availability_tier(a);
     let ab = availability_tier(b);
     if aa != ab {
         return aa.cmp(&ab);
+    }
+    if policy.tier_preference == TierPreference::SourceOrder {
+        let sa = source_rank_with(a, &policy.source_order);
+        let sb = source_rank_with(b, &policy.source_order);
+        if sa != sb {
+            return sa.cmp(&sb);
+        }
     }
     let ma = match_band(a);
     let mb = match_band(b);
@@ -332,10 +358,12 @@ pub fn cand_sort_with(a: &Candidate, b: &Candidate, policy: &SortPolicy) -> Orde
     if ga != gb {
         return ga.cmp(&gb);
     }
-    let sa = source_rank_with(a, &policy.source_order);
-    let sb = source_rank_with(b, &policy.source_order);
-    if sa != sb {
-        return sa.cmp(&sb);
+    if policy.tier_preference != TierPreference::SourceOrder {
+        let sa = source_rank_with(a, &policy.source_order);
+        let sb = source_rank_with(b, &policy.source_order);
+        if sa != sb {
+            return sa.cmp(&sb);
+        }
     }
     // Two submissions of the same recording: percent is metadata noise (a
     // different album suffix alone moves it ten points), so the earlier first
@@ -552,6 +580,7 @@ pub fn build_cands(raw: &[Candidate], opts: &PickerOptions) -> PickerResult {
                     timeline: Some(true),
                     first_ms: None,
                     foreign: Some(foreign),
+                    script: w.verified.as_ref().and_then(|v| v.script.clone()),
                 }),
                 fused: Some(true),
                 ..Candidate::default()
@@ -736,5 +765,44 @@ mod ranking_tests {
             ]),
             vec!["amlldb", "qq", "kugou", "netease", "lrclib"]
         );
+    }
+
+    #[test]
+    fn source_order_policy_beats_badge_tier_and_high_percent() {
+        let policy = SortPolicy {
+            source_order: vec![
+                "amlldb".into(),
+                "applemusic".into(),
+                "qq".into(),
+                "kugou".into(),
+                "netease".into(),
+                "lrclib".into(),
+            ],
+            tier_preference: TierPreference::SourceOrder,
+        };
+        let apple_line = verified_cand(
+            "applemusic",
+            "am1",
+            "GLORIA",
+            &["G.E.M."],
+            Some(245_000.0),
+            78.0,
+            false,
+            false,
+            1_000.0,
+        );
+        let kugou_both = verified_cand(
+            "kugou",
+            "kg1",
+            "GLORIA",
+            &["G.E.M.邓紫棋"],
+            Some(246_000.0),
+            90.0,
+            true,
+            true,
+            1_000.0,
+        );
+        assert_eq!(cand_sort_with(&apple_line, &kugou_both, &policy), Ordering::Less);
+        assert_eq!(TierPreference::from_str_opt(Some("source")), TierPreference::SourceOrder);
     }
 }

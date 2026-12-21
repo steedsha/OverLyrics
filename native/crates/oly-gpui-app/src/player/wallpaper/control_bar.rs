@@ -17,7 +17,7 @@ use std::sync::{
 use std::time::Instant;
 
 use gpui_kit::{
-    AnyWindowHandle, App, BorderStyle, BoxShadow, Context, Corners, Edges, Hsla,
+    App, BorderStyle, BoxShadow, ContentMask, Context, Corners, Edges, Hsla,
     InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ParentElement, Render, Styled, Window, bounds, canvas,
     div, linear_color_stop, linear_gradient, point, px, quad, rgb, size,
@@ -30,8 +30,8 @@ use oly_ui::win32_window;
 
 use super::{SharedWallpaperBridge, WallpaperCommand};
 use crate::player::desktop_lyrics::{
-    DesktopCommand, DesktopLyricsPickerPopover, DesktopLyricsView, DesktopVolumePopover,
-    SharedDesktopBridge, snap_and_clamp_drag,
+    DesktopCommand, DesktopLyricsPickerPopover, DesktopVolumePopover, SharedDesktopBridge,
+    snap_and_clamp_drag,
 };
 use crate::player::icons::{self, Icon};
 use crate::player::model::{Box4, ThemeMode};
@@ -42,11 +42,11 @@ use super::cover_popover::{COVER_CARD_H, COVER_CARD_W, COVER_PAD, WallpaperCover
 use super::more_popover::{MORE_WIN_H, MORE_WIN_W, WallpaperMorePopover};
 
 pub const CONTROL_BAR_W: f32 = 316.0;
-pub const CONTROL_BAR_H: f32 = 72.0;
+pub const CONTROL_BAR_H: f32 = 78.0;
 const PILL_PAD: f32 = 10.0;
-const COLLAPSED_W: f32 = 156.0;
-const COLLAPSED_H: f32 = 10.0;
-const COLLAPSE_DELAY_MS: f64 = 220.0;
+const COLLAPSED_W: f32 = 148.0;
+const COLLAPSED_H: f32 = 12.0;
+const COLLAPSE_DELAY_MS: f64 = 420.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum BarBtn {
@@ -86,12 +86,13 @@ pub struct WallpaperControlBar {
     progress_fb: Feedback,
     feedback: HashMap<BarBtn, Feedback>,
     hits: Vec<(BarBtn, Box4)>,
-    volume_popover: Option<AnyWindowHandle>,
-    more_popover: Option<AnyWindowHandle>,
-    picker_popover: Option<AnyWindowHandle>,
-    cover_popover: Option<AnyWindowHandle>,
-    pending_open_picker: Arc<AtomicBool>,
-    pending_open_cover: Arc<AtomicBool>,
+    volume_popover: ui_v2::ReusablePopover,
+    more_popover: ui_v2::ReusablePopover,
+    picker_popover: ui_v2::ReusablePopover,
+    cover_popover: ui_v2::ReusablePopover,
+    cover_open_flag: Arc<AtomicBool>,
+    picker_open_flag: Arc<AtomicBool>,
+    cover_locked: bool,
     more_closed_flag: Arc<AtomicBool>,
     idle_poll_pending: bool,
     dda_glass: ui_v2::SidecarDdaGlass,
@@ -105,8 +106,8 @@ impl WallpaperControlBar {
         dl_bridge: Arc<SharedDesktopBridge>,
     ) -> Self {
         let mut expand_spring = Spring::new(0.0);
-        // Slower, silky underdamped spring with gentle overshoot bounce on expand & collapse.
-        expand_spring.update_params(SpringParams::new(115.0, 13.5));
+        // Snappy Dynamic-Island style bloom (switches to critically damped on collapse).
+        expand_spring.update_params(SpringParams::new(260.0, 26.5));
         Self {
             wp_bridge,
             dl_bridge,
@@ -125,12 +126,13 @@ impl WallpaperControlBar {
             progress_fb: Feedback::default(),
             feedback: HashMap::new(),
             hits: Vec::new(),
-            volume_popover: None,
-            more_popover: None,
-            picker_popover: None,
-            cover_popover: None,
-            pending_open_picker: Arc::new(AtomicBool::new(false)),
-            pending_open_cover: Arc::new(AtomicBool::new(false)),
+            volume_popover: ui_v2::ReusablePopover::default(),
+            more_popover: ui_v2::ReusablePopover::default(),
+            picker_popover: ui_v2::ReusablePopover::default(),
+            cover_popover: ui_v2::ReusablePopover::default(),
+            cover_open_flag: Arc::new(AtomicBool::new(false)),
+            picker_open_flag: Arc::new(AtomicBool::new(false)),
+            cover_locked: false,
             more_closed_flag: Arc::new(AtomicBool::new(false)),
             idle_poll_pending: false,
             dda_glass: ui_v2::SidecarDdaGlass::default(),
@@ -146,36 +148,56 @@ impl WallpaperControlBar {
             .map(|(b, _)| *b)
     }
 
+    /// Destroys all pooled popover windows permanently (called when exiting Wallpaper Mode).
     pub(crate) fn close_popovers(&mut self, cx: &mut App) {
-        for slot in [
-            &mut self.volume_popover,
-            &mut self.more_popover,
-            &mut self.picker_popover,
-            &mut self.cover_popover,
-        ] {
-            if let Some(h) = slot.take() {
-                let _ = h.update(cx, |_, w, _| w.remove_window());
-            }
-        }
+        self.cover_locked = false;
+        self.cover_open_flag.store(false, Ordering::SeqCst);
+        self.picker_open_flag.store(false, Ordering::SeqCst);
+        self.volume_popover.destroy(cx);
+        self.more_popover.destroy(cx);
+        self.picker_popover.destroy(cx);
+        self.cover_popover.destroy(cx);
+    }
+
+    /// Hides all pooled popovers (`SW_HIDE`) for instant reuse on next open.
+    pub(super) fn hide_popovers(&mut self, cx: &mut App) {
+        self.cover_locked = false;
+        self.cover_open_flag.store(false, Ordering::SeqCst);
+        self.picker_open_flag.store(false, Ordering::SeqCst);
+        self.volume_popover.hide(cx);
+        self.more_popover.hide(cx);
+        self.picker_popover.hide(cx);
+        self.cover_popover.hide(cx);
+    }
+
+    pub(super) fn close_side_popovers(&mut self, cx: &mut App) {
+        self.cover_locked = false;
+        self.cover_open_flag.store(false, Ordering::SeqCst);
+        self.picker_open_flag.store(false, Ordering::SeqCst);
+        self.picker_popover.hide(cx);
+        self.cover_popover.hide(cx);
     }
 
     fn any_popover_alive(&mut self, cx: &mut App) -> bool {
-        let mut alive = false;
-        for slot in [
-            &mut self.volume_popover,
-            &mut self.more_popover,
-            &mut self.picker_popover,
-            &mut self.cover_popover,
-        ] {
-            if let Some(h) = *slot {
-                if h.update(cx, |_, _, _| ()).is_ok() {
-                    alive = true;
-                } else {
-                    *slot = None;
-                }
-            }
+        let vol = self.volume_popover.is_visible(cx);
+        let more = self.more_popover.is_visible(cx);
+        let picker = self.picker_popover.is_visible(cx);
+        let cover = self.cover_popover.is_visible(cx);
+        self.cover_open_flag.store(cover, Ordering::SeqCst);
+        self.picker_open_flag.store(picker, Ordering::SeqCst);
+        if !cover {
+            self.cover_locked = false;
         }
-        alive
+        vol || more || picker || cover
+    }
+
+    pub(super) fn dismiss_cascade_if_inactive(&mut self, cx: &mut App) {
+        let any_active = self.more_popover.is_active(cx)
+            || self.cover_popover.is_active(cx)
+            || self.picker_popover.is_active(cx);
+        if !any_active {
+            self.hide_popovers(cx);
+        }
     }
 
     fn popover_origin(
@@ -208,31 +230,28 @@ impl WallpaperControlBar {
     }
 
     fn toggle_volume(&mut self, anchor: Box4, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(h) = self.volume_popover.take() {
-            if h.update(cx, |_, w, _| w.remove_window()).is_ok() {
-                return;
-            }
+        if self.volume_popover.is_visible(cx) {
+            self.volume_popover.hide(cx);
+            return;
         }
         if self.dl_bridge.was_volume_recently_closed() {
             return;
         }
-        self.close_popovers(cx);
+        self.hide_popovers(cx);
         self.dl_bridge.push(DesktopCommand::OpenVolume);
         let (pw, ph) = (
             crate::player::desktop_lyrics::VOLUME_POPOVER_W,
             crate::player::desktop_lyrics::VOLUME_POPOVER_H,
         );
         let pos = self.popover_origin(anchor, pw, ph, window, cx);
-        let snap = self.dl_bridge.read_snapshot();
-        let dda = snap.display.desktop_refraction;
-        let clear = snap.display.theme_mode == ThemeMode::LiquidGlass;
+        let dda = self.dl_bridge.read_snapshot().display.desktop_refraction;
         let bridge = self.dl_bridge.clone();
-        self.volume_popover = DesktopLyricsView::spawn_glass_popover(
+        self.volume_popover.show_or_spawn(
             "OverLyrics Wallpaper Volume",
             pos,
             (pw, ph),
             dda,
-            clear,
+            true,
             window,
             cx,
             move |_, cx| DesktopVolumePopover::new(bridge, cx),
@@ -240,87 +259,155 @@ impl WallpaperControlBar {
     }
 
     fn toggle_more(&mut self, anchor: Box4, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(h) = self.more_popover.take() {
-            if h.update(cx, |_, w, _| w.remove_window()).is_ok() {
-                return;
-            }
+        if self.more_popover.is_visible(cx) {
+            self.hide_popovers(cx);
+            return;
         }
         if self.more_closed_flag.swap(false, Ordering::SeqCst) {
             return;
         }
-        self.close_popovers(cx);
+        self.hide_popovers(cx);
         let (pw, ph) = (MORE_WIN_W, MORE_WIN_H);
         let pos = self.popover_origin(anchor, pw, ph, window, cx);
-        let snap = self.dl_bridge.read_snapshot();
-        let dda = snap.display.desktop_refraction;
-        let clear = snap.display.theme_mode == ThemeMode::LiquidGlass;
+        let dda = self.dl_bridge.read_snapshot().display.desktop_refraction;
         let wp = self.wp_bridge.clone();
         let dl = self.dl_bridge.clone();
-        let open_picker = self.pending_open_picker.clone();
-        let open_cover = self.pending_open_cover.clone();
+        let bar_weak = cx.entity().downgrade();
+        let cover_open_flag = self.cover_open_flag.clone();
+        let picker_open_flag = self.picker_open_flag.clone();
         let closed_flag = self.more_closed_flag.clone();
-        self.more_popover = DesktopLyricsView::spawn_glass_popover(
+        self.more_popover.show_or_spawn(
             "OverLyrics Wallpaper More",
             pos,
             (pw, ph),
             dda,
-            clear,
+            true,
             window,
             cx,
-            move |_, cx| WallpaperMorePopover::new(wp, dl, open_picker, open_cover, closed_flag, cx),
+            move |_, cx| {
+                WallpaperMorePopover::new(
+                    wp,
+                    dl,
+                    bar_weak,
+                    cover_open_flag,
+                    picker_open_flag,
+                    closed_flag,
+                    cx,
+                )
+            },
         );
     }
 
-    fn open_cover_popover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_popovers(cx);
-        let anchor = self
-            .hits
-            .iter()
-            .find(|(b, _)| *b == BarBtn::More)
-            .map(|(_, r)| *r)
-            .unwrap_or_else(|| Box4::new(CONTROL_BAR_W - 76.0, 6.0, 32.0, 44.0));
+    pub(super) fn open_cover_side(
+        &mut self,
+        more_rect: Box4,
+        row_center_y: f32,
+        lock: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.more_popover.is_visible(cx) {
+            return;
+        }
+        if lock {
+            if self.cover_popover.is_visible(cx) && self.cover_locked {
+                self.cover_popover.hide(cx);
+                self.cover_locked = false;
+                self.cover_open_flag.store(false, Ordering::SeqCst);
+                return;
+            }
+            self.cover_locked = true;
+        }
+        if self.cover_popover.is_visible(cx) {
+            self.cover_open_flag.store(true, Ordering::SeqCst);
+            return;
+        }
+        self.picker_popover.hide(cx);
+        self.picker_open_flag.store(false, Ordering::SeqCst);
         let (pw, ph) = (COVER_CARD_W + COVER_PAD * 2.0, COVER_CARD_H + COVER_PAD * 2.0);
-        let pos = self.popover_origin(anchor, pw, ph, window, cx);
-        let snap = self.dl_bridge.read_snapshot();
-        let dda = snap.display.desktop_refraction;
-        let clear = snap.display.theme_mode == ThemeMode::LiquidGlass;
+        let (pos, _) = ui_v2::side_popover_origin(
+            more_rect,
+            row_center_y,
+            COVER_CARD_W,
+            COVER_CARD_H,
+            COVER_PAD,
+            COVER_CARD_H * 0.5,
+            false,
+            1,
+            window,
+            cx,
+        );
+        let dda = self.dl_bridge.read_snapshot().display.desktop_refraction;
         let wp = self.wp_bridge.clone();
         let dl = self.dl_bridge.clone();
-        self.cover_popover = DesktopLyricsView::spawn_glass_popover(
+        let bar_weak = cx.entity().downgrade();
+        let open_flag = self.cover_open_flag.clone();
+        open_flag.store(true, Ordering::SeqCst);
+        self.cover_popover.show_or_spawn(
             "OverLyrics Wallpaper Cover",
             pos,
             (pw, ph),
             dda,
-            clear,
+            false,
             window,
             cx,
-            move |_, cx| WallpaperCoverPopover::new(wp, dl, cx),
+            move |_, cx| WallpaperCoverPopover::new(wp, dl, bar_weak, open_flag, cx),
         );
     }
 
-    fn open_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_popovers(cx);
+    pub(super) fn close_cover_hover(&mut self, cx: &mut App) {
+        if self.cover_locked {
+            return;
+        }
+        if self.cover_popover.contains_cursor(cx) {
+            return;
+        }
+        self.cover_popover.hide(cx);
+        self.cover_open_flag.store(false, Ordering::SeqCst);
+    }
+
+    pub(super) fn toggle_picker_side(
+        &mut self,
+        more_rect: Box4,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.picker_popover.is_visible(cx) {
+            self.picker_popover.hide(cx);
+            self.picker_open_flag.store(false, Ordering::SeqCst);
+            return;
+        }
+        self.cover_popover.hide(cx);
+        self.cover_locked = false;
+        self.cover_open_flag.store(false, Ordering::SeqCst);
         let snap = self.dl_bridge.read_snapshot();
         let visible_rows = snap.candidates.len().clamp(1, 4);
         let pad = super::super::desktop_lyrics::PICKER_PAD;
-        let pw = 420.0_f32 + pad * 2.0;
-        let ph = VERSION_HEADER + visible_rows as f32 * VERSION_ROW + 8.0 + pad * 2.0;
-        let anchor = self
-            .hits
-            .iter()
-            .find(|(b, _)| *b == BarBtn::More)
-            .map(|(_, r)| *r)
-            .unwrap_or_else(|| Box4::new(CONTROL_BAR_W - 76.0, 6.0, 32.0, 44.0));
-        let pos = self.popover_origin(anchor, pw, ph, window, cx);
+        let card_w = 420.0_f32;
+        let card_h = VERSION_HEADER + visible_rows as f32 * VERSION_ROW + 8.0;
+        let pw = card_w + pad * 2.0;
+        let ph = card_h + pad * 2.0;
+        let (pos, _) = ui_v2::side_popover_origin(
+            more_rect,
+            more_rect.centre().1,
+            card_w,
+            card_h,
+            pad,
+            0.0,
+            true,
+            1,
+            window,
+            cx,
+        );
         let dda = snap.display.desktop_refraction;
-        let clear = snap.display.theme_mode == ThemeMode::LiquidGlass;
         let bridge = self.dl_bridge.clone();
-        self.picker_popover = DesktopLyricsView::spawn_glass_popover(
+        self.picker_open_flag.store(true, Ordering::SeqCst);
+        self.picker_popover.show_or_spawn(
             "OverLyrics Wallpaper Lyrics",
             pos,
             (pw, ph),
             dda,
-            clear,
+            false,
             window,
             cx,
             move |_, cx| DesktopLyricsPickerPopover::new(bridge, cx),
@@ -350,18 +437,7 @@ impl Render for WallpaperControlBar {
             }
         }
 
-        if self.pending_open_picker.swap(false, Ordering::SeqCst) {
-            let this = cx.entity().downgrade();
-            window.defer(cx, move |w, cx| {
-                let _ = this.update(cx, |bar, cx| bar.open_picker(w, cx));
-            });
-        }
-        if self.pending_open_cover.swap(false, Ordering::SeqCst) {
-            let this = cx.entity().downgrade();
-            window.defer(cx, move |w, cx| {
-                let _ = this.update(cx, |bar, cx| bar.open_cover_popover(w, cx));
-            });
-        }
+        let _ = (self.cover_open_flag.load(Ordering::Relaxed), self.picker_open_flag.load(Ordering::Relaxed));
 
         let now = self.started.elapsed().as_secs_f64() * 1000.0;
         let dt = (now - self.last_ms).clamp(1.0, 33.0);
@@ -371,13 +447,46 @@ impl Render for WallpaperControlBar {
         let win_w = f32::from(vp.width).max(1.0);
         let win_h = f32::from(vp.height).max(1.0);
 
-        // Only treat cursor as inside when this bar is directly under the cursor (not occluded by Settings/apps).
-        let cursor_inside = win32_window::is_cursor_directly_over_hwnd(self.hwnd);
-        if !cursor_inside && self.drag.is_none() && !self.seek_dragging {
+        let full_w = (win_w - PILL_PAD * 2.0).max(1.0);
+        let full_h = (win_h - PILL_PAD * 2.0).max(1.0);
+        let prev_t = (self.expand_spring.position() as f32).clamp(0.0, 1.0);
+        let prev_w = COLLAPSED_W + (full_w - COLLAPSED_W) * prev_t;
+        let prev_h = COLLAPSED_H + (full_h - COLLAPSED_H) * prev_t;
+        let prev_pill = Box4::new(
+            (win_w - prev_w) * 0.5,
+            (win_h - prev_h) * 0.5,
+            prev_w,
+            prev_h,
+        );
+
+        // Only treat cursor as active when directly over this bar AND inside the live capsule
+        // halo (prevents premature blowup when hovering empty transparent corners while collapsed).
+        let direct_over = win32_window::is_cursor_directly_over_hwnd(self.hwnd);
+        let live_local = if direct_over {
+            win32_window::cursor_in_window_logical(window).or(self.cursor)
+        } else {
+            None
+        };
+        if let Some(pos) = live_local {
+            self.cursor = Some(pos);
+        } else if self.drag.is_none() && !self.seek_dragging {
             self.cursor = None;
         }
+        let cursor_in_zone = direct_over
+            && live_local.is_some_and(|(mx, my)| {
+                let (hx, hy) = if prev_t < 0.12 { (16.0, 18.0) } else { (10.0, 10.0) };
+                let zone = if prev_t < 0.12 {
+                    prev_pill
+                } else {
+                    Box4::new(PILL_PAD, PILL_PAD, full_w, full_h)
+                };
+                mx >= zone.x - hx
+                    && mx <= zone.right() + hx
+                    && my >= zone.y - hy
+                    && my <= zone.bottom() + hy
+            });
         let popover_open = self.any_popover_alive(cx);
-        let raw_active = cursor_inside || popover_open || self.drag.is_some() || self.seek_dragging;
+        let raw_active = cursor_in_zone || popover_open || self.drag.is_some() || self.seek_dragging;
         let want_expanded = if raw_active {
             self.hover_leave_ms = None;
             true
@@ -385,10 +494,16 @@ impl Render for WallpaperControlBar {
             let left_at = *self.hover_leave_ms.get_or_insert(now);
             now - left_at < COLLAPSE_DELAY_MS
         };
+        if want_expanded {
+            self.expand_spring.update_params(SpringParams::new(260.0, 26.5));
+        } else {
+            // Critically damped retreat so the collapsed pill never squishes or wobbles.
+            self.expand_spring.update_params(SpringParams::new(240.0, 31.0));
+        }
         self.expand_spring
             .set_target_position(if want_expanded { 1.0 } else { 0.0 });
         self.expand_spring.update(dt / 1000.0);
-        let expand_raw = self.expand_spring.position() as f32;
+        let expand_raw = (self.expand_spring.position() as f32).max(0.0);
         let expand_t = expand_raw.clamp(0.0, 1.0);
 
         if let Some(mut drag) = self.drag {
@@ -401,7 +516,7 @@ impl Render for WallpaperControlBar {
                     let dy = (cy_p - drag.start_cursor_phys.1) as f32 / sf;
                     if !drag.moved && (dx.abs() > 4.0 || dy.abs() > 4.0) {
                         drag.moved = true;
-                        self.close_popovers(cx);
+                        self.hide_popovers(cx);
                     }
                     if drag.moved {
                         let raw_x = drag.start_origin_logical.0 + dx;
@@ -472,10 +587,8 @@ impl Render for WallpaperControlBar {
         self.play_morph.update(dt / 1000.0);
         let play_morph = self.play_morph.position() as f32;
 
-        let full_w = (win_w - PILL_PAD * 2.0).max(1.0);
-        let full_h = (win_h - PILL_PAD * 2.0).max(1.0);
-        let cur_w = (COLLAPSED_W + (full_w - COLLAPSED_W) * expand_raw).clamp(8.0, win_w - 2.0);
-        let cur_h = (COLLAPSED_H + (full_h - COLLAPSED_H) * expand_raw).clamp(6.0, win_h - 2.0);
+        let cur_w = (COLLAPSED_W + (full_w - COLLAPSED_W) * expand_raw).clamp(COLLAPSED_W, win_w - 4.0);
+        let cur_h = (COLLAPSED_H + (full_h - COLLAPSED_H) * expand_raw).clamp(COLLAPSED_H, win_h - 4.0);
         let pill = Box4::new(
             (win_w - cur_w) * 0.5,
             (win_h - cur_h) * 0.5,
@@ -493,21 +606,21 @@ impl Render for WallpaperControlBar {
             BarBtn::Close,
         ];
         let full_pill = Box4::new(PILL_PAD, PILL_PAD, full_w, full_h);
-        let inner_pad = 10.0;
+        let inner_pad = 12.0;
         let cell_w = (full_pill.w - inner_pad * 2.0) / btns.len() as f32;
         self.hits.clear();
         for (i, b) in btns.iter().enumerate() {
             let cx_b = full_pill.x + inner_pad + cell_w * (i as f32 + 0.5);
-            let cy_b = full_pill.y + 20.0;
-            let sz = if *b == BarBtn::Play { 32.0 } else { 28.0 };
+            let cy_b = full_pill.y + 22.0;
+            let sz = if *b == BarBtn::Play { 34.0 } else { 30.0 };
             self.hits
                 .push((*b, Box4::new(cx_b - sz * 0.5, cy_b - sz * 0.5, sz, sz)));
         }
         let progress_rect = Box4::new(
-            full_pill.x + 20.0,
-            full_pill.bottom() - 15.0,
-            (full_pill.w - 40.0).max(20.0),
-            12.0,
+            full_pill.x + 22.0,
+            full_pill.bottom() - 18.0,
+            (full_pill.w - 44.0).max(20.0),
+            16.0,
         );
         self.progress_rect = progress_rect;
 
@@ -589,6 +702,7 @@ impl Render for WallpaperControlBar {
         let hits = self.hits.clone();
         let feedback = self.feedback.clone();
         let theme_mode = snap.display.theme_mode;
+        let accent_hex = snap.display.accent_hex;
         let light_panel = theme_mode == ThemeMode::Light;
         let pinned = self.pinned;
         let dda_frame = self.dda_glass.prepare(
@@ -596,7 +710,7 @@ impl Render for WallpaperControlBar {
             snap.display.desktop_refraction,
             pill,
             pill.h * 0.5,
-            snap.display.panel_glass_preset,
+            oly_ui::glass::GlassRole::Window,
             theme_mode.to_ui(),
             true,
             1.0,
@@ -719,7 +833,7 @@ impl Render for WallpaperControlBar {
                         }
 
                         // Collapsed rest state: main-window-style gradient progress bar with luminous endpoint.
-                        let prog_alpha = 1.0 - smoothstep01((expand_t * 1.45).clamp(0.0, 1.0));
+                        let prog_alpha = 1.0 - smoothstep01((expand_t / 0.55).clamp(0.0, 1.0));
                         if prog_alpha > 0.01 {
                             let inset = 2.0;
                             let track_x = pill.x + inset;
@@ -773,59 +887,68 @@ impl Render for WallpaperControlBar {
                             }
                         }
 
-                        // Expanded state: 7 liquid-glass bubble buttons + interactive progress rail.
-                        let btn_alpha = smoothstep01(expand_t);
-                        let icon_scale = 0.82 + 0.18 * btn_alpha;
-                        if btn_alpha > 0.01 {
-                            if expand_t > 0.58 {
+                        // Expanded state: 7 liquid-glass bubble buttons + interactive progress rail,
+                        // masked inside `pill` and smoothly blooming from pill center so nothing spills out.
+                        let btn_alpha = smoothstep01(((expand_t - 0.18) / 0.72).clamp(0.0, 1.0));
+                        let rail_alpha = smoothstep01(((expand_t - 0.30) / 0.60).clamp(0.0, 1.0));
+                        let pos_t = smoothstep01(expand_t);
+                        let icon_scale = 0.80 + 0.20 * btn_alpha;
+                        let (pill_cx, pill_cy) = pill.centre();
+                        if btn_alpha > 0.01 || rail_alpha > 0.01 {
+                            window.with_content_mask(
+                                Some(ContentMask {
+                                    bounds: bounds(
+                                        point(px(pill.x + 1.0), px(pill.y + 1.0)),
+                                        size(px((pill.w - 2.0).max(1.0)), px((pill.h - 2.0).max(1.0))),
+                                    ),
+                                }),
+                                |window| {
+                            if rail_alpha > 0.01 {
+                                let rail_y = pill_cy + (progress_rect.y + 5.0 - pill_cy) * (0.45 + 0.55 * pos_t);
+                                let rail_w = progress_rect.w * (0.55 + 0.45 * pos_t);
                                 let rail_box = Box4::new(
-                                    progress_rect.x,
-                                    progress_rect.y + 3.0,
-                                    progress_rect.w,
+                                    pill_cx - rail_w * 0.5,
+                                    rail_y,
+                                    rail_w,
                                     5.0,
                                 );
-                                chrome::progress_rail_interactive(
+                                chrome::progress_rail_interactive_alpha(
                                     window,
                                     rail_box,
                                     progress_frac,
                                     progress_fb,
+                                    rail_alpha,
                                 );
-                                if let Some((ref label, anchor, ta)) = seek_preview_tip {
-                                    let time_sample = if label.matches(':').count() >= 2 {
-                                        "8:88:88"
-                                    } else {
-                                        "88:88"
-                                    };
-                                    chrome::paint_tooltip_pill_sized(
-                                        window,
-                                        anchor,
-                                        Box4::new(0.0, 0.0, win_w, win_h),
-                                        label,
-                                        Some(time_sample),
-                                        ta * btn_alpha,
-                                    );
-                                }
                             }
+                            if btn_alpha > 0.01 {
                             for (btn, rect) in &hits {
                                 let fb = feedback.get(btn).copied().unwrap_or_default();
+                                let (raw_bx, raw_by) = rect.centre();
+                                let bx = pill_cx + (raw_bx - pill_cx) * (0.35 + 0.65 * pos_t);
+                                let by = pill_cy + (raw_by - pill_cy) * (0.45 + 0.55 * pos_t);
+                                let drawn_rect = Box4::new(
+                                    bx - rect.w * 0.5 * icon_scale,
+                                    by - rect.h * 0.5 * icon_scale,
+                                    rect.w * icon_scale,
+                                    rect.h * icon_scale,
+                                );
                                 let swell = (fb.hover * 0.35 + fb.press * 0.65).clamp(0.0, 1.0);
                                 if swell > 0.01 {
                                     chrome::paint_segmented_lens(
                                         window,
-                                        *rect,
-                                        rect.h * 0.5,
+                                        drawn_rect,
+                                        drawn_rect.h * 0.5,
                                         swell,
                                         fb,
                                         btn_alpha,
                                     );
                                 }
-                                let (bx, by) = rect.centre();
                                 let tone = chrome::text((0.86 + 0.12 * fb.hover) * btn_alpha);
                                 match btn {
                                     BarBtn::Pin => {
                                         let d = 15.0 * icon_scale;
                                         let pin_tone = if pinned {
-                                            Hsla::from(rgb(0xFFFFFF)).opacity(0.98 * btn_alpha)
+                                            chrome::accent_rgb(accent_hex, 0.96 * btn_alpha)
                                         } else {
                                             chrome::text((0.64 + 0.24 * fb.hover) * btn_alpha)
                                         };
@@ -911,6 +1034,26 @@ impl Render for WallpaperControlBar {
                                             fb,
                                         );
                                     }
+                                }
+                            }
+                            }
+                                },
+                            );
+                            if rail_alpha > 0.5 {
+                                if let Some((ref label, anchor, ta)) = seek_preview_tip {
+                                    let time_sample = if label.matches(':').count() >= 2 {
+                                        "8:88:88"
+                                    } else {
+                                        "88:88"
+                                    };
+                                    chrome::paint_tooltip_pill_sized(
+                                        window,
+                                        anchor,
+                                        Box4::new(0.0, 0.0, win_w, win_h),
+                                        label,
+                                        Some(time_sample),
+                                        ta * rail_alpha,
+                                    );
                                 }
                             }
                         }

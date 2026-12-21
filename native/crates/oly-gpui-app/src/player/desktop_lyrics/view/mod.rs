@@ -4,9 +4,12 @@ mod geometry;
 mod paint_helpers;
 mod popovers;
 mod render;
+mod taskbar;
 
 pub(crate) use geometry::snap_and_clamp_drag;
-pub use geometry::{clamp_origin, default_origin_for, resolve_restored_origin};
+pub use geometry::{
+    clamp_origin, default_origin_for, resolve_restored_origin, taskbar_target_rect_logical,
+};
 pub use paint_helpers::compute_vertical_scroll_target;
 pub(in crate::player::desktop_lyrics) use paint_helpers::word_progress;
 
@@ -91,7 +94,7 @@ pub struct DesktopLyricsView {
     amll_bg_alpha: HashMap<usize, f32>,
     amll_row_scales: HashMap<usize, crate::player::model::RowMotion>,
     amll_prev_rows: Vec<(usize, Arc<RowLines>, f32, f32)>,
-    amll_exiting: Vec<(usize, Row, Arc<RowLines>, f32, f32, f32)>,
+    amll_exiting: Vec<(usize, Arc<Row>, Arc<RowLines>, f32, f32, f32)>,
     vert_col_springs: HashMap<usize, crate::player::model::RowMotion>,
     vert_col_alpha: HashMap<usize, f32>,
     vert_col_scrolls: HashMap<usize, f32>,
@@ -107,7 +110,7 @@ pub struct DesktopLyricsView {
     vert_prev_cols: Vec<(usize, f32, f32, f32, f32, f32, Arc<(Vec<VerticalToken>, Vec<f32>, f32)>)>,
     vert_exiting_cols: Vec<(
         usize,
-        Row,
+        Arc<Row>,
         f32,
         f32,
         f32,
@@ -123,18 +126,24 @@ pub struct DesktopLyricsView {
     started: Instant,
     last_ms: f64,
     buttons: Vec<(Btn, Box4)>,
-    volume_popover: Option<AnyWindowHandle>,
-    more_popover: Option<AnyWindowHandle>,
-    orient_popover: Option<AnyWindowHandle>,
-    display_popover: Option<AnyWindowHandle>,
-    color_popover: Option<AnyWindowHandle>,
-    lines_popover: Option<AnyWindowHandle>,
-    picker_popover: Option<AnyWindowHandle>,
+    volume_popover: crate::player::ui_v2::ReusablePopover,
+    more_popover: crate::player::ui_v2::ReusablePopover,
+    orient_popover: crate::player::ui_v2::ReusablePopover,
+    display_popover: crate::player::ui_v2::ReusablePopover,
+    color_popover: crate::player::ui_v2::ReusablePopover,
+    picker_popover: crate::player::ui_v2::ReusablePopover,
     last_more_anchor: Box4,
     bar_rect: Box4,
     tooltip_hover: Option<(Btn, f64)>,
     tooltip_alpha: f32,
     idle_poll_pending: bool,
+    // Taskbar docking & show/hide animation state.
+    taskbar_vis: f32,
+    taskbar_target_vis: f32,
+    taskbar_hwnd_hidden: bool,
+    taskbar_hwnd: Arc<std::sync::atomic::AtomicIsize>,
+    last_taskbar_poll_ms: f64,
+    last_taskbar_rect_phys: Option<(i32, i32, i32, i32)>,
 }
 
 impl DesktopLyricsView {
@@ -147,6 +156,7 @@ impl DesktopLyricsView {
         cx: &mut Context<Self>,
     ) -> Self {
         bridge.set_cfg(cfg.clone());
+        bridge.set_owner(cx.weak_entity());
         let hotkey = LockHotkeyListener::start();
         let last_hotkey_count = hotkey.counter.load(Ordering::SeqCst);
         let owner = cx.weak_entity();
@@ -173,6 +183,49 @@ impl DesktopLyricsView {
             }
             true
         });
+        let taskbar_hwnd = Arc::new(std::sync::atomic::AtomicIsize::new(
+            win32_window::hwnd_from_window(window).unwrap_or(0),
+        ));
+        // Independent watcher so an SW_HIDE'd taskbar lyrics window still wakes
+        // up when the auto-hidden Windows taskbar slides back into view.
+        {
+            let owner_tb = cx.weak_entity();
+            let tb_hwnd = taskbar_hwnd.clone();
+            cx.spawn(async move |_this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(33))
+                        .await;
+                    let Some(view) = owner_tb.upgrade() else {
+                        break;
+                    };
+                    let hwnd = tb_hwnd.load(Ordering::Relaxed);
+                    if hwnd == 0 {
+                        continue;
+                    }
+                    view.update(cx, |dl, cx| {
+                        if !dl.cfg.orientation.is_taskbar() {
+                            return;
+                        }
+                        if let Some(m) = win32_window::query_taskbar_metrics(hwnd) {
+                            let prev = dl.taskbar_target_vis;
+                            dl.taskbar_target_vis = m.visible_ratio;
+                            if m.visible && dl.taskbar_hwnd_hidden {
+                                dl.taskbar_hwnd_hidden = false;
+                                win32_window::set_window_visible(hwnd, true);
+                                win32_window::raise_above_taskbar(hwnd);
+                                cx.notify();
+                            } else if m.visible && win32_window::is_taskbar_above(hwnd) {
+                                win32_window::raise_above_taskbar(hwnd);
+                            } else if (m.visible_ratio - prev).abs() > 0.005 {
+                                cx.notify();
+                            }
+                        }
+                    });
+                }
+            })
+            .detach();
+        }
         Self {
             bridge,
             parent,
@@ -230,18 +283,23 @@ impl DesktopLyricsView {
             started: Instant::now(),
             last_ms: 0.0,
             buttons: Vec::new(),
-            volume_popover: None,
-            more_popover: None,
-            orient_popover: None,
-            display_popover: None,
-            color_popover: None,
-            lines_popover: None,
-            picker_popover: None,
+            volume_popover: crate::player::ui_v2::ReusablePopover::default(),
+            more_popover: crate::player::ui_v2::ReusablePopover::default(),
+            orient_popover: crate::player::ui_v2::ReusablePopover::default(),
+            display_popover: crate::player::ui_v2::ReusablePopover::default(),
+            color_popover: crate::player::ui_v2::ReusablePopover::default(),
+            picker_popover: crate::player::ui_v2::ReusablePopover::default(),
             last_more_anchor: Box4::default(),
             bar_rect: Box4::default(),
             tooltip_hover: None,
             tooltip_alpha: 0.0,
             idle_poll_pending: false,
+            taskbar_vis: 1.0,
+            taskbar_target_vis: 1.0,
+            taskbar_hwnd_hidden: false,
+            taskbar_hwnd,
+            last_taskbar_poll_ms: -1000.0,
+            last_taskbar_rect_phys: None,
         }
     }
 
@@ -252,7 +310,7 @@ impl DesktopLyricsView {
 
     fn set_locked(&mut self, locked: bool, now: f64, cx: &mut App) {
         if locked {
-            self.close_popovers(cx);
+            self.hide_popovers(cx);
         }
         self.cfg.locked = locked;
         self.bridge.set_cfg(self.cfg.clone());
@@ -284,22 +342,52 @@ impl DesktopLyricsView {
             .set_size(f32::from(b.size.width), f32::from(b.size.height));
         self.cfg.orientation = orient;
         self.bridge.set_cfg(self.cfg.clone());
-        let (raw_w, raw_h) = self.cfg.window_size();
-        let (disp_w, disp_h) = window
-            .display(cx)
-            .map(|d| {
-                let b = d.visible_bounds();
-                (f32::from(b.size.width), f32::from(b.size.height))
-            })
-            .unwrap_or((1920.0, 1080.0));
-        let (min_w, min_h) = orient.min_window_size();
-        let (max_w, max_h) = orient.max_window_size_for_display(disp_w, disp_h);
-        let (w, h) = (raw_w.clamp(min_w, max_w), raw_h.clamp(min_h, max_h));
-        let (clamped, _) = resolve_restored_origin(self.cfg.saved_pos(), w, h, orient, window, cx);
+        let sf = window.scale_factor().max(0.5);
+        let hwnd = win32_window::hwnd_from_window(window).unwrap_or(0);
+        let (clamped, (w, h)) = if orient.is_taskbar() {
+            if let Some((tx, ty, tw, th, vis)) =
+                taskbar_target_rect_logical(self.cfg.taskbar_x, self.cfg.taskbar_w, sf, hwnd)
+            {
+                self.taskbar_target_vis = if vis { 1.0 } else { 0.0 };
+                self.taskbar_vis = self.taskbar_target_vis;
+                self.last_taskbar_poll_ms = -1000.0;
+                self.last_taskbar_rect_phys = None;
+                ((tx, ty), (tw, th))
+            } else {
+                let (rw, rh) = self.cfg.window_size();
+                let (c, _) = resolve_restored_origin(self.cfg.saved_pos(), rw, rh, orient, window, cx);
+                (c, (rw, rh))
+            }
+        } else {
+            if self.taskbar_hwnd_hidden && hwnd != 0 {
+                self.taskbar_hwnd_hidden = false;
+                win32_window::set_window_visible(hwnd, true);
+            }
+            self.taskbar_target_vis = 1.0;
+            self.taskbar_vis = 1.0;
+            let (raw_w, raw_h) = self.cfg.window_size();
+            let (disp_w, disp_h) = window
+                .display(cx)
+                .map(|d| {
+                    let b = d.visible_bounds();
+                    (f32::from(b.size.width), f32::from(b.size.height))
+                })
+                .unwrap_or((1920.0, 1080.0));
+            let (min_w, min_h) = orient.min_window_size();
+            let (max_w, max_h) = orient.max_window_size_for_display(disp_w, disp_h);
+            let (w, h) = (raw_w.clamp(min_w, max_w), raw_h.clamp(min_h, max_h));
+            let (c, _) = resolve_restored_origin(self.cfg.saved_pos(), w, h, orient, window, cx);
+            (c, (w, h))
+        };
         window.set_bounds(gpui_kit::bounds(
             point(px(clamped.0), px(clamped.1)),
             size(px(w), px(h)),
         ));
+        if orient.is_taskbar() && hwnd != 0 {
+            window.defer(cx, move |_, _| {
+                win32_window::raise_above_taskbar(hwnd);
+            });
+        }
         self.last_origin = Some(clamped);
         self.last_size = Some((w, h));
         self.trans_side_inited = false;

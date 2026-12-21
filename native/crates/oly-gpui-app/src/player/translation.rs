@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TranslationPatch {
     pub line_index: usize,
+    pub is_bg: bool,
     /// Guard against applying a result to a different version's row.
     pub original_text: String,
     pub translation: String,
@@ -33,6 +34,8 @@ pub struct TranslationResult {
     pub identity: String,
     pub epoch: u64,
     pub patches: Vec<TranslationPatch>,
+    /// Populated when translation produced no rows and the engine reported an error.
+    pub error: Option<String>,
 }
 
 pub fn translation_enabled(config: &Value, preference_key: &str) -> bool {
@@ -65,13 +68,22 @@ pub fn translate_options(config: &Value, doc: &LyricDoc) -> TranslateOptions {
     }
 }
 
-/// Only foreign rows with no provider-supplied translation are eligible.
-pub fn missing_translation_lines(doc: &LyricDoc) -> Vec<(usize, String)> {
+/// Only foreign rows (main and harmony/bg) with no provider-supplied translation are eligible.
+pub fn missing_translation_lines(doc: &LyricDoc) -> Vec<(usize, bool, String)> {
     if doc.instrumental { return Vec::new(); }
-    doc.lines.iter().enumerate()
-        .filter(|(_, line)| line.trans.trim().is_empty() && needs_translation(&line.text))
-        .map(|(index, line)| (index, line.text.clone()))
-        .collect()
+    let mut out = Vec::new();
+    for (index, line) in doc.lines.iter().enumerate() {
+        if line.trans.trim().is_empty() && needs_translation(&line.text) {
+            out.push((index, false, line.text.clone()));
+        }
+        if let Some(bg_text) = line.bg.as_ref().and_then(|b| b.harmony_text()) {
+            let bg_trans = line.bg_trans.as_deref().unwrap_or("");
+            if bg_trans.trim().is_empty() && needs_translation(bg_text) {
+                out.push((index, true, bg_text.to_string()));
+            }
+        }
+    }
+    out
 }
 
 /// Safe to apply directly to the installed document; no full document install
@@ -80,7 +92,18 @@ pub fn apply_patches(doc: &mut LyricDoc, patches: &[TranslationPatch]) -> usize 
     let mut changed = 0;
     for patch in patches {
         if let Some(line) = doc.lines.get_mut(patch.line_index) {
-            if line.text == patch.original_text && line.trans.trim().is_empty() && !patch.translation.trim().is_empty() {
+            if patch.is_bg {
+                let matches_bg = line
+                    .bg
+                    .as_ref()
+                    .and_then(|b| b.harmony_text())
+                    .is_some_and(|t| t == patch.original_text);
+                let empty_trans = line.bg_trans.as_deref().unwrap_or("").trim().is_empty();
+                if matches_bg && empty_trans && !patch.translation.trim().is_empty() {
+                    line.bg_trans = Some(patch.translation.clone());
+                    changed += 1;
+                }
+            } else if line.text == patch.original_text && line.trans.trim().is_empty() && !patch.translation.trim().is_empty() {
                 line.trans = patch.translation.clone();
                 changed += 1;
             }
@@ -94,7 +117,7 @@ struct Job {
     identity: String,
     epoch: u64,
     cache_key: u64,
-    rows: Vec<(usize, String)>,
+    rows: Vec<(usize, bool, String)>,
     options: TranslateOptions,
 }
 
@@ -202,7 +225,7 @@ impl Drop for TranslationWorker {
 
 /// Cache only translation input and effective engine options, never identity or
 /// preference toggles. Keys are opaque hashes; API keys are never logged.
-fn translation_cache_key(rows: &[(usize, String)], options: &TranslateOptions) -> u64 {
+fn translation_cache_key(rows: &[(usize, bool, String)], options: &TranslateOptions) -> u64 {
     let mut hasher = DefaultHasher::new();
     rows.hash(&mut hasher);
     format!("{:?}", options.engine).hash(&mut hasher);
@@ -247,26 +270,32 @@ fn run(shared: Shared) {
             job
         };
         if !shared.0.lock().unwrap_or_else(|e| e.into_inner()).accepts(job.epoch) { continue; }
-        let translated = if let Some(cached) = cache.get(&job.cache_key) {
-            cached.clone()
+        let (translated, error) = if let Some(cached) = cache.get(&job.cache_key) {
+            (cached.clone(), None)
         } else {
-            let texts = job.rows.iter().map(|(_, text)| text.clone()).collect::<Vec<_>>();
+            let texts = job.rows.iter().map(|(_, _, text)| text.clone()).collect::<Vec<_>>();
             let transport = FencedTransport { shared: Arc::clone(&shared), epoch: job.epoch };
             let outcome = translate_net::translate_lines(&transport, &texts, &job.options);
             if !shared.0.lock().unwrap_or_else(|e| e.into_inner()).accepts(job.epoch) { continue; }
+            let any_filled = outcome.lines.iter().any(|line| !line.trim().is_empty());
             // Cache only useful responses. Failed jobs remain deduplicated until
             // inputs change or cancel() explicitly requests a retry.
-            if outcome.lines.iter().any(|line| !line.trim().is_empty()) {
+            if any_filled {
                 if cache.len() >= 32 { cache.clear(); }
                 cache.insert(job.cache_key, outcome.lines.clone());
             }
-            outcome.lines
+            let err = if !any_filled && !outcome.errors.is_empty() {
+                Some(outcome.errors[0].clone())
+            } else {
+                None
+            };
+            (outcome.lines, err)
         };
-        let patches = job.rows.into_iter().zip(translated).filter_map(|((line_index, original_text), translation)| {
-            (!translation.trim().is_empty()).then_some(TranslationPatch { line_index, original_text, translation })
+        let patches = job.rows.into_iter().zip(translated).filter_map(|((line_index, is_bg, original_text), translation)| {
+            (!translation.trim().is_empty()).then_some(TranslationPatch { line_index, is_bg, original_text, translation })
         }).collect();
         shared.0.lock().unwrap_or_else(|e| e.into_inner()).publish(TranslationResult {
-            generation: job.generation, identity: job.identity, epoch: job.epoch, patches,
+            generation: job.generation, identity: job.identity, epoch: job.epoch, patches, error,
         });
     }
 }
@@ -288,11 +317,11 @@ mod tests {
     #[test]
     fn missing_foreign_rows_preserve_provider_translation_and_word_timing() {
         let mut doc = document();
-        assert_eq!(missing_translation_lines(&doc), vec![(1, "The night is young".into())]);
+        assert_eq!(missing_translation_lines(&doc), vec![(1, false, "The night is young".into())]);
         let words = doc.lines[1].words.clone();
         let patches = vec![
-            TranslationPatch { line_index: 0, original_text: doc.lines[0].text.clone(), translation: "replace".into() },
-            TranslationPatch { line_index: 1, original_text: doc.lines[1].text.clone(), translation: "夜正年轻".into() },
+            TranslationPatch { line_index: 0, is_bg: false, original_text: doc.lines[0].text.clone(), translation: "replace".into() },
+            TranslationPatch { line_index: 1, is_bg: false, original_text: doc.lines[1].text.clone(), translation: "夜正年轻".into() },
         ];
         assert_eq!(apply_patches(&mut doc, &patches), 1);
         assert_eq!(doc.lines[0].trans, "已有译文");
@@ -338,17 +367,41 @@ mod tests {
         let a = translate_options(&json!({}), &doc);
         let b = translate_options(&json!({"lyrics":{"translateTarget":"ja"}}), &doc);
         assert_ne!(translation_cache_key(&rows, &a), translation_cache_key(&rows, &b));
-        assert_ne!(translation_cache_key(&rows, &a), translation_cache_key(&[(1, "Another line".into())], &a));
+        assert_ne!(translation_cache_key(&rows, &a), translation_cache_key(&[(1, false, "Another line".into())], &a));
+    }
+
+    #[test]
+    fn harmony_bg_lines_are_collected_and_patched() {
+        use oly_contracts::lyrics::BgField;
+        let mut doc = LyricDoc {
+            lines: vec![LyricLine {
+                text: "Main line".into(),
+                trans: "主句译文".into(),
+                bg: Some(BgField::Text("I am waiting for you".into())),
+                bg_trans: None,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert_eq!(missing_translation_lines(&doc), vec![(0, true, "I am waiting for you".into())]);
+        let applied = apply_patches(&mut doc, &[TranslationPatch {
+            line_index: 0,
+            is_bg: true,
+            original_text: "I am waiting for you".into(),
+            translation: "我在等你".into(),
+        }]);
+        assert_eq!(applied, 1);
+        assert_eq!(doc.lines[0].bg_trans.as_deref(), Some("我在等你"));
     }
 
     #[test]
     fn latest_epoch_rejects_old_generation_identity_and_disable_results() {
         let mut state = State::default();
-        let stale = TranslationResult { generation: 1, identity: "qq:old".into(), epoch: state.epoch, patches: vec![] };
+        let stale = TranslationResult { generation: 1, identity: "qq:old".into(), epoch: state.epoch, patches: vec![], error: None };
         state.invalidate(); // New generation, source/version, config edit, or disable.
         state.publish(stale);
         assert!(state.result.is_none());
-        let latest = TranslationResult { generation: 2, identity: "netease:new".into(), epoch: state.epoch, patches: vec![] };
+        let latest = TranslationResult { generation: 2, identity: "netease:new".into(), epoch: state.epoch, patches: vec![], error: None };
         state.publish(latest);
         assert_eq!(state.result.as_ref().unwrap().identity, "netease:new");
         state.invalidate();

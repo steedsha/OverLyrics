@@ -137,31 +137,13 @@ impl AmllLyricsBridge {
         }
         let device = scene.device().clone();
         let context = scene.context().clone();
-        let mapped_paths = super::fonts::mapped_font_paths();
-        let created = if !mapped_paths.is_empty() {
-            LyricSurfaceRenderer::from_device_with_font_files(device, context, mapped_paths)
-        } else {
-            let blobs = super::fonts::decompress_embedded_fonts();
-            let refs: Vec<&[u8]> = blobs.iter().map(Vec::as_slice).collect();
-            if refs.is_empty() {
-                LyricSurfaceRenderer::from_device(device, context)
-            } else {
-                LyricSurfaceRenderer::from_device_with_fonts(device, context, &refs)
-            }
-        };
-        match created {
-            Ok(mut renderer) => {
-                renderer.set_output_alpha_mode(OutputAlphaMode::Straight);
+        match create_amll_renderer(device, context, "AMLL D3D11 lyric engine") {
+            Some(renderer) => {
                 self.renderer = Some(renderer);
                 self.dirty = true;
-                log::info!(
-                    "AMLL D3D11 lyric engine initialized (mapped_fonts={})",
-                    mapped_paths.len()
-                );
                 true
             }
-            Err(err) => {
-                log::warn!("AMLL D3D11 lyric engine init failed ({err:#}); falling back to classic");
+            None => {
                 self.init_failed = true;
                 false
             }
@@ -208,7 +190,7 @@ impl AmllLyricsBridge {
         // half-pixel bilinear softening.
         let dpr = scale_factor.clamp(0.5, 4.0);
         let snap_px = |v: f32| (v * dpr).round() / dpr;
-        let pad_x = m.lyrics.x.min((m.win_w - m.lyrics.right()).max(0.0)).clamp(0.0, 20.0);
+        let pad_x = m.lyrics.x.min((m.win_w - m.lyrics.right()).max(0.0)).clamp(0.0, 48.0);
         let lyric_h =
             (m.lyrics.h - if mode == Mode::Lyrics && chrome_visible { 164.0 } else { 0.0 }).max(1.0);
         let rx = snap_px((m.lyrics.x - pad_x).max(0.0));
@@ -221,8 +203,8 @@ impl AmllLyricsBridge {
 
         let light_window = display.theme_mode == ThemeMode::Light
             && !immersion
-            && mode == Mode::Window
-            && !has_dda_window_glass;
+            && mode == Mode::Window;
+        let _ = has_dda_window_glass;
         if self.last_doc_rev != Some(doc_rev) || self.last_rows_rev != Some(rows_rev) {
             self.cached_has_duet = rows.iter().any(|r| r.is_duet);
         }
@@ -416,8 +398,10 @@ pub(crate) fn build_style_and_motion(
     wallpaper_mode: bool,
 ) -> (LyricStyle, MotionConfig) {
     let font_weight = d.weight.round().clamp(100.0, 900.0) as u32;
+    // Match CJK stroke weight to the configured Latin weight so bundled `檎风黑体 CHS`
+    // (Medium 500) no longer looks noticeably thinner next to Bold Pretendard glyphs.
     let cjk_font_weight = if d.trans_font_family == "檎风黑体 CHS" {
-        500
+        font_weight.clamp(550, 700)
     } else {
         font_weight
     };
@@ -495,6 +479,37 @@ pub(crate) fn build_style_and_motion(
         ..MotionConfig::default()
     };
     (style, motion)
+}
+
+/// Shared D3D11 + DirectWrite lyric renderer creation for main window and desktop lyrics.
+pub(super) fn create_amll_renderer(
+    device: windows::Win32::Graphics::Direct3D11::ID3D11Device,
+    context: windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext,
+    label: &str,
+) -> Option<LyricSurfaceRenderer> {
+    let mapped_paths = super::fonts::mapped_font_paths();
+    let created = if !mapped_paths.is_empty() {
+        LyricSurfaceRenderer::from_device_with_font_files(device, context, mapped_paths)
+    } else {
+        let blobs = super::fonts::decompress_embedded_fonts();
+        let refs: Vec<&[u8]> = blobs.iter().map(Vec::as_slice).collect();
+        if refs.is_empty() {
+            LyricSurfaceRenderer::from_device(device, context)
+        } else {
+            LyricSurfaceRenderer::from_device_with_fonts(device, context, &refs)
+        }
+    };
+    match created {
+        Ok(mut renderer) => {
+            renderer.set_output_alpha_mode(OutputAlphaMode::Straight);
+            log::info!("{label} initialized (mapped_fonts={})", mapped_paths.len());
+            Some(renderer)
+        }
+        Err(err) => {
+            log::warn!("{label} init failed ({err:#}); falling back to classic");
+            None
+        }
+    }
 }
 
 #[cfg(test)]

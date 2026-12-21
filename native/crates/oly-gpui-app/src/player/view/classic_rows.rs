@@ -14,11 +14,14 @@ impl PlayerView {
             self.scroll.set_bounds(0.0, 0.0);
             return (Vec::new(), None, None);
         }
-        let time = self.lyric_time();
+        let time = self
+            .hover_seek_preview_ms
+            .map(|ms| ms + self.player_base_offset_ms() + self.sync.offset_ms() as f64)
+            .unwrap_or_else(|| self.lyric_time());
         let now = self.now_ms();
         let force_seek = std::mem::take(&mut self.pending_seek);
         let step = self.lyric_timeline.sync_at(time, self.playing, now, force_seek);
-        let groups = self.lyric_timeline.groups().to_vec();
+        let groups = self.lyric_timeline.groups();
         let group_count = groups.len();
         if group_count == 0 {
             self.scroll.set_bounds(0.0, 0.0);
@@ -108,7 +111,7 @@ impl PlayerView {
         let row_count = self.rows.len();
         let mut main_shaped: Vec<Option<Arc<RowLines>>> = Vec::with_capacity(group_count);
         let mut bg_shaped: Vec<Option<Arc<RowLines>>> = Vec::with_capacity(group_count);
-        for g in &groups {
+        for g in groups {
             main_shaped.push(
                 self.shaper
                     .row_indexed(

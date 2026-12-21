@@ -57,6 +57,15 @@ fn prefer_progressive_pick_with(
             if cur_ok && !inc_ok {
                 return Some(current);
             }
+            if policy.tier_preference == oly_engine::picker::TierPreference::SourceOrder {
+                return if oly_engine::picker::cand_sort_with(&incoming, &current, policy)
+                    == std::cmp::Ordering::Less
+                {
+                    Some(incoming)
+                } else {
+                    Some(current)
+                };
+            }
             let cur_band = candidate_match_band(&current);
             let inc_band = candidate_match_band(&incoming);
             if inc_band < cur_band {
@@ -126,6 +135,7 @@ pub struct SearchAnswer {
     epoch: u64,
     pub auto_picked: bool,
     pub manual: bool,
+    pub is_raw_search: bool,
     pub searching: bool,
     pub candidates: Vec<Candidate>,
     pub doc: Option<LyricDoc>,
@@ -136,6 +146,7 @@ struct Job {
     epoch: u64,
     track: Track,
     candidate: Option<Candidate>,
+    raw_query: Option<String>,
 }
 #[derive(Default)]
 struct Pending {
@@ -236,6 +247,45 @@ impl SearchWorker {
                     if engine.epoch() != job.epoch {
                         continue;
                     }
+                    if let Some(raw_q) = job.raw_query {
+                        let mut progress = |list: &[Candidate]| {
+                            if engine.epoch() == job.epoch {
+                                *out.lock().unwrap_or_else(|e| e.into_inner()) = Some(SearchAnswer {
+                                    generation: job.generation,
+                                    epoch: job.epoch,
+                                    auto_picked: false,
+                                    manual: false,
+                                    is_raw_search: true,
+                                    searching: true,
+                                    provider: String::new(),
+                                    selected: None,
+                                    failed_pick: None,
+                                    candidates: list.to_vec(),
+                                    doc: None,
+                                    error: String::new(),
+                                });
+                            }
+                        };
+                        let (raw_rows, cancelled) =
+                            engine.search_raw_live(&transport, &raw_q, job.epoch, &mut progress);
+                        if !cancelled && engine.epoch() == job.epoch {
+                            *out.lock().unwrap_or_else(|e| e.into_inner()) = Some(SearchAnswer {
+                                generation: job.generation,
+                                epoch: job.epoch,
+                                auto_picked: false,
+                                manual: false,
+                                is_raw_search: true,
+                                searching: false,
+                                provider: String::new(),
+                                selected: None,
+                                failed_pick: None,
+                                candidates: raw_rows,
+                                doc: None,
+                                error: String::new(),
+                            });
+                        }
+                        continue;
+                    }
                     let mut rows = Vec::new();
                     let manual = job.candidate.is_some();
                     let threshold = engine.threshold();
@@ -280,6 +330,7 @@ impl SearchWorker {
                                             epoch: job.epoch,
                                             auto_picked: !is_manual,
                                             manual: false,
+                                            is_raw_search: false,
                                             searching: true,
                                             provider,
                                             selected: Some((source.clone(), id)),
@@ -344,6 +395,7 @@ impl SearchWorker {
                                                 epoch: job.epoch,
                                                 auto_picked: true,
                                                 manual: false,
+                                                is_raw_search: false,
                                                 searching: true,
                                                 provider,
                                                 selected: Some((source, id)),
@@ -461,6 +513,7 @@ impl SearchWorker {
                                             epoch: job.epoch,
                                             auto_picked,
                                             manual: false,
+                                            is_raw_search: false,
                                             searching: true,
                                             provider,
                                             selected: Some((candidate.source, id)),
@@ -500,6 +553,7 @@ impl SearchWorker {
                                         rows.push(r);
                                     }
                                 }
+                                oly_engine::crosslang::mark_language_mismatches(&job.track, &mut rows);
                                 rows.sort_by(|a, b| oly_engine::picker::cand_sort_with(a, b, &policy));
                             }
                         }
@@ -658,6 +712,7 @@ impl SearchWorker {
                             epoch: job.epoch,
                             auto_picked,
                             manual,
+                            is_raw_search: false,
                             searching: false,
                             provider,
                             selected,
@@ -689,6 +744,7 @@ fn verified_from_lyric_doc(doc: &oly_contracts::lyrics::LyricDoc) -> oly_engine:
             timeline: Some(true),
             first_ms: Some(0.0),
             foreign: Some(false),
+            script: None,
         };
     }
     let word = doc
@@ -711,6 +767,7 @@ fn verified_from_lyric_doc(doc: &oly_contracts::lyrics::LyricDoc) -> oly_engine:
         timeline: Some(true),
         first_ms: Some(first_ms),
         foreign: Some(oly_engine::translate::has_foreign_lyrics(&texts)),
+        script: oly_engine::crosslang::detect_lyrics_script(&texts).map(str::to_string),
     }
 }
 
@@ -741,6 +798,20 @@ impl SearchWorker {
             epoch,
             track,
             candidate,
+            raw_query: None,
+        });
+        wake.notify_one();
+    }
+    pub fn request_raw_search(&self, generation: u64, real_track: Track, raw_query: String) {
+        let epoch = self.service.invalidate();
+        *self.answer.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let (lock, wake) = &*self.pending;
+        lock.lock().unwrap_or_else(|e| e.into_inner()).job = Some(Job {
+            generation,
+            epoch,
+            track: real_track,
+            candidate: None,
+            raw_query: Some(raw_query),
         });
         wake.notify_one();
     }

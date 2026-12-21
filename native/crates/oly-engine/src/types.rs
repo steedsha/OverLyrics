@@ -184,6 +184,9 @@ pub struct Candidate {
     /// True when injected by the cross-language rescue chain.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rescue: Option<bool>,
+    /// True when the candidate's lyrics/title language conflicts with the track or peer consensus.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language_mismatch: Option<bool>,
 }
 
 /// `cand.match` — the score pair produced by `compare_track`.
@@ -207,6 +210,9 @@ pub struct Verified {
     pub first_ms: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub foreign: Option<bool>,
+    /// Dominant script/language fingerprint detected from original lyric lines (`zh` | `ja` | `ko` | `es` | `lat`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<String>,
 }
 
 impl Candidate {

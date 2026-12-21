@@ -153,9 +153,9 @@ impl PlayerView {
             self.playing = live.model.effective_playing();
             self.duration_ms = live.model.packet.as_ref().map(|p| p.duration_ms).unwrap_or(0.0);
             let answer = live.search.take().filter(|a| live.model.accepts(a.generation));
-            live.request_artwork();
+            live.request_artwork(self.display.hd_cover_upgrade);
             let after_gen = live.model.generation();
-            let artwork = live.artwork.take().filter(|(g, _)| *g == after_gen);
+            let artwork = live.artwork.take().filter(|(g, _, _)| *g == after_gen);
             let motion_answer = live.motion.take().filter(|a| a.generation == after_gen);
             let active_app = live
                 .model
@@ -205,10 +205,37 @@ impl PlayerView {
                 self.prev_player_offset_ms = player_offset;
                 self.pending_seek = true;
             }
+            #[cfg(windows)]
+            if active_app.to_lowercase().contains("applemusic")
+                && !oly_platform_win::smtc::winrt::is_amsmtcfix_active()
+                && !self
+                    .settings
+                    .config
+                    .pointer("/window/appleMusicFixPrompted")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false)
+            {
+                if let Some(tray) = self.children.tray.as_ref().filter(|t| t.is_ready()) {
+                    tray.show_balloon(
+                        "检测到正在使用 Apple Music",
+                        "安装 AMSMTCFix 插件可获得毫秒级歌词同步与更准确元数据（详见官网或 GitHub）",
+                    );
+                    let patch = serde_json::json!({ "window": { "appleMusicFixPrompted": true } });
+                    if let Some(live) = self.live.as_ref() {
+                        let _ = live.config.patch(patch);
+                    }
+                    if let Some(w) = self.settings.config.get_mut("window").and_then(serde_json::Value::as_object_mut) {
+                        w.insert("appleMusicFixPrompted".into(), serde_json::json!(true));
+                    }
+                }
+            }
         }
         if reset {
             self.picker_refresh_active = false;
             self.picker_locked_rows = None;
+            self.close_manual_search_page();
+            self.manual_search_candidates.clear();
+            self.manual_search_submitted = false;
             self.doc = None; self.doc_provider.clear();self.doc_identity=None; self.doc_auto_picked=false; self.auto_pick_persisted=false; self.lines.clear(); self.rows.clear(); self.trans.rows_rev = self.trans.rows_rev.wrapping_add(1); self.amll_doc_rev = self.amll_doc_rev.wrapping_add(1); self.children.desktop_rows_cache = Arc::new(Vec::new());
             self.lyrics_auto_hidden = idle_reset;
             self.lyrics_user_force_shown = false;
@@ -259,6 +286,10 @@ impl PlayerView {
             }
         }
         if let Some(answer) = answer {
+            if answer.is_raw_search {
+                self.manual_search_candidates = answer.candidates;
+                self.manual_search_searching = answer.searching;
+            } else {
             let defer_refresh_update = self.picker_refresh_active && answer.searching;
             if !answer.searching {
                 self.picker_refresh_active = false;
@@ -352,6 +383,7 @@ impl PlayerView {
                     self.lyrics_auto_hidden = true;
                 }
             }
+            }
         }
         // When background local folder scan completes, immediately try matching the current track.
         let scan_ver = self
@@ -414,26 +446,45 @@ impl PlayerView {
                 }
             }
         }
-        if let Some((_, Some(cover))) = artwork {
-            let is_same_track_hd_upgrade = self.motion_art.bg_cover_gen == Some(after_gen)
-                && self.scene.as_ref().is_some_and(PlayerScene::has_background);
-            self.install_cover(&cover, Some(after_gen), !is_same_track_hd_upgrade);
+        let active_motion_for_gen = after_gen == prev_gen
+            && !self.motion_art.frozen_for_switch
+            && self.motion_art.dispatched.as_ref().is_some_and(|d| d.0 == after_gen)
+            && self.motion_art.fade > 0.05
+            && self.scene.as_ref().is_some_and(PlayerScene::has_motion_frame);
+        let motion_won_this_gen = self.display.motion_cover
+            && (motion_answer.as_ref().is_some_and(|a| a.generation == after_gen && a.file.is_some())
+                || self.motion_art.pending_path.as_ref().is_some_and(|(g, _)| *g == after_gen)
+                || active_motion_for_gen);
+        if let Some((_, opt_cover, is_hd_upgrade)) = artwork {
+            match opt_cover {
+                Some(cover) => {
+                    // Only skip same-track HD upgrades after this generation already installed its
+                    // base cover and its own motion cover is ready; never leave the previous track's
+                    // cover stuck.
+                    let already_has_gen_cover = self.motion_art.bg_cover_gen == Some(after_gen);
+                    if !(is_hd_upgrade && already_has_gen_cover && motion_won_this_gen) {
+                        let is_same_track_hd_upgrade = already_has_gen_cover
+                            && self.scene.as_ref().is_some_and(PlayerScene::has_background);
+                        self.install_cover(&cover, Some(after_gen), !is_same_track_hd_upgrade);
+                    }
+                }
+                // Only clear the stale previous-track card after HD lookup explicitly missed AND
+                // SMTC also had no valid cover (never nuke the live background during a track swap).
+                None if is_hd_upgrade
+                    && self.motion_art.bg_cover_gen != Some(after_gen)
+                    && !motion_won_this_gen =>
+                {
+                    self.clear_stale_cover_card_only();
+                }
+                None => {}
+            }
         }
         if track_meta.is_none()
             && (self.cover.is_some()
                 || self.cover_surface.is_some()
                 || self.motion_art.bg_cover_hash.is_some())
         {
-            self.cover = None;
-            self.cover_accent_hex = None;
-            self.motion_art.bg_cover_hash = None;
-            self.motion_art.bg_cover_gen = None;
-            self.motion_art.cover_fade = 1.0;
-            self.motion_art.frozen_for_switch = false;
-            self.cover_dirty = true;
-            if let Some(scene) = self.scene.as_mut() {
-                scene.clear_cover();
-            }
+            self.clear_stale_cover();
         }
         if (after_gen != prev_gen || (reset && !idle_reset)) && track_meta.is_some() {
             self.island_wake_ms = self.now_ms();
@@ -676,8 +727,38 @@ impl PlayerView {
                 .is_some_and(|s| s.has_static_cover() || s.has_motion_frame())
     }
 
+    pub(super) fn clear_stale_cover_card_only(&mut self) {
+        self.cover = None;
+        self.cover_accent_hex = None;
+        self.motion_art.bg_cover_hash = None;
+        self.motion_art.bg_cover_gen = None;
+        self.motion_art.cover_fade = 1.0;
+        self.cover_dirty = true;
+        if let Some(scene) = self.scene.as_mut() {
+            scene.clear_static_cover();
+        }
+    }
+
+    pub(super) fn clear_stale_cover(&mut self) {
+        self.cover = None;
+        self.cover_accent_hex = None;
+        self.motion_art.bg_cover_hash = None;
+        self.motion_art.bg_cover_gen = None;
+        self.motion_art.cover_fade = 1.0;
+        self.motion_art.frozen_for_switch = false;
+        self.cover_dirty = true;
+        if let Some(scene) = self.scene.as_mut() {
+            scene.clear_cover();
+        }
+    }
+
     pub(super) fn install_cover(&mut self, cover: &Cover, track_gen: Option<u64>, update_background: bool) {
-        if self.motion_art.bg_cover_hash == Some(cover.sig) {
+        if self.motion_art.bg_cover_hash == Some(cover.sig)
+            && (self.cover_surface.is_some() || self.cover.is_some())
+        {
+            if track_gen.is_some() {
+                self.motion_art.bg_cover_gen = track_gen;
+            }
             return;
         }
         let had_visible = self.cover_surface.is_some()
@@ -690,7 +771,8 @@ impl PlayerView {
         if track_gen.is_some() {
             self.motion_art.bg_cover_gen = track_gen;
         }
-        if update_background && self.motion_art.frozen_for_switch {
+        let retire_motion = update_background && self.motion_art.frozen_for_switch;
+        if retire_motion {
             self.motion_art.fade = 0.0;
             self.motion_art.frozen_for_switch = false;
             self.motion_art.needs_clear = false;
@@ -698,7 +780,7 @@ impl PlayerView {
         let Some(scene) = self.scene.as_mut() else {
             return;
         };
-        if let Err(error) = scene.set_cover_with_options(cover, update_background) {
+        if let Err(error) = scene.set_cover_with_options(cover, update_background, retire_motion) {
             log::warn!("background artwork: {error:#}");
         }
         self.cover_dirty = true;

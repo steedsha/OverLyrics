@@ -254,6 +254,45 @@ pub fn strip_meta_lines(doc: &mut ParsedLyrics, cand_title: &str, cand_artist: &
         }
     }
 
+    // Also trim contiguous trailing producer / writer / copyright blocks at the end of the chart.
+    let mut suffix_start = signals.len();
+    while suffix_start > prefix_end {
+        let s = &signals[suffix_start - 1];
+        if s.blank || s.strong || s.weak {
+            suffix_start -= 1;
+        } else {
+            break;
+        }
+    }
+    if suffix_start < signals.len() {
+        let mut s_weak = 0usize;
+        for i in suffix_start..signals.len() {
+            let s = &signals[i];
+            if s.blank {
+                continue;
+            }
+            if s.is_credits {
+                static AFTER_COLON_END: LazyLock<Regex> =
+                    LazyLock::new(|| Regex::new(r"[:：]\s*(.+)$").expect("after colon end"));
+                if let Some(m) = AFTER_COLON_END.captures(&s.text) {
+                    collect_credits(&mut credits, &m[1]);
+                }
+            }
+            if s.strong {
+                fold[i] = true;
+            } else if s.weak {
+                s_weak += 1;
+            }
+        }
+        if s_weak >= 2 {
+            for i in suffix_start..signals.len() {
+                if signals[i].weak {
+                    fold[i] = true;
+                }
+            }
+        }
+    }
+
     let mut kept: Vec<ParsedLine> = Vec::new();
     for (i, line) in doc.lines.iter().enumerate() {
         if !fold[i] {
@@ -1145,5 +1184,20 @@ mod translation_threshold_tests {
         assert_eq!(words.len(), 1);
         assert_eq!(words[0].start, Some(1200));
         assert_eq!(words[0].end, Some(2800));
+    }
+
+    #[test]
+    fn strip_meta_lines_cleans_trailing_credits_block() {
+        let mut parsed = ParsedLyrics {
+            lines: vec![
+                ParsedLine { start: Some(1000), text: "Hello world".into(), ..Default::default() },
+                ParsedLine { start: Some(5000), text: "Mixed by: John Doe".into(), ..Default::default() },
+                ParsedLine { start: Some(6000), text: "Produced by: Jane Doe".into(), ..Default::default() },
+            ],
+            ..Default::default()
+        };
+        strip_meta_lines(&mut parsed, "Song", "Artist");
+        assert_eq!(parsed.lines.len(), 1);
+        assert_eq!(parsed.lines[0].text, "Hello world");
     }
 }

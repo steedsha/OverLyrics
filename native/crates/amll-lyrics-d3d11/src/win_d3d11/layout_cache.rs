@@ -10,13 +10,12 @@ use amll_lyrics_core::{
 };
 use anyhow::{Context, Result};
 use windows::Win32::Graphics::DirectWrite::{
-    DWRITE_FONT_AXIS_TAG_WEIGHT, DWRITE_FONT_AXIS_VALUE, DWRITE_FONT_STRETCH_NORMAL,
-    DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_HIT_TEST_METRICS,
-    DWRITE_LINE_SPACING_METHOD_UNIFORM, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT,
+    DWRITE_HIT_TEST_METRICS, DWRITE_LINE_SPACING_METHOD_UNIFORM, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
     DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
     DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP, IDWriteFactory, IDWriteFactory5,
-    IDWriteFactory6, IDWriteFontCollection, IDWriteFontFallback, IDWriteTextFormat,
-    IDWriteTextFormat1, IDWriteTextLayout,
+    IDWriteFontCollection, IDWriteFontFallback, IDWriteTextFormat, IDWriteTextFormat1,
+    IDWriteTextLayout,
 };
 use windows::core::{HSTRING, Interface};
 
@@ -470,48 +469,21 @@ impl LayoutCache {
         }
         let family_h = HSTRING::from(family);
         let locale = HSTRING::from("en-us");
-        let fmt: IDWriteTextFormat = if let Ok(factory6) = dwrite_factory.cast::<IDWriteFactory6>() {
-            let axes = [DWRITE_FONT_AXIS_VALUE {
-                axisTag: DWRITE_FONT_AXIS_TAG_WEIGHT,
-                value: weight.clamp(100, 950) as f32,
-            }];
-            match unsafe {
-                factory6.CreateTextFormat(
-                    &family_h,
-                    self.font_collection.as_ref(),
-                    &axes,
-                    size,
-                    &locale,
-                )
-            } {
-                Ok(fmt3) => fmt3.into(),
-                Err(_) => unsafe {
-                    dwrite_factory.CreateTextFormat(
-                        &family_h,
-                        self.font_collection.as_ref(),
-                        DWRITE_FONT_WEIGHT(weight as i32),
-                        DWRITE_FONT_STYLE_NORMAL,
-                        DWRITE_FONT_STRETCH_NORMAL,
-                        size,
-                        &locale,
-                    )
-                }
-                .context("CreateTextFormat(fallback)")?,
-            }
-        } else {
-            unsafe {
-                dwrite_factory.CreateTextFormat(
-                    &family_h,
-                    self.font_collection.as_ref(),
-                    DWRITE_FONT_WEIGHT(weight as i32),
-                    DWRITE_FONT_STYLE_NORMAL,
-                    DWRITE_FONT_STRETCH_NORMAL,
-                    size,
-                    &locale,
-                )
-            }
-            .context("CreateTextFormat")?
-        };
+        // Use classic DWRITE_FONT_WEIGHT matching so intermediate weights (e.g. 650)
+        // resolve discrete CJK bold faces (700) identically to GPUI instead of snapping
+        // down to 500 under IDWriteFactory6 axis matching.
+        let fmt: IDWriteTextFormat = unsafe {
+            dwrite_factory.CreateTextFormat(
+                &family_h,
+                self.font_collection.as_ref(),
+                DWRITE_FONT_WEIGHT(weight.clamp(100, 950) as i32),
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                size,
+                &locale,
+            )
+        }
+        .context("CreateTextFormat")?;
         unsafe {
             if let Some(fb) = &self.font_fallback
                 && let Ok(fmt1) = fmt.cast::<IDWriteTextFormat1>()

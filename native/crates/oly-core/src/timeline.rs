@@ -289,9 +289,15 @@ impl Timeline {
         }
         self.playback_cursor = cursor;
 
-        // A row that stopped playing is only *expired*; it keeps its highlight
-        // until a new row starts and displaces it.
-        if !self.diff.added_playing.is_empty() {
+        // A row that stopped playing keeps its highlight until a new row starts
+        // (preserving duet/harmony tails mid-song). Once all rows have started
+        // (no future row will ever displace expired lines), prune finished rows
+        // while the final line is still playing so they fade out naturally
+        // instead of all dropping at once at `max_end_ms`.
+        let pruned_at_outro = self.playback_cursor >= self.bounds.len()
+            && !self.playing.is_empty()
+            && !self.diff.removed_playing.is_empty();
+        if !self.diff.added_playing.is_empty() || pruned_at_outro {
             let playing = &self.playing;
             let removed_hl = &mut self.diff.removed_highlighted;
             self.highlighted.retain(|&id| {
@@ -722,6 +728,22 @@ mod tests {
         tl.sync(2000.0, false);
         assert_eq!(tl.snapshot().playing, vec![0, 1]);
         assert_eq!(tl.snapshot().highlighted, vec![0, 1]);
+    }
+
+    #[test]
+    fn overlapping_earlier_line_drops_highlight_while_last_line_still_plays() {
+        let mut tl = Timeline::new(vec![row(0.0, 2500.0), row(1500.0, 4000.0)]);
+        tl.sync(2000.0, false);
+        assert_eq!(tl.snapshot().playing, vec![0, 1]);
+        assert_eq!(tl.snapshot().highlighted, vec![0, 1]);
+        assert_eq!(tl.snapshot().scroll_to_index, 0);
+
+        // Row 0 ends while row 1 (the last line) is still playing: row 0 must
+        // exit highlight immediately instead of lingering until song end.
+        tl.sync(3000.0, false);
+        assert_eq!(tl.snapshot().playing, vec![1]);
+        assert_eq!(tl.snapshot().highlighted, vec![1]);
+        assert_eq!(tl.snapshot().scroll_to_index, 1);
     }
 
     #[test]

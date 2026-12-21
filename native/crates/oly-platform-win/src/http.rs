@@ -7,7 +7,7 @@ use std::{
     fs::File,
     io::{Read, Write},
     path::Path,
-    sync::OnceLock,
+    sync::{Mutex, OnceLock},
     time::Duration,
 };
 const MAX_BODY: u64 = 8 * 1024 * 1024;
@@ -18,6 +18,41 @@ pub struct NativeHttp;
 // Share the connection pool. A blocking client owns its own bounded runtime;
 // building one per lyric request would add threads and discard TLS sessions.
 static CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
+static UPDATE_PROXY: Mutex<String> = Mutex::new(String::new());
+static UPDATE_CLIENT_CACHE: Mutex<Option<(String, Client)>> = Mutex::new(None);
+
+/// Configures an optional proxy URL (e.g. `http://127.0.0.1:7890`) used by the
+/// self-updater endpoints. Pass an empty string to use system defaults.
+pub fn set_update_proxy(proxy_url: &str) {
+    let trimmed = proxy_url.trim().to_string();
+    let mut g = UPDATE_PROXY.lock().unwrap_or_else(|e| e.into_inner());
+    if *g != trimmed {
+        *g = trimmed;
+        *UPDATE_CLIENT_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
+fn update_client() -> Result<Client, String> {
+    let proxy = UPDATE_PROXY.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if proxy.is_empty() {
+        return http_client().cloned();
+    }
+    let mut cache = UPDATE_CLIENT_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((ref cached_proxy, ref client)) = *cache {
+        if cached_proxy == &proxy {
+            return Ok(client.clone());
+        }
+    }
+    let p = reqwest::Proxy::all(&proxy).map_err(|e| format!("代理地址无效：{e}"))?;
+    let client = Client::builder()
+        .user_agent(DEFAULT_UA)
+        .connect_timeout(Duration::from_secs(10))
+        .proxy(p)
+        .build()
+        .map_err(|e| e.to_string())?;
+    *cache = Some((proxy, client.clone()));
+    Ok(client)
+}
 
 fn http_client() -> Result<&'static Client, String> {
     CLIENT
@@ -118,7 +153,7 @@ pub fn download_motion_mp4(url: &str, dest: &Path, timeout_ms: u64) -> Result<u6
 /// Performs a bounded HTTPS/HTTP GET and returns the UTF-8 body.
 pub fn get_text(url: &str, headers: &[(&str, &str)], timeout_ms: u64) -> Result<String, String> {
     let parsed = validate_url(url)?;
-    let client = http_client()?;
+    let client = update_client()?;
     let mut req = client.get(parsed).timeout(Duration::from_millis(timeout_ms.max(1)));
     for &(k, v) in headers {
         req = req.header(k, v);
@@ -158,7 +193,7 @@ pub fn download_exe_verified_with_progress(
     use sha2::{Digest, Sha256};
 
     let parsed = validate_url(url)?;
-    let client = http_client()?;
+    let client = update_client()?;
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }

@@ -4,9 +4,7 @@ pub(super) struct VertMeasureCache {
     pub(super) text: String,
     pub(super) font_bits: u32,
     pub(super) weight_bits: u32,
-    pub(super) tokens: Vec<VerticalToken>,
-    pub(super) steps: Vec<f32>,
-    pub(super) total: f32,
+    pub(super) measured: Arc<(Vec<VerticalToken>, Vec<f32>, f32)>,
 }
 
 impl VertMeasureCache {

@@ -25,6 +25,7 @@ use gpui::*;
 
 pub(crate) const DISABLE_DIRECT_COMPOSITION: &str = "GPUI_DISABLE_DIRECT_COMPOSITION";
 const RENDER_TARGET_FORMAT: DXGI_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
+const HDR_RENDER_TARGET_FORMAT: DXGI_FORMAT = DXGI_FORMAT_R16G16B16A16_FLOAT;
 // This configuration is used for MSAA rendering on paths only, and it's guaranteed to be supported by DirectX 11.
 const PATH_MULTISAMPLE_COUNT: u32 = 4;
 const MAX_INSTANCE_BUFFER_SIZE: usize = 256 * 1024 * 1024;
@@ -60,6 +61,12 @@ pub(crate) struct DirectXRenderer {
     /// In that case we want to discard the first frame that we draw as we got reset in the middle of a frame
     /// meaning we lost all the allocated gpu textures and scene resources.
     skip_draws: bool,
+
+    // Optional scRGB 16-bit floating-point HDR presentation state (opt-in per window).
+    hdr_enabled: bool,
+    hdr_sdr_white_scale: f32,
+    hdr_peak_boost: f32,
+    hdr_blit: Option<HdrBlitPipeline>,
 }
 
 /// Direct3D objects
@@ -80,11 +87,23 @@ struct PathIntermediateResources {
     msaa_view: Option<ID3D11RenderTargetView>,
 }
 
+struct HdrBlitPipeline {
+    vs: ID3D11VertexShader,
+    ps: ID3D11PixelShader,
+    cb: ID3D11Buffer,
+    sampler: ID3D11SamplerState,
+}
+
 struct DirectXResources {
     // Direct3D rendering objects
     swap_chain: IDXGISwapChain1,
+    hdr_active: bool,
     render_target: Option<ID3D11Texture2D>,
     render_target_view: Option<ID3D11RenderTargetView>,
+    // When `hdr_active` is true, GPUI renders into `render_target` (RGBA16F sRGB-encoded)
+    // and `present()` converts it via `hdr_scene_srv` -> `hdr_backbuffer_rtv` (scRGB linear).
+    hdr_scene_srv: Option<ID3D11ShaderResourceView>,
+    hdr_backbuffer_rtv: Option<ID3D11RenderTargetView>,
 
     // Lazily allocated on first path draw so path-free windows (e.g. desktop lyrics)
     // avoid holding 20 bytes/px (1x + 4x MSAA) of unused VRAM.
@@ -179,8 +198,9 @@ impl DirectXRenderer {
             .context("Creating DirectX devices")?;
         let atlas = Arc::new(DirectXAtlas::new(&devices.device, &devices.device_context));
 
-        let resources = DirectXResources::new(&devices, 1, 1, hwnd, disable_direct_composition)
-            .context("Creating DirectX resources")?;
+        let resources =
+            DirectXResources::new(&devices, 1, 1, hwnd, disable_direct_composition, false)
+                .context("Creating DirectX resources")?;
         let globals = DirectXGlobalElements::new(&devices.device)
             .context("Creating DirectX global elements")?;
         let pipelines = DirectXRenderPipelines::new(&devices.device)
@@ -210,7 +230,71 @@ impl DirectXRenderer {
             height: 1,
             surfaces: SurfaceTextureRegistry::new(),
             skip_draws: false,
+            hdr_enabled: false,
+            hdr_sdr_white_scale: 2.5,
+            hdr_peak_boost: 1.35,
+            hdr_blit: None,
         })
+    }
+
+    pub(crate) fn set_hdr_output(
+        &mut self,
+        enabled: bool,
+        sdr_white_nits: f32,
+        peak_boost: f32,
+    ) -> Result<bool> {
+        self.hdr_sdr_white_scale = (sdr_white_nits / 80.0).clamp(1.0, 12.0);
+        self.hdr_peak_boost = peak_boost.clamp(1.0, 2.0);
+        if enabled == self.hdr_enabled {
+            return Ok(self.hdr_enabled);
+        }
+        let disable_dc = self.direct_composition.is_none();
+        let Some(devices) = self.devices.as_ref() else {
+            self.hdr_enabled = enabled;
+            return Ok(self.hdr_enabled);
+        };
+        unsafe {
+            devices.device_context.OMSetRenderTargets(None, None);
+        }
+        // Drop old swap chain before creating the replacement with the new DXGI format.
+        self.resources.take();
+        let new_res = match DirectXResources::new(
+            devices,
+            self.width.max(1),
+            self.height.max(1),
+            self.hwnd,
+            disable_dc,
+            enabled,
+        ) {
+            Ok(res) => {
+                self.hdr_enabled = res.hdr_active;
+                res
+            }
+            Err(err) => {
+                log::warn!("HDR swap chain creation failed, falling back to SDR: {err:#}");
+                self.hdr_enabled = false;
+                DirectXResources::new(
+                    devices,
+                    self.width.max(1),
+                    self.height.max(1),
+                    self.hwnd,
+                    disable_dc,
+                    false,
+                )
+                .context("Recreating fallback SDR swap chain")?
+            }
+        };
+        if let Some(comp) = self.direct_composition.as_ref() {
+            comp.set_swap_chain(&new_res.swap_chain)
+                .context("Rebinding swap chain to DirectComposition")?;
+        }
+        unsafe {
+            devices
+                .device_context
+                .OMSetRenderTargets(Some(slice::from_ref(&new_res.render_target_view)), None);
+        }
+        self.resources = Some(new_res);
+        Ok(self.hdr_enabled)
     }
 
     pub(crate) fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
@@ -263,6 +347,9 @@ impl DirectXRenderer {
 
     #[inline]
     fn present(&mut self) -> Result<()> {
+        if self.resources.as_ref().is_some_and(|r| r.hdr_active) {
+            self.blit_hdr_to_backbuffer()?;
+        }
         let result = unsafe {
             self.resources
                 .as_ref()
@@ -271,6 +358,41 @@ impl DirectXRenderer {
                 .Present(0, DXGI_PRESENT(0))
         };
         result.ok().context("Presenting swap chain failed")
+    }
+
+    fn blit_hdr_to_backbuffer(&mut self) -> Result<()> {
+        let devices = self.devices.as_ref().context("devices missing")?;
+        if self.hdr_blit.is_none() {
+            self.hdr_blit = Some(create_hdr_blit_pipeline(&devices.device)?);
+        }
+        let blit = self.hdr_blit.as_ref().unwrap();
+        let resources = self.resources.as_ref().context("resources missing")?;
+        let (Some(src_srv), Some(dst_rtv)) = (
+            resources.hdr_scene_srv.as_ref(),
+            resources.hdr_backbuffer_rtv.as_ref(),
+        ) else {
+            return Ok(());
+        };
+        let params: [f32; 4] = [self.hdr_sdr_white_scale, self.hdr_peak_boost, 0.0, 0.0];
+        update_buffer(&devices.device_context, &blit.cb, &params)?;
+        let ctx = &devices.device_context;
+        unsafe {
+            ctx.OMSetRenderTargets(Some(&[Some(dst_rtv.clone())]), None);
+            ctx.OMSetBlendState(None, None, u32::MAX);
+            ctx.RSSetViewports(Some(slice::from_ref(&resources.viewport)));
+            ctx.RSSetState(self.globals.rasterizer_state.as_ref());
+            ctx.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            ctx.IASetInputLayout(None);
+            ctx.VSSetShader(&blit.vs, None);
+            ctx.PSSetShader(&blit.ps, None);
+            ctx.PSSetConstantBuffers(0, Some(&[Some(blit.cb.clone())]));
+            ctx.PSSetSamplers(0, Some(&[Some(blit.sampler.clone())]));
+            ctx.PSSetShaderResources(0, Some(&[Some(src_srv.clone())]));
+            ctx.Draw(3, 0);
+            ctx.PSSetShaderResources(0, Some(&[None]));
+            ctx.OMSetRenderTargets(Some(slice::from_ref(&resources.render_target_view)), None);
+        }
+        Ok(())
     }
 
     pub(crate) fn handle_device_lost(&mut self, directx_devices: &DirectXDevices) -> Result<()> {
@@ -316,8 +438,10 @@ impl DirectXRenderer {
             self.height,
             self.hwnd,
             disable_direct_composition,
+            self.hdr_enabled,
         )
         .context("Creating DirectX resources")?;
+        self.hdr_blit = None;
         let globals = DirectXGlobalElements::new(&devices.device)
             .context("Creating DirectXGlobalElements")?;
         let pipelines = DirectXRenderPipelines::new(&devices.device)
@@ -519,6 +643,13 @@ impl DirectXRenderer {
         let resources = self.resources.as_mut().context("resources missing")?;
         resources.render_target.take();
         resources.render_target_view.take();
+        resources.hdr_scene_srv.take();
+        resources.hdr_backbuffer_rtv.take();
+        let sc_format = if resources.hdr_active {
+            HDR_RENDER_TARGET_FORMAT
+        } else {
+            RENDER_TARGET_FORMAT
+        };
 
         // Resizing the swap chain requires a call to the underlying DXGI adapter, which can return the device removed error.
         // The app might have moved to a monitor that's attached to a different graphics device.
@@ -531,7 +662,7 @@ impl DirectXRenderer {
                     BUFFER_COUNT as u32,
                     width,
                     height,
-                    RENDER_TARGET_FORMAT,
+                    sc_format,
                     DXGI_SWAP_CHAIN_FLAG(0),
                 )
                 .context("Failed to resize swap chain")?;
@@ -1105,27 +1236,54 @@ impl DirectXResources {
         height: u32,
         hwnd: HWND,
         disable_direct_composition: bool,
+        hdr: bool,
     ) -> Result<Self> {
+        let format = if hdr {
+            HDR_RENDER_TARGET_FORMAT
+        } else {
+            RENDER_TARGET_FORMAT
+        };
         let swap_chain = if disable_direct_composition {
-            create_swap_chain(&devices.dxgi_factory, &devices.device, hwnd, width, height)?
+            create_swap_chain(&devices.dxgi_factory, &devices.device, hwnd, width, height, format)?
         } else {
             create_swap_chain_for_composition(
                 &devices.dxgi_factory,
                 &devices.device,
                 width,
                 height,
+                format,
             )?
         };
 
-        let (render_target, render_target_view, viewport) =
-            create_resources(devices, &swap_chain, width, height)?;
+        let mut hdr_active = false;
+        if hdr {
+            if let Ok(sc3) = swap_chain.cast::<IDXGISwapChain3>() {
+                unsafe {
+                    if sc3
+                        .SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709)
+                        .is_ok()
+                    {
+                        hdr_active = true;
+                    }
+                }
+            }
+            if !hdr_active {
+                anyhow::bail!("SwapChain3 SetColorSpace1(scRGB) not supported on this output");
+            }
+        }
+
+        let (render_target, render_target_view, hdr_scene_srv, hdr_backbuffer_rtv, viewport) =
+            create_resources(devices, &swap_chain, width, height, hdr_active)?;
         let default_raster = create_rasterizer_state(&devices.device)?;
         unsafe { devices.device_context.RSSetState(Some(&default_raster)) };
 
         Ok(Self {
             swap_chain,
+            hdr_active,
             render_target: Some(render_target),
             render_target_view,
+            hdr_scene_srv,
+            hdr_backbuffer_rtv,
             path_intermediate: None,
             viewport,
         })
@@ -1158,10 +1316,12 @@ impl DirectXResources {
         width: u32,
         height: u32,
     ) -> Result<()> {
-        let (render_target, render_target_view, viewport) =
-            create_resources(devices, &self.swap_chain, width, height)?;
+        let (render_target, render_target_view, hdr_scene_srv, hdr_backbuffer_rtv, viewport) =
+            create_resources(devices, &self.swap_chain, width, height, self.hdr_active)?;
         self.render_target = Some(render_target);
         self.render_target_view = render_target_view;
+        self.hdr_scene_srv = hdr_scene_srv;
+        self.hdr_backbuffer_rtv = hdr_backbuffer_rtv;
         self.path_intermediate = None;
         self.viewport = viewport;
         Ok(())
@@ -1749,11 +1909,12 @@ fn create_swap_chain_for_composition(
     device: &ID3D11Device,
     width: u32,
     height: u32,
+    format: DXGI_FORMAT,
 ) -> Result<IDXGISwapChain1> {
     let desc = DXGI_SWAP_CHAIN_DESC1 {
         Width: width,
         Height: height,
-        Format: RENDER_TARGET_FORMAT,
+        Format: format,
         Stereo: false.into(),
         SampleDesc: DXGI_SAMPLE_DESC {
             Count: 1,
@@ -1776,13 +1937,14 @@ fn create_swap_chain(
     hwnd: HWND,
     width: u32,
     height: u32,
+    format: DXGI_FORMAT,
 ) -> Result<IDXGISwapChain1> {
     use windows::Win32::Graphics::Dxgi::DXGI_MWA_NO_ALT_ENTER;
 
     let desc = DXGI_SWAP_CHAIN_DESC1 {
         Width: width,
         Height: height,
-        Format: RENDER_TARGET_FORMAT,
+        Format: format,
         Stereo: false.into(),
         SampleDesc: DXGI_SAMPLE_DESC {
             Count: 1,
@@ -1807,13 +1969,14 @@ fn create_resources(
     swap_chain: &IDXGISwapChain1,
     width: u32,
     height: u32,
+    hdr_active: bool,
 ) -> Result<(
     ID3D11Texture2D,
     Option<ID3D11RenderTargetView>,
+    Option<ID3D11ShaderResourceView>,
+    Option<ID3D11RenderTargetView>,
     D3D11_VIEWPORT,
 )> {
-    let (render_target, render_target_view) =
-        create_render_target_and_its_view(swap_chain, &devices.device)?;
     let viewport = D3D11_VIEWPORT {
         TopLeftX: 0.0,
         TopLeftY: 0.0,
@@ -1822,7 +1985,178 @@ fn create_resources(
         MinDepth: 0.0,
         MaxDepth: 1.0,
     };
-    Ok((render_target, render_target_view, viewport))
+    if !hdr_active {
+        let (render_target, render_target_view) =
+            create_render_target_and_its_view(swap_chain, &devices.device)?;
+        return Ok((render_target, render_target_view, None, None, viewport));
+    }
+    let (_, backbuffer_rtv) = create_render_target_and_its_view(swap_chain, &devices.device)?;
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: width.max(1),
+        Height: height.max(1),
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: HDR_RENDER_TARGET_FORMAT,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: (D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE).0 as u32,
+        CPUAccessFlags: 0,
+        MiscFlags: 0,
+    };
+    let mut scene_tex = None;
+    unsafe {
+        devices
+            .device
+            .CreateTexture2D(&desc, None, Some(&mut scene_tex))
+            .context("creating HDR intermediate scene texture")?;
+    }
+    let scene_tex = scene_tex.context("no HDR scene texture")?;
+    let mut scene_rtv = None;
+    let mut scene_srv = None;
+    unsafe {
+        devices
+            .device
+            .CreateRenderTargetView(&scene_tex, None, Some(&mut scene_rtv))
+            .context("creating HDR scene RTV")?;
+        devices
+            .device
+            .CreateShaderResourceView(&scene_tex, None, Some(&mut scene_srv))
+            .context("creating HDR scene SRV")?;
+    }
+    Ok((scene_tex, scene_rtv, scene_srv, backbuffer_rtv, viewport))
+}
+
+const HDR_BLIT_HLSL: &str = r#"
+cbuffer HdrParams : register(b0) {
+    float4 g_params; // x: sdr_white_scale (nits/80), y: peak_boost (1.0..2.0)
+};
+Texture2D t_scene : register(t0);
+SamplerState s_point : register(s0);
+
+struct VsOut {
+    float4 pos : SV_POSITION;
+    float2 uv  : TEXCOORD0;
+};
+
+VsOut vs_hdr(uint id : SV_VertexID) {
+    VsOut o;
+    o.uv = float2((id << 1) & 2, id & 2);
+    o.pos = float4(o.uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
+    return o;
+}
+
+float3 srgb_to_linear(float3 c) {
+    float3 lo = c / 12.92;
+    float3 hi = pow(max((c + 0.055) / 1.055, 0.0), 2.4);
+    return lerp(lo, hi, step(0.04045, c));
+}
+
+float tpdf_ign(float2 px) {
+    float ign = frac(52.9829189 * frac(dot(px, float2(0.06711056, 0.00583715))));
+    float o = ign * 2.0 - 1.0;
+    return sign(o) * (1.0 - sqrt(max(1.0 - abs(o), 0.0)));
+}
+
+float4 ps_hdr(VsOut i) : SV_TARGET {
+    float4 premul = t_scene.SampleLevel(s_point, i.uv, 0.0);
+    float a = saturate(premul.a);
+    if (a <= 1e-4) {
+        return float4(0.0, 0.0, 0.0, 0.0);
+    }
+    // Subtle 10-bit TPDF dither in perceptual sRGB space prevents dark banding on 10-bit / 8+FRC HDR panels.
+    float3 srgb = saturate(premul.rgb / a + tpdf_ign(i.pos.xy) * (1.0 / 1023.0));
+    float3 lin = srgb_to_linear(srgb);
+    float luma = dot(lin, float3(0.2126, 0.7152, 0.0722));
+    // Keep UI midtones/shadows strictly faithful to Windows SDR content brightness;
+    // smoothly roll highlights (bright lyrics/glow/cover peaks) above 1.0 SDR white.
+    float hi_w = smoothstep(0.68, 1.0, luma);
+    float boost = 1.0 + hi_w * hi_w * max(g_params.y - 1.0, 0.0);
+    float3 scrgb = lin * boost * g_params.x;
+    return float4(scrgb * a, a);
+}
+"#;
+
+fn create_hdr_blit_pipeline(device: &ID3D11Device) -> Result<HdrBlitPipeline> {
+    use windows::Win32::Graphics::Direct3D::Fxc::{D3DCOMPILE_OPTIMIZATION_LEVEL3, D3DCompile};
+    use windows::core::PCSTR;
+
+    let compile = |entry: &std::ffi::CStr, target: &std::ffi::CStr| -> Result<Vec<u8>> {
+        let mut blob = None;
+        let mut err = None;
+        let hr = unsafe {
+            D3DCompile(
+                HDR_BLIT_HLSL.as_ptr().cast(),
+                HDR_BLIT_HLSL.len(),
+                PCSTR(c"hdr_blit.hlsl".as_ptr().cast()),
+                None,
+                None,
+                PCSTR(entry.as_ptr().cast()),
+                PCSTR(target.as_ptr().cast()),
+                D3DCOMPILE_OPTIMIZATION_LEVEL3,
+                0,
+                &mut blob,
+                Some(&mut err),
+            )
+        };
+        if let Err(e) = hr {
+            let msg = err
+                .map(|b| unsafe {
+                    std::str::from_utf8(slice::from_raw_parts(
+                        b.GetBufferPointer().cast(),
+                        b.GetBufferSize(),
+                    ))
+                    .unwrap_or("")
+                    .to_string()
+                })
+                .unwrap_or_default();
+            anyhow::bail!("D3DCompile hdr_blit failed: {e}: {msg}");
+        }
+        let b = blob.context("D3DCompile returned null blob")?;
+        let bytes = unsafe { slice::from_raw_parts(b.GetBufferPointer().cast(), b.GetBufferSize()) };
+        Ok(bytes.to_vec())
+    };
+    let vs_bc = compile(c"vs_hdr", c"vs_4_1")?;
+    let ps_bc = compile(c"ps_hdr", c"ps_4_1")?;
+    let mut vs = None;
+    let mut ps = None;
+    unsafe {
+        device.CreateVertexShader(&vs_bc, None, Some(&mut vs))?;
+        device.CreatePixelShader(&ps_bc, None, Some(&mut ps))?;
+    }
+    let cb_desc = D3D11_BUFFER_DESC {
+        ByteWidth: 16,
+        Usage: D3D11_USAGE_DYNAMIC,
+        BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+        CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32,
+        MiscFlags: 0,
+        StructureByteStride: 0,
+    };
+    let mut cb = None;
+    unsafe {
+        device.CreateBuffer(&cb_desc, None, Some(&mut cb))?;
+    }
+    let samp_desc = D3D11_SAMPLER_DESC {
+        Filter: D3D11_FILTER_MIN_MAG_MIP_POINT,
+        AddressU: D3D11_TEXTURE_ADDRESS_CLAMP,
+        AddressV: D3D11_TEXTURE_ADDRESS_CLAMP,
+        AddressW: D3D11_TEXTURE_ADDRESS_CLAMP,
+        ComparisonFunc: D3D11_COMPARISON_ALWAYS,
+        MaxLOD: f32::MAX,
+        ..Default::default()
+    };
+    let mut sampler = None;
+    unsafe {
+        device.CreateSamplerState(&samp_desc, Some(&mut sampler))?;
+    }
+    Ok(HdrBlitPipeline {
+        vs: vs.context("no hdr vs")?,
+        ps: ps.context("no hdr ps")?,
+        cb: cb.context("no hdr cb")?,
+        sampler: sampler.context("no hdr sampler")?,
+    })
 }
 
 #[inline]
@@ -2135,7 +2469,7 @@ pub(crate) mod shader_resources {
         core::{HSTRING, PCSTR},
     };
 
-    #[derive(Copy, Clone, Debug, Eq, PartialEq)]
+    #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
     pub(crate) enum ShaderModule {
         Quad,
         Shadow,
@@ -2148,7 +2482,7 @@ pub(crate) mod shader_resources {
         Surface,
     }
 
-    #[derive(Copy, Clone, Debug, Eq, PartialEq)]
+    #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
     pub(crate) enum ShaderTarget {
         Vertex,
         Fragment,
@@ -2156,9 +2490,6 @@ pub(crate) mod shader_resources {
 
     pub(crate) struct RawShaderBytes<'t> {
         inner: &'t [u8],
-
-        #[cfg(debug_assertions)]
-        _blob: ID3DBlob,
     }
 
     impl<'t> RawShaderBytes<'t> {
@@ -2169,14 +2500,26 @@ pub(crate) mod shader_resources {
             }
             #[cfg(debug_assertions)]
             {
+                // Process-wide cache: avoids re-running 18 D3DCompile calls (~300-500ms)
+                // every time a popover/child window is opened in debug builds.
+                static CACHE: std::sync::OnceLock<
+                    std::sync::Mutex<std::collections::HashMap<(ShaderModule, ShaderTarget), &'static [u8]>>,
+                > = std::sync::OnceLock::new();
+                let cache = CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+                if let Some(&bytes) = cache.lock().unwrap().get(&(module, target)) {
+                    return Ok(Self { inner: bytes });
+                }
                 let blob = build_shader_blob(module, target)?;
-                let inner = unsafe {
+                let copied = unsafe {
                     std::slice::from_raw_parts(
                         blob.GetBufferPointer() as *const u8,
                         blob.GetBufferSize(),
                     )
+                    .to_vec()
                 };
-                Ok(Self { inner, _blob: blob })
+                let leaked: &'static [u8] = Box::leak(copied.into_boxed_slice());
+                cache.lock().unwrap().insert((module, target), leaked);
+                Ok(Self { inner: leaked })
             }
         }
 

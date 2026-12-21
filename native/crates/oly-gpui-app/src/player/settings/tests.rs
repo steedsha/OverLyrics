@@ -167,10 +167,14 @@ mod separation_tests {
         assert_eq!(settings.title, "设置");
         assert_eq!(settings.items()[0].key, "themeMode");
         assert_eq!(settings.items()[1].key, "uiAccentColor");
-        assert_eq!(settings.items()[2].key, "glassPreset");
-        assert_eq!(settings.items()[3].key, "panelGlassPreset");
-        assert_eq!(settings.items()[4].key, "cornerRadius");
+        assert_eq!(settings.items()[2].key, "autoHideWindowControls");
+        assert_eq!(settings.items()[3].key, "cornerRadius");
+        assert!(!settings.items().iter().any(|i| matches!(i.key, "glassPreset" | "panelGlassPreset")));
+        settings.page = 1;
         assert_eq!(settings.items().last().map(|i| i.key), Some("coverRadius"));
+        settings.page = 6;
+        assert!(settings.items().iter().any(|i| i.key == "desktopRefraction"));
+        assert!(settings.items().iter().any(|i| i.key == "showLyricFps"));
         settings.page = 3;
         assert_eq!(settings.items()[0].key, "lyrics.enabledSources.amlldb");
         assert!(settings.move_source_order(0, 2, 0.0));
@@ -309,7 +313,7 @@ mod separation_tests {
     fn beat_sliders_appear_only_when_beat_follow_switch_is_on() {
         let mut settings = Settings::default();
         settings.set_kind(SettingsKind::Application);
-        settings.page = 0;
+        settings.page = 1; // 画面
 
         assert_eq!(settings.value("beatFollow"), json!(true));
         let keys_default: Vec<_> = settings.items().into_iter().map(|i| i.key).collect();
@@ -375,7 +379,7 @@ mod separation_tests {
     fn reset_slider_to_default_restores_single_item_without_touching_siblings() {
         let mut settings = Settings::default();
         settings.set_kind(SettingsKind::Application);
-        settings.page = 1; // 排版
+        settings.page = 2; // 歌词
         let items = settings.items();
         let font_idx = items
             .iter()
@@ -420,47 +424,88 @@ mod separation_tests {
     }
 
     #[test]
-    fn glass_preset_setting_sits_below_theme_mode_with_compact_4_slot_track() {
+    fn appearance_page_exposes_theme_mode_gating_without_redundant_glass_presets() {
         let mut settings = Settings::default();
         settings.set_kind(SettingsKind::Application);
+        assert_eq!(settings.pages(), &["外观", "画面", "歌词", "词源", "翻译", "程序", "实验", "关于"]);
         settings.page = 0;
+        let items_off = settings.items();
+        assert_eq!(
+            items_off.iter().map(|i| i.key).collect::<Vec<_>>(),
+            vec!["themeMode", "uiAccentColor", "autoHideWindowControls", "cornerRadius"]
+        );
+        let Control::Segmented(opts_off) = items_off[0].control else {
+            panic!("themeMode should be a segmented control");
+        };
+        assert_eq!(
+            opts_off.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
+            vec!["light", "dark"]
+        );
+
+        settings.set("desktopRefraction", json!(true), 0., false);
         let items = settings.items();
-        let theme_idx = items.iter().position(|i| i.key == "themeMode").unwrap();
-        let accent_idx = items.iter().position(|i| i.key == "uiAccentColor").unwrap();
-        let glass_idx = items.iter().position(|i| i.key == "glassPreset").unwrap();
-        let panel_idx = items.iter().position(|i| i.key == "panelGlassPreset").unwrap();
-        let radius_idx = items.iter().position(|i| i.key == "cornerRadius").unwrap();
-        let bg_idx = items.iter().position(|i| i.key == "windowBackground").unwrap();
-        let cover_idx = items.iter().position(|i| i.key == "showCover").unwrap();
-        assert_eq!(accent_idx, theme_idx + 1);
-        assert_eq!(glass_idx, accent_idx + 1);
-        assert_eq!(panel_idx, glass_idx + 1);
-        assert_eq!(radius_idx, panel_idx + 1);
-        assert_eq!(bg_idx, radius_idx + 1);
-        assert!(cover_idx > bg_idx);
-        assert_eq!(settings.value("glassPreset"), json!("clear_crystal"));
-        assert_eq!(settings.value("panelGlassPreset"), json!("frost_veil"));
+        assert_eq!(
+            items.iter().map(|i| i.key).collect::<Vec<_>>(),
+            vec!["themeMode", "ddaGlassStyle", "uiAccentColor", "autoHideWindowControls", "cornerRadius"]
+        );
+        assert!(items.iter().all(|i| !matches!(i.key, "showCover" | "coverLayout" | "motionCover")));
+        let Control::Segmented(opts_on) = items[0].control else {
+            panic!("themeMode should be a segmented control");
+        };
+        assert_eq!(
+            opts_on.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
+            vec!["glass", "light", "dark"]
+        );
+        let Control::Segmented(dda_opts) = items[1].control else {
+            panic!("ddaGlassStyle should be a segmented control");
+        };
+        assert_eq!(
+            dda_opts.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
+            vec!["clear", "frost", "lens", "prism"]
+        );
+        assert_eq!(settings.value("ddaGlassStyle"), json!("clear"));
 
         // Multi-display wallpaper selector belongs under Global (page 5) right after closeAction.
         settings.display_count = 2;
         assert!(!settings.items().iter().any(|i| i.key == "window.wallpaperDisplay"));
         settings.page = 5;
-        let global_keys: Vec<&str> = settings.items().iter().map(|i| i.key).collect();
+        let global_items = settings.items();
+        let global_keys: Vec<&str> = global_items.iter().map(|i| i.key).collect();
         let close_idx = global_keys.iter().position(|&k| k == "window.closeAction").unwrap();
         let wp_disp_idx = global_keys.iter().position(|&k| k == "window.wallpaperDisplay").unwrap();
         let wp_pause_idx = global_keys.iter().position(|&k| k == "window.wallpaperPauseOnOcclude").unwrap();
         assert_eq!(wp_disp_idx, close_idx + 1);
         assert_eq!(wp_pause_idx, wp_disp_idx + 1);
+        let auto_item = global_items.iter().find(|i| i.key == "window.autoStartMode").unwrap();
+        let Control::Choice(auto_opts) = auto_item.control else {
+            panic!("window.autoStartMode should be a choice control");
+        };
+        assert_eq!(
+            auto_opts,
+            &[
+                ("off", "关闭"),
+                ("tray", "托盘模式"),
+                ("mini", "迷你模式"),
+                ("album", "专辑模式"),
+                ("window", "窗口模式"),
+                ("wallpaper", "壁纸模式"),
+                ("desktop", "桌面歌词"),
+            ]
+        );
         settings.page = 0;
 
-        let Control::Segmented(opts) = items[glass_idx].control else {
-            panic!("glassPreset should be a 4-option segmented control");
-        };
-        assert_eq!(opts.len(), 4);
-        assert_eq!(
-            opts.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
-            vec!["clear_crystal", "frost_veil", "lens_bulge", "prism_warp"]
-        );
+        // Tooltip ring waits 500ms before spinning and finishes at 1100ms.
+        let rect = Box4::new(0.0, 0.0, 620.0, 480.0);
+        let first_row = settings.rows(rect)[0].2;
+        let pos = Some((first_row.x + 12.0, first_row.y + first_row.h * 0.5));
+        settings.step_tooltip(rect, pos, 100.0, 16.0);
+        settings.step_tooltip(rect, pos, 599.0, 16.0);
+        assert_eq!(settings.tooltip_progress, 0.0);
+        settings.step_tooltip(rect, pos, 900.0, 16.0);
+        assert!((settings.tooltip_progress - 0.5).abs() < 0.01);
+        settings.step_tooltip(rect, pos, 1200.0, 16.0);
+        assert_eq!(settings.tooltip_progress, 1.0);
+        assert!(settings.tooltip_alpha > 0.0);
 
         let row = Box4::new(100.0, 40.0, 380.0, 40.0);
         let track = Settings::segmented_track_rect(row, 4);
@@ -469,11 +514,5 @@ mod separation_tests {
             "4-option segmented track should stay compact: {}",
             track.w
         );
-
-        settings.set("glassPreset", json!("prism_warp"), 1.0, true);
-        settings.set("panelGlassPreset", json!("clear_crystal"), 1.0, true);
-        let disp = Display::from_config(&settings.config);
-        assert_eq!(disp.glass_preset, oly_ui::glass::FigmaGlassPreset::PrismWarp);
-        assert_eq!(disp.panel_glass_preset, oly_ui::glass::FigmaGlassPreset::ClearCrystal);
     }
 }

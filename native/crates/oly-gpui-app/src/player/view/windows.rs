@@ -758,4 +758,113 @@ impl PlayerView {
             Err(error) => log::warn!("desktop lyrics window: {error}"),
         }
     }
+
+    pub(super) fn open_lyric_editor_window(
+        &mut self,
+        initial_row: usize,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.children
+            .editor_bridge
+            .update_play_state(self.lyric_time(), self.playing);
+
+        let editor_doc = if let Some(doc) = self.doc.as_ref() {
+            crate::player::lyric_editor::model::EditorDocState::from_lyric_doc(doc)
+        } else {
+            let (title, artist, album, dur) = self
+                .live
+                .as_ref()
+                .and_then(|l| l.model.packet.as_ref())
+                .map(|p| (p.title.clone(), p.artist.clone(), p.album.clone(), p.duration_ms / 1000.0))
+                .unwrap_or_else(|| (String::new(), String::new(), String::new(), self.duration_ms / 1000.0));
+            crate::player::lyric_editor::model::EditorDocState::empty_for_track(title, artist, album, dur)
+        };
+
+        // Map visual `rows[initial_row]` index cleanly onto the flattened editor row index.
+        let target_row = self
+            .rows
+            .get(initial_row)
+            .and_then(|r| {
+                let want_start = r.start_ms.round() as i64;
+                let want_bg = r.is_bg;
+                editor_doc
+                    .rows
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|(_, er)| {
+                        let dt = (er.start_ms - want_start).abs();
+                        let bg_pen = if er.is_bg() == want_bg { 0 } else { 500 };
+                        dt + bg_pen
+                    })
+                    .map(|(i, _)| i)
+            })
+            .unwrap_or(initial_row.min(editor_doc.rows.len().saturating_sub(1)));
+
+        if let Some(child) = self.children.editor_child {
+            if let Some(view) = self.children.editor_child_view.as_ref().and_then(WeakEntity::upgrade) {
+                let same_track = view.read(cx).doc.title == editor_doc.title
+                    && view.read(cx).doc.artist == editor_doc.artist;
+                let _ = child.update(cx, |_, w, cx| {
+                    w.activate_window();
+                    view.update(cx, |ed, cx| {
+                        if same_track {
+                            ed.focus_row(target_row, cx);
+                        } else {
+                            ed.load_doc(editor_doc.clone(), target_row, cx);
+                        }
+                    });
+                });
+                return;
+            }
+            self.children.editor_child = None;
+            self.children.editor_child_view = None;
+        }
+
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(gpui_kit::bounds(
+                point(px(120.0), px(90.0)),
+                size(px(1080.0), px(680.0)),
+            ))),
+            window_min_size: Some(size(px(820.0), px(520.0))),
+            titlebar: Some(TitlebarOptions {
+                title: Some("OverLyrics 歌词编辑器".into()),
+                ..Default::default()
+            }),
+            is_resizable: true,
+            is_minimizable: true,
+            focus: true,
+            ..Default::default()
+        };
+        let parent = cx.entity().downgrade();
+        let parent_close = parent.clone();
+        let bridge = self.children.editor_bridge.clone();
+        match gpui_kit::open_window(options, cx, move |w, cx| {
+            w.on_window_should_close(cx, move |_, cx| {
+                if let Some(pv) = parent_close.upgrade() {
+                    pv.update(cx, |v, _| {
+                        v.children.editor_child = None;
+                        v.children.editor_child_view = None;
+                    });
+                }
+                true
+            });
+            cx.new(|cx| {
+                crate::player::lyric_editor::LyricEditorView::new(
+                    parent,
+                    bridge,
+                    editor_doc,
+                    target_row,
+                    w,
+                    cx,
+                )
+            })
+        }) {
+            Ok((child, view)) => {
+                self.children.editor_child = Some(child);
+                self.children.editor_child_view = Some(view.downgrade());
+            }
+            Err(error) => log::warn!("lyric editor window: {error}"),
+        }
+    }
 }

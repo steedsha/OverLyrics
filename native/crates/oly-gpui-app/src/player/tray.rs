@@ -51,7 +51,6 @@ pub struct TrayMenuSnapshot {
     pub corner_radius: f32,
     pub accent_hex: u32,
     pub desktop_refraction: bool,
-    pub panel_glass_preset: oly_ui::glass::FigmaGlassPreset,
     pub desktop_open: bool,
     pub desktop_locked: bool,
     pub wallpaper_open: bool,
@@ -60,11 +59,10 @@ pub struct TrayMenuSnapshot {
 impl Default for TrayMenuSnapshot {
     fn default() -> Self {
         Self {
-            theme_mode: ThemeMode::LiquidGlass,
+            theme_mode: crate::player::model::Display::system_default_theme_mode(),
             corner_radius: 16.0,
             accent_hex: 0x0A84FF,
             desktop_refraction: false,
-            panel_glass_preset: oly_ui::glass::FigmaGlassPreset::FrostVeil,
             desktop_open: false,
             desktop_locked: false,
             wallpaper_open: false,
@@ -73,9 +71,14 @@ impl Default for TrayMenuSnapshot {
 }
 
 #[derive(Default)]
+struct TrayQueues {
+    events: Vec<TrayEvent>,
+    actions: Vec<TrayAction>,
+}
+
+#[derive(Default)]
 pub struct SharedTrayBridge {
-    events: Mutex<Vec<TrayEvent>>,
-    actions: Mutex<Vec<TrayAction>>,
+    queues: Mutex<TrayQueues>,
     snapshot: Mutex<TrayMenuSnapshot>,
     pending: AtomicBool,
 }
@@ -86,32 +89,32 @@ impl SharedTrayBridge {
     }
 
     pub fn push_event(&self, ev: TrayEvent) {
-        self.events.lock().unwrap_or_else(|e| e.into_inner()).push(ev);
-        self.pending.store(true, Ordering::SeqCst);
+        let mut q = self.queues.lock().unwrap_or_else(|e| e.into_inner());
+        q.events.push(ev);
+        self.pending.store(true, Ordering::Release);
     }
 
     pub fn push_action(&self, act: TrayAction) {
-        self.actions.lock().unwrap_or_else(|e| e.into_inner()).push(act);
-        self.pending.store(true, Ordering::SeqCst);
+        let mut q = self.queues.lock().unwrap_or_else(|e| e.into_inner());
+        q.actions.push(act);
+        self.pending.store(true, Ordering::Release);
     }
 
     pub fn has_pending(&self) -> bool {
-        self.pending.load(Ordering::SeqCst)
+        self.pending.load(Ordering::Acquire)
     }
 
     pub fn drain_events(&self) -> Vec<TrayEvent> {
-        let out = std::mem::take(&mut *self.events.lock().unwrap_or_else(|e| e.into_inner()));
-        if self.actions.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
-            self.pending.store(false, Ordering::SeqCst);
-        }
+        let mut q = self.queues.lock().unwrap_or_else(|e| e.into_inner());
+        let out = std::mem::take(&mut q.events);
+        self.pending.store(!q.actions.is_empty(), Ordering::Release);
         out
     }
 
     pub fn drain_actions(&self) -> Vec<TrayAction> {
-        let out = std::mem::take(&mut *self.actions.lock().unwrap_or_else(|e| e.into_inner()));
-        if self.events.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
-            self.pending.store(false, Ordering::SeqCst);
-        }
+        let mut q = self.queues.lock().unwrap_or_else(|e| e.into_inner());
+        let out = std::mem::take(&mut q.actions);
+        self.pending.store(!q.events.is_empty(), Ordering::Release);
         out
     }
 
@@ -670,13 +673,13 @@ impl Render for TrayMenuPopover {
         let cont_a = self.motion.content_alpha();
         let accent_hex = snap.accent_hex;
         let theme_ui = snap.theme_mode.to_ui();
-        let menu_r = 16.0_f32;
+        let menu_r = 24.0_f32;
         let dda_frame = self.dda_glass.prepare_popover(
             window,
             snap.desktop_refraction,
             card,
             menu_r,
-            snap.panel_glass_preset,
+            oly_ui::glass::GlassRole::Popover,
             theme_ui,
             surf_a,
         );
@@ -753,10 +756,11 @@ impl Render for TrayMenuPopover {
                             if let Some(frame) = dda_frame {
                                 ui_v2::paint_sidecar_dda_glass(window, frame);
                             } else {
-                                chrome::paint_sidecar_glass_frame(
+                                ui_v2::paint_dwm_surface(
                                     window,
                                     card,
                                     menu_r,
+                                    oly_ui::glass::GlassRole::Popover,
                                     theme_ui,
                                     surf_a,
                                 );
@@ -779,7 +783,7 @@ impl Render for TrayMenuPopover {
                                     accent_hex,
                                     cont_a,
                                     chrome::MenuRowStyle {
-                                        radius: 8.0,
+                                        radius: 14.0,
                                         font_size: 12.5,
                                         icon_size: 16.0,
                                         icon_inset: card.x + 14.0 - r.x,

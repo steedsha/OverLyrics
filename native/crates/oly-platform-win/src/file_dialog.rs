@@ -81,6 +81,75 @@ pub fn pick_lyrics_folder() -> Option<PathBuf> {
     }
 }
 
+/// Opens a native Windows Save File dialog allowing the user to export TTML (filter 1),
+/// Enhanced word-level LRC (filter 2), or Plain LRC (filter 3).
+#[cfg(windows)]
+pub fn save_lyric_file(default_stem: &str) -> Option<(PathBuf, u32)> {
+    use windows::core::PWSTR;
+    use windows::Win32::UI::Controls::Dialogs::{
+        GetSaveFileNameW, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+    };
+
+    let filter: Vec<u16> = concat!(
+        "TTML 歌词 - 无损逐字/和声/对唱 (*.ttml)\0*.ttml\0",
+        "逐字 LRC 歌词 (*.lrc)\0*.lrc\0",
+        "普通 LRC 歌词 (*.lrc)\0*.lrc\0\0"
+    )
+    .encode_utf16()
+    .collect();
+    let title: Vec<u16> = "导出歌词文件\0".encode_utf16().collect();
+    let def_ext: Vec<u16> = "ttml\0".encode_utf16().collect();
+
+    let clean_stem: String = default_stem
+        .chars()
+        .map(|c| {
+            if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let initial = if clean_stem.trim().is_empty() {
+        "lyrics.ttml".to_string()
+    } else {
+        format!("{}.ttml", clean_stem.trim())
+    };
+    let mut file_buf = vec![0u16; 4096];
+    for (dst, src) in file_buf.iter_mut().zip(initial.encode_utf16()) {
+        *dst = src;
+    }
+
+    let mut ofn = OPENFILENAMEW {
+        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+        lpstrFilter: windows::core::PCWSTR(filter.as_ptr()),
+        nFilterIndex: 1,
+        lpstrFile: PWSTR(file_buf.as_mut_ptr()),
+        nMaxFile: file_buf.len() as u32,
+        lpstrTitle: windows::core::PCWSTR(title.as_ptr()),
+        lpstrDefExt: windows::core::PCWSTR(def_ext.as_ptr()),
+        Flags: OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+        ..Default::default()
+    };
+
+    let ok = unsafe { GetSaveFileNameW(&mut ofn).as_bool() };
+    if !ok {
+        return None;
+    }
+    let end = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
+    let raw = String::from_utf16_lossy(&file_buf[..end]);
+    if raw.trim().is_empty() {
+        return None;
+    }
+    let filter_idx = ofn.nFilterIndex.clamp(1, 3);
+    let mut path = PathBuf::from(raw.trim());
+    let want_ext = if filter_idx == 1 { "ttml" } else { "lrc" };
+    if path.extension().is_none() {
+        path.set_extension(want_ext);
+    }
+    Some((path, filter_idx))
+}
+
 #[cfg(not(windows))]
 pub fn pick_lyric_file() -> Option<PathBuf> {
     None
@@ -88,5 +157,10 @@ pub fn pick_lyric_file() -> Option<PathBuf> {
 
 #[cfg(not(windows))]
 pub fn pick_lyrics_folder() -> Option<PathBuf> {
+    None
+}
+
+#[cfg(not(windows))]
+pub fn save_lyric_file(_default_stem: &str) -> Option<(PathBuf, u32)> {
     None
 }

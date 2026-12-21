@@ -7,7 +7,17 @@ fn remove_generated(doc: &mut oly_contracts::lyrics::LyricDoc, patches: &[Transl
     let mut changed = false;
     for patch in patches {
         if let Some(line) = doc.lines.get_mut(patch.line_index) {
-            if line.text == patch.original_text && line.trans == patch.translation {
+            if patch.is_bg {
+                let matches_bg = line
+                    .bg
+                    .as_ref()
+                    .and_then(|b| b.harmony_text())
+                    .is_some_and(|t| t == patch.original_text);
+                if matches_bg && line.bg_trans.as_deref() == Some(patch.translation.as_str()) {
+                    line.bg_trans = None;
+                    changed = true;
+                }
+            } else if line.text == patch.original_text && line.trans == patch.translation {
                 line.trans.clear();
                 changed = true;
             }
@@ -16,7 +26,79 @@ fn remove_generated(doc: &mut oly_contracts::lyrics::LyricDoc, patches: &[Transl
     changed
 }
 
+fn is_translation_config_error(err: &str) -> bool {
+    err.contains("未填写 API Key") || err.contains("未填写 AI 接口地址")
+}
+
+/// Decides whether a failed translation job should surface a toast pill.
+/// Suppresses transient blips during lyric search, already-mostly-translated docs,
+/// cancelled runs, and repeated non-config failures within a 30s cooldown.
+fn should_toast_translation_error(
+    err: &str,
+    doc: Option<&oly_contracts::lyrics::LyricDoc>,
+    search_in_flight: bool,
+    generation: u64,
+    last_gen: Option<u64>,
+    last_ms: Option<f64>,
+    now_ms: f64,
+) -> Option<String> {
+    let trimmed = err.trim();
+    if trimmed.is_empty()
+        || trimmed.contains("cancelled")
+        || trimmed.contains("已取消")
+        || search_in_flight
+    {
+        return None;
+    }
+    if is_translation_config_error(trimmed) {
+        if last_gen == Some(generation) {
+            return None;
+        }
+        return Some(format!("翻译失败：{trimmed}"));
+    }
+    if let Some(doc) = doc {
+        let mut translated = 0usize;
+        let mut missing = 0usize;
+        for line in &doc.lines {
+            if !line.trans.trim().is_empty() {
+                translated += 1;
+            } else if oly_engine::translate::needs_translation(&line.text) {
+                missing += 1;
+            }
+        }
+        if translated > 0 && (translated >= missing || (translated >= 2 && missing <= 3)) {
+            return None;
+        }
+    }
+    if last_gen == Some(generation) || last_ms.is_some_and(|t| now_ms - t < 30_000.0) {
+        return None;
+    }
+    Some("翻译服务暂不可用，稍后自动重试".to_string())
+}
+
 impl PlayerView {
+    fn maybe_toast_translation_error(&mut self, generation: u64, err: &str) {
+        let search_in_flight = self
+            .live
+            .as_ref()
+            .is_some_and(|l| l.status == "正在搜索歌词…");
+        let now = self.now_ms();
+        let msg = should_toast_translation_error(
+            err,
+            self.doc.as_ref(),
+            search_in_flight,
+            generation,
+            self.trans.last_error_toast_gen,
+            self.trans.last_error_toast_ms,
+            now,
+        );
+        if let Some(msg) = msg {
+            self.trans.last_error_toast_gen = Some(generation);
+            self.trans.last_error_toast_ms = Some(now);
+            self.show_toast(msg);
+        }
+    }
+
     pub(super) fn translation_preference_key(&self) -> String {
         let track_key = self.live.as_ref().and_then(|live| live.model.packet.as_ref())
             .map(|packet| packet.track_key()).unwrap_or_default();
@@ -143,10 +225,24 @@ impl PlayerView {
                 if result.generation == generation && result.identity == expected_id {
                     let preference_key = self.translation_preference_key();
                     if translation::translation_enabled(&self.settings.config, &preference_key) {
+                        if let Some(err) = result.error.as_deref() {
+                            if result.patches.is_empty() {
+                                self.maybe_toast_translation_error(generation, err);
+                            }
+                        }
                         if let Some(doc) = self.doc.as_mut() {
                             let applied: Vec<_> = result.patches.into_iter().filter(|patch| {
-                                doc.lines.get(patch.line_index).is_some_and(|line| line.text == patch.original_text
-                                    && line.trans.trim().is_empty() && !patch.translation.trim().is_empty())
+                                doc.lines.get(patch.line_index).is_some_and(|line| {
+                                    if patch.is_bg {
+                                        line.bg.as_ref().and_then(|b| b.harmony_text()).is_some_and(|t| t == patch.original_text)
+                                            && line.bg_trans.as_deref().unwrap_or("").trim().is_empty()
+                                            && !patch.translation.trim().is_empty()
+                                    } else {
+                                        line.text == patch.original_text
+                                            && line.trans.trim().is_empty()
+                                            && !patch.translation.trim().is_empty()
+                                    }
+                                })
                             }).collect();
                             if translation::apply_patches(doc, &applied) > 0 {
                                 self.trans.translated_rows.extend(applied);
@@ -187,10 +283,24 @@ impl PlayerView {
         // take can return it, including disable/re-enable and version changes.
         let result = self.trans.worker.as_ref().and_then(TranslationWorker::take);
         let Some(result) = result.filter(|result| enabled && result.generation == generation && result.identity == identity) else { return; };
+        if let Some(err) = result.error.as_deref() {
+            if result.patches.is_empty() {
+                self.maybe_toast_translation_error(generation, err);
+            }
+        }
         let Some(doc) = self.doc.as_mut() else { return; };
         let applied: Vec<_> = result.patches.into_iter().filter(|patch| {
-            doc.lines.get(patch.line_index).is_some_and(|line| line.text == patch.original_text
-                && line.trans.trim().is_empty() && !patch.translation.trim().is_empty())
+            doc.lines.get(patch.line_index).is_some_and(|line| {
+                if patch.is_bg {
+                    line.bg.as_ref().and_then(|b| b.harmony_text()).is_some_and(|t| t == patch.original_text)
+                        && line.bg_trans.as_deref().unwrap_or("").trim().is_empty()
+                        && !patch.translation.trim().is_empty()
+                } else {
+                    line.text == patch.original_text
+                        && line.trans.trim().is_empty()
+                        && !patch.translation.trim().is_empty()
+                }
+            })
         }).collect();
         if translation::apply_patches(doc, &applied) > 0 {
             self.trans.translated_rows.extend(applied);
@@ -208,7 +318,7 @@ mod tests {
     #[::std::prelude::v1::test]
     fn disabling_only_removes_unchanged_generated_translations() {
         let patch = |line_index, original_text: &str| TranslationPatch {
-            line_index, original_text: original_text.into(), translation: "generated".into(),
+            line_index, is_bg: false, original_text: original_text.into(), translation: "generated".into(),
         };
         let mut doc = LyricDoc { lines: vec![
             LyricLine { text: "one".into(), trans: "generated".into(), ..Default::default() },
@@ -219,5 +329,39 @@ mod tests {
         assert_eq!(doc.lines[0].trans, "");
         assert_eq!(doc.lines[1].trans, "provider");
         assert_eq!(doc.lines[2].trans, "generated");
+    }
+
+    #[::std::prelude::v1::test]
+    fn translation_error_toast_suppresses_noise_and_keeps_config_errors() {
+        let mostly_translated = LyricDoc {
+            lines: vec![
+                LyricLine { text: "Hello".into(), trans: "你好".into(), ..Default::default() },
+                LyricLine { text: "World".into(), trans: "世界".into(), ..Default::default() },
+                LyricLine { text: "Gloria".into(), trans: String::new(), ..Default::default() },
+            ],
+            ..Default::default()
+        };
+        let untranslated = LyricDoc {
+            lines: vec![LyricLine { text: "Hello world".into(), ..Default::default() }],
+            ..Default::default()
+        };
+        // Mostly translated song with 1 leftover foreign line stays quiet.
+        assert!(should_toast_translation_error("MyMemory: 429", Some(&mostly_translated), false, 1, None, None, 1000.0).is_none());
+        // Still searching for lyrics stays quiet.
+        assert!(should_toast_translation_error("timeout", Some(&untranslated), true, 1, None, None, 1000.0).is_none());
+        // Cancelled run stays quiet.
+        assert!(should_toast_translation_error("translation cancelled", Some(&untranslated), false, 1, None, None, 1000.0).is_none());
+        // First real failure shows concise message; repeat within 30s stays quiet.
+        assert_eq!(
+            should_toast_translation_error("MyMemory: 429", Some(&untranslated), false, 1, None, None, 5000.0).as_deref(),
+            Some("翻译服务暂不可用，稍后自动重试")
+        );
+        assert!(should_toast_translation_error("MyMemory: 429", Some(&untranslated), false, 2, Some(1), Some(5000.0), 15_000.0).is_none());
+        assert!(should_toast_translation_error("MyMemory: 429", Some(&untranslated), false, 2, Some(1), Some(5000.0), 40_000.0).is_some());
+        // Missing API key bypasses cooldown and shows actionable error.
+        assert_eq!(
+            should_toast_translation_error("未填写 API Key", Some(&untranslated), false, 2, Some(1), Some(5000.0), 6000.0).as_deref(),
+            Some("翻译失败：未填写 API Key")
+        );
     }
 }

@@ -73,6 +73,7 @@ pub struct LyricStage {
     last_focal_index: usize,
     last_interlude_anchor: Option<isize>,
     last_focus_on_interlude: bool,
+    last_overflow_shift: f32,
     last_interlude_is_duet: bool,
     last_long_syllable_ms: i64,
     browsing: bool,
@@ -110,6 +111,7 @@ impl LyricStage {
             last_focal_index: 0,
             last_interlude_anchor: None,
             last_focus_on_interlude: false,
+            last_overflow_shift: 0.0,
             last_interlude_is_duet: false,
             last_long_syllable_ms,
             browsing: false,
@@ -197,6 +199,7 @@ impl LyricStage {
         self.last_focal_index = 0;
         self.last_interlude_anchor = None;
         self.last_focus_on_interlude = false;
+        self.last_overflow_shift = 0.0;
         self.last_interlude_is_duet = false;
         self.last_long_syllable_ms = self.motion.long_syllable_ms;
         self.browsing = false;
@@ -606,6 +609,15 @@ impl LyricStage {
                 0.0
             };
             let row_s = &mut self.rows[i];
+            let target_params = if line.is_bg && target_expand < 0.5 {
+                // Close harmony rows snappily so they clear before rising lines overlap them.
+                SpringParams::new(115.0, 21.0)
+            } else {
+                SpringParams::new(58.0, 15.8)
+            };
+            if row_s.bg_expand.params() != target_params {
+                row_s.bg_expand.update_params(target_params);
+            }
             if hard_snap || !self.motion.smooth_bg_expand {
                 row_s.bg_expand.set_position(target_expand);
             } else {
@@ -638,8 +650,19 @@ impl LyricStage {
             let raw_h = heights[i];
             let layout_h = if line.is_bg { raw_h * layout_expand } else { raw_h };
             let render_h = if line.is_bg { raw_h * expand } else { raw_h };
+            let next_is_open_paired_bg = i + 1 < self.lines.len()
+                && self.rows[i + 1].bg_parent == Some(i)
+                && self.rows[i + 1].bg_expand.target() > 0.5;
+            let next_is_bg = i + 1 < self.lines.len() && self.lines[i + 1].is_bg;
             let gap = if line.is_bg {
-                self.style.line_gap * 0.5 * layout_expand
+                if next_is_bg {
+                    self.style.line_gap * 0.28 * layout_expand
+                } else {
+                    self.style.line_gap * layout_expand
+                }
+            } else if next_is_open_paired_bg {
+                // Keep harmony rows paired beneath their parent main line with breathing room.
+                (self.style.line_gap * 0.32).clamp(10.0, 18.0)
             } else {
                 self.style.line_gap
             };
@@ -674,7 +697,59 @@ impl LyricStage {
         } else {
             self.scratch_doc_y[focal]
         };
-        let auto_scroll = (focal_top - anchor_y) as f64;
+        let mut auto_scroll = (focal_top - anchor_y) as f64;
+        let mut overflow_shift = 0.0_f32;
+        if !snap.focus_on_interlude && !self.lines.is_empty() && input.viewport_h > 1.0 {
+            let mut active_count = 0usize;
+            let mut group_bottom = 0.0_f32;
+            let mut last_main_bottom = 0.0_f32;
+            for (i, line) in self.lines.iter().enumerate() {
+                if !self.timeline.is_highlighted(i) {
+                    continue;
+                }
+                let layout_h = if line.is_bg {
+                    if self.scratch_bg_target_open[i] {
+                        heights[i]
+                    } else {
+                        0.0
+                    }
+                } else {
+                    heights[i]
+                };
+                if layout_h <= 0.01 {
+                    continue;
+                }
+                active_count += 1;
+                let row_bottom = self.scratch_doc_y[i] + layout_h;
+                if row_bottom > group_bottom {
+                    group_bottom = row_bottom;
+                }
+                if !line.is_bg && row_bottom > last_main_bottom {
+                    last_main_bottom = row_bottom;
+                }
+            }
+            if active_count >= 2 {
+                let safe_bottom = (input.viewport_h * 0.84).max(anchor_y + heights[focal]);
+                let top_safe = (input.viewport_h * 0.06 + self.style.anchor_top_pad_px).min(anchor_y);
+                let overflow = group_bottom - (auto_scroll as f32 + safe_bottom);
+                if overflow > 0.0 {
+                    let max_keep_first = (anchor_y - top_safe).max(0.0);
+                    overflow_shift = if overflow <= max_keep_first {
+                        overflow
+                    } else {
+                        let target_bottom = if last_main_bottom > 0.0 {
+                            last_main_bottom
+                        } else {
+                            group_bottom
+                        };
+                        (target_bottom - (auto_scroll as f32 + safe_bottom)).max(max_keep_first)
+                    };
+                    auto_scroll += overflow_shift as f64;
+                }
+            }
+        }
+        let overflow_changed = (overflow_shift - self.last_overflow_shift).abs() > 1.0;
+        let anchor_shifted = focal_changed || overflow_changed;
         let max_scroll = (total_height - anchor_y).max(0.0) as f64;
         self.scroll.update_boundary(-anchor_y as f64, max_scroll);
         self.scroll.tick(input.wall_ms);
@@ -816,11 +891,16 @@ impl LyricStage {
             || self.scroll.has_inertia()
             || self.interlude_dots.pending();
 
-        let moving_forward = focal >= self.last_focal_index;
+        let moving_forward = if focal_changed {
+            focal >= self.last_focal_index
+        } else {
+            overflow_shift >= self.last_overflow_shift
+        };
         let can_shift_bg = self.initialized
             && !hard_snap
             && !smooth_realign
             && !focal_changed
+            && !overflow_changed
             && self.motion.enable_spring
             && !user_browsing
             && self.prev_doc_y.len() == self.scratch_doc_y.len()
@@ -840,7 +920,7 @@ impl LyricStage {
                 && self.rows[i]
                     .bg_parent
                     .is_some_and(|p| self.timeline.is_highlighted(p));
-            let is_passed = !is_active && !parent_preview && i < focal;
+            let is_passed = !is_active && !parent_preview && (snap.is_end_of_song || i < focal);
             let target_y = (self.scratch_doc_y[i] - scroll_offset) as f64;
 
             if is_time_jumped {
@@ -852,16 +932,17 @@ impl LyricStage {
             } else if is_active {
                 self.rows[i].last_active_ms = Some(input.playhead_ms);
             }
-            let outgoing_hold = !is_active
-                && !snap.is_end_of_song
+            let hold_ms = if snap.is_end_of_song { 260.0 } else { 140.0 };
+            let outgoing_hold = !line.is_bg
+                && !is_active
                 && !is_time_jumped
                 && self.rows[i].last_active_ms.is_some_and(|t_last| {
                     let since = input.playhead_ms - t_last;
-                    (0.0..140.0).contains(&since)
+                    (0.0..hold_ms).contains(&since)
                 });
 
             let dist = i.abs_diff(focal) as f64;
-            let delay_secs = if focal_changed
+            let delay_secs = if anchor_shifted
                 && !user_browsing
                 && !smooth_realign
                 && self.motion.enable_spring
@@ -979,7 +1060,7 @@ impl LyricStage {
                         row_s.last_scheduled_target_y += viewport_bg_shift;
                     }
                 }
-                if (focal_changed || smooth_realign) && !user_browsing {
+                if (anchor_shifted || smooth_realign) && !user_browsing {
                     if row_s.pos_y.params() != effective_y_params {
                         row_s.pos_y.update_params(effective_y_params);
                     }
@@ -1059,9 +1140,9 @@ impl LyricStage {
                 row.y = floor_y;
             }
             let after_gap = if row.is_bg {
-                self.style.line_gap * 0.35 * row.bg_expand
+                self.style.line_gap * 0.16 * row.bg_expand
             } else {
-                self.style.line_gap * 0.35
+                self.style.line_gap * 0.16
             };
             prev_floor = Some(row.y + row.height + after_gap);
         }
@@ -1076,6 +1157,7 @@ impl LyricStage {
         self.prev_scroll_offset = scroll_offset;
         self.prev_viewport_h = input.viewport_h;
         self.last_focal_index = focal;
+        self.last_overflow_shift = overflow_shift;
         self.last_interlude_anchor = active_interlude_anchor;
         self.last_focus_on_interlude = snap.focus_on_interlude;
         self.initialized = true;
@@ -1101,10 +1183,26 @@ impl LyricStage {
 
     /// Hit-test a viewport Y coordinate against the latest rendered frame, returning the row index.
     pub fn hit_test_row_index(frame: &LyricFrame, y: f32) -> Option<usize> {
-        frame
-            .rows
-            .iter()
-            .position(|r| r.height > 1.0 && y >= r.y - 6.0 && y <= r.y + r.height + 14.0)
+        let mut best: Option<(usize, f32)> = None;
+        for (i, r) in frame.rows.iter().enumerate() {
+            if r.height <= 1.0 || r.alpha <= 0.01 || (r.is_bg && r.bg_expand <= 0.18) {
+                continue;
+            }
+            let (pad_top, pad_bot) = if r.is_bg { (4.0, 6.0) } else { (6.0, 10.0) };
+            if y >= r.y - pad_top && y <= r.y + r.height + pad_bot {
+                // Prefer exact interior hits so a parent row's bottom padding never steals hover
+                // from an adjacent harmony row.
+                let dist = if y >= r.y && y <= r.y + r.height {
+                    0.0
+                } else {
+                    (y - (r.y + r.height * 0.5)).abs()
+                };
+                if best.is_none_or(|(_, best_d)| dist < best_d) {
+                    best = Some((i, dist));
+                }
+            }
+        }
+        best.map(|(i, _)| i)
     }
 
     /// Hit-test a viewport Y coordinate against the latest rendered frame.

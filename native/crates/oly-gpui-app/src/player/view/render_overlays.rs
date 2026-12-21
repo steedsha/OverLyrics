@@ -19,7 +19,8 @@ impl PlayerView {
         now: f64,
         dt: f64,
     ) -> FrameOverlays {
-        // Progress bar hover/drag time preview bubble
+        // Progress bar hover/drag time preview bubble + delayed lyric preview (400ms)
+        let mut hover_seek_wait_ms: Option<u64> = None;
         let seek_preview_tip = if !self.wp.active
             && self.settings_host.is_none()
             && !self.settings.open
@@ -45,11 +46,24 @@ impl PlayerView {
                     let mx = self.cursor.map(|(x, _)| x).unwrap_or(chrome.progress.x);
                     ((mx - chrome.progress.x) / chrome.progress.w.max(1.0)).clamp(0.0, 1.0)
                 };
+                let target_ms = frac as f64 * self.duration_ms;
+                if dragging {
+                    self.hover_seek_enter_ms = Some(now);
+                    self.hover_seek_preview_ms = Some(target_ms);
+                } else {
+                    let entered = *self.hover_seek_enter_ms.get_or_insert(now);
+                    if now - entered >= 400.0 {
+                        self.hover_seek_preview_ms = Some(target_ms);
+                    } else {
+                        self.hover_seek_preview_ms = None;
+                        hover_seek_wait_ms = Some(((410.0 - (now - entered)).clamp(20.0, 410.0)) as u64);
+                    }
+                }
                 let tip_a = if dragging { 1.0 } else { prog_fb.hover.clamp(0.0, 1.0) };
                 if tip_a > 0.04 {
                     let ax = chrome.progress.x + chrome.progress.w * frac;
                     Some((
-                        chrome::format_time_mmss(frac as f64 * self.duration_ms),
+                        chrome::format_time_mmss(target_ms),
                         Box4::new(ax - 1.0, chrome.progress.y - 2.0, 2.0, chrome.progress.h),
                         tip_a,
                     ))
@@ -57,9 +71,13 @@ impl PlayerView {
                     None
                 }
             } else {
+                self.hover_seek_enter_ms = None;
+                self.hover_seek_preview_ms = None;
                 None
             }
         } else {
+            self.hover_seek_enter_ms = None;
+            self.hover_seek_preview_ms = None;
             None
         };
 
@@ -77,6 +95,7 @@ impl PlayerView {
                         h,
                         Hot::WindowPin
                             | Hot::AlbumReturn
+                            | Hot::TranslateToggle
                             | Hot::LyricsToggle
                             | Hot::Fold
                     )
@@ -84,20 +103,22 @@ impl PlayerView {
         } else {
             None
         };
-        let mut tooltip_wait_ms: Option<u64> = None;
+        let mut tooltip_wait_ms: Option<u64> = hover_seek_wait_ms;
         let tip_ready = match tip_hit {
             Some(h) => {
                 let since = match self.tooltip_hover {
                     Some((prev, t)) if prev == h => t,
                     _ => {
                         self.tooltip_hover = Some((h, now));
+                        self.tooltip_alpha = 0.0;
                         now
                     }
                 };
                 if now - since >= 450.0 {
                     true
                 } else {
-                    tooltip_wait_ms = Some(((460.0 - (now - since)).clamp(30.0, 460.0)) as u64);
+                    let w = ((460.0 - (now - since)).clamp(30.0, 460.0)) as u64;
+                    tooltip_wait_ms = Some(tooltip_wait_ms.map_or(w, |cur| cur.min(w)));
                     false
                 }
             }
@@ -120,7 +141,16 @@ impl PlayerView {
                 let rect = self.hot.iter().find(|(k, _)| *k == h).map(|(_, r)| *r)?;
                 let label = match h {
                     Hot::WindowPin => if self.always_on_top { "取消置顶" } else { "窗口置顶" },
-                    Hot::AlbumReturn => "返回歌词",
+                    Hot::AlbumReturn => "回到迷你",
+                    Hot::TranslateToggle => {
+                        if !self.has_any_translation() {
+                            "当前歌词暂无译文"
+                        } else if self.display.show_translation {
+                            "隐藏译文"
+                        } else {
+                            "显示译文"
+                        }
+                    }
                     Hot::LyricsToggle => if self.lyrics_hidden() { "显示歌词" } else { "隐藏歌词" },
                     Hot::Fold => if render_mode == Mode::Mini { "展开歌词" } else { "收起为迷你模式" },
                     _ => return None,

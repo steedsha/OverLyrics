@@ -15,7 +15,20 @@
     "closeAction": "ask",
     "wallpaperDisplay": "primary",
     "wallpaperPauseOnOcclude": true,
-    "wallpaperOcclusionIgnoreProcesses": []
+    "wallpaperOcclusionIgnoreProcesses": [],
+    "autoStartMode": "off",
+    "disabledSmtcApps": [
+      "chrome",
+      "msedge",
+      "firefox",
+      "brave",
+      "opera",
+      "vivaldi",
+      "arc"
+    ],
+    "ignoreBrowserSmtc": true,
+    "appleMusicFixPrompted": false,
+    "updateProxyUrl": ""
   },
   "display": {
     "fontSize": 68,
@@ -91,17 +104,24 @@
     "beatWobbleStrength": 1.2,
     "posterBeatWobble": 0.4,
     "coverLayout": "fusion",
+    "fusionStyle": "extended",
     "coverRadius": 20,
     "coverShadow": true,
     "cornerRadius": 20,
+    "hdCoverUpgrade": true,
     "motionCover": true,
     "motionUltraHevc": false,
     "motionCoverCacheMB": 500,
     "oddRowsMigrated": false,
     "themeMode": "glass",
     "desktopRefraction": false,
+    "hdrOutput": false,
+    "hdrPeakBoost": 1.35,
+    "lyricEditorEnabled": false,
     "glassPreset": "clear_crystal",
-    "panelGlassPreset": "frost_veil",
+    "panelGlassPreset": "clear_crystal",
+    "ddaGlassStyle": "clear",
+    "autoHideWindowControls": false,
     "typeProfiles": {
       "cover": {
         "transFontFamily": "檎风黑体 CHS",
@@ -153,7 +173,9 @@
         "advSyncBg": true,
         "idleLineOpacity": 32,
         "lineBreakMode": "natural",
-        "blurStrength": 200
+        "blurStrength": 200,
+        "coverShadow": true,
+        "hdCoverUpgrade": true
       },
       "nocover": {
         "playingLineTopOffset": 40,
@@ -228,7 +250,8 @@
       "netease": true,
       "qq": true,
       "lrclib": true,
-      "amlldb": true
+      "amlldb": true,
+      "applemusic": true
     },
     "sourceOrder": [
       "custom",

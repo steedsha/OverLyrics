@@ -1,4 +1,4 @@
-# Project Status & Architecture Notes (v1.2.5)
+# Project Status & Architecture Notes (v1.2.8)
 
 ## Current State
 
@@ -20,7 +20,12 @@
   - `cargo test --workspace`: all unit & integration tests pass.
   - `cargo build --release -p oly-gpui-app --bin overlyrics`: 0 warnings.
 
-## Highlights in v1.2.5
+## Highlights in v1.2.8
+
+- **Rendering & Glass Polish**: Eliminated dark-gradient banding via C¹ soft-knee luminance compression and single-sample TPDF IGN dithering; fixed HDR classic immersion overexposure (`DestBlendAlpha = INV_SRC_ALPHA` and `saturate(color.a)`); upgraded cover shadow to 3 physical layers with dark hairline rim; refined Light-theme glass contrast and ink density; fixed Light-theme `nocover_island` progress/transport icons rendering white-on-white; tuned Extended Fusion feather range.
+- **Lyrics & Interaction Polish**: Fixed AMLL multi-line karaoke spring wave scrolling (`!overflow_changed`), unified Apple Music long-syllable emphasis across hyphen-free Latin words, fixed taskbar lyrics disappearing on taskbar clicks (`is_taskbar_above`), delayed window metadata glide on control auto-hide, added custom `FusionCover` icon, and synced default config parameters (keeping `themeMode` following the OS theme when unset).
+
+## Highlights in v1.2.6
 
 - **Apple Music Word-by-Word Lyrics Source**: Added `AppleMusicSource` (`amp-api` `syllable-lyrics` / `lyrics` TTML), Windows DPAPI encrypted credential storage (`%APPDATA%\OverLyrics\apple_music_auth.bin`), built-in WebView2 official sign-in popup with manual `media-user-token` paste fallback, and dynamic Lyrics Sources integration (pending row at bottom before login; auto-inserted below AMLL on default order or at end on custom order once logged in, with full drag-to-reorder support).
 - **Single-Instance & Multi-Monitor Safe Activation**: Enforced single live instance via `Local\OverLyrics_SingleInstance_v1` mutex; relaunching wakes the existing window via tray IPC and safely repositions hidden or disconnected-monitor windows onto the cursor's current monitor.

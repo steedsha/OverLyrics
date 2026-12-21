@@ -11,6 +11,7 @@ pub struct VersionRow {
     pub detail: String,
     pub timing_badge: Option<&'static str>,
     pub has_translation: bool,
+    pub language_mismatch: bool,
     /// Index in the original engine list, before threshold filtering.
     pub candidate_index: usize,
     pub selected: bool,
@@ -132,6 +133,7 @@ pub fn version_rows_for_track(
             }
             let timing_badge = timing_badge(candidate);
             let has_translation = candidate.verified.as_ref().and_then(|v| v.trans) == Some(true);
+            let language_mismatch = candidate.language_mismatch == Some(true);
             VersionRow {
                 source: candidate.source.clone(),
                 id: candidate.id.clone(),
@@ -140,6 +142,51 @@ pub fn version_rows_for_track(
                 detail: pct,
                 timing_badge,
                 has_translation,
+                language_mismatch,
+                candidate_index,
+                selected: is_selected,
+            }
+        })
+        .collect()
+}
+
+/// Unfiltered rows for the manual lyric search page: preserves provider order,
+/// surfaces song title, artist, album, and duration so users can pick any version.
+pub fn raw_search_rows(
+    candidates: &[Candidate],
+    selected: Option<(&str, &str)>,
+) -> Vec<VersionRow> {
+    candidates
+        .iter()
+        .enumerate()
+        .map(|(candidate_index, candidate)| {
+            let is_selected = selected
+                .is_some_and(|(source, id)| source == candidate.source && id == candidate.id);
+            let title = if candidate.title.trim().is_empty() {
+                source_name(candidate)
+            } else {
+                candidate.title.trim().to_string()
+            };
+            let mut meta = Vec::new();
+            let artist = candidate.artist_text();
+            if !artist.trim().is_empty() {
+                meta.push(artist);
+            }
+            if let Some(album) = candidate.album.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                meta.push(album.to_string());
+            }
+            if let Some(duration) = duration_text(candidate) {
+                meta.push(duration);
+            }
+            VersionRow {
+                source: candidate.source.clone(),
+                id: candidate.id.clone(),
+                title,
+                subtitle: meta.join(" · "),
+                detail: source_name(candidate),
+                timing_badge: timing_badge(candidate),
+                has_translation: candidate.verified.as_ref().and_then(|v| v.trans) == Some(true),
+                language_mismatch: candidate.language_mismatch == Some(true),
                 candidate_index,
                 selected: is_selected,
             }
@@ -408,5 +455,37 @@ mod tests {
         let rows = version_rows_for_track(&[same, remix], &json!({}), None, Some("God's Plan"));
         assert_eq!(rows[0].subtitle, "Drake");
         assert!(rows[1].subtitle.starts_with("God's Plan (Remix) · Drake"));
+    }
+
+    #[test]
+    fn raw_search_rows_keeps_order_and_surfaces_album_and_duration() {
+        let a = Candidate {
+            source: "netease".into(),
+            id: "10".into(),
+            title: "HELL".into(),
+            artist: Some("G.E.M.".into()),
+            album: Some("启示录".into()),
+            duration_sec: Some(247.0),
+            percent: None,
+            ..Default::default()
+        };
+        let b = Candidate {
+            source: "applemusic".into(),
+            id: "20".into(),
+            title: "HELL".into(),
+            artist: Some("G.E.M.".into()),
+            album: Some("REVELACIÓN".into()),
+            duration_sec: Some(248.0),
+            percent: Some(10.0),
+            ..Default::default()
+        };
+        let rows = raw_search_rows(&[a, b], Some(("applemusic", "20")));
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].detail, "网易云音乐");
+        assert_eq!(rows[0].subtitle, "G.E.M. · 启示录 · 4:07");
+        assert!(!rows[0].selected);
+        assert_eq!(rows[1].detail, "Apple Music");
+        assert_eq!(rows[1].subtitle, "G.E.M. · REVELACIÓN · 4:08");
+        assert!(rows[1].selected);
     }
 }

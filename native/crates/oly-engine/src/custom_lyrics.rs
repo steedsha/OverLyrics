@@ -219,6 +219,104 @@ impl CustomLyricsStore {
         Ok(entry)
     }
 
+    /// Saves or overwrites the user's edited TTML for `track_key`, prepending it as the
+    /// highest-priority `"custom"` entry so future playback automatically picks it up.
+    pub fn save_edited_ttml(
+        &mut self,
+        track_key: &str,
+        title: &str,
+        artist: &str,
+        album: &str,
+        duration_ms: Option<f64>,
+        ttml_raw: &str,
+        now_ms: u64,
+    ) -> Result<CustomLyricEntry, String> {
+        if track_key.trim().is_empty() {
+            return Err("当前没有正在播放的曲目".into());
+        }
+        let parsed = parse_imported_lyrics(ttml_raw, "ttml")
+            .ok_or_else(|| "编辑后的歌词为空或无法解析".to_string())?;
+        if parsed.lines.is_empty() {
+            return Err("歌词没有可显示的行".into());
+        }
+
+        let file_name = "本地编辑.ttml".to_string();
+        // Reuse existing edited entry id for this track if present so repeated saves overwrite cleanly.
+        let existing_idx = self
+            .entries
+            .iter()
+            .position(|e| e.track_key == track_key && e.id.starts_with("edited-"));
+        let id = existing_idx
+            .map(|i| self.entries[i].id.clone())
+            .unwrap_or_else(|| format!("edited-{now_ms}-{}", self.entries.len().wrapping_add(1)));
+
+        let scored = ScoredCandidate {
+            id: id.clone(),
+            best: Candidate {
+                source: "custom".into(),
+                id: id.clone(),
+                title: if title.trim().is_empty() {
+                    file_name.clone()
+                } else {
+                    title.to_string()
+                },
+                artist: (!artist.trim().is_empty()).then(|| artist.to_string()),
+                duration_sec: duration_ms.map(|d| d / 1000.0),
+                percent: Some(100.0),
+                cap_trans: Some(parsed.lines.iter().any(|l| l.trans.is_some())),
+                cap_word: Some(parsed.has_word_level),
+                best_of_source: Some(true),
+                ..Default::default()
+            },
+        };
+        let built = build_doc(
+            &scored,
+            &RawLyrics {
+                raw: ttml_raw.to_string(),
+                ..Default::default()
+            },
+        )
+        .ok_or_else(|| "构建编辑后的歌词文档失败".to_string())?;
+        let doc = built.to_lyric_doc();
+        let word_timed = doc.lines.iter().any(|l| !l.words.is_empty());
+        let has_translation = doc.lines.iter().any(|l| !l.trans.trim().is_empty());
+
+        let folder_name = custom_folder_name(album, artist);
+        let base_stem = {
+            let clean = sanitize_path_component(title);
+            if clean.is_empty() { "edited".to_string() } else { clean }
+        };
+        let sub_dir = self.root.join(&folder_name);
+        let _ = fs::create_dir_all(&sub_dir);
+        let stored_name = format!("{base_stem}.edited.ttml");
+        let dest_path = sub_dir.join(&stored_name);
+        let rel_path = if fs::write(&dest_path, ttml_raw.as_bytes()).is_ok() {
+            Some(format!("{folder_name}/{stored_name}"))
+        } else {
+            None
+        };
+
+        let entry = CustomLyricEntry {
+            id,
+            track_key: track_key.to_string(),
+            file_name,
+            ext: "ttml".into(),
+            word_timed,
+            has_translation,
+            line_count: doc.lines.len(),
+            imported_at_ms: now_ms,
+            rel_path,
+            built,
+        };
+
+        if let Some(old_i) = existing_idx {
+            self.entries.remove(old_i);
+        }
+        self.entries.insert(0, entry.clone());
+        self.save();
+        Ok(entry)
+    }
+
     /// Removes an imported entry from the list and store only; never touches the original local file.
     pub fn remove(&mut self, id: &str) -> bool {
         let removed_rel = self

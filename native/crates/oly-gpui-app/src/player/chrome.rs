@@ -11,6 +11,7 @@ pub fn cover_blank(
     r: super::model::Box4,
     radius: f32,
     alpha: f32,
+    draw_border: bool,
 ) {
     let a = alpha.clamp(0.0, 1.0);
     if a <= 0.005 {
@@ -28,7 +29,9 @@ pub fn cover_blank(
             Hsla::from(rgb(0xFF_FF_FF)).opacity(0.38 * a),
         )
     };
-    stroke_round(window, r.x, r.y, r.w, r.h, radius, 1.0, border);
+    if draw_border {
+        stroke_round(window, r.x, r.y, r.w, r.h, radius, 1.0, border);
+    }
     let icon_sz = (r.w.min(r.h) * 0.36).clamp(16.0, 96.0);
     let (cx_r, cy_r) = r.centre();
     super::icons::paint(

@@ -525,7 +525,7 @@ fn reset_restores_defaults_but_keeps_the_markers() {
     assert_eq!(num(&fresh, "display", "fontSize"), 68.0);
     assert_eq!(text(&fresh, "display", "lyricEngine"), "amll");
     assert_eq!(text(&fresh, "display", "glassPreset"), "clear_crystal");
-    assert_eq!(text(&fresh, "display", "panelGlassPreset"), "frost_veil");
+    assert_eq!(text(&fresh, "display", "panelGlassPreset"), "clear_crystal");
     assert_eq!(num(&fresh, "display", "beatFlashStrength"), 1.15);
     assert_eq!(num(&fresh, "display", "beatWobbleThreshold"), 1.1);
     assert_eq!(text(&fresh, "lyrics", "tierPreference"), "word");

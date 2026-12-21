@@ -68,6 +68,11 @@ pub struct Settings {
     pub source_row_offsets: std::collections::HashMap<&'static str, (f32, f32)>,
     pub has_local_lyrics: bool,
     pub display_count: usize,
+    pub tooltip_key: Option<&'static str>,
+    pub tooltip_enter_ms: f64,
+    pub tooltip_cursor: (f32, f32),
+    pub tooltip_progress: f32,
+    pub tooltip_alpha: f32,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -127,6 +132,11 @@ impl Default for Settings {
             source_row_offsets: std::collections::HashMap::new(),
             has_local_lyrics: false,
             display_count: 1,
+            tooltip_key: None,
+            tooltip_enter_ms: 0.0,
+            tooltip_cursor: (0.0, 0.0),
+            tooltip_progress: 0.0,
+            tooltip_alpha: 0.0,
         }
     }
 }
@@ -220,6 +230,27 @@ impl Settings {
     fn items_on(&self, page: usize) -> Vec<Item> {
         let mut rows = match self.kind { SettingsKind::Application => application_items(page), SettingsKind::Lyrics => lyric_items(page) };
         if self.kind == SettingsKind::Application && page == 0 {
+            if self.value("desktopRefraction").as_bool().unwrap_or(false) {
+                if let Some(pos) = rows.iter().position(|item| item.key == "themeMode") {
+                    rows.insert(
+                        pos + 1,
+                        segmented(
+                            "ddaGlassStyle",
+                            "主窗口玻璃质感",
+                            &[
+                                ("clear", "清透"),
+                                ("frost", "柔雾"),
+                                ("lens", "透镜"),
+                                ("prism", "棱镜"),
+                            ],
+                        ),
+                    );
+                }
+            } else if let Some(theme_item) = rows.iter_mut().find(|item| item.key == "themeMode") {
+                theme_item.control = Control::Segmented(&[("light", "浅色"), ("dark", "深色")]);
+            }
+        }
+        if self.kind == SettingsKind::Application && page == 1 {
             if self.value("beatFollow").as_bool().unwrap_or(true) {
                 if let Some(pos) = rows.iter().position(|item| item.key == "beatFollow") {
                     let beat_rows = [
@@ -344,6 +375,11 @@ impl Settings {
                     insert_pos,
                     slider(ACTIVE_PLAYER_OFFSET_KEY, "当前播放器同步偏移", -2000., 2000., 50.),
                 );
+            }
+        }
+        if self.kind == SettingsKind::Application && page == 6 {
+            if !self.value("hdrOutput").as_bool().unwrap_or(false) {
+                rows.retain(|item| item.key != "hdrPeakBoost");
             }
         }
         rows
@@ -502,6 +538,65 @@ impl Settings {
             || self.source_drag.is_some()
             || self.source_drag_swell > 0.004
             || !self.source_row_offsets.is_empty()
+            || (self.tooltip_key.is_some() && (self.tooltip_progress < 1.0 || self.tooltip_alpha < 0.99))
+    }
+
+    /// Updates the 1-second circular-progress hover tooltip state for technical settings.
+    pub fn step_tooltip(&mut self, rect: Box4, cursor: Option<(f32, f32)>, now: f64, dt_ms: f64) {
+        let suppressed = self.open_choice.is_some()
+            || self.modal.is_some()
+            || self.segmented_drag.is_some()
+            || self.source_drag.is_some()
+            || oly_ui::win32_window::is_left_mouse_down();
+        let hit = if suppressed {
+            None
+        } else {
+            cursor.and_then(|(mx, my)| {
+                let c = Self::content_for(self.kind, rect);
+                if !c.contains(mx, my) {
+                    return None;
+                }
+                self.rows(rect).into_iter().find_map(|(_, item, row)| {
+                    if row.contains(mx, my) && schema::item_tooltip(item.key).is_some() {
+                        Some((item.key, (mx, my)))
+                    } else {
+                        None
+                    }
+                })
+            })
+        };
+        match hit {
+            Some((key, pos)) => {
+                self.tooltip_cursor = pos;
+                if self.tooltip_key == Some(key) {
+                    let elapsed = (now - self.tooltip_enter_ms).max(0.0);
+                    const GRACE_MS: f64 = 500.0;
+                    const TOTAL_MS: f64 = 1100.0;
+                    if elapsed <= GRACE_MS {
+                        self.tooltip_progress = 0.0;
+                        self.tooltip_alpha = 0.0;
+                    } else if elapsed < TOTAL_MS {
+                        self.tooltip_progress =
+                            ((elapsed - GRACE_MS) / (TOTAL_MS - GRACE_MS)).clamp(0.0, 1.0) as f32;
+                        self.tooltip_alpha = 0.0;
+                    } else {
+                        self.tooltip_progress = 1.0;
+                        let step = (dt_ms as f32 / 160.0).clamp(0.0, 1.0);
+                        self.tooltip_alpha = (self.tooltip_alpha + step).min(1.0);
+                    }
+                } else {
+                    self.tooltip_key = Some(key);
+                    self.tooltip_enter_ms = now;
+                    self.tooltip_progress = 0.0;
+                    self.tooltip_alpha = 0.0;
+                }
+            }
+            None => {
+                self.tooltip_key = None;
+                self.tooltip_progress = 0.0;
+                self.tooltip_alpha = 0.0;
+            }
+        }
     }
     pub fn value(&self, key: &str) -> Value {
         let resolved = self.resolve_key(key);
@@ -525,11 +620,27 @@ impl Settings {
                 "beatWobbleStrength" => return json!(1.20),
                 "posterBeatWobble" => return json!(0.4),
                 "coverLayout" => return json!("fusion"),
+                "fusionStyle" => return json!("extended"),
                 "motionUltraHevc" => return json!(false),
-                "glassPreset" => return json!("clear_crystal"),
-                "panelGlassPreset" => return json!("frost_veil"),
                 "desktopRefraction" => return json!(false),
+                "ddaGlassStyle" => return json!("clear"),
+                "autoHideWindowControls" => return json!(false),
                 _ => {}
+            }
+        }
+        if resolved == "themeMode" {
+            let dda = self.config["display"]
+                .get("desktopRefraction")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let cur = raw.as_str().unwrap_or("").trim();
+            if cur.is_empty() || (!dda && cur.eq_ignore_ascii_case("glass")) {
+                let sys = if oly_ui::win32_window::system_uses_light_theme() {
+                    "light"
+                } else {
+                    "dark"
+                };
+                return json!(sys);
             }
         }
         if raw.is_null() && resolved.starts_with("lyrics.playerSyncOffsets.") {
@@ -556,6 +667,25 @@ impl Settings {
             if let Some(selection) = patch.pointer("/lyrics/aiPreset").and_then(Value::as_str).and_then(oly_contracts::config::select_ai_provider) {
                 merge(&mut patch, json!({"lyrics": {"aiBaseUrl": selection.ai_base_url, "aiModel": selection.ai_model, "aiKey": selection.ai_key}}));
             }
+        }
+        #[cfg(windows)]
+        match resolved.as_ref() {
+            "window.ignoreBrowserSmtc" => {
+                if let Some(b) = patch.pointer("/window/ignoreBrowserSmtc").and_then(Value::as_bool) {
+                    oly_platform_win::smtc::winrt::set_ignore_browser_smtc(b);
+                }
+            }
+            "window.updateProxyUrl" => {
+                if let Some(u) = patch.pointer("/window/updateProxyUrl").and_then(Value::as_str) {
+                    oly_platform_win::http::set_update_proxy(u);
+                }
+            }
+            "window.autoStartMode" => {
+                if let Some(mode) = patch.pointer("/window/autoStartMode").and_then(Value::as_str) {
+                    sync_autostart_registry(mode);
+                }
+            }
+            _ => {}
         }
         merge(&mut self.config, patch.clone());
         merge(&mut self.pending, patch);
@@ -746,5 +876,38 @@ impl Drop for Settings {
                 }
             }
         }
+    }
+}
+
+#[cfg(windows)]
+fn sync_autostart_registry(mode: &str) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+    const APP_NAME: &str = "OverLyrics";
+    let mode = mode.trim();
+    let result = if mode.is_empty() || mode == "off" {
+        std::process::Command::new("reg")
+            .args(["delete", RUN_KEY, "/v", APP_NAME, "/f"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+    } else if let Ok(exe) = std::env::current_exe() {
+        let valid = matches!(
+            mode,
+            "window" | "mini" | "album" | "wallpaper" | "tray" | "desktop"
+        );
+        if !valid {
+            return;
+        }
+        let cmd_val = format!("\"{}\" --start-mode={mode}", exe.display());
+        std::process::Command::new("reg")
+            .args(["add", RUN_KEY, "/v", APP_NAME, "/t", "REG_SZ", "/d", &cmd_val, "/f"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+    } else {
+        return;
+    };
+    if let Err(err) = result {
+        log::warn!("autostart registry update failed: {err}");
     }
 }

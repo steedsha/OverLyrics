@@ -24,7 +24,7 @@ use std::ffi::c_void;
 
 use anyhow::{Context as _, Result};
 use gpui_kit::{CustomSurfaceHandle, HookContext, PaintHook, Window};
-pub use crate::glass_pass::gpu::{FigmaGlassPreset, FigmaGlassSpec};
+pub use crate::glass_pass::gpu::{FigmaGlassSpec, GlassRole, WindowGlassStyle};
 use crate::glass_pass::gpu::{GlassRenderer, GlassRequest};
 use crate::glass_pass::{Material, Rect as GlassRect};
 use windows::Win32::Graphics::Direct3D11::{
@@ -116,10 +116,11 @@ impl GlassPanel {
         let mut material = material;
         material.radius *= radius_scale;
 
+        let renderer = GlassRenderer::from_device(device.clone(), context.clone())?;
         let state = Box::new(HookState {
-            device: device.clone(),
-            context: context.clone(),
-            renderer: GlassRenderer::from_device(device, context),
+            device,
+            context,
+            renderer,
             liquid: [2.6,12.0,0.14,1.0],
             light:[0.25,0.05,0.35],
             lens_mode: 0.0,

@@ -11,18 +11,20 @@ use oly_ui::win32_window;
 use super::{SharedWallpaperBridge, WallpaperCommand};
 use crate::player::desktop_lyrics::SharedDesktopBridge;
 use crate::player::icons::{self, Icon};
-use crate::player::model::{Box4, CoverLayout, ThemeMode};
+use crate::player::model::{Box4, CoverLayout};
 use crate::player::ui_v2;
 
 
-pub(super) const COVER_CARD_W: f32 = 228.0;
-pub(super) const COVER_CARD_H: f32 = 150.0;
+pub(super) const COVER_CARD_W: f32 = 240.0;
+pub(super) const COVER_CARD_H: f32 = 146.0;
 pub(super) const COVER_PAD: f32 = 0.0;
 
-/// Compact Liquid Glass popover for toggling Wallpaper cover visibility, motion cover, and Fusion layout.
+/// Compact Liquid Glass popover for toggling Wallpaper cover visibility, motion cover, and fusion cover.
 pub(super) struct WallpaperCoverPopover {
     wp_bridge: Arc<SharedWallpaperBridge>,
     dl_bridge: Arc<SharedDesktopBridge>,
+    bar_weak: gpui_kit::WeakEntity<super::control_bar::WallpaperControlBar>,
+    open_flag: Arc<std::sync::atomic::AtomicBool>,
     host: ui_v2::SidecarPopoverHost,
     cursor: Option<(f32, f32)>,
     row_fb: [Feedback; 3],
@@ -32,28 +34,37 @@ pub(super) struct WallpaperCoverPopover {
     card_rect: Box4,
 }
 
+impl Drop for WallpaperCoverPopover {
+    fn drop(&mut self) {
+        self.open_flag.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 impl WallpaperCoverPopover {
     pub(super) fn new(
         wp_bridge: Arc<SharedWallpaperBridge>,
         dl_bridge: Arc<SharedDesktopBridge>,
+        bar_weak: gpui_kit::WeakEntity<super::control_bar::WallpaperControlBar>,
+        open_flag: Arc<std::sync::atomic::AtomicBool>,
         cx: &mut Context<Self>,
     ) -> Self {
         let snap = dl_bridge.read_snapshot();
-        let host = ui_v2::SidecarPopoverHost::new(
+        let host = ui_v2::SidecarPopoverHost::new_child(
             snap.display.desktop_refraction,
-            snap.display.theme_mode == ThemeMode::LiquidGlass,
             cx.focus_handle(),
         );
         Self {
             wp_bridge,
             dl_bridge,
+            bar_weak,
+            open_flag,
             host,
             cursor: None,
             row_fb: [Feedback::default(); 3],
             sw_fracs: [
                 if snap.display.show_cover { 1.0 } else { 0.0 },
                 if snap.display.motion_cover { 1.0 } else { 0.0 },
-                if snap.display.cover_layout == CoverLayout::Fusion { 1.0 } else { 0.0 },
+                if snap.display.cover_layout != CoverLayout::Classic { 1.0 } else { 0.0 },
             ],
             sw_rubbers: std::array::from_fn(|_| oly_ui::rubber::RubberStretch::default()),
             pressed_row: None,
@@ -64,19 +75,24 @@ impl WallpaperCoverPopover {
     fn row_rect(card: Box4, idx: usize) -> Box4 {
         Box4::new(
             card.x + 8.0,
-            card.y + 12.0 + idx as f32 * 42.0,
+            card.y + 8.0 + idx as f32 * 44.0,
             (card.w - 16.0).max(20.0),
-            38.0,
+            40.0,
         )
     }
 }
 
 impl Render for WallpaperCoverPopover {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (just_configured, should_close) = self.host.step_window(window, cx, false);
-        if should_close {
-            window.remove_window();
-            return div().into_any_element();
+        let (just_configured, _should_close) = self.host.step_window(window, cx, true);
+        if just_configured {
+            self.cursor = None;
+        }
+        if self.host.check_cascade_blur(window, true) {
+            let bar = self.bar_weak.clone();
+            cx.defer(move |cx| {
+                let _ = bar.update(cx, |b, cx| b.dismiss_cascade_if_inactive(cx));
+            });
         }
         if !win32_window::is_left_mouse_down() {
             if let Some(i) = self.pressed_row.take() {
@@ -90,11 +106,7 @@ impl Render for WallpaperCoverPopover {
         }
 
         let (_, dt) = self.host.step_motion(33.0);
-        let (pad_x, pad_top) = if self.host.dda_window {
-            (ui_v2::OVERLAY_PAD_X, ui_v2::OVERLAY_PAD_TOP)
-        } else {
-            (COVER_PAD, COVER_PAD)
-        };
+        let (pad_x, pad_top, _) = self.host.card_padding(COVER_PAD);
         let card = Box4::new(pad_x, pad_top, COVER_CARD_W, COVER_CARD_H);
         self.card_rect = card;
 
@@ -102,7 +114,7 @@ impl Render for WallpaperCoverPopover {
         let states = [
             snap.display.show_cover,
             snap.display.motion_cover,
-            snap.display.cover_layout == CoverLayout::Fusion,
+            snap.display.cover_layout != CoverLayout::Classic,
         ];
         let mut fb_pending = false;
         let mut sw_pending = false;
@@ -131,8 +143,6 @@ impl Render for WallpaperCoverPopover {
         let cont_a = self.host.motion.content_alpha();
         let theme_mode = snap.display.theme_mode;
         let panel_radius = 8.0_f32;
-        let transparent_radius = snap.display.corner_radius.clamp(12.0, 22.0);
-        let clear_transparent = self.host.clear_transparent;
         let accent_hex = snap.display.accent_hex;
         let row_fb = self.row_fb;
         let fracs = self.sw_fracs;
@@ -146,9 +156,9 @@ impl Render for WallpaperCoverPopover {
             window,
             cx,
             card,
-            16.0,
+            24.0,
             dda_enabled,
-            snap.display.panel_glass_preset,
+            oly_ui::glass::GlassRole::Popover,
             theme_mode.to_ui(),
             animating,
             |v| &mut v.host.dda_glass,
@@ -158,9 +168,10 @@ impl Render for WallpaperCoverPopover {
             .size_full()
             .track_focus(&self.host.focus)
             .bg(gpui_kit::transparent_black())
-            .on_key_down(cx.listener(|_this, ev: &KeyDownEvent, window, cx| {
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key.as_str() == "escape" {
-                    window.remove_window();
+                    this.open_flag.store(false, std::sync::atomic::Ordering::SeqCst);
+                    this.host.hide_window(window);
                     cx.stop_propagation();
                 }
             }))
@@ -198,12 +209,10 @@ impl Render for WallpaperCoverPopover {
                         this.sw_rubbers[i].update(mx, my);
                         let was_click = this.sw_rubbers[i].release();
                         if was_click && Self::row_rect(this.card_rect, i).contains(mx, my) {
-                            if i == 0 {
-                                this.wp_bridge.push(WallpaperCommand::ToggleShowCover);
-                            } else if i == 1 {
-                                this.wp_bridge.push(WallpaperCommand::ToggleMotionCover);
-                            } else if i == 2 {
-                                this.wp_bridge.push(WallpaperCommand::ToggleFusionCover);
+                            match i {
+                                0 => this.wp_bridge.push(WallpaperCommand::ToggleShowCover),
+                                1 => this.wp_bridge.push(WallpaperCommand::ToggleMotionCover),
+                                _ => this.wp_bridge.push(WallpaperCommand::ToggleFusionCover),
                             }
                         }
                     }
@@ -220,15 +229,14 @@ impl Render for WallpaperCoverPopover {
                                 dda_frame,
                                 card,
                                 panel_radius,
-                                transparent_radius,
+                                oly_ui::glass::GlassRole::Popover,
                                 theme_mode.to_ui(),
                                 surf_a,
-                                clear_transparent,
                             );
                             let items = [
                                 ("显示封面", Icon::CoverArt, states[0], fracs[0]),
                                 ("动态封面", Icon::MotionCover, states[1], fracs[1]),
-                                ("融入背景", Icon::Wallpaper, states[2], fracs[2]),
+                                ("融合封面", Icon::FusionCover, states[2], fracs[2]),
                             ];
                             for (i, (label, icon, on, frac)) in items.iter().enumerate() {
                                 let r = Self::row_rect(card, i);
@@ -241,7 +249,7 @@ impl Render for WallpaperCoverPopover {
                                     accent_hex,
                                     cont_a,
                                     chrome::MenuRowStyle {
-                                        radius: 10.0,
+                                        radius: 16.0,
                                         ..Default::default()
                                     },
                                     |window, icon_r, icon_col| {

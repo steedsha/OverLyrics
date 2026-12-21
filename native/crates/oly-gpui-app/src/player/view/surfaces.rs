@@ -304,4 +304,39 @@ impl PlayerView {
             preferred,
         )
     }
+
+    /// Places a secondary submenu panel side-by-side next to the More menu with
+    /// an 8px gap so the two glass surfaces never overlap or compound tint.
+    /// Prefers opening to the right and flips left only when the right side lacks room.
+    pub(super) fn side_panel_rect(
+        anchor: GlassRect,
+        size: (f64, f64),
+        viewport: (f64, f64),
+        align_center_y: f64,
+        align_bottom: bool,
+    ) -> GlassRect {
+        let gap = 8.0;
+        let margin = 8.0;
+        let right_x = anchor.left + anchor.width + gap;
+        let left_x = anchor.left - size.0 - gap;
+        let left = if right_x + size.0 <= viewport.0 - margin {
+            right_x
+        } else if left_x >= margin {
+            left_x
+        } else {
+            (viewport.0 - size.0 - margin).max(margin)
+        };
+        let raw_top = if align_bottom {
+            anchor.top + anchor.height - size.1
+        } else {
+            align_center_y - size.1 * 0.5
+        };
+        let top = raw_top.clamp(margin, (viewport.1 - size.1 - margin).max(margin));
+        GlassRect {
+            left,
+            top,
+            width: size.0,
+            height: size.1,
+        }
+    }
 }

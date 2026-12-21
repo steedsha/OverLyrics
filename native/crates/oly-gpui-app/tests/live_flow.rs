@@ -217,7 +217,7 @@ fn cover_decode_is_background_work_and_retains_generation() {
     assert!(worker.submit(7, Some(source)));
     let until = Instant::now() + Duration::from_secs(2);
     loop {
-        if let Some((generation, cover)) = worker.take() {
+        if let Some((generation, cover, _is_hd)) = worker.take() {
             assert_eq!(generation, 7);
             let cover = cover.unwrap();
             assert_eq!((cover.width, cover.height), (2, 3));

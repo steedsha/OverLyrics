@@ -34,17 +34,14 @@ pub(super) fn emit_row_quads(
     is_sharp_target: bool,
     is_hovered: bool,
 ) {
-    let bg_vis = if row.is_bg {
-        row.bg_expand.clamp(0.0, 1.0)
+    let bg_vis = row.bg_expand.clamp(0.0, 1.0);
+    let bg_alpha_vis = if row.is_bg || bg_vis < 0.999 {
+        // Fade harmony & collapsing sandwiched rows steeply so rising lines never ghost through them.
+        bg_vis * bg_vis
     } else {
         1.0
     };
-    let bg_alpha_vis = if row.is_bg {
-        smoothstep01((bg_vis - 0.18) / 0.74)
-    } else {
-        1.0
-    };
-    if bg_alpha_vis <= 0.01 {
+    if bg_alpha_vis <= 0.015 {
         return;
     }
     let Some(cached) = layout_cache.rows.get(row.index).and_then(|o| o.as_ref()) else {
@@ -57,16 +54,19 @@ pub(super) fn emit_row_quads(
     let col_origin_x = row_origin_x(row_align, vw, style.padding_x, max_w);
     let origin_x = col_origin_x + cached.main_offset_x;
 
-    let (clip_top, clip_bottom) = if row.is_bg && bg_vis < 0.995 {
-        (row.y - 4.0, row.y + row.height + 4.0 * bg_vis)
-    } else {
-        (-1e6, 1e6)
-    };
+    // Avoid hard vertical guillotine clipping on expanding harmony rows; rely on
+    // smooth alpha + subtle glide/scale instead.
+    let (clip_top, clip_bottom) = (-1e6, 1e6);
     let feather_flag = if is_sharp_target { 1.0 } else { 0.0 };
 
-    let visual_scale = row.scale * if row.is_bg { 0.88 + 0.12 * bg_vis } else { 1.0 };
-    let bg_slide_y = if row.is_bg {
-        -(1.0 - bg_vis) * font_size * 0.22
+    let visual_scale = row.scale
+        * if row.is_bg || bg_vis < 0.999 {
+            0.94 + 0.06 * bg_vis
+        } else {
+            1.0
+        };
+    let bg_slide_y = if row.is_bg || bg_vis < 0.999 {
+        -(1.0 - bg_vis) * font_size * 0.10
     } else {
         0.0
     };
@@ -81,9 +81,17 @@ pub(super) fn emit_row_quads(
     let base_alpha = (row.alpha * bg_alpha_vis).clamp(0.0, 1.0);
 
     // Hover rounded highlight pill (pure GPU SDF, zero D2D1 calls).
-    if is_hovered && is_sharp_target && !row.is_bg && style.hover_bg_alpha > 0.001 {
+    if is_hovered
+        && is_sharp_target
+        && (!row.is_bg || bg_alpha_vis > 0.25)
+        && style.hover_bg_alpha > 0.001
+    {
         let pad_x = (style.font_size * 0.34).clamp(10.0, 18.0);
-        let pad_y = (style.font_size * 0.22).clamp(6.0, 12.0);
+        let pad_y = if row.is_bg {
+            (style.font_size * 0.14).clamp(4.0, 8.0)
+        } else {
+            (style.font_size * 0.22).clamp(6.0, 12.0)
+        };
         let radius = style.hover_radius_px.clamp(0.0, 48.0);
         let left = (col_origin_x - pad_x).max(4.0);
         let right = (col_origin_x + max_w + pad_x).min(vw - 4.0);
@@ -510,17 +518,13 @@ pub(super) fn emit_bloom_quads(
     _motion: &MotionConfig,
     vw: f32,
 ) {
-    let bg_vis = if row.is_bg {
-        row.bg_expand.clamp(0.0, 1.0)
+    let bg_vis = row.bg_expand.clamp(0.0, 1.0);
+    let bg_alpha_vis = if row.is_bg || bg_vis < 0.999 {
+        bg_vis * bg_vis
     } else {
         1.0
     };
-    let bg_alpha_vis = if row.is_bg {
-        smoothstep01((bg_vis - 0.18) / 0.74)
-    } else {
-        1.0
-    };
-    if bg_alpha_vis <= 0.01 || !row.word_timed {
+    if bg_alpha_vis <= 0.015 || !row.word_timed {
         return;
     }
     let Some(cached) = layout_cache.rows.get(row.index).and_then(|o| o.as_ref()) else {
@@ -558,9 +562,14 @@ pub(super) fn emit_bloom_quads(
     let row_align = resolve_row_align(style.align, row.is_duet);
     let col_origin_x = row_origin_x(row_align, vw, style.padding_x, max_w);
     let origin_x = col_origin_x + cached.main_offset_x;
-    let visual_scale = row.scale * if row.is_bg { 0.88 + 0.12 * bg_vis } else { 1.0 };
-    let bg_slide_y = if row.is_bg {
-        -(1.0 - bg_vis) * font_size * 0.22
+    let visual_scale = row.scale
+        * if row.is_bg || bg_vis < 0.999 {
+            0.94 + 0.06 * bg_vis
+        } else {
+            1.0
+        };
+    let bg_slide_y = if row.is_bg || bg_vis < 0.999 {
+        -(1.0 - bg_vis) * font_size * 0.10
     } else {
         0.0
     };
@@ -571,11 +580,7 @@ pub(super) fn emit_bloom_quads(
     } else {
         Matrix3x2::identity()
     };
-    let (clip_top, clip_bottom) = if row.is_bg && bg_vis < 0.995 {
-        (row.y - 4.0, row.y + row.height + 4.0)
-    } else {
-        (-1e6, 1e6)
-    };
+    let (clip_top, clip_bottom) = (-1e6, 1e6);
 
     for (wi, geom) in cached.word_geoms.iter().enumerate() {
         let word = &row.words[wi];
@@ -839,11 +844,6 @@ fn push_merged_local(list: &mut Vec<[f32; 4]>, rect: [f32; 4]) {
         return;
     }
     list.push(rect);
-}
-
-fn smoothstep01(x: f32) -> f32 {
-    let t = x.clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
 }
 
 pub(super) fn scale_and_translate_about(

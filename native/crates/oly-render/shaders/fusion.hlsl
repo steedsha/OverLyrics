@@ -4,8 +4,9 @@
 //   t0 : primary poster (static cover or live motion cover frame, RGBA8 / BGRA8)
 //   t1 : live BackgroundRenderer present SRV
 //   t2 : optional secondary poster for track crossfade / static->motion fade-in
+//   t3 : downsampled & blurred extended cover backdrop (192x108 RGBA8, used when extended_glass_mix > 0)
 //   s0 : linear clamp sampler
-//   b1 : PosterBlendParams (80 bytes, 16-byte aligned)
+//   b1 : PosterBlendParams (96 bytes, 16-byte aligned)
 //
 // Layout contract:
 //   - Left-side Fusion (center_t == 0): full-bleed left poster dissolves over a
@@ -27,12 +28,13 @@ cbuffer PosterBlendParams : register(b1) {
     float4 g_blend;         // (fusion_toggle_mix, avg_luma_smooth, motion_blend, bottom_luma_smooth)
     float4 g_spill;         // (spill_r, spill_g, spill_b, spill_strength) live Ambilight edge glow
     float4 g_layout;        // (lyrics_x_norm, center_t, poster_b_alpha, enter_alpha)
-    float4 g_poster_b_dims; // (poster_b_w, poster_b_h, 0.0, 0.0)
+    float4 g_poster_b_dims; // (poster_b_w, poster_b_h, extended_glass_mix, 0.0)
 };
 
 Texture2D t_poster   : register(t0);
 Texture2D t_bg       : register(t1);
 Texture2D t_poster_b : register(t2);
+Texture2D t_ext_blur : register(t3);
 SamplerState s_linear : register(s0);
 
 struct VsOut {
@@ -63,6 +65,141 @@ float4 ps_copy(VsOut i) : SV_Target {
     return t_poster.Sample(s_linear, i.uv);
 }
 
+// Maps poster UV smoothly across the cover interior beyond [0, 1] with a 3%
+// edge-safe inset (skipping corner Parental Advisory stickers, borders, and
+// outer text) and gentle vertical centering. Combined with the 16x9 multi-scale
+// defocus pyramid below, this eliminates horizontal edge-clamping stripes while
+// keeping seam color and live motion lighting continuously matched.
+float2 extend_edge_uv(float2 puv) {
+    float x = puv.x;
+    float y = puv.y;
+    float over = 0.0;
+    if (x > 1.0) {
+        over = x - 1.0;
+        x = 1.0 - 0.58 * (1.0 - exp(-over * 1.45));
+    } else if (x < 0.0) {
+        over = -x;
+        x = 0.58 * (1.0 - exp(-over * 1.45));
+    }
+    if (over > 0.0) {
+        y = lerp(y, 0.5, 0.38 * (1.0 - exp(-over * 1.35)));
+    }
+    return float2(lerp(0.035, 0.965, saturate(x)), lerp(0.035, 0.965, saturate(y)));
+}
+
+// 5-tap pre-filter so fine stickers/text/stripes never alias into the 192x108 prep buffer.
+float3 sample_ext_prefilter(Texture2D tex, float2 uv) {
+    float2 d = float2(0.018, 0.018);
+    float3 c  = max(tex.SampleLevel(s_linear, uv, 0.0).rgb, 0.0) * 0.36;
+    c += max(tex.SampleLevel(s_linear, saturate(uv + float2( d.x,  d.y)), 0.0).rgb, 0.0) * 0.16;
+    c += max(tex.SampleLevel(s_linear, saturate(uv + float2(-d.x,  d.y)), 0.0).rgb, 0.0) * 0.16;
+    c += max(tex.SampleLevel(s_linear, saturate(uv + float2( d.x, -d.y)), 0.0).rgb, 0.0) * 0.16;
+    c += max(tex.SampleLevel(s_linear, saturate(uv + float2(-d.x, -d.y)), 0.0).rgb, 0.0) * 0.16;
+    return c;
+}
+
+// Pass 1 (192x108): renders the aligned poster with seamless right/left edge
+// extension into the low-res blur buffer (including track crossfade).
+float4 ps_ext_prep(VsOut i) : SV_Target {
+    float win_aspect = max(g_dims.x, 1.0) / max(g_dims.y, 1.0);
+    float poster_a_aspect = max(g_dims.z, 1.0) / max(g_dims.w, 1.0);
+    float poster_b_alpha = saturate(g_layout.z);
+    float poster_b_w = (g_poster_b_dims.x > 0.5) ? g_poster_b_dims.x : g_dims.z;
+    float poster_b_h = (g_poster_b_dims.y > 0.5) ? g_poster_b_dims.y : g_dims.w;
+    float poster_b_aspect = max(poster_b_w, 1.0) / max(poster_b_h, 1.0);
+    float poster_aspect = lerp(poster_a_aspect, poster_b_aspect, poster_b_alpha);
+    float center_t = saturate(g_layout.y);
+    float toggle_t = saturate(g_blend.x);
+    float poster_t = smoothstep(0.14, 1.0, toggle_t);
+
+    float side_stage_frac = clamp(min(poster_aspect, 1.18) / max(win_aspect, 0.5) * 0.98, 0.49, 0.565);
+    float center_stage_frac = clamp(poster_aspect / max(win_aspect, 0.5), 0.34, 1.0);
+    float stage_frac = lerp(side_stage_frac, center_stage_frac, center_t);
+    float stage_aspect = max(g_dims.x * stage_frac, 1.0) / max(g_dims.y, 1.0);
+    float poster_cx = lerp(stage_frac * 0.5, 0.5, center_t);
+
+    float2 suv = float2((i.uv.x - poster_cx) / stage_frac + 0.5, i.uv.y);
+    float2 anchor = float2(0.50, 0.50);
+    float2 rel_a = suv - anchor;
+    if (poster_a_aspect > stage_aspect) {
+        rel_a.x *= stage_aspect / poster_a_aspect;
+    } else {
+        rel_a.y *= poster_a_aspect / stage_aspect;
+    }
+    float2 rel_b = suv - anchor;
+    if (poster_b_aspect > stage_aspect) {
+        rel_b.x *= stage_aspect / poster_b_aspect;
+    } else {
+        rel_b.y *= poster_b_aspect / stage_aspect;
+    }
+
+    float wobble_c   = clamp(g_motion.z, -0.35, 1.35);
+    float flash_c    = saturate(g_motion.y);
+    float poster_wob = max(g_motion.w, 0.0);
+    float motion_b   = saturate(g_blend.z);
+    float idle_ken   = (1.0 - motion_b) * (0.005 + 0.005 * sin(g_motion.x * 0.24));
+    float beat_zoom  = (wobble_c * 0.014 + flash_c * 0.004) * poster_wob;
+    float enter_zoom = 1.0 + (1.0 - poster_t) * 0.055;
+    float zoom = max((1.004 + beat_zoom + idle_ken) * enter_zoom, 0.996);
+
+    float2 puv_a = extend_edge_uv(anchor + rel_a / zoom);
+    float3 col = sample_ext_prefilter(t_poster, puv_a);
+    if (poster_b_alpha > 0.001) {
+        float2 puv_b = extend_edge_uv(anchor + rel_b / zoom);
+        float3 col_b = sample_ext_prefilter(t_poster_b, puv_b);
+        col = lerp(col, col_b, poster_b_alpha);
+    }
+    return float4(col, 1.0);
+}
+
+// Multi-scale separable 13-tap Gaussian used across the 192x108 -> 48x27 -> 16x9
+// -> 48x27 -> 192x108 pyramid. Queries source dimensions dynamically so each
+// pyramid level blurs at its own texel pitch.
+float4 ext_blur_1d(float2 uv, float2 step_uv) {
+    static const float w[7] = { 0.156, 0.145, 0.116, 0.080, 0.047, 0.024, 0.010 };
+    float3 sum = t_poster.SampleLevel(s_linear, uv, 0.0).rgb * w[0];
+    [unroll]
+    for (int k = 1; k <= 6; k++) {
+        float2 off = step_uv * (float)k;
+        sum += (t_poster.SampleLevel(s_linear, saturate(uv + off), 0.0).rgb
+              + t_poster.SampleLevel(s_linear, saturate(uv - off), 0.0).rgb) * w[k];
+    }
+    return float4(sum, 1.0);
+}
+
+float4 ps_ext_blur_h(VsOut i) : SV_Target {
+    float tw, th;
+    t_poster.GetDimensions(tw, th);
+    return ext_blur_1d(i.uv, float2(1.5 / max(tw, 1.0), 0.0));
+}
+
+float4 ps_ext_blur_v(VsOut i) : SV_Target {
+    float tw, th;
+    t_poster.GetDimensions(tw, th);
+    return ext_blur_1d(i.uv, float2(0.0, 1.5 / max(th, 1.0)));
+}
+
+// C1-smooth soft-knee luminance compression avoiding single-contour Mach bands.
+float soft_compress_luma(float x, float knee, float slope) {
+    float w = max(knee * 0.35, 1e-4);
+    float d = x - (knee - w);
+    if (d <= 0.0) {
+        return x;
+    }
+    float t = min(d / (2.0 * w), 1.0);
+    float quad = x - (1.0 - slope) * w * t * t;
+    float lin = knee + (x - knee) * slope;
+    return (d < 2.0 * w) ? quad : lin;
+}
+
+// Exact 1-LSB Triangular PDF via single-sample IGN inverse CDF (preserves
+// IGN's blue-noise spatial spectrum without affine-difference cancellation).
+float tpdf_ign(float2 px) {
+    float ign = frac(52.9829189 * frac(dot(px, float2(0.06711056, 0.00583715))));
+    float o = ign * 2.0 - 1.0;
+    return sign(o) * (1.0 - sqrt(max(1.0 - abs(o), 0.0)));
+}
+
 float4 ps_poster_blend(VsOut i) : SV_Target {
     // 1. Poster framing:
     //    - Side mode (center_t == 0): generous left stage (~53.4% on 16:9 for 1:1).
@@ -88,7 +225,7 @@ float4 ps_poster_blend(VsOut i) : SV_Target {
     float poster_t = smoothstep(0.14, 1.0, toggle_t);
     float poster_vis_t = poster_t * enter_t;
 
-    float side_stage_frac = clamp(min(poster_aspect, 1.15) / max(win_aspect, 0.5) * 0.95, 0.47, 0.545);
+    float side_stage_frac = clamp(min(poster_aspect, 1.18) / max(win_aspect, 0.5) * 0.98, 0.49, 0.565);
     float center_stage_frac = clamp(poster_aspect / max(win_aspect, 0.5), 0.34, 1.0);
     float stage_frac = lerp(side_stage_frac, center_stage_frac, center_t);
     float stage_w = max(g_dims.x * stage_frac, 1.0);
@@ -97,14 +234,11 @@ float4 ps_poster_blend(VsOut i) : SV_Target {
 
     float poster_cx = lerp(stage_frac * 0.5, 0.5, center_t);
 
-    // 2. Preserve 100% of the live animated fluid immersion background, scaling
-    //    velvet/spill/cap smoothly by `mix_s` so `mix_s == 0` is identical to `t_bg`.
+    // 2. Preserve 100% of the live animated fluid immersion background (velvet
+    //    depth and bright-blob protection now live in `background.hlsl` so Classic
+    //    and Fusion share identical colour-blob rendering).
     float bright_cover = smoothstep(0.46, 0.68, g_blend.y);
-    float3 bg_lin = pow(max(t_bg.Sample(s_linear, i.uv).rgb, 0.0), 2.2);
-    float bg_luma = dot(bg_lin, float3(0.2126, 0.7152, 0.7222));
-    float velvet_dark = lerp(0.76, 1.00, smoothstep(0.015, 0.20, bg_luma));
-    float velvet = lerp(1.0, lerp(velvet_dark, 1.00, bright_cover), mix_s);
-    float3 bg_velvet = bg_lin * velvet;
+    float3 bg_velvet = pow(max(t_bg.Sample(s_linear, i.uv).rgb, 0.0), 2.2);
 
     float2 suv = float2((i.uv.x - poster_cx) / stage_frac + 0.5, i.uv.y);
     float2 anchor = float2(0.50, 0.50);
@@ -149,25 +283,35 @@ float4 ps_poster_blend(VsOut i) : SV_Target {
     float x_tex_max = poster_cx + half_suv * stage_frac;
     float x_tex_min = poster_cx - half_suv * stage_frac;
 
-    float lyrics_x = (g_layout.x > 0.1) ? g_layout.x : 0.490;
-    float x_end_side_full = min(min(side_stage_frac - 0.012, lyrics_x + 0.022), x_tex_max);
+    float ext_t_layout = saturate(g_poster_b_dims.z);
+    float lyrics_x = (g_layout.x > 0.1) ? g_layout.x : 0.520;
+    float x_end_side_std = min(min(side_stage_frac - 0.012, lyrics_x + 0.022), x_tex_max);
+    // In Extended mode, anchor the dissolve around the lyrics left-edge axis (`lyrics_x`):
+    // keep the poster crisp up close to the axis and push the soft extension transition to its right.
+    float x_end_side_ext = min(max(lyrics_x + side_stage_frac * 0.16, side_stage_frac - 0.008), x_tex_max);
+    float x_end_side_full = lerp(x_end_side_std, x_end_side_ext, ext_t_layout);
     float x_end_side = lerp(max(x_end_side_full * 0.62, 0.24), x_end_side_full, poster_t);
-    float side_feather_w = side_stage_frac * lerp(0.35, 0.37, bright_cover);
-    float x_start_side = max(x_end_side - side_feather_w, 0.16);
+    float side_feather_std = side_stage_frac * lerp(0.35, 0.37, bright_cover);
+    float side_feather_ext = side_stage_frac * lerp(0.28, 0.30, bright_cover);
+    float side_feather_w = lerp(side_feather_std, side_feather_ext, ext_t_layout);
+    float x_start_side = max(x_end_side - side_feather_w, lerp(0.16, max(lyrics_x - side_stage_frac * 0.15, 0.24), ext_t_layout));
     float t_edge_side = saturate((i.uv.x - x_start_side) / max(x_end_side - x_start_side, 0.08));
     float t_cos_side = 0.5 - 0.5 * cos(t_edge_side * 3.14159265);
     float t_right_side = pow(max(t_cos_side, 0.0), 1.18);
 
     float side_gap = max(0.5 - center_stage_frac * 0.5, 0.0);
     float center_edge_w = smoothstep(0.012, 0.060, side_gap);
-    float center_feather_w = clamp(center_stage_frac * 0.19, 0.055, 0.105);
+    // Softly bloom centered (lyrics-hidden) covers outward into the matching
+    // blurred side backdrop instead of slicing abruptly along a 2% border;
+    // 16:9 full-bleed motion covers (`side_gap == 0`) keep zero side mist.
+    float center_feather_w = clamp(side_gap * 0.58, 0.045, 0.13);
 
     float x_end_center_r = min(poster_cx + stage_frac * 0.5, x_tex_max);
     float x_start_center_r = max(x_end_center_r - center_feather_w, poster_cx);
-    float t_edge_cr = saturate((i.uv.x - x_start_center_r) / max(x_end_center_r - x_start_center_r, 0.04));
+    float t_edge_cr = saturate((i.uv.x - x_start_center_r) / max(x_end_center_r - x_start_center_r, 0.01));
     float t_cos_cr = 0.5 - 0.5 * cos(t_edge_cr * 3.14159265);
-    float right_oob = smoothstep(x_tex_max - 0.004, x_tex_max, i.uv.x) * center_edge_w;
-    float t_right_center = max(pow(max(t_cos_cr, 0.0), 1.18) * center_edge_w, right_oob);
+    float right_oob = smoothstep(x_tex_max - 0.008, x_tex_max, i.uv.x) * center_edge_w;
+    float t_right_center = max(pow(max(t_cos_cr, 0.0), 1.15) * center_edge_w, right_oob);
 
     float t_right = lerp(t_right_side, t_right_center, center_t);
     float x_start_r = lerp(x_start_side, x_start_center_r, center_t);
@@ -175,10 +319,10 @@ float4 ps_poster_blend(VsOut i) : SV_Target {
 
     float x_end_l = max(poster_cx - stage_frac * 0.5, x_tex_min);
     float x_start_l = min(x_end_l + center_feather_w, poster_cx);
-    float t_edge_l = saturate((x_start_l - i.uv.x) / max(x_start_l - x_end_l, 0.04));
+    float t_edge_l = saturate((x_start_l - i.uv.x) / max(x_start_l - x_end_l, 0.01));
     float t_cos_l = 0.5 - 0.5 * cos(t_edge_l * 3.14159265);
-    float left_mist = pow(max(t_cos_l, 0.0), 1.18) * center_edge_w * smoothstep(0.0, 0.18, center_t);
-    float left_oob = (1.0 - smoothstep(x_tex_min, x_tex_min + 0.004, i.uv.x)) * center_edge_w;
+    float left_mist = pow(max(t_cos_l, 0.0), 1.15) * center_edge_w * smoothstep(0.0, 0.18, center_t);
+    float left_oob = (1.0 - smoothstep(x_tex_min, x_tex_min + 0.008, i.uv.x)) * center_edge_w;
     float t_left = max(left_mist, left_oob * step(0.001, center_t));
 
     // 3b. Live Ambilight edge spill from motion covers: washes smoothly from
@@ -204,13 +348,59 @@ float4 ps_poster_blend(VsOut i) : SV_Target {
                   + spill_col * (spill_env * 0.18);
     }
 
-    float bg_v_luma = dot(bg_velvet, float3(0.2126, 0.7152, 0.7222));
-    float lyrics_zone = smoothstep(x_end_r - 0.10, x_end_r + 0.02, i.uv.x) * (1.0 - center_t);
-    float max_luma = lerp(0.30, 0.22, lyrics_zone) + bright_cover * 0.035;
-    if (bg_v_luma > max_luma && mix_s > 0.001) {
-        float compressed = max_luma + (bg_v_luma - max_luma) * 0.25;
-        float cap_scale = compressed / max(bg_v_luma, 1e-4);
-        bg_velvet *= lerp(1.0, cap_scale, mix_s);
+    // 3c. Extended frosted cover layout (C2): sample the multi-scale 16x9 defocused
+    //     cover light field (`t_ext_blur`) with saturation preservation and highlight-only
+    //     soft-knee compression (no additive gray floor so pure-black covers stay pure
+    //     black across the seam while dark saturated hues remain vivid).
+    float ext_t = saturate(g_poster_b_dims.z);
+    float ext_wing_mix = max(ext_t, center_t * center_edge_w * 0.92);
+    if (ext_wing_mix > 0.001) {
+        // C2-smooth 4-tap cubic B-spline upscale of `t_ext_blur` (192x108 -> full screen)
+        // eliminates hardware bilinear Mach bands on dark extended gradients.
+        float ew, eh;
+        t_ext_blur.GetDimensions(ew, eh);
+        float2 ext_sz = max(float2(ew, eh), float2(1.0, 1.0));
+        float2 tc = i.uv * ext_sz - 0.5;
+        float2 f = frac(tc);
+        float2 f2 = f * f;
+        float2 f3 = f2 * f;
+        float2 w0 = (1.0 - 3.0 * f + 3.0 * f2 - f3) / 6.0;
+        float2 w1 = (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0;
+        float2 w2 = (1.0 + 3.0 * f + 3.0 * f2 - 3.0 * f3) / 6.0;
+        float2 w3 = f3 / 6.0;
+        float2 s0 = w0 + w1;
+        float2 s1 = w2 + w3;
+        float2 uv0 = (floor(tc) - 0.5 + w1 / max(s0, 1e-4)) / ext_sz;
+        float2 uv1 = (floor(tc) + 1.5 + w3 / max(s1, 1e-4)) / ext_sz;
+        float3 c00 = max(t_ext_blur.SampleLevel(s_linear, saturate(float2(uv0.x, uv0.y)), 0.0).rgb, 0.0);
+        float3 c10 = max(t_ext_blur.SampleLevel(s_linear, saturate(float2(uv1.x, uv0.y)), 0.0).rgb, 0.0);
+        float3 c01 = max(t_ext_blur.SampleLevel(s_linear, saturate(float2(uv0.x, uv1.y)), 0.0).rgb, 0.0);
+        float3 c11 = max(t_ext_blur.SampleLevel(s_linear, saturate(float2(uv1.x, uv1.y)), 0.0).rgb, 0.0);
+        float3 ext_srgb = (c00 * s0.x + c10 * s1.x) * s0.y + (c01 * s0.x + c11 * s1.x) * s1.y;
+        float ext_srgb_luma = dot(ext_srgb, float3(0.2126, 0.7152, 0.0722));
+        ext_srgb = saturate(lerp(ext_srgb_luma.xxx, ext_srgb, lerp(1.08, 1.14, ext_t)));
+        float3 ext_lin = pow(ext_srgb, 2.2);
+        float ext_luma = dot(ext_lin, float3(0.2126, 0.7152, 0.0722));
+        // On centered wings keep tones close to the cover edge so the feather dissolves seamlessly.
+        float wing_keep = center_t * center_edge_w * (1.0 - ext_t);
+        float knee = lerp(lerp(0.16, 0.11, bright_cover), 0.36, wing_keep);
+        float target_luma = soft_compress_luma(ext_luma, knee, lerp(0.28, 0.55, wing_keep));
+        if (target_luma < ext_luma) {
+            ext_lin *= target_luma / max(ext_luma, 1e-4);
+        }
+        bg_velvet = lerp(bg_velvet, ext_lin, ext_wing_mix);
+    }
+
+    float cap_need = max(ext_t, spill_strength) * mix_s;
+    if (cap_need > 0.001) {
+        float bg_v_luma = dot(bg_velvet, float3(0.2126, 0.7152, 0.0722));
+        float lyrics_zone = smoothstep(x_end_r - 0.10, x_end_r + 0.02, i.uv.x) * (1.0 - center_t);
+        float max_luma = lerp(0.30, 0.22, lyrics_zone) + bright_cover * 0.035;
+        float compressed = soft_compress_luma(bg_v_luma, max_luma, 0.25);
+        if (compressed < bg_v_luma) {
+            float cap_scale = compressed / max(bg_v_luma, 1e-4);
+            bg_velvet *= lerp(1.0, cap_scale, cap_need);
+        }
     }
 
     // 4. On-demand bottom dissolve aligned to Fusion's lowered control strip
@@ -253,7 +443,11 @@ float4 ps_poster_blend(VsOut i) : SV_Target {
     float3 bg_srgb     = pow(max(bg_velvet, 0.0), 1.0 / 2.2);
     float3 srgb        = lerp(bg_srgb, poster_srgb, poster_mask);
 
-    float ign = frac(52.9829189 * frac(dot(i.pos.xy, float2(0.06711056, 0.00583715))));
-    srgb = saturate(srgb + (ign - 0.5) / 255.0);
+    // Exact 1-LSB TPDF IGN dither on 8-bit SDR targets (native 1:1 pixels).
+    // Skipped on RGBA16F HDR targets where GPUI's HDR blit applies final 10-bit TPDF.
+    float hdr_16f = g_poster_b_dims.w;
+    if (hdr_16f < 0.5) {
+        srgb = saturate(srgb + tpdf_ign(i.pos.xy) * (1.0 / 255.0));
+    }
     return float4(srgb, 1.0);
 }

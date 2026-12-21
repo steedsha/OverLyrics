@@ -45,6 +45,9 @@ impl PlayerView {
                 }
             }
         }
+        if self.settings_host.is_none() && self.main_hwnd.is_none() {
+            self.main_hwnd = oly_ui::win32_window::hwnd_from_window(window);
+        }
         if self.children.pending_minimize_to_tray {
             self.children.pending_minimize_to_tray = false;
             self.minimize_to_tray(window, cx);
@@ -54,9 +57,6 @@ impl PlayerView {
             self.quit_app(cx);
         }
         if self.settings_host.is_none() {
-            if self.main_hwnd.is_none() {
-                self.main_hwnd = oly_ui::win32_window::hwnd_from_window(window);
-            }
             if self.wp.pending_exit {
                 self.wp.pending_exit = false;
                 self.exit_wallpaper_mode(cx, true);
@@ -102,6 +102,19 @@ impl PlayerView {
             window.defer(cx, move |w, cx| {
                 let _ = this.update(cx, |pv, cx| {
                     pv.open_settings_window(page, w, cx);
+                });
+            });
+        }
+        if self.children.editor_child.is_some() {
+            self.children
+                .editor_bridge
+                .update_play_state(self.lyric_time(), self.playing);
+        }
+        if let Some(row_idx) = self.children.pending_editor_row.take() {
+            let this = cx.entity().downgrade();
+            window.defer(cx, move |w, cx| {
+                let _ = this.update(cx, |pv, cx| {
+                    pv.open_lyric_editor_window(row_idx, w, cx);
                 });
             });
         }
@@ -294,6 +307,28 @@ impl PlayerView {
             let allow_resize = !matches!(self.tool.mode(), Some(Mode::Mini | Mode::Lyrics));
             if window.is_resizable() != allow_resize {
                 window.set_resizable(allow_resize);
+            }
+            let is_album_resize = self.tool.mode() == Some(Mode::Album)
+                && self.cfg.capture_rgba.is_none()
+                && self.cfg.scenario.is_none();
+            if let Some(hwnd) = self
+                .main_hwnd
+                .or_else(|| oly_ui::win32_window::hwnd_from_window(window))
+            {
+                // Keep native WM_SIZING 1:1 lock in sync with Album mode so single-edge
+                // drags grow/shrink smoothly without fighting Windows' resize loop.
+                static LAST_LOCK: std::sync::atomic::AtomicBool =
+                    std::sync::atomic::AtomicBool::new(false);
+                if LAST_LOCK.swap(is_album_resize, std::sync::atomic::Ordering::Relaxed)
+                    != is_album_resize
+                {
+                    oly_ui::win32_window::set_square_resize_lock(
+                        hwnd,
+                        is_album_resize,
+                        220.0,
+                        window.scale_factor(),
+                    );
+                }
             }
             if self.tool.mode() == Some(Mode::Window)
                 && self.cfg.capture_rgba.is_none()
@@ -510,6 +545,7 @@ impl PlayerView {
     pub(super) fn step_dda_refraction(
         &mut self,
         m: &Metrics,
+        render_mode: Mode,
         scale: f32,
         immersion: bool,
         render_fullscreen: bool,
@@ -546,6 +582,50 @@ impl PlayerView {
                 self.glass.dda_exclude_applied = want_dda;
             }
         }
+        // Main-window (including fullscreen & wallpaper) scRGB 16F HDR output:
+        // only active when BOTH enabled in settings AND Windows HDR is on for the
+        // current monitor. SDR displays stay on native BGRA8 so DWM composites 1:1
+        // without un-dithered 16F->8-bit truncation.
+        if !self.cfg.settings_only {
+            let want_hdr_cfg = self.display.hdr_output;
+            let boost_q = if want_hdr_cfg {
+                (self.display.hdr_peak_boost.clamp(1.0, 1.8) * 100.0).round() as u32
+            } else {
+                100
+            };
+            let now_ms = self.last_ms;
+            if !want_hdr_cfg {
+                self.hdr_last_poll_ms = 0.0;
+            }
+            let need_poll = (!want_hdr_cfg && self.hdr_applied.0)
+                || (want_hdr_cfg
+                    && (self.hdr_last_poll_ms <= 0.0
+                        || now_ms - self.hdr_last_poll_ms >= 1000.0
+                        || self.hdr_applied.2 != boost_q));
+            if need_poll {
+                if want_hdr_cfg {
+                    self.hdr_last_poll_ms = now_ms.max(1.0);
+                }
+                let (want_hdr, sdr_nits, peak_boost) = if want_hdr_cfg {
+                    oly_ui::win32_window::hwnd_from_window(window)
+                        .map(oly_ui::win32_window::query_monitor_hdr_state)
+                        .filter(|info| info.hdr_active)
+                        .map(|info| (true, info.sdr_white_nits, self.display.hdr_peak_boost))
+                        .unwrap_or((false, 80.0, 1.0))
+                } else {
+                    (false, 80.0, 1.0)
+                };
+                let eff_boost_q = (peak_boost.clamp(1.0, 1.8) * 100.0).round() as u32;
+                let key = (want_hdr, (sdr_nits * 10.0).round() as u32, eff_boost_q);
+                if key != self.hdr_applied {
+                    let active = window.set_hdr_output(want_hdr, sdr_nits, peak_boost);
+                    self.hdr_applied = (active, key.1, key.2);
+                    if let Some(scene) = self.scene.as_mut() {
+                        scene.set_hdr_precision(active);
+                    }
+                }
+            }
+        }
         let dda_frame = if want_dda {
             let dda_pw = (m.win_w * scale).round().max(1.0) as u32;
             let dda_ph = (m.win_h * scale).round().max(1.0) as u32;
@@ -568,17 +648,23 @@ impl PlayerView {
                 } else {
                     8.0
                 };
-                crate::player::ui_v2::ensure_window_glass(
+                let dda_window_mode = if matches!(render_mode, Mode::Mini | Mode::Lyrics | Mode::Album) {
+                    oly_ui::theme::ThemeMode::Clear
+                } else {
+                    self.display.theme_mode.to_ui()
+                };
+                crate::player::ui_v2::ensure_window_glass_spec(
                     &mut self.glass.dda_window,
                     window,
                     m.win_w,
                     m.win_h,
                     win_r,
                     scale,
-                    self.display.glass_preset,
-                    oly_ui::theme::ThemeMode::Clear,
+                    oly_ui::glass::FigmaGlassSpec::for_window_dda(
+                        self.display.dda_glass_style,
+                        dda_window_mode,
+                    ),
                     self.mode_transition.is_some(),
-                    false,
                     1.0,
                 )
             } else {

@@ -41,9 +41,8 @@ impl DesktopColorPopover {
     ) -> Self {
         let cfg = bridge.read_cfg();
         let snap = bridge.read_snapshot();
-        let host = crate::player::ui_v2::SidecarPopoverHost::new(
+        let host = crate::player::ui_v2::SidecarPopoverHost::new_child(
             snap.display.desktop_refraction,
-            snap.display.theme_mode == ThemeMode::LiquidGlass,
             cx.focus_handle(),
         );
         Self {
@@ -90,8 +89,8 @@ impl Render for DesktopColorPopover {
             .step_window(window, cx, self.palette_drag.is_some() || self.panel_dragging);
         if should_close {
             self.bridge.mark_color_closed();
-            self.bridge.push_popover(PopoverAction::DismissCascadeIfInactive);
-            window.remove_window();
+            self.bridge.dispatch_popover(PopoverAction::DismissCascadeIfInactive, window, cx);
+            self.host.hide_window(window);
             return div().into_any_element();
         }
         if !win32_window::is_left_mouse_down() {
@@ -123,15 +122,7 @@ impl Render for DesktopColorPopover {
         let win_h = f32::from(vp.height).max(1.0);
 
         let raw_delta = self.press_gesture.delta();
-        let (pad_x, pad_top, pad_bot) = if self.host.dda_window {
-            (
-                crate::player::ui_v2::OVERLAY_PAD_X,
-                crate::player::ui_v2::OVERLAY_PAD_TOP,
-                crate::player::ui_v2::OVERLAY_PAD_BOT,
-            )
-        } else {
-            (POPOVER_ELASTIC_PAD, POPOVER_ELASTIC_PAD, POPOVER_ELASTIC_PAD)
-        };
+        let (pad_x, pad_top, pad_bot) = self.host.card_padding(POPOVER_ELASTIC_PAD);
         let card_w = (win_w - pad_x * 2.0).max(120.0);
         let card_h = (win_h - pad_top - pad_bot).max(120.0);
         let cx0 = pad_x;
@@ -209,7 +200,6 @@ impl Render for DesktopColorPopover {
         let cont_a = self.host.motion.content_alpha();
         let theme_mode = snap.display.theme_mode;
         let light_panel = theme_mode == ThemeMode::Light;
-        let panel_radius = snap.display.corner_radius.clamp(12.0, 22.0);
         let dda_enabled = self.host.dda_window && snap.display.desktop_refraction;
         let animating = just_configured
             || self.host.motion.pending()
@@ -222,14 +212,13 @@ impl Render for DesktopColorPopover {
             window,
             cx,
             card_rect,
-            16.0,
+            24.0,
             dda_enabled,
-            snap.display.panel_glass_preset,
+            oly_ui::glass::GlassRole::Popover,
             theme_mode.to_ui(),
             animating,
             |v| &mut v.host.dda_glass,
         );
-        let clear_transparent = self.host.clear_transparent;
         let accent_hex = snap.display.accent_hex;
 
         div()
@@ -243,8 +232,8 @@ impl Render for DesktopColorPopover {
                         cx.notify();
                     } else {
                         this.bridge.mark_color_closed();
-                        this.bridge.push_popover(PopoverAction::CloseColorPopover);
-                        window.remove_window();
+                        this.bridge.dispatch_popover(PopoverAction::CloseColorPopover, window, cx);
+                        this.host.hide_window(window);
                     }
                     cx.stop_propagation();
                 }
@@ -331,8 +320,8 @@ impl Render for DesktopColorPopover {
                         }
                         ColorHit::PaletteDone => {
                             this.bridge.mark_color_closed();
-                            this.bridge.push_popover(PopoverAction::CloseColorPopover);
-                            window.remove_window();
+                            this.bridge.dispatch_popover(PopoverAction::CloseColorPopover, window, cx);
+                            this.host.hide_window(window);
                         }
                     }
                     cx.notify();
@@ -352,10 +341,9 @@ impl Render for DesktopColorPopover {
                             dda_frame,
                             card_rect,
                             8.0,
-                            panel_radius,
+                            oly_ui::glass::GlassRole::Popover,
                             theme_mode.to_ui(),
                             surf_a,
-                            clear_transparent,
                         );
 
                         if view_mode == ColorView::CustomPalette {
@@ -482,7 +470,7 @@ impl Render for DesktopColorPopover {
                                 accent_hex,
                                 cont_a,
                                 chrome::MenuRowStyle {
-                                    radius: 10.0,
+                                    radius: 14.0,
                                     font_size: 12.0,
                                     icon_size: 11.0,
                                     icon_inset: 10.0,
@@ -536,7 +524,7 @@ impl Render for DesktopColorPopover {
                             accent_hex,
                             cont_a,
                             chrome::MenuRowStyle {
-                                radius: 10.0,
+                                radius: 14.0,
                                 font_size: 12.0,
                                 icon_size: 11.0,
                                 icon_inset: 10.0,

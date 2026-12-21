@@ -44,7 +44,8 @@ use super::rows::{RowLines, Shaper};
 use super::scene::{decode_cover_file, Cover, PlayerScene};
 
 fn lyric_source_rank(config: &serde_json::Value, provider: &str) -> usize {
-    let order = oly_engine::picker::SortPolicy::from_config(config).display_source_order(true);
+    let order = oly_engine::picker::SortPolicy::from_config(config)
+        .display_source_order_with(true, oly_engine::apple_music::is_logged_in());
     order.iter().position(|s| s == provider).unwrap_or(order.len())
 }
 
@@ -80,6 +81,10 @@ pub(super) struct ChildWindows {
     pub(super) desktop_child: Option<AnyWindowHandle>,
     pub(super) desktop_child_view: Option<WeakEntity<super::desktop_lyrics::DesktopLyricsView>>,
     pub(super) desktop_bridge: Arc<super::desktop_lyrics::SharedDesktopBridge>,
+    pub(super) editor_child: Option<AnyWindowHandle>,
+    pub(super) editor_child_view: Option<WeakEntity<super::lyric_editor::LyricEditorView>>,
+    pub(super) editor_bridge: Arc<super::lyric_editor::SharedEditorBridge>,
+    pub(super) pending_editor_row: Option<usize>,
     pub(super) desktop_rows_cache: Arc<Vec<Row>>,
     pub(super) desktop_candidates_cache: Arc<Vec<PickerEntry>>,
     pub(super) desktop_candidates_next_ms: f64,
@@ -149,6 +154,23 @@ pub struct PlayerView {
     picker_scroll_spring: oly_core::scroll::Spring,
     picker_capacity:usize,
     picker_kind: PickerKind,
+    picker_locked: bool,
+    cover_hover_enter_ms: Option<f64>,
+    cover_hover_leave_ms: Option<f64>,
+    last_cover_sub_rect: Option<Box4>,
+    hover_seek_enter_ms: Option<f64>,
+    hover_seek_preview_ms: Option<f64>,
+    fps_window_start_ms: f64,
+    fps_window_frames: u32,
+    fps_display: u32,
+    manual_search_open: bool,
+    manual_search_field: oly_ui::text_input::TextFieldState,
+    manual_search_prefill_untouched: bool,
+    manual_search_focused: bool,
+    manual_search_searching: bool,
+    manual_search_submitted: bool,
+    manual_search_candidates: Vec<oly_engine::types::Candidate>,
+    manual_search_scroll_spring: oly_core::scroll::Spring,
     chrome_wake_ms:f64,
     cursor_idle_ms: f64,
     cursor_hide_pending: bool,
@@ -177,15 +199,24 @@ pub struct PlayerView {
     island_drop: f32,
     cover_gone_at_ms: Option<f64>,
     compact_chrome_alpha: f32,
+    window_chrome_alpha: f32,
+    window_chrome_hide_pending: bool,
+    window_meta_glide: f32,
+    window_meta_hide_since: Option<f64>,
+    window_meta_wake_since: Option<f64>,
     album_meta_alpha: f32,
     cover_scale_spring: oly_core::scroll::Spring,
     cover_vis_spring: oly_core::scroll::Spring,
     fusion_mix_spring: oly_core::scroll::Spring,
+    extended_mix_spring: oly_core::scroll::Spring,
     fusion_enter_alpha: f32,
     fonts: fonts::Registration,
     doc: Option<LyricDoc>,
     doc_provider:String,
     doc_identity:Option<(String,String)>,
+    cached_artist_label: (String, String, String),
+    title_marquee: MarqueeSlot,
+    artist_marquee: MarqueeSlot,
     rows: Vec<Row>,
     lyric_timeline: super::playback::LyricTimeline,
     lines: Vec<oly_contracts::lyrics::AmllLine>,
@@ -281,6 +312,8 @@ pub struct PlayerView {
     /// then captures the scene that pass painted, so the PNG is the frame at
     /// the requested media time rather than one frame later.
     capture_ready: bool,
+    hdr_last_poll_ms: f64,
+    hdr_applied: (bool, u32, u32),
 }
 
 impl PlayerView {
@@ -343,6 +376,10 @@ impl PlayerView {
             desktop_child: None,
             desktop_child_view: None,
             desktop_bridge: super::desktop_lyrics::SharedDesktopBridge::new(),
+            editor_child: None,
+            editor_child_view: None,
+            editor_bridge: super::lyric_editor::SharedEditorBridge::new(),
+            pending_editor_row: None,
             desktop_rows_cache: Arc::new(Vec::new()),
             desktop_candidates_cache: Arc::new(Vec::new()),
             desktop_candidates_next_ms: 0.0,
@@ -358,7 +395,12 @@ impl PlayerView {
             wallpaper_control_bar_view: None,
             wallpaper_bridge: super::wallpaper::SharedWallpaperBridge::new(),
         };
-        let mut this = Self {settings_host:None,children,main_hwnd:None,window_shadow:oly_ui::window_shadow::WindowShadow::new(),wp:WallpaperRuntimeState::default(),last_local_scan_version:0,pending_import_rx:None,pending_folder_rx:None,pending_apple_login_rx:None,native_background:None,doc_auto_picked:false,auto_pick_persisted:false,qa_frame_sample:None,trans:TranslationSyncState::default(),pending_desktop_cfg_save:None,pressed_candidate:None,
+        let main_hwnd = if cfg.settings_only {
+            None
+        } else {
+            oly_ui::win32_window::hwnd_from_window(window)
+        };
+        let mut this = Self {settings_host:None,children,main_hwnd,window_shadow:oly_ui::window_shadow::WindowShadow::new(),wp:WallpaperRuntimeState::default(),last_local_scan_version:0,pending_import_rx:None,pending_folder_rx:None,pending_apple_login_rx:None,native_background:None,doc_auto_picked:false,auto_pick_persisted:false,qa_frame_sample:None,trans:TranslationSyncState::default(),pending_desktop_cfg_save:None,pressed_candidate:None,
             cfg,
             focus: cx.focus_handle(),
             scene: None,
@@ -376,10 +418,10 @@ impl PlayerView {
             shaper,
             display: Display::default(),
             settings:Settings::default(),
-            sync,pending_mode:None,active_switch_rubber:None,switch_rubbers:Vec::new(),segmented_drag:None,source_reorder_drag:None,pre_fullscreen_mode:2,last_fullscreen:false,always_on_top:false,applied_always_on_top:None,window_controls_alpha:0.0,pending_minimize:false,pending_quit:false,quitting:false,picker_scroll_spring:{let mut s=oly_core::scroll::Spring::new(0.0);s.update_params(oly_core::scroll::SpringParams::new(220.0,26.0));s},picker_capacity:4,picker_kind:PickerKind::Lyrics,chrome_wake_ms:0.,cursor_idle_ms:0.,cursor_hide_pending:false,slider_last_click:None,slider_fine_anchor:None,toast:None,toast_alpha:0.0,tooltip_hover:None,tooltip_alpha:0.0,tooltip_wake_pending:false,browse_idle_ms:0.,lyrics_user_hidden:false,lyrics_auto_hidden:start_idle,lyrics_user_force_shown:false,lyrics_center:{let mut s=oly_core::scroll::Spring::new(if start_idle {1.0} else {0.0});s.update_params(oly_core::scroll::SpringParams::new(140.0,22.0));s},lyrics_reveal_alpha:if start_idle {0.0} else {1.0},staged_mode:None,wide_size:None,last_window_bounds:None,
+            sync,pending_mode:None,active_switch_rubber:None,switch_rubbers:Vec::new(),segmented_drag:None,source_reorder_drag:None,pre_fullscreen_mode:2,last_fullscreen:false,always_on_top:false,applied_always_on_top:None,window_controls_alpha:0.0,pending_minimize:false,pending_quit:false,quitting:false,picker_scroll_spring:{let mut s=oly_core::scroll::Spring::new(0.0);s.update_params(oly_core::scroll::SpringParams::new(220.0,26.0));s},picker_capacity:4,picker_kind:PickerKind::Lyrics,picker_locked:false,cover_hover_enter_ms:None,cover_hover_leave_ms:None,last_cover_sub_rect:None,hover_seek_enter_ms:None,hover_seek_preview_ms:None,fps_window_start_ms:0.0,fps_window_frames:0,fps_display:0,manual_search_open:false,manual_search_field:oly_ui::text_input::TextFieldState::default(),manual_search_prefill_untouched:false,manual_search_focused:false,manual_search_searching:false,manual_search_submitted:false,manual_search_candidates:Vec::new(),manual_search_scroll_spring:{let mut s=oly_core::scroll::Spring::new(0.0);s.update_params(oly_core::scroll::SpringParams::new(220.0,26.0));s},chrome_wake_ms:0.,cursor_idle_ms:0.,cursor_hide_pending:false,slider_last_click:None,slider_fine_anchor:None,toast:None,toast_alpha:0.0,tooltip_hover:None,tooltip_alpha:0.0,tooltip_wake_pending:false,browse_idle_ms:0.,lyrics_user_hidden:false,lyrics_auto_hidden:start_idle,lyrics_user_force_shown:false,lyrics_center:{let mut s=oly_core::scroll::Spring::new(if start_idle {1.0} else {0.0});s.update_params(oly_core::scroll::SpringParams::new(140.0,22.0));s},lyrics_reveal_alpha:if start_idle {0.0} else {1.0},staged_mode:None,wide_size:None,last_window_bounds:None,
             mode_transition:None,geometry_memory:Default::default(),
             vol_sync:VolumeSyncState::default(),
-            motion_art:MotionSurfaceState::default(),cover_accent_hex:None,island_wake_ms:-10_000.0,island_drop:0.0,cover_gone_at_ms:None,compact_chrome_alpha:1.0,album_meta_alpha:1.0,
+            motion_art:MotionSurfaceState::default(),cover_accent_hex:None,island_wake_ms:-10_000.0,island_drop:0.0,cover_gone_at_ms:None,compact_chrome_alpha:1.0,window_chrome_alpha:1.0,window_chrome_hide_pending:false,window_meta_glide:0.0,window_meta_hide_since:None,window_meta_wake_since:None,album_meta_alpha:1.0,
             cover_scale_spring: {
                 let mut s = oly_core::scroll::Spring::new(1.0);
                 s.update_params(oly_core::scroll::SpringParams::new(260.0, 24.0));
@@ -395,10 +437,18 @@ impl PlayerView {
                 s.update_params(oly_core::scroll::SpringParams::new(72.0, 17.0));
                 s
             },
+            extended_mix_spring: {
+                let mut s = oly_core::scroll::Spring::new(0.0);
+                s.update_params(oly_core::scroll::SpringParams::new(72.0, 17.0));
+                s
+            },
             fusion_enter_alpha: 1.0,
             fonts: registration,
             doc: None,
             doc_provider:String::new(),doc_identity:None,
+            cached_artist_label: (String::new(), String::new(), String::new()),
+            title_marquee: MarqueeSlot::default(),
+            artist_marquee: MarqueeSlot::default(),
             rows: Vec::new(),
             lines: Vec::new(),
             position_ms: 0.0,
@@ -474,11 +524,33 @@ impl PlayerView {
             acts: 0,
             captured: false,
             capture_ready: false,
+            hdr_last_poll_ms: -2000.0,
+            hdr_applied: (false, 800, 100),
         };
 
         if this.cfg.start_mini {
             this.tool = ToolBarState::new(Mode::Mini);
             this.wide_size = Some((1272.0, 843.0));
+        }
+        match this.cfg.start_mode.as_deref() {
+            Some("window") => {
+                this.tool = ToolBarState::new(Mode::Window);
+            }
+            Some("album") => {
+                this.tool = ToolBarState::new(Mode::Album);
+                this.wide_size = Some((1272.0, 843.0));
+            }
+            Some("wallpaper") => {
+                this.tool = ToolBarState::new(Mode::Window);
+                this.wp.pending_enter = true;
+            }
+            Some("tray") => {
+                this.children.pending_minimize_to_tray = true;
+            }
+            Some("desktop") => {
+                this.children.pending_desktop_lyrics = true;
+            }
+            _ => {}
         }
         this.source = this.cfg.source.clone();
         if this.source == Source::Live {
@@ -487,6 +559,23 @@ impl PlayerView {
                 Err(error) => log::error!("live startup failed: {error:#}"),
             }
             this.playing = false;
+            #[cfg(windows)]
+            {
+                let ignore_browser = this
+                    .settings
+                    .config
+                    .pointer("/window/ignoreBrowserSmtc")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(true);
+                oly_platform_win::smtc::winrt::set_ignore_browser_smtc(ignore_browser);
+                let proxy = this
+                    .settings
+                    .config
+                    .pointer("/window/updateProxyUrl")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("");
+                oly_platform_win::http::set_update_proxy(proxy);
+            }
         }
         this.sync_profile_display();
         if !this.cfg.settings_only {
@@ -679,6 +768,23 @@ impl PlayerView {
         }
         let profile = self.settings.active_profile();
         self.display = Display::from_config_for(&self.settings.config, profile);
+        #[cfg(windows)]
+        if self.settings_host.is_none() {
+            let ignore_browser = self
+                .settings
+                .config
+                .pointer("/window/ignoreBrowserSmtc")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(true);
+            oly_platform_win::smtc::winrt::set_ignore_browser_smtc(ignore_browser);
+            let proxy = self
+                .settings
+                .config
+                .pointer("/window/updateProxyUrl")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            oly_platform_win::http::set_update_proxy(proxy);
+        }
         let player_offset = self.player_base_offset_ms();
         if (player_offset - self.prev_player_offset_ms).abs() > 1e-3 {
             self.prev_player_offset_ms = player_offset;
@@ -691,6 +797,53 @@ impl PlayerView {
         match load_fixture(path) {
             Ok((doc,provider)) => {self.doc_provider=provider;self.install_document(doc, true);},
             Err(error) => log::error!("fixture {}: {error:#}", path.display()),
+        }
+    }
+
+    /// Live-previews an edited document from the standalone Lyric Editor without overwriting disk.
+    pub fn apply_editor_live_preview(&mut self, doc: LyricDoc) {
+        self.lyrics_auto_hidden = doc.instrumental;
+        self.install_document(doc, false);
+    }
+
+    /// Persists an edited TTML document into `CustomLyricsStore` as highest priority and applies it.
+    pub fn save_editor_ttml(&mut self, ttml_raw: String, fallback_doc: LyricDoc) {
+        if let Some(live) = self.live.as_mut() {
+            match live.save_edited_lyric(&ttml_raw) {
+                Ok(entry) => {
+                    let doc = entry.doc();
+                    self.doc_auto_picked = false;
+                    self.auto_pick_persisted = false;
+                    self.doc_identity = Some(("custom".into(), entry.id));
+                    self.doc_provider = "custom".into();
+                    self.lyrics_auto_hidden = doc.instrumental;
+                    self.install_document(doc, false);
+                    self.show_toast("已保存本地编辑歌词");
+                    return;
+                }
+                Err(err) => {
+                    log::warn!("save edited lyric failed: {err}");
+                    self.show_toast(&format!("保存失败: {err}"));
+                }
+            }
+        }
+        self.install_document(fallback_doc, false);
+    }
+
+    pub fn editor_toggle_play(&mut self) {
+        if self.source == Source::Live {
+            self.live_toggle();
+        } else {
+            self.playing = !self.playing;
+        }
+    }
+
+    pub fn editor_seek_ms(&mut self, target_ms: f64) {
+        if self.source == Source::Live {
+            let _ = self.live_seek(target_ms);
+        } else {
+            self.position_ms = target_ms.clamp(0.0, self.duration_ms.max(target_ms));
+            self.lyric_prepare_smooth_seek();
         }
     }
 
@@ -796,6 +949,13 @@ impl PlayerView {
             self.scroll.engine_mut().reset(cur);
             self.scroll.set_thumb_held(false);
         }
+    }
+
+    pub(super) fn has_any_translation(&self) -> bool {
+        self.lines
+            .iter()
+            .any(|l| !l.translated_lyric.trim().is_empty())
+            || self.rows.iter().any(|r| !r.translation.trim().is_empty())
     }
 
     fn lyrics_hidden(&self) -> bool {

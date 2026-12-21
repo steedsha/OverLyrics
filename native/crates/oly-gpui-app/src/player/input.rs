@@ -12,36 +12,75 @@ pub fn more_size_with_media(view_height: f32, show_media: bool) -> (f64, f64) {
     more_size_for_rows(view_height, if show_media { 6 } else { 5 })
 }
 pub fn more_size_for_rows(view_height: f32, row_count: usize) -> (f64, f64) {
-    let base = 48.0_f32 + (row_count.max(1) as f32) * 36.0;
-    (256., base.min((view_height - 16.).max(112.)) as f64)
+    more_size_layout(view_height, row_count, false)
+}
+pub fn more_size_layout(view_height: f32, list_row_count: usize, has_tiles: bool) -> (f64, f64) {
+    if has_tiles {
+        let base = 112.0_f32 + (list_row_count.max(1) as f32) * 38.0 + 14.0;
+        (276.0, base.min((view_height - 16.0).max(160.0)) as f64)
+    } else {
+        let base = 52.0_f32 + (list_row_count.max(1) as f32) * 37.0 + 10.0;
+        (264.0, base.min((view_height - 16.0).max(112.0)) as f64)
+    }
 }
 pub fn mode_rect(r: Box4, i: u8) -> Box4 {
-    let cell_w = (r.w - 16.) / 4.;
+    let cell_w = (r.w - 16.0) / 4.0;
     Box4::new(
-        r.x + 8. + i as f32 * cell_w + 1.,
-        r.y + 7.,
-        (cell_w - 2.).max(16.),
-        30.,
+        r.x + 8.0 + i as f32 * cell_w + 1.0,
+        r.y + 9.0,
+        (cell_w - 2.0).max(16.0),
+        32.0,
     )
+}
+pub fn more_tile_rect(r: Box4, tile_idx: u8) -> Box4 {
+    let gap = 8.0;
+    let tile_w = ((r.w - 16.0 - gap) * 0.5).max(40.0);
+    let x = if tile_idx == 0 {
+        r.x + 8.0
+    } else {
+        r.x + 8.0 + tile_w + gap
+    };
+    Box4::new(x, r.y + 50.0, tile_w, 54.0)
 }
 pub fn row_rect(r: Box4, i: u8) -> Box4 {
     row_rect_count(r, i, MORE_LABELS.len())
 }
 pub fn row_rect_count(r: Box4, i: u8, count: usize) -> Box4 {
-    let h = (r.h - 48.) / count.max(1) as f32;
-    Box4::new(r.x + 6., r.y + 44. + i as f32 * h, r.w - 12., h - 1.)
+    more_row_rect(r, i, count, false)
+}
+pub fn more_row_rect(r: Box4, i: u8, count: usize, has_tiles: bool) -> Box4 {
+    let count = count.max(1);
+    let top_y = if has_tiles { 112.0 } else { 48.0 };
+    let divider_gap = if count > 1 && r.h >= 210.0 { 6.0 } else { 0.0 };
+    let bot_pad = if r.h >= 190.0 { 8.0 } else { 6.0 };
+    let avail_h = (r.h - top_y - bot_pad - divider_gap).max(count as f32 * 20.0);
+    let pitch = avail_h / count as f32;
+    let extra = if divider_gap > 0.0 && (i as usize) + 1 == count {
+        divider_gap
+    } else {
+        0.0
+    };
+    Box4::new(
+        r.x + 8.0,
+        r.y + top_y + i as f32 * pitch + extra,
+        (r.w - 16.0).max(40.0),
+        (pitch - 2.0).max(18.0),
+    )
 }
 pub fn sync_rect(r: Box4, plus: bool) -> Box4 {
     sync_rect_count(r, plus, MORE_LABELS.len())
 }
 pub fn sync_rect_count(r: Box4, plus: bool, count: usize) -> Box4 {
-    let row = row_rect_count(r, 0, count);
-    let btn_h = (row.h - 10.).clamp(18., 25.);
+    more_sync_rect(r, plus, count, false)
+}
+pub fn more_sync_rect(r: Box4, plus: bool, count: usize, has_tiles: bool) -> Box4 {
+    let row = more_row_rect(r, 0, count, has_tiles);
+    let btn_h = (row.h - 10.0).clamp(18.0, 25.0);
     let btn_y = row.y + (row.h - btn_h) * 0.5;
     Box4::new(
-        r.right() - if plus { 32. } else { 119. },
+        row.right() - if plus { 28.0 } else { 115.0 },
         btn_y,
-        24.,
+        24.0,
         btn_h,
     )
 }
@@ -105,6 +144,14 @@ mod tests {
         let with_media = more_size_with_media(800., true);
         let mr = Box4::new(0., 0., with_media.0 as f32, with_media.1 as f32);
         assert!(sync_rect_count(mr, false, 5).h <= 25.0);
+
+        let bento = more_size_layout(800., 4, true);
+        let br = Box4::new(0., 0., bento.0 as f32, bento.1 as f32);
+        let t0 = more_tile_rect(br, 0);
+        let t1 = more_tile_rect(br, 1);
+        assert!(t0.right() + 7.5 <= t1.x);
+        assert!(t0.bottom() < more_row_rect(br, 0, 4, true).y);
+        assert!(more_row_rect(br, 3, 4, true).bottom() <= br.bottom() - 6.0);
     }
 }
 

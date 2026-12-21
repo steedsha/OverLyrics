@@ -11,7 +11,7 @@ use amll_lyrics_core::{
     SpringFeel as CoreSpringFeel, WordRenderState,
 };
 use amll_lyrics_d3d11::{
-    DesktopLyricScene, DesktopVertCol, DesktopVertToken, LyricSurfaceRenderer, OutputAlphaMode,
+    DesktopLyricScene, DesktopVertCol, DesktopVertToken, LyricSurfaceRenderer,
 };
 use gpui_kit::{CustomSurfaceHandle, Window};
 
@@ -75,27 +75,16 @@ impl DesktopAmllBridge {
             self.init_failed = true;
             return false;
         };
-        let mapped_paths = crate::player::fonts::mapped_font_paths();
-        let created = if !mapped_paths.is_empty() {
-            LyricSurfaceRenderer::from_device_with_font_files(device, context, mapped_paths)
-        } else {
-            let blobs = crate::player::fonts::decompress_embedded_fonts();
-            let refs: Vec<&[u8]> = blobs.iter().map(Vec::as_slice).collect();
-            if refs.is_empty() {
-                LyricSurfaceRenderer::from_device(device, context)
-            } else {
-                LyricSurfaceRenderer::from_device_with_fonts(device, context, &refs)
-            }
-        };
-        match created {
-            Ok(mut renderer) => {
-                renderer.set_output_alpha_mode(OutputAlphaMode::Straight);
+        match crate::player::amll_bridge::create_amll_renderer(
+            device,
+            context,
+            "Desktop Lyrics AMLL D3D11 engine",
+        ) {
+            Some(renderer) => {
                 self.renderer = Some(renderer);
-                log::info!("Desktop Lyrics AMLL D3D11 engine initialized");
                 true
             }
-            Err(err) => {
-                log::warn!("Desktop AMLL D3D11 init failed ({err:#}); falling back to classic");
+            None => {
                 self.init_failed = true;
                 false
             }
@@ -224,7 +213,7 @@ pub(super) fn rgb_u32_to_f32(rgb: u32) -> [f32; 3] {
 fn build_desktop_style(d: &Display, text_color: u32) -> LyricStyle {
     let font_weight = d.weight.round().clamp(100.0, 900.0) as u32;
     let cjk_font_weight = if d.trans_font_family == "檎风黑体 CHS" {
-        500
+        font_weight.clamp(550, 700)
     } else {
         font_weight
     };

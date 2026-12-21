@@ -22,7 +22,7 @@ use oly_platform_win::audio::{
 use oly_platform_win::media::VideoDecoder;
 use oly_render::background::artwork::{PreparedArtwork, RgbaImage, prepare_artwork};
 use oly_render::background::fusion::{FusionSmoother, PosterBlendParams, VideoColorSync};
-use oly_render::background::fusion_gpu::{FusionCompositor, StaticCoverTexture};
+use oly_render::background::fusion_gpu::{FusionCompositor, StaticCoverTexture, VideoFrameSampler};
 use oly_render::background::gpu::{BackgroundRenderer, Sampling};
 use oly_render::background::lifecycle::BackgroundClock;
 use oly_render::background::presentation::{WindowMode, immersion_scrim};
@@ -126,6 +126,7 @@ pub struct FusionFrame {
     pub enabled: bool,
     pub output_size: (u32, u32),
     pub fusion_mix: f32,
+    pub extended_mix: f32,
     pub enter_alpha: f32,
     pub pump_motion: bool,
     pub lyrics_x_norm: f32,
@@ -141,6 +142,7 @@ impl Default for FusionFrame {
             enabled: false,
             output_size: (1, 1),
             fusion_mix: 1.0,
+            extended_mix: 0.0,
             enter_alpha: 1.0,
             pump_motion: true,
             lyrics_x_norm: 0.490,
@@ -159,6 +161,7 @@ pub struct PlayerScene {
     background: Option<BackgroundRenderer>,
     background_clock: BackgroundClock,
     fusion: Option<FusionCompositor>,
+    video_sampler: Option<VideoFrameSampler>,
     fusion_static_cover: Option<StaticCoverTexture>,
     fusion_prev_cover: Option<StaticCoverTexture>,
     fusion_last_cover_sig: Option<(usize, u64)>,
@@ -166,6 +169,7 @@ pub struct PlayerScene {
     fusion_smoother: FusionSmoother,
     video_sync: VideoColorSync,
     fusion_active_output: bool,
+    hdr_16f: bool,
     bg_texture_gen: u64,
     audio: Option<AudioMonitor>,
     beat: BeatConfig,
@@ -204,6 +208,7 @@ impl PlayerScene {
             background,
             background_clock: BackgroundClock::new(),
             fusion: None,
+            video_sampler: None,
             fusion_static_cover: None,
             fusion_prev_cover: None,
             fusion_last_cover_sig: None,
@@ -211,6 +216,7 @@ impl PlayerScene {
             fusion_smoother: FusionSmoother::default(),
             video_sync: VideoColorSync::default(),
             fusion_active_output: false,
+            hdr_16f: false,
             bg_texture_gen: 1,
             audio: None,
             beat: BeatConfig::default(),
@@ -241,6 +247,34 @@ impl PlayerScene {
         &self.context
     }
 
+    pub fn set_hdr_precision(&mut self, enabled: bool) {
+        if self.hdr_16f == enabled {
+            return;
+        }
+        self.hdr_16f = enabled;
+        let mut changed = false;
+        let bg_16f = enabled || self.fusion_active_output;
+        if let Some(bg) = self.background.as_mut() {
+            if bg.is_hdr_precision() != bg_16f {
+                if let Err(err) = bg.set_hdr_precision(bg_16f) {
+                    log::warn!("background HDR precision switch failed: {err:#}");
+                } else if !self.fusion_active_output {
+                    changed = true;
+                }
+            }
+        }
+        if let Some(comp) = self.fusion.as_mut() {
+            if let Err(err) = comp.set_hdr_precision(enabled) {
+                log::warn!("fusion HDR precision switch failed: {err:#}");
+            } else {
+                changed = true;
+            }
+        }
+        if changed {
+            self.bg_texture_gen = self.bg_texture_gen.wrapping_add(1);
+        }
+    }
+
     pub fn set_beat(&mut self, beat: BeatConfig) {
         self.beat = beat;
         if beat.active && beat.enabled {
@@ -258,18 +292,26 @@ impl PlayerScene {
         self.audio = None;
     }
 
-    pub fn clear_cover(&mut self) {
-        if let Some(background) = self.background.as_mut() { background.clear(); }
+    pub fn clear_static_cover(&mut self) {
         self.fusion_static_cover = None;
         self.fusion_prev_cover = None;
         self.fusion_last_cover_sig = None;
         self.static_prepared = None;
+        self.cover_size = (0, 0);
+        if self.fusion_active_output && !self.has_motion_frame() {
+            self.fusion_active_output = false;
+            self.bg_texture_gen = self.bg_texture_gen.wrapping_add(1);
+        }
+    }
+
+    pub fn clear_cover(&mut self) {
+        if let Some(background) = self.background.as_mut() { background.clear(); }
+        self.clear_static_cover();
         self.video_sync.reset();
         if self.fusion_active_output {
             self.fusion_active_output = false;
             self.bg_texture_gen = self.bg_texture_gen.wrapping_add(1);
         }
-        self.cover_size = (0, 0);
     }
 
     pub fn has_background(&self) -> bool {
@@ -318,54 +360,69 @@ impl PlayerScene {
 
     /// Install a decoded cover as the immersion background's artwork.
     pub fn set_cover(&mut self, cover: &Cover) -> Result<()> {
-        self.set_cover_with_options(cover, true)
+        self.set_cover_with_options(cover, true, true)
     }
 
     /// Install a decoded cover, optionally skipping `BackgroundRenderer::set_artwork`
     /// (used for same-track HD resolution upgrades so the live background doesn't
-    /// visibly re-warm or flash mid-track).
-    pub fn set_cover_with_options(&mut self, cover: &Cover, update_background: bool) -> Result<()> {
+    /// visibly re-warm or flash mid-track). `retire_motion` must be true ONLY when
+    /// the active video decoder belongs to an outgoing track frozen for crossfade,
+    /// never when a late cover arrives for the track whose motion cover is already playing.
+    pub fn set_cover_with_options(
+        &mut self,
+        cover: &Cover,
+        update_background: bool,
+        retire_motion: bool,
+    ) -> Result<()> {
         self.cover_size = (cover.width, cover.height);
         self.static_prepared = Some(cover.prepared.clone());
         if update_background {
             self.video_sync.reset();
         }
-        if self.fusion_last_cover_sig != Some(cover.sig) {
-            if let Ok(tex) = StaticCoverTexture::from_rgba(&self.device, &cover.rgba) {
-                // On track switch while a previous motion cover was frozen on screen,
-                // snapshot its final GPU frame as `fusion_prev_cover` and retire the old
-                // decoder cleanly so the new track crossfades directly from the motion frame
-                // without flashing back to the previous track's static art.
-                let mut captured_motion = None;
-                if update_background {
-                    if let Some(video) = self.video.as_ref().filter(|v| v.frame_rendered) {
-                        let avg = if self.video_sync.is_synced() {
-                            self.video_sync.avg_luma()
-                        } else {
-                            self.fusion_smoother.avg_luma
-                        };
-                        let bot = if self.video_sync.is_synced() {
-                            self.video_sync.bottom_luma()
-                        } else {
-                            self.fusion_smoother.bottom_luma
-                        };
-                        captured_motion = StaticCoverTexture::from_texture_copy(
-                            &self.device,
-                            &self.context,
-                            &video.renderer.output_texture(),
-                            avg,
-                            bot,
-                        )
-                        .ok();
-                        self.clear_motion();
+        if self.fusion_last_cover_sig != Some(cover.sig) || self.fusion_static_cover.is_none() {
+            match StaticCoverTexture::from_rgba(&self.device, &cover.rgba) {
+                Ok(tex) => {
+                    // On track switch while a previous motion cover was frozen on screen,
+                    // snapshot its final GPU frame as `fusion_prev_cover` and retire the old
+                    // decoder cleanly so the new track crossfades directly from the motion frame
+                    // without flashing back to the previous track's static art.
+                    let mut captured_motion = None;
+                    if retire_motion {
+                        if let Some(video) = self.video.as_ref().filter(|v| v.frame_rendered) {
+                            let avg = if self.video_sync.is_synced() {
+                                self.video_sync.avg_luma()
+                            } else {
+                                self.fusion_smoother.avg_luma
+                            };
+                            let bot = if self.video_sync.is_synced() {
+                                self.video_sync.bottom_luma()
+                            } else {
+                                self.fusion_smoother.bottom_luma
+                            };
+                            captured_motion = StaticCoverTexture::from_texture_copy(
+                                &self.device,
+                                &self.context,
+                                &video.renderer.output_texture(),
+                                avg,
+                                bot,
+                            )
+                            .ok();
+                            self.clear_motion();
+                        }
                     }
+                    self.fusion_prev_cover =
+                        captured_motion.or_else(|| self.fusion_static_cover.take());
+                    if self.fusion_prev_cover.is_none() {
+                        self.fusion_smoother = FusionSmoother::new(tex.avg_luma, tex.bottom_luma);
+                    }
+                    self.fusion_static_cover = Some(tex);
+                    self.fusion_last_cover_sig = Some(cover.sig);
                 }
-                self.fusion_prev_cover = captured_motion.or_else(|| self.fusion_static_cover.take());
-                if self.fusion_prev_cover.is_none() {
-                    self.fusion_smoother = FusionSmoother::new(tex.avg_luma, tex.bottom_luma);
+                Err(err) => {
+                    log::warn!("fusion static cover upload failed: {err:#}");
+                    self.fusion_static_cover = None;
+                    self.fusion_last_cover_sig = None;
                 }
-                self.fusion_static_cover = Some(tex);
-                self.fusion_last_cover_sig = Some(cover.sig);
             }
         }
         if update_background {
@@ -517,6 +574,15 @@ impl PlayerScene {
         let mut frame_beat_wobble = 0.0f32;
         if render_background {
             if let Some(background) = self.background.as_mut() {
+                // Keep `BackgroundRenderer` in lossless undithered RGBA16F whenever
+                // Fusion will sample it (eliminating double-dither and 8-bit truncation);
+                // in Classic mode match the swap chain format (BGRA8 SDR or RGBA16F HDR).
+                let want_bg_16f = self.hdr_16f || fusion_cfg.enabled;
+                if background.is_hdr_precision() != want_bg_16f {
+                    if background.set_hdr_precision(want_bg_16f).is_ok() && !self.fusion_active_output {
+                        self.bg_texture_gen = self.bg_texture_gen.wrapping_add(1);
+                    }
+                }
                 let sim_clock = self.sim_clock_ms.get_or_insert(now_ms);
 
                 let is_paused = !playing;
@@ -640,6 +706,40 @@ impl PlayerScene {
             self.fusion_prev_cover = None;
         }
 
+        // Live 64x64 motion cover colour sync (runs for both Classic and Fusion
+        // immersion backgrounds so colour blobs always follow the live video cover).
+        let bg_ready = self.background.as_ref().is_some_and(BackgroundRenderer::is_ready);
+        if render_background && bg_ready {
+            if let Some(video) = self.video.as_ref().filter(|v| v.frame_rendered) {
+                if self.video_sync.should_sample(now_ms, !playing) {
+                    if self.video_sampler.is_none() {
+                        match VideoFrameSampler::new(&self.device, self.context.clone()) {
+                            Ok(sampler) => self.video_sampler = Some(sampler),
+                            Err(err) => log::warn!("video colour sampler init: {err:#}"),
+                        }
+                    }
+                    if let Some(sampler) = self.video_sampler.as_mut() {
+                        if let Ok(Some((frame_img, avg_luma, bottom_luma))) =
+                            sampler.sample_srv_64x64(video.renderer.output_srv())
+                        {
+                            if let Some(mood_img) = self.video_sync.ingest_frame(
+                                now_ms,
+                                &frame_img,
+                                avg_luma,
+                                bottom_luma,
+                            ) {
+                                if let Some(bg) = self.background.as_mut() {
+                                    let _ = bg.set_artwork(&prepare_artwork(&mood_img));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else if !render_background {
+            self.video_sampler = None;
+        }
+
         // Fusion full-bleed poster -> live background composite pass.
         if !fusion_cfg.enabled {
             // Keep the compiled FusionCompositor alive while immersion background
@@ -653,20 +753,11 @@ impl PlayerScene {
                 self.fusion_active_output = false;
                 self.bg_texture_gen = self.bg_texture_gen.wrapping_add(1);
             }
-            if self.video_sync.is_synced() {
-                self.video_sync.reset();
-                if let (Some(bg), Some(prep)) =
-                    (self.background.as_mut(), self.static_prepared.as_ref())
-                {
-                    let _ = bg.set_artwork(prep);
-                }
-            }
             return Ok(());
         }
 
         let live_motion_ready = self.video.as_ref().is_some_and(|v| v.frame_rendered);
         let has_poster = live_motion_ready || self.fusion_static_cover.is_some();
-        let bg_ready = self.background.as_ref().is_some_and(BackgroundRenderer::is_ready);
         if render_background && bg_ready && has_poster {
             let out_w = fusion_cfg.output_size.0.max(1);
             let out_h = fusion_cfg.output_size.1.max(1);
@@ -678,7 +769,10 @@ impl PlayerScene {
                     out_w,
                     out_h,
                 ) {
-                    Ok(comp) => {
+                    Ok(mut comp) => {
+                        if self.hdr_16f {
+                            let _ = comp.set_hdr_precision(true);
+                        }
                         self.fusion = Some(comp);
                         resized_or_new = true;
                     }
@@ -695,26 +789,6 @@ impl PlayerScene {
             }
 
             if let Some(comp) = self.fusion.as_mut() {
-                // Live 64x64 motion cover colour sync (non-blocking double-buffered readback).
-                if let Some(video) = self.video.as_ref().filter(|v| v.frame_rendered) {
-                    if self.video_sync.should_sample(now_ms, !playing) {
-                        if let Ok(Some((frame_img, avg_luma, bottom_luma))) =
-                            comp.sample_srv_64x64(video.renderer.output_srv())
-                        {
-                            if let Some(mood_img) = self.video_sync.ingest_frame(
-                                now_ms,
-                                &frame_img,
-                                avg_luma,
-                                bottom_luma,
-                            ) {
-                                if let Some(bg) = self.background.as_mut() {
-                                    let _ = bg.set_artwork(&prepare_artwork(&mood_img));
-                                }
-                            }
-                        }
-                    }
-                }
-
                 let static_luma = self
                     .fusion_static_cover
                     .as_ref()
@@ -860,7 +934,7 @@ impl PlayerScene {
                     poster_b_dims: [
                         poster_b_size.0.max(1) as f32,
                         poster_b_size.1.max(1) as f32,
-                        0.0,
+                        fusion_cfg.extended_mix.clamp(0.0, 1.0),
                         0.0,
                     ],
                 };
@@ -885,8 +959,8 @@ impl PlayerScene {
             video.decoder.release();
         }
         self.video = None;
-        if let Some(comp) = self.fusion.as_mut() {
-            comp.reset_video_sampler();
+        if let Some(sampler) = self.video_sampler.as_mut() {
+            sampler.reset();
         }
         if self.video_sync.is_synced() {
             self.video_sync.reset();

@@ -141,10 +141,12 @@ pub(super) fn build_word_motion_groups(
                 } else {
                     long_syllable_ms.max(350)
                 };
-                let min_ms_per_char = if is_last_word { 115.0 } else { 135.0 };
+                let min_ms_per_char = if is_last_word { 110.0 } else { 130.0 };
                 let ms_per_char = syl_dur as f64 / eff_chars as f64;
+                // Allow longer held words (e.g. `bloodstream`, 11 chars) to emphasize cohesively
+                // while ms_per_char still blocks rapid spoken words.
                 (
-                    eff_chars <= 9 && syl_dur >= th && ms_per_char >= min_ms_per_char,
+                    eff_chars <= 14 && syl_dur >= th && ms_per_char >= min_ms_per_char,
                     th,
                 )
             };
@@ -177,6 +179,42 @@ pub(super) fn build_word_motion_groups(
             }
         };
         word_emphasis.push(emp);
+    }
+
+    // Temporarily promote multi-syllable Latin words (e.g. Apple Music `e`+`nou`+`gh?`)
+    // so the entire cohesive word lifts and glows together instead of splitting mid-word.
+    let mut group_counts = vec![0usize; groups.len()];
+    let mut group_has_emp = vec![false; groups.len()];
+    for (wi, &g_idx) in word_to_group.iter().enumerate() {
+        group_counts[g_idx] += 1;
+        if word_emphasis[wi].is_some() {
+            group_has_emp[g_idx] = true;
+        }
+    }
+    let last_group = last_non_ws.map(|wi| word_to_group[wi]);
+    for (wi, &g_idx) in word_to_group.iter().enumerate() {
+        if group_counts[g_idx] <= 1 || !group_has_emp[g_idx] {
+            continue;
+        }
+        let has_cjk = line.words[wi].word.chars().any(is_cjk);
+        if has_cjk {
+            continue;
+        }
+        let g = &groups[g_idx];
+        let g_is_last = last_group == Some(g_idx);
+        let g_th = if g_is_last {
+            (long_syllable_ms - 100).max(350)
+        } else {
+            long_syllable_ms.max(350)
+        };
+        word_emphasis[wi] = Some(SyllableEmphasis {
+            duration_ms: (g.end_ms - g.start_ms).max(0),
+            start_ms: g.start_ms,
+            threshold_ms: g_th,
+            is_last_word: g_is_last,
+            chars: Vec::new(),
+            body_char_count: 0,
+        });
     }
 
     (groups, word_to_group, word_emphasis)
@@ -218,20 +256,22 @@ pub(super) fn eval_syllable_emphasis(
 
     let word_u = (elapsed_w / total_window_ms).clamp(0.0, 1.0) as f32;
     let word_wave = skewed_cosine_wave(word_u, 0.34);
-    let rise_ms = (held_ms * 0.22).clamp(180.0, 340.0);
+    let rise_ms = (held_ms * 0.30).clamp(220.0, 460.0);
     let rise_env = smoothstep01((elapsed_w / rise_ms) as f32);
     let release_start = held_ms * 0.84;
-    let release_span = (total_window_ms - release_start).max(240.0);
+    let release_span = (total_window_ms - release_start).max(260.0);
     let fall_env = 1.0 - smoothstep01(((elapsed_w - release_start) / release_span) as f32);
     let word_sustain = rise_env * fall_env;
 
-    let lift_mult = 0.65 + 0.35 * word_lift_scale;
-    let scale_boost = (word_wave * strength * 0.045 * line_settle).min(0.048);
+    let lift_mult = 0.72 + 0.38 * word_lift_scale;
+    // Emphasize a graceful slow vertical lift & subtle 3D pop (Apple Music style)
+    // instead of relying purely on harsh glow bloom.
+    let scale_boost = (word_wave * strength * 0.056 * line_settle).min(0.062);
     if motion_live {
         *w_scale = 1.0 + scale_boost;
-        *lift_em = base_lift_em - word_wave * strength * 0.052 * lift_mult * line_settle;
+        *lift_em = base_lift_em - word_wave * strength * 0.068 * lift_mult * line_settle;
     }
-    *glow_alpha = ((0.55 * word_sustain + 0.45 * word_wave) * strength * 0.92).min(0.95);
+    *glow_alpha = ((0.52 * word_sustain + 0.48 * word_wave) * strength * 0.82).min(0.90);
     if *glow_alpha > 0.005 {
         *glow_blur_em = 0.24;
     }

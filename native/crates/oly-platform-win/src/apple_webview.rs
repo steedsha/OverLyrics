@@ -67,13 +67,14 @@ fn run_login_window_blocking() -> Result<String, String> {
         RegisterClassW, SM_CXSCREEN, SM_CYSCREEN, SW_SHOW, SetTimer, ShowWindow, TranslateMessage,
         WM_CLOSE, WM_DESTROY, WM_SIZE, WM_TIMER, WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
     };
-    use windows::core::{Interface, w};
+    use windows::core::{Interface, PCWSTR, PWSTR, w};
 
     struct LoginState {
         controller: Option<ICoreWebView2Controller>,
         webview: Option<ICoreWebView2>,
         result: Option<Result<String, String>>,
         polling: bool,
+        closed: bool,
     }
 
     thread_local! {
@@ -135,21 +136,27 @@ fn run_login_window_blocking() -> Result<String, String> {
                                 if unsafe { list.Count(&mut count) }.is_ok() {
                                     for i in 0..count {
                                         if let Ok(cookie) = unsafe { list.GetValueAtIndex(i) } {
-                                            let mut name_ptr =
-                                                webview2_com::pwstr_from_str("");
-                                            let mut val_ptr =
-                                                webview2_com::pwstr_from_str("");
-                                            if unsafe { cookie.Name(&mut name_ptr) }.is_ok()
-                                                && unsafe { cookie.Value(&mut val_ptr) }.is_ok()
+                                            let mut name_ptr = PWSTR::null();
+                                            let mut val_ptr = PWSTR::null();
+                                            let got_name = unsafe { cookie.Name(&mut name_ptr) }.is_ok();
+                                            let got_val = got_name
+                                                && unsafe { cookie.Value(&mut val_ptr) }.is_ok();
+                                            let name = if !name_ptr.is_null() {
+                                                take_pwstr(name_ptr)
+                                            } else {
+                                                String::new()
+                                            };
+                                            let val = if !val_ptr.is_null() {
+                                                take_pwstr(val_ptr)
+                                            } else {
+                                                String::new()
+                                            };
+                                            if got_val
+                                                && name == "media-user-token"
+                                                && val.trim().len() >= 32
                                             {
-                                                let name = take_pwstr(name_ptr);
-                                                let val = take_pwstr(val_ptr);
-                                                if name == "media-user-token"
-                                                    && val.trim().len() >= 32
-                                                {
-                                                    found_token = Some(val.trim().to_string());
-                                                    break;
-                                                }
+                                                found_token = Some(val.trim().to_string());
+                                                break;
                                             }
                                         }
                                     }
@@ -157,15 +164,17 @@ fn run_login_window_blocking() -> Result<String, String> {
                             }
                             let mut st = st_done.borrow_mut();
                             st.polling = false;
-                            if let Some(token) = found_token {
-                                st.result = Some(Ok(token));
-                                unsafe {
-                                    let _ = PostMessageW(
-                                        Some(HWND(hwnd_raw as *mut core::ffi::c_void)),
-                                        WM_CLOSE,
-                                        WPARAM(0),
-                                        LPARAM(0),
-                                    );
+                            if !st.closed {
+                                if let Some(token) = found_token {
+                                    st.result = Some(Ok(token));
+                                    unsafe {
+                                        let _ = PostMessageW(
+                                            Some(HWND(hwnd_raw as *mut core::ffi::c_void)),
+                                            WM_CLOSE,
+                                            WPARAM(0),
+                                            LPARAM(0),
+                                        );
+                                    }
                                 }
                             }
                             Ok(())
@@ -180,6 +189,11 @@ fn run_login_window_blocking() -> Result<String, String> {
                 LRESULT(0)
             }
             WM_CLOSE => {
+                LOGIN_STATE.with(|cell| {
+                    if let Some(st) = cell.borrow().as_ref() {
+                        st.borrow_mut().closed = true;
+                    }
+                });
                 unsafe {
                     let _ = KillTimer(Some(hwnd), POLL_TIMER_ID);
                     let _ = DestroyWindow(hwnd);
@@ -187,6 +201,14 @@ fn run_login_window_blocking() -> Result<String, String> {
                 LRESULT(0)
             }
             WM_DESTROY => {
+                LOGIN_STATE.with(|cell| {
+                    if let Some(st) = cell.borrow().as_ref() {
+                        let mut st = st.borrow_mut();
+                        st.closed = true;
+                        st.webview = None;
+                        st.controller = None;
+                    }
+                });
                 unsafe { PostQuitMessage(0) };
                 LRESULT(0)
             }
@@ -203,6 +225,7 @@ fn run_login_window_blocking() -> Result<String, String> {
         webview: None,
         result: None,
         polling: false,
+        closed: false,
     }));
     LOGIN_STATE.with(|cell| *cell.borrow_mut() = Some(state.clone()));
 
@@ -266,7 +289,10 @@ fn run_login_window_blocking() -> Result<String, String> {
     let hwnd_raw = hwnd.0 as isize;
     let env_handler = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(
         move |hr, env: Option<ICoreWebView2Environment>| {
-            if hr.is_err() || env.is_none() {
+            if state_env.borrow().closed {
+                return Ok(());
+            }
+            let Some(env) = env.filter(|_| hr.is_ok()) else {
                 state_env.borrow_mut().result = Some(Err(ERR_WEBVIEW2_UNAVAILABLE.into()));
                 unsafe {
                     let _ = PostMessageW(
@@ -277,12 +303,14 @@ fn run_login_window_blocking() -> Result<String, String> {
                     );
                 }
                 return Ok(());
-            }
-            let env = env.unwrap();
+            };
             let state_ctrl = state_env.clone();
             let ctrl_handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
                 move |hr, ctrl: Option<ICoreWebView2Controller>| {
-                    if hr.is_err() || ctrl.is_none() {
+                    if state_ctrl.borrow().closed {
+                        return Ok(());
+                    }
+                    let Some(ctrl) = ctrl.filter(|_| hr.is_ok()) else {
                         state_ctrl.borrow_mut().result = Some(Err(ERR_WEBVIEW2_UNAVAILABLE.into()));
                         unsafe {
                             let _ = PostMessageW(
@@ -293,8 +321,7 @@ fn run_login_window_blocking() -> Result<String, String> {
                             );
                         }
                         return Ok(());
-                    }
-                    let ctrl = ctrl.unwrap();
+                    };
                     let h = HWND(hwnd_raw as *mut core::ffi::c_void);
                     let mut rc = RECT::default();
                     if unsafe { GetClientRect(h, &mut rc) }.is_ok() {
@@ -320,7 +347,7 @@ fn run_login_window_blocking() -> Result<String, String> {
 
     let env_res = unsafe {
         CreateCoreWebView2EnvironmentWithOptions(
-            webview2_com::pwstr_from_str(""),
+            PCWSTR::null(),
             user_data_w,
             None,
             &env_handler,

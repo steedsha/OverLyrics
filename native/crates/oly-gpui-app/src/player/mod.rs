@@ -27,6 +27,7 @@ pub mod transition;
 pub mod versions;
 pub mod translation;
 pub mod desktop_lyrics;
+pub mod lyric_editor;
 pub mod tray;
 pub mod close_dialog;
 pub mod wallpaper;

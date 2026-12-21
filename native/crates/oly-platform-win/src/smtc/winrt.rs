@@ -150,8 +150,34 @@ fn init_mta() -> Option<bool> {
     (hr.0 == RPC_E_CHANGED_MODE).then_some(false)
 }
 
+static IGNORE_BROWSER_SMTC: AtomicBool = AtomicBool::new(true);
+
+pub fn set_ignore_browser_smtc(ignore: bool) {
+    IGNORE_BROWSER_SMTC.store(ignore, Ordering::Relaxed);
+}
+
+pub fn is_browser_app(app_id: &str) -> bool {
+    let low = app_id.to_lowercase();
+    [
+        "chrome",
+        "msedge",
+        "microsoftedge",
+        "firefox",
+        "brave",
+        "opera",
+        "vivaldi",
+        "arc.",
+        "chromium",
+        "360chrome",
+        "qqbrowser",
+        "sogouexplorer",
+    ]
+    .iter()
+    .any(|tok| low.contains(tok))
+}
+
 /// True when AMSMTCFix signals `Local\AMSMTCFix_Active` in the current session.
-fn is_amsmtcfix_active() -> bool {
+pub fn is_amsmtcfix_active() -> bool {
     use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
     use windows::Win32::System::Threading::{
         OpenEventW, SYNCHRONIZATION_SYNCHRONIZE, WaitForSingleObject,
@@ -445,10 +471,15 @@ fn poll_once(
         handles.push((session, playback, timeline));
     }
 
+    let ignore_browsers = IGNORE_BROWSER_SMTC.load(Ordering::Relaxed);
     let active_indices: Vec<usize> = candidates
         .iter()
         .enumerate()
-        .filter(|(_, c)| c.status != session::CLOSED && !c.app.is_empty())
+        .filter(|(_, c)| {
+            c.status != session::CLOSED
+                && !c.app.is_empty()
+                && (!ignore_browsers || !is_browser_app(&c.app))
+        })
         .map(|(i, _)| i)
         .collect();
     // Drop cached titles for closed sessions so the map stays bounded.
@@ -480,7 +511,26 @@ fn poll_once(
         sink.sessions(sessions_info);
     }
 
-    let Some(index) = session::pick_with_pin(&candidates, sticky.as_deref(), pinned) else {
+    let filtered_candidates: Vec<Candidate> = if ignore_browsers {
+        candidates
+            .iter()
+            .map(|c| {
+                if is_browser_app(&c.app) {
+                    Candidate {
+                        app: String::new(),
+                        status: session::CLOSED,
+                        last_updated_ms: 0,
+                        known_title: false,
+                    }
+                } else {
+                    c.clone()
+                }
+            })
+            .collect()
+    } else {
+        candidates.clone()
+    };
+    let Some(index) = session::pick_with_pin(&filtered_candidates, sticky.as_deref(), pinned) else {
         return Tick::Idle;
     };
     let (session, playback, timeline) = &handles[index];
@@ -638,8 +688,8 @@ fn poll_once(
     };
     if key_changed {
         *previous_cover_hash = cover.as_ref().map(|(h, _)| *h);
-        *cover_retry_until_ms = now + 3000;
-        *cover_retries_left = 5;
+        *cover_retry_until_ms = now + 8000;
+        *cover_retries_left = 20;
         *cover = read_hashed(&props);
         *cover_key = key.clone();
         if cover.as_ref().map(|(h, _)| *h).is_some_and(|h| Some(h) != *previous_cover_hash) {
@@ -658,7 +708,9 @@ fn poll_once(
         let fresh = read_hashed(&props);
         let fresh_hash = fresh.as_ref().map(|(h, _)| *h);
         let cur_hash = cover.as_ref().map(|(h, _)| *h);
-        if dirty || (fresh.is_some() && (cover.is_none() || fresh_hash != cur_hash)) {
+        if (fresh.is_some() && (cover.is_none() || fresh_hash != cur_hash))
+            || (dirty && *cover_retries_left == 0)
+        {
             *cover = fresh;
         }
         if cover.as_ref().map(|(h, _)| *h).is_some_and(|h| Some(h) != *previous_cover_hash) {

@@ -71,10 +71,11 @@ pub struct LiveSession {
     pub local_folder: oly_engine::local_folder::LocalFolderScanner,
     pub media_sessions: Vec<oly_platform_win::smtc::MediaSessionInfo>,
     pub pinned_media_app: Option<String>,
-    cover_requested: Option<(u64, Option<ArtworkSourceKey>)>,
+    cover_requested: Option<(u64, bool, Option<ArtworkSourceKey>)>,
     /// ABA-free fast-path pointer check so steady 60-240 Hz frames skip full FNV-1a hashing
     /// when `LiveModel::packet.cover_bytes` still points to the same live `Arc<[u8]>`.
-    cover_bytes_last: Option<(u64, std::sync::Weak<[u8]>)>,
+    /// Also tracks `hd_enabled` so toggling HD cover upgrade OFF->ON re-triggers for the current track.
+    cover_bytes_last: Option<(u64, bool, std::sync::Weak<[u8]>)>,
 }
 
 #[cfg(windows)]
@@ -107,7 +108,31 @@ impl LiveSession {
         self.custom_lyrics.remove(id)
     }
 
-    pub fn request_artwork(&mut self) {
+    pub fn save_edited_lyric(
+        &mut self,
+        ttml_raw: &str,
+    ) -> Result<oly_engine::custom_lyrics::CustomLyricEntry, String> {
+        let packet = self
+            .model
+            .packet
+            .as_ref()
+            .filter(|p| !p.is_idle_state())
+            .ok_or_else(|| "当前没有正在播放的曲目".to_string())?;
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        self.custom_lyrics.save_edited_ttml(
+            &packet.track_key(),
+            &packet.title,
+            &packet.artist,
+            &packet.album,
+            (packet.duration_ms > 0.0).then_some(packet.duration_ms),
+            ttml_raw,
+            now_ms,
+        )
+    }
+
+    pub fn request_artwork(&mut self, hd_enabled: bool) {
         let generation = self.model.generation();
         if let Some(bytes_arc) = self
             .model
@@ -115,8 +140,9 @@ impl LiveSession {
             .as_ref()
             .and_then(|p| p.cover_bytes.as_ref())
         {
-            if let Some((g, prev_weak)) = self.cover_bytes_last.as_ref() {
+            if let Some((g, prev_hd, prev_weak)) = self.cover_bytes_last.as_ref() {
                 if *g == generation
+                    && (!hd_enabled || *prev_hd)
                     && prev_weak.strong_count() > 0
                     && std::ptr::eq(prev_weak.as_ptr(), Arc::as_ptr(bytes_arc))
                 {
@@ -147,9 +173,11 @@ impl LiveSession {
         if self
             .cover_requested
             .as_ref()
-            .is_some_and(|(g, value)| *g == generation && *value == source_key)
+            .is_some_and(|(g, prev_hd, value)| {
+                *g == generation && (!hd_enabled || *prev_hd) && *value == source_key
+            })
         {
-            self.cover_bytes_last = bytes_weak.map(|w| (generation, w));
+            self.cover_bytes_last = bytes_weak.map(|w| (generation, hd_enabled, w));
             return;
         }
         let track = self.model.packet.as_ref().map(|p| oly_engine::hd_cover::CoverTrackInput {
@@ -157,9 +185,9 @@ impl LiveSession {
             artist: p.artist.clone(),
             album: p.album.clone(),
         });
-        if self.artwork.submit_input(generation, input, track) {
-            self.cover_requested = Some((generation, source_key));
-            self.cover_bytes_last = bytes_weak.map(|w| (generation, w));
+        if self.artwork.submit_input(generation, input, track, hd_enabled) {
+            self.cover_requested = Some((generation, hd_enabled, source_key));
+            self.cover_bytes_last = bytes_weak.map(|w| (generation, hd_enabled, w));
         }
     }
     pub fn start() -> anyhow::Result<Self> {

@@ -21,6 +21,7 @@ pub enum Icon {
     Fullscreen,
     FullscreenExit,
     Plus,
+    Search,
     ArrowLeft,
     CoverExpand,
     CoverCollapse,
@@ -37,6 +38,7 @@ pub enum Icon {
     FontSize,
     Palette,
     CoverArt,
+    FusionCover,
     Wallpaper,
 }
 pub fn paint(window: &mut Window, cx: &App, icon: Icon, r: Box4, color: Hsla) {
@@ -123,6 +125,10 @@ fn paint_transformed(
             "legacy/plus.svg",
             include_bytes!("../../assets/icons/plus.svg"),
         ),
+        Icon::Search => (
+            "legacy/search.svg",
+            include_bytes!("../../assets/icons/search.svg"),
+        ),
         Icon::ArrowLeft => (
             "legacy/arrow_left.svg",
             include_bytes!("../../assets/icons/arrow_left.svg"),
@@ -186,6 +192,10 @@ fn paint_transformed(
         Icon::CoverArt => (
             "legacy/cover_art.svg",
             include_bytes!("../../assets/icons/cover_art.svg"),
+        ),
+        Icon::FusionCover => (
+            "legacy/fusion_cover.svg",
+            include_bytes!("../../assets/icons/fusion_cover.svg"),
         ),
         Icon::Wallpaper => (
             "legacy/wallpaper.svg",

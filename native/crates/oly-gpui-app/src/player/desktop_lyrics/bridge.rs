@@ -85,9 +85,8 @@ pub enum PopoverAction {
     CloseDisplayPopover,
     OpenColorPopover(Box4, f32, bool),
     CloseColorPopover,
-    OpenLinesPopover(Box4, f32, bool),
-    CloseLinesPopover,
-    OpenLyricsPicker,
+    SetLyricEngine(crate::player::model::LyricEngine),
+    OpenLyricsPicker(Box4),
     DismissCascadeIfInactive,
     ReturnToMain,
 }
@@ -98,6 +97,7 @@ pub struct SharedDesktopBridge {
     commands: Mutex<Vec<DesktopCommand>>,
     cfg: Mutex<DesktopLyricsConfig>,
     popover_actions: Mutex<Vec<PopoverAction>>,
+    owner: Mutex<Option<WeakEntity<DesktopLyricsView>>>,
     pub orient_popover_open: AtomicBool,
     pub orient_popover_side: AtomicI8,
     pub display_popover_open: AtomicBool,
@@ -105,14 +105,12 @@ pub struct SharedDesktopBridge {
     pub color_popover_open: AtomicBool,
     /// `0` = closed, `1` = opened on right side, `-1` = opened on left side.
     pub color_popover_side: AtomicI8,
-    pub lines_popover_open: AtomicBool,
-    pub lines_popover_side: AtomicI8,
+    pub picker_popover_open: AtomicBool,
     volume_closed_at: Mutex<Option<Instant>>,
     more_closed_at: Mutex<Option<Instant>>,
     orient_closed_at: Mutex<Option<Instant>>,
     display_closed_at: Mutex<Option<Instant>>,
     color_closed_at: Mutex<Option<Instant>>,
-    lines_closed_at: Mutex<Option<Instant>>,
 }
 
 impl SharedDesktopBridge {
@@ -159,12 +157,6 @@ impl SharedDesktopBridge {
         Self::mark_closed(&self.color_closed_at);
     }
 
-    pub fn mark_lines_closed(&self) {
-        self.lines_popover_open.store(false, Ordering::SeqCst);
-        self.lines_popover_side.store(0, Ordering::SeqCst);
-        Self::mark_closed(&self.lines_closed_at);
-    }
-
     pub fn was_volume_recently_closed(&self) -> bool {
         Self::take_recently_closed(&self.volume_closed_at, 260)
     }
@@ -185,10 +177,6 @@ impl SharedDesktopBridge {
         Self::take_recently_closed(&self.color_closed_at, 260)
     }
 
-    pub fn was_lines_recently_closed(&self) -> bool {
-        Self::take_recently_closed(&self.lines_closed_at, 260)
-    }
-
     pub fn push(&self, cmd: DesktopCommand) {
         self.commands
             .lock()
@@ -201,11 +189,29 @@ impl SharedDesktopBridge {
         std::mem::take(&mut *q)
     }
 
+    pub fn set_owner(&self, owner: WeakEntity<DesktopLyricsView>) {
+        *self.owner.lock().unwrap_or_else(|e| e.into_inner()) = Some(owner);
+    }
+
     pub fn push_popover(&self, act: PopoverAction) {
         self.popover_actions
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(act);
+    }
+
+    /// Queues a popover action and immediately wakes `DesktopLyricsView` via `window.defer`
+    /// so cascading menus never wait on the 120ms idle poll timer.
+    pub fn dispatch_popover(&self, act: PopoverAction, window: &mut Window, cx: &mut App) {
+        self.push_popover(act);
+        let owner = self.owner.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(owner) = owner {
+            window.defer(cx, move |_, cx| {
+                if let Some(view) = owner.upgrade() {
+                    view.update(cx, |_, cx| cx.notify());
+                }
+            });
+        }
     }
 
     pub fn drain_popover(&self) -> Vec<PopoverAction> {

@@ -101,8 +101,6 @@ pub fn paint_menu_row(
     }
     let label_col = if red_hover {
         Hsla::from(rgb(0xFF3B30)).opacity((0.92 + 0.06 * f.hover) * opacity)
-    } else if clear && style.selected {
-        accent_rgb(accent_hex, 0.96 * opacity)
     } else if style.selected {
         text(0.96 * opacity)
     } else {
@@ -401,18 +399,24 @@ pub fn paint_sidecar_glass_frame(
     if a <= 0.005 {
         return;
     }
-    let (bg, rim) = match mode {
+    let (bg, rim, sheen_top, lip_top) = match mode {
         crate::theme::ThemeMode::Light => (
-            Hsla::from(rgb(0xFA_FC_FF)).opacity(0.88 * a),
+            Hsla::from(rgb(0xFA_FC_FF)).opacity(0.76 * a),
             Hsla::from(rgb(0x00_00_00)).opacity(0.12 * a),
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.24 * a),
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.50 * a),
         ),
         crate::theme::ThemeMode::Dark => (
-            Hsla::from(rgb(0x16_18_1D)).opacity(0.84 * a),
-            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.16 * a),
+            Hsla::from(rgb(0x14_16_1C)).opacity(0.58 * a),
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.18 * a),
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.10 * a),
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.24 * a),
         ),
         crate::theme::ThemeMode::Clear => (
-            Hsla::from(rgb(0x12_14_1A)).opacity(0.29 * a),
-            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.18 * a),
+            Hsla::from(rgb(0x12_14_1A)).opacity(0.32 * a),
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.22 * a),
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.12 * a),
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.30 * a),
         ),
     };
     window.paint_quad(quad(
@@ -423,6 +427,37 @@ pub fn paint_sidecar_glass_frame(
         rim,
         BorderStyle::Solid,
     ));
+    if r.h > 8.0 && r.w > 8.0 {
+        window.paint_quad(quad(
+            bounds(
+                point(px(r.x + 1.0), px(r.y + 1.0)),
+                size(px((r.w - 2.0).max(0.0)), px((r.h - 2.0).max(0.0))),
+            ),
+            Corners::all(px((radius - 1.0).max(0.0))),
+            linear_gradient(
+                180.0,
+                linear_color_stop(sheen_top, 0.0),
+                linear_color_stop(Hsla::from(rgb(0xFF_FF_FF)).opacity(0.0), 0.55),
+            ),
+            Edges::default(),
+            Hsla::default(),
+            BorderStyle::Solid,
+        ));
+        let lip_inset = (radius * 0.7).clamp(6.0, (r.w * 0.4).max(6.0));
+        if r.w > lip_inset * 2.0 + 4.0 {
+            window.paint_quad(quad(
+                bounds(
+                    point(px(r.x + lip_inset), px(r.y + 1.0)),
+                    size(px(r.w - lip_inset * 2.0), px(1.0)),
+                ),
+                Corners::all(px(0.5)),
+                lip_top,
+                Edges::default(),
+                Hsla::default(),
+                BorderStyle::Solid,
+            ));
+        }
+    }
 }
 
 /// Paints a compact status/tag pill (e.g. `逐字`, `逐行`, `歌词模式`, `实时生效`).
@@ -561,17 +596,8 @@ pub fn paint_toast_pill_at(
         BorderStyle::Solid,
     ));
 
-    // Subtle top specular inner sheen hairline across the capsule crown.
-    let sheen_w = (pill_r.w - radius * 1.4).max(16.0);
-    fill_round(
-        window,
-        pill_r.x + (pill_r.w - sheen_w) * 0.5,
-        pill_r.y + 1.0,
-        sheen_w,
-        1.0,
-        0.5,
-        top_sheen,
-    );
+    // Omit the 1px crown hairline — it rendered as a stray horizontal bar above the toast text.
+    let _ = top_sheen;
 
     // Luminous accent indicator dot (soft outer halo + crisp core).
     let dot_cx = pill_r.x + 14.0;

@@ -15,13 +15,13 @@ use oly_ui::win32_window;
 use super::{SharedWallpaperBridge, WallpaperCommand};
 use crate::player::desktop_lyrics::{DesktopCommand, SharedDesktopBridge};
 use crate::player::icons::{self, Icon};
-use crate::player::model::{Box4, ThemeMode};
+use crate::player::model::Box4;
 use crate::player::ui_v2;
 use crate::player::view::offset_label;
 
 
-const MORE_CARD_W: f32 = 248.0;
-const MORE_CARD_H: f32 = 194.0;
+const MORE_CARD_W: f32 = 268.0;
+const MORE_CARD_H: f32 = 210.0;
 const MORE_PAD: f32 = 0.0;
 pub(super) const MORE_WIN_W: f32 = MORE_CARD_W + MORE_PAD * 2.0;
 pub(super) const MORE_WIN_H: f32 = MORE_CARD_H + MORE_PAD * 2.0;
@@ -36,13 +36,15 @@ pub(super) struct WallpaperMorePopover {
     wp_bridge: Arc<SharedWallpaperBridge>,
     dl_bridge: Arc<SharedDesktopBridge>,
     host: ui_v2::SidecarPopoverHost,
-    open_picker_flag: Arc<AtomicBool>,
-    open_cover_flag: Arc<AtomicBool>,
+    bar_weak: gpui_kit::WeakEntity<super::control_bar::WallpaperControlBar>,
+    cover_open_flag: Arc<AtomicBool>,
+    picker_open_flag: Arc<AtomicBool>,
     closed_flag: Arc<AtomicBool>,
     pressed_row: Option<usize>,
     pressed_stepper: Option<i32>,
     sync_repeat: oly_ui::interaction::StepperRepeat,
     cursor: Option<(f32, f32)>,
+    hover_gate: ui_v2::HoverSubmenuGate<usize>,
     row_fb: [Feedback; 5],
     minus_fb: Feedback,
     plus_fb: Feedback,
@@ -53,28 +55,30 @@ impl WallpaperMorePopover {
     pub(super) fn new(
         wp_bridge: Arc<SharedWallpaperBridge>,
         dl_bridge: Arc<SharedDesktopBridge>,
-        open_picker_flag: Arc<AtomicBool>,
-        open_cover_flag: Arc<AtomicBool>,
+        bar_weak: gpui_kit::WeakEntity<super::control_bar::WallpaperControlBar>,
+        cover_open_flag: Arc<AtomicBool>,
+        picker_open_flag: Arc<AtomicBool>,
         closed_flag: Arc<AtomicBool>,
         cx: &mut Context<Self>,
     ) -> Self {
         let snap = dl_bridge.read_snapshot();
         let host = ui_v2::SidecarPopoverHost::new(
             snap.display.desktop_refraction,
-            snap.display.theme_mode == ThemeMode::LiquidGlass,
             cx.focus_handle(),
         );
         Self {
             wp_bridge,
             dl_bridge,
             host,
-            open_picker_flag,
-            open_cover_flag,
+            bar_weak,
+            cover_open_flag,
+            picker_open_flag,
             closed_flag,
             pressed_row: None,
             pressed_stepper: None,
             sync_repeat: oly_ui::interaction::StepperRepeat::default(),
             cursor: None,
+            hover_gate: ui_v2::HoverSubmenuGate::default(),
             row_fb: [Feedback::default(); 5],
             minus_fb: Feedback::default(),
             plus_fb: Feedback::default(),
@@ -83,11 +87,12 @@ impl WallpaperMorePopover {
     }
 
     fn row_rect(card: Box4, idx: usize) -> Box4 {
+        let extra = if idx == 4 { 6.0 } else { 0.0 };
         Box4::new(
-            card.x + 7.0,
-            card.y + 7.0 + idx as f32 * 36.0,
-            (card.w - 14.0).max(20.0),
-            34.0,
+            card.x + 8.0,
+            card.y + 8.0 + idx as f32 * 38.0 + extra,
+            (card.w - 16.0).max(20.0),
+            36.0,
         )
     }
 
@@ -102,10 +107,28 @@ impl WallpaperMorePopover {
 
 impl Render for WallpaperMorePopover {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (just_configured, should_close) = self.host.step_window(window, cx, false);
+        let cover_open = self.cover_open_flag.load(Ordering::SeqCst);
+        let picker_open = self.picker_open_flag.load(Ordering::SeqCst);
+        let child_open = cover_open || picker_open;
+        let (just_configured, should_close) =
+            self.host.step_window(window, cx, self.pressed_stepper.is_some() || child_open);
+        if just_configured {
+            self.hover_gate = ui_v2::HoverSubmenuGate::default();
+            self.cursor = None;
+        }
+        if self.host.check_cascade_blur(window, child_open && self.pressed_stepper.is_none()) {
+            let bar = self.bar_weak.clone();
+            cx.defer(move |cx| {
+                let _ = bar.update(cx, |b, cx| b.dismiss_cascade_if_inactive(cx));
+            });
+        }
         if should_close {
+            let bar = self.bar_weak.clone();
+            cx.defer(move |cx| {
+                let _ = bar.update(cx, |b, cx| b.close_side_popovers(cx));
+            });
             self.closed_flag.store(true, Ordering::SeqCst);
-            window.remove_window();
+            self.host.hide_window(window);
             return div().into_any_element();
         }
         if !win32_window::is_left_mouse_down() {
@@ -120,23 +143,12 @@ impl Render for WallpaperMorePopover {
 
         let (now, dt) = self.host.step_motion(80.0);
 
-        if self.sync_repeat.is_active() {
-            if self.pressed_stepper.is_some() && win32_window::is_left_mouse_down() {
-                self.sync_repeat.set_shift(win32_window::is_shift_down());
-                let step = self.sync_repeat.step(now);
-                if step != 0 {
-                    self.dl_bridge.push(DesktopCommand::SyncNudge(step as i64 * 200));
-                }
-            } else {
-                self.sync_repeat.cancel();
-            }
+        let step = ui_v2::step_held_repeat(&mut self.sync_repeat, self.pressed_stepper.is_some(), now);
+        if step != 0 {
+            self.dl_bridge.push(DesktopCommand::SyncNudge(step as i64 * 200));
         }
 
-        let (pad_x, pad_top) = if self.host.dda_window {
-            (ui_v2::OVERLAY_PAD_X, ui_v2::OVERLAY_PAD_TOP)
-        } else {
-            (MORE_PAD, MORE_PAD)
-        };
+        let (pad_x, pad_top, _) = self.host.card_padding(MORE_PAD);
         let card = Box4::new(pad_x, pad_top, MORE_CARD_W, MORE_CARD_H);
         self.card_rect = card;
 
@@ -164,16 +176,66 @@ impl Render for WallpaperMorePopover {
         let cont_a = self.host.motion.content_alpha();
         let theme_mode = snap.display.theme_mode;
         let panel_radius = 8.0_f32;
-        let transparent_radius = snap.display.corner_radius.clamp(12.0, 22.0);
-        let clear_transparent = self.host.clear_transparent;
         let sync_text = offset_label(snap.sync_offset_ms);
+        let lyrics_summary = snap
+            .candidates
+            .iter()
+            .find(|c| c.selected)
+            .and_then(|c| c.timing_badge)
+            .unwrap_or("");
+        let cover_summary = if !snap.display.show_cover {
+            "已隐藏"
+        } else if snap.display.motion_cover {
+            if snap.display.cover_layout == crate::player::model::CoverLayout::Classic {
+                "动态 · 经典"
+            } else {
+                "动态 · 融合"
+            }
+        } else if snap.display.cover_layout == crate::player::model::CoverLayout::Classic {
+            "静态 · 经典"
+        } else {
+            "静态 · 融合"
+        };
         let row_fb = self.row_fb;
         let minus_fb = self.minus_fb;
         let plus_fb = self.plus_fb;
+        let cover_row = Self::row_rect(card, 2);
+        let live_cursor = win32_window::cursor_in_window_logical(window);
+        let hovered_sub = live_cursor
+            .and_then(|(mx, my)| cover_row.contains(mx, my).then_some(2usize));
+        let open_sub = cover_open.then_some(2usize);
+        let cursor_in_parent = live_cursor.is_some_and(|(mx, my)| card.contains(mx, my));
+        let (gate_act, gate_pending) =
+            self.hover_gate
+                .step(hovered_sub, open_sub, cursor_in_parent, now);
+        match gate_act {
+            ui_v2::HoverSubmenuAction::Open(_) => {
+                let wb = window.bounds();
+                let more_screen = Box4::new(
+                    f32::from(wb.origin.x) + card.x,
+                    f32::from(wb.origin.y) + card.y,
+                    card.w,
+                    card.h,
+                );
+                let row_cy = f32::from(wb.origin.y) + cover_row.centre().1;
+                let bar = self.bar_weak.clone();
+                window.defer(cx, move |w, cx| {
+                    let _ = bar.update(cx, |b, cx| b.open_cover_side(more_screen, row_cy, false, w, cx));
+                });
+            }
+            ui_v2::HoverSubmenuAction::Close => {
+                let bar = self.bar_weak.clone();
+                cx.defer(move |cx| {
+                    let _ = bar.update(cx, |b, cx| b.close_cover_hover(cx));
+                });
+            }
+            ui_v2::HoverSubmenuAction::None => {}
+        }
         let dda_enabled = self.host.dda_window && snap.display.desktop_refraction;
         let animating = just_configured
             || self.host.motion.pending()
             || fb_pending
+            || gate_pending
             || self.pressed_row.is_some()
             || self.pressed_stepper.is_some()
             || self.sync_repeat.is_active();
@@ -181,9 +243,9 @@ impl Render for WallpaperMorePopover {
             window,
             cx,
             card,
-            16.0,
+            24.0,
             dda_enabled,
-            snap.display.panel_glass_preset,
+            oly_ui::glass::GlassRole::Popover,
             theme_mode.to_ui(),
             animating,
             |v| &mut v.host.dda_glass,
@@ -195,8 +257,12 @@ impl Render for WallpaperMorePopover {
             .bg(gpui_kit::transparent_black())
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key.as_str() == "escape" {
+                    let bar = this.bar_weak.clone();
+                    cx.defer(move |cx| {
+                        let _ = bar.update(cx, |b, cx| b.close_side_popovers(cx));
+                    });
                     this.closed_flag.store(true, Ordering::SeqCst);
-                    window.remove_window();
+                    this.host.hide_window(window);
                     cx.stop_propagation();
                 }
             }))
@@ -276,22 +342,42 @@ impl Render for WallpaperMorePopover {
                     let down = this.pressed_row.take();
                     if let Some(i) = down {
                         if Self::row_rect(this.card_rect, i).contains(mx, my) {
+                            let wb = window.bounds();
+                            let more_screen = Box4::new(
+                                f32::from(wb.origin.x) + this.card_rect.x,
+                                f32::from(wb.origin.y) + this.card_rect.y,
+                                this.card_rect.w,
+                                this.card_rect.h,
+                            );
+                            let bar = this.bar_weak.clone();
                             match i {
                                 1 => {
-                                    this.open_picker_flag.store(true, Ordering::SeqCst);
+                                    window.defer(cx, move |w, cx| {
+                                        let _ = bar.update(cx, |b, cx| b.toggle_picker_side(more_screen, w, cx));
+                                    });
                                 }
                                 2 => {
-                                    this.open_cover_flag.store(true, Ordering::SeqCst);
+                                    let row_cy = f32::from(wb.origin.y) + Self::row_rect(this.card_rect, 2).centre().1;
+                                    window.defer(cx, move |w, cx| {
+                                        let _ = bar.update(cx, |b, cx| b.open_cover_side(more_screen, row_cy, true, w, cx));
+                                    });
                                 }
                                 3 => {
+                                    cx.defer(move |cx| {
+                                        let _ = bar.update(cx, |b, cx| b.close_side_popovers(cx));
+                                    });
                                     this.wp_bridge.push(WallpaperCommand::SwitchToDesktopLyrics);
+                                    this.host.hide_window(window);
                                 }
                                 4 => {
+                                    cx.defer(move |cx| {
+                                        let _ = bar.update(cx, |b, cx| b.close_side_popovers(cx));
+                                    });
                                     this.wp_bridge.push(WallpaperCommand::OpenSettings);
+                                    this.host.hide_window(window);
                                 }
                                 _ => {}
                             }
-                            window.remove_window();
                         }
                     }
                     cx.notify();
@@ -307,10 +393,9 @@ impl Render for WallpaperMorePopover {
                                 dda_frame,
                                 card,
                                 panel_radius,
-                                transparent_radius,
+                                oly_ui::glass::GlassRole::Popover,
                                 theme_mode.to_ui(),
                                 surf_a,
-                                clear_transparent,
                             );
                             let rows: [(&str, Icon, bool); 5] = [
                                 ("歌词同步", Icon::Sync, false),
@@ -325,9 +410,9 @@ impl Render for WallpaperMorePopover {
                                 if i == 4 {
                                     chrome::paint_menu_divider(
                                         window,
-                                        card.x + 12.0,
-                                        r.y - 1.5,
-                                        (card.w - 24.0).max(20.0),
+                                        card.x + 16.0,
+                                        r.y - 4.0,
+                                        (card.w - 32.0).max(20.0),
                                         cont_a,
                                     );
                                 }
@@ -339,7 +424,9 @@ impl Render for WallpaperMorePopover {
                                     0,
                                     cont_a,
                                     chrome::MenuRowStyle {
+                                        radius: 16.0,
                                         interactive: i > 0,
+                                        selected: (i == 1 && picker_open) || (i == 2 && cover_open),
                                         trailing: if *has_chevron {
                                             chrome::MenuRowTrailing::Chevron
                                         } else {
@@ -351,6 +438,23 @@ impl Render for WallpaperMorePopover {
                                         icons::paint(window, cx, *icon, icon_r, icon_col);
                                     },
                                 );
+                                let summary = match i {
+                                    1 => lyrics_summary,
+                                    2 => cover_summary,
+                                    _ => "",
+                                };
+                                if !summary.is_empty() {
+                                    let sw = chrome::measure(window, summary, 11.0, 500.0).0;
+                                    chrome::paint_text_vcentred(
+                                        window,
+                                        summary,
+                                        r.right() - 22.0 - sw,
+                                        r.centre().1,
+                                        11.0,
+                                        500.0,
+                                        chrome::text((0.46 + 0.14 * fb.hover) * cont_a),
+                                    );
+                                }
                                 if i == 0 {
                                     chrome::paint_stepper(
                                         window,

@@ -277,6 +277,28 @@ fn is_valid_image(bytes: &[u8]) -> bool {
         || (bytes.len() > 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP")
 }
 
+fn is_single_ep_label(s: &str) -> bool {
+    let low = s.to_lowercase();
+    low.contains("- single")
+        || low.contains("- ep")
+        || low.ends_with(" (single)")
+        || low.ends_with(" (ep)")
+}
+
+fn strip_single_ep_suffix(s: &str) -> &str {
+    let trimmed = s.trim();
+    for suffix in [" - single", " - ep", " (single)", " (ep)"] {
+        if let Some(start) = trimmed.len().checked_sub(suffix.len()) {
+            if let Some(tail) = trimmed.get(start..) {
+                if start > 0 && tail.eq_ignore_ascii_case(suffix) {
+                    return trimmed[..start].trim_end();
+                }
+            }
+        }
+    }
+    trimmed
+}
+
 fn score_candidate(
     cand_title: &str,
     cand_artist: &str,
@@ -299,10 +321,23 @@ fn score_candidate(
     if !album.is_empty() && !cand_album.is_empty() {
         let na = norm_txt(album);
         let nca = norm_txt(cand_album);
+        let na_base = norm_txt(strip_single_ep_suffix(album));
+        let nca_base = norm_txt(strip_single_ep_suffix(cand_album));
+        let want_single = is_single_ep_label(album);
+        let cand_single = is_single_ep_label(cand_album);
         if nca == na {
+            score += 45;
+        } else if !na_base.is_empty() && nca_base == na_base {
+            // Apple Music appends "- Single"/"- EP" while QQ/NetEase omit it for the same release.
             score += 35;
-        } else if nca.contains(&na) || na.contains(&nca) {
-            score += 15;
+        } else if !want_single && !cand_single && (nca.contains(&na) || na.contains(&nca)) {
+            score += 12;
+        } else {
+            // Distinct album mismatch (e.g. `Revelación` vs `Revelation`, or Single vs Album).
+            score -= if want_single != cand_single { 35 } else { 45 };
+        }
+        if want_single != cand_single && nca_base != na_base {
+            score -= 20;
         }
     }
     let low_query = title.to_lowercase();
@@ -311,6 +346,9 @@ fn score_candidate(
         if low_cand.contains(tag) && !low_query.contains(tag) {
             score -= 45;
         }
+    }
+    if !album.is_empty() && !cand_album.is_empty() && score < 100 {
+        return None;
     }
     Some(score)
 }
@@ -660,5 +698,28 @@ mod tests {
             "叶惠美"
         )
         .is_none());
+    }
+
+    #[test]
+    fn single_ep_suffix_matches_bare_single_album_without_matching_distinct_lp() {
+        let s = score_candidate(
+            "Good Luck, Babe!",
+            "Chappell Roan",
+            "Good Luck, Babe!",
+            "Good Luck, Babe!",
+            "Chappell Roan",
+            "Good Luck, Babe! - Single",
+        );
+        assert!(s.is_some_and(|v| v >= 170), "expected high score, got {s:?}");
+
+        let distinct = score_candidate(
+            "Good Luck, Babe!",
+            "Chappell Roan",
+            "The Rise and Fall of a Midwest Princess",
+            "Good Luck, Babe!",
+            "Chappell Roan",
+            "Good Luck, Babe! - Single",
+        );
+        assert!(distinct.is_none(), "distinct LP should still be rejected: {distinct:?}");
     }
 }

@@ -5707,6 +5707,13 @@ impl Window {
         self.platform_window.register_gpu_surface(texture)
     }
 
+    /// Enables or disables scRGB 16-bit HDR presentation for this window (Windows DirectX).
+    /// Returns whether 16F scRGB HDR presentation is actually active.
+    pub fn set_hdr_output(&self, enabled: bool, sdr_white_nits: f32, peak_boost: f32) -> bool {
+        self.platform_window
+            .set_hdr_output(enabled, sdr_white_nits, peak_boost)
+    }
+
     /// Removes an image from the sprite atlas.
     pub fn drop_image(&mut self, data: Arc<RenderImage>) -> Result<()> {
         for frame_index in 0..data.frame_count() {

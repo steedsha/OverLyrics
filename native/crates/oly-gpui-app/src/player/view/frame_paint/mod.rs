@@ -2,7 +2,10 @@
 
 mod panels;
 
-pub(in crate::player) use panels::{offset_label, paint_lyrics_picker_contents, paint_volume_panel_contents};
+pub(in crate::player) use panels::{
+    offset_label, paint_lyrics_picker_contents, paint_manual_search_panel_contents,
+    paint_volume_pill_panel_contents,
+};
 pub(in crate::player::view) use panels::any_lyric_source_enabled;
 
 use super::*;
@@ -25,8 +28,7 @@ pub(super) fn paint_frame(
 ) {
     let light_window = plan.display.theme_mode == model::ThemeMode::Light
         && !plan.immersion
-        && plan.mode == Mode::Window
-        && plan.dda_window_glass.is_none();
+        && plan.mode == Mode::Window;
     let light_panel = plan.display.theme_mode == model::ThemeMode::Light;
     chrome::set_light_theme(if plan.settings_only { light_panel } else { light_window });
     let m = &plan.metrics;
@@ -62,11 +64,10 @@ pub(super) fn paint_frame(
             crate::player::ui_v2::paint_window_glass(window, bw, bh, wg);
         }
     } else {
-        let bg_color = match plan.display.theme_mode {
-            model::ThemeMode::Light if !plan.immersion && plan.mode == Mode::Window => {
-                Hsla::from(rgb(0xFA_FC_FF)).opacity(0.46)
-            }
-            _ => Hsla::from(rgb(0x18_19_1C)).opacity(if plan.immersion { 1.0 } else { 0.29 }),
+        let bg_color = if light_window {
+            Hsla::from(rgb(0xF6_F8_FC)).opacity(0.62)
+        } else {
+            Hsla::from(rgb(0x16_18_1D)).opacity(if plan.immersion { 1.0 } else { 0.40 })
         };
         chrome::fill_round(
             window,
@@ -116,29 +117,53 @@ pub(super) fn paint_frame(
         } else {
             (plan.display.cover_radius * scale_r * m.ui_scale).min(cover.w * 0.5)
         };
-        let shadows: &[BoxShadow] = if plan.mode == Mode::Album {
+        let shadows: &[BoxShadow] = if plan.mode == Mode::Album || !plan.display.cover_shadow {
             &[]
         } else if matches!(plan.mode, Mode::Mini | Mode::Lyrics) {
-            &[BoxShadow::new(
-                px(0.0),
-                px(cover.w * 0.02),
-                Hsla::from(rgb(0x000000)).opacity(0.24 * cover_alpha),
-            )
-            .blur_radius(px(cover.w * 0.035))]
-        } else {
+            let s_k = if light_window { 0.55 } else { 1.0 };
             &[
                 BoxShadow::new(
                     px(0.0),
-                    px(cover.w * 0.0367),
-                    Hsla::from(rgb(0x000000)).opacity(0.52 * cover_alpha),
+                    px(cover.w * 0.032),
+                    Hsla::from(rgb(0x000000)).opacity(0.32 * s_k * cover_alpha),
                 )
-                .blur_radius(px(cover.w * 0.05)),
+                .blur_radius(px(cover.w * 0.072)),
                 BoxShadow::new(
                     px(0.0),
-                    px(cover.w * 0.0133),
-                    Hsla::from(rgb(0x000000)).opacity(0.42 * cover_alpha),
+                    px(cover.w * 0.014),
+                    Hsla::from(rgb(0x000000)).opacity(0.24 * s_k * cover_alpha),
                 )
-                .blur_radius(px(cover.w * 0.02165)),
+                .blur_radius(px(cover.w * 0.028)),
+                BoxShadow::new(
+                    px(0.0),
+                    px(cover.w * 0.005),
+                    Hsla::from(rgb(0x000000)).opacity(0.20 * s_k * cover_alpha),
+                )
+                .blur_radius(px(cover.w * 0.009)),
+            ]
+        } else {
+            // Three-tier physical sleeve elevation: wide ambient aura, directional
+            // key shadow, and crisp contact shadow for tangible 3D depth.
+            let s_k = if light_window { 0.50 } else { 1.0 };
+            &[
+                BoxShadow::new(
+                    px(0.0),
+                    px(cover.w * 0.055),
+                    Hsla::from(rgb(0x000000)).opacity(0.48 * s_k * cover_alpha),
+                )
+                .blur_radius(px(cover.w * 0.110)),
+                BoxShadow::new(
+                    px(0.0),
+                    px(cover.w * 0.026),
+                    Hsla::from(rgb(0x000000)).opacity(0.38 * s_k * cover_alpha),
+                )
+                .blur_radius(px(cover.w * 0.042)),
+                BoxShadow::new(
+                    px(0.0),
+                    px(cover.w * 0.008),
+                    Hsla::from(rgb(0x000000)).opacity(0.32 * s_k * cover_alpha),
+                )
+                .blur_radius(px(cover.w * 0.012)),
             ]
         };
         window.paint_drop_shadows(
@@ -186,7 +211,7 @@ pub(super) fn paint_frame(
                 (plan.motion_alpha * cover_alpha).clamp(0.0, 1.0),
             );
         } else if plan.cover.is_none() && cover_alpha > 0.01 {
-            chrome::cover_blank(window, cx, cover, radius, cover_alpha);
+            chrome::cover_blank(window, cx, cover, radius, cover_alpha, plan.mode != Mode::Album);
         }
         if fg_alpha < 0.995 && cover_vis > 0.99 {
             chrome::fill_round(
@@ -221,16 +246,24 @@ pub(super) fn paint_frame(
                 );
             }
         }
-        chrome::stroke_round(
-            window,
-            cover.x,
-            cover.y,
-            cover.w,
-            cover.h,
-            radius,
-            0.85,
-            chrome::text(0.14 * cover_alpha),
-        );
+        // Subtle outer contour for real sleeve artwork in windowed/compact modes;
+        // Album mode is its own window frame and must never get an extra border.
+        if plan.mode != Mode::Album && (plan.cover.is_some() || plan.motion.is_some()) {
+            chrome::stroke_round(
+                window,
+                cover.x,
+                cover.y,
+                cover.w,
+                cover.h,
+                radius,
+                0.85,
+                if light_window {
+                    Hsla::from(rgb(0x0F_17_2A)).opacity(0.14 * cover_alpha)
+                } else {
+                    Hsla::from(rgb(0xFF_FF_FF)).opacity(0.18 * cover_alpha)
+                },
+            );
+        }
     }
 
     // 3. Lyrics, clipped to the lyric column so a row never spills over the
@@ -423,44 +456,85 @@ pub(super) fn paint_frame(
                 gpui_kit::BorderStyle::Solid,
             ));
         }
+        #[allow(clippy::too_many_arguments)]
+        let paint_meta_line = |window: &mut Window,
+                               text: &str,
+                               x: f32,
+                               y: f32,
+                               max_w: f32,
+                               size: f32,
+                               weight: f32,
+                               color: Hsla,
+                               marquee: (f32, f32)| {
+            let (off, period) = marquee;
+            if off > 0.0 && period > max_w {
+                let clip = gpui_kit::Bounds {
+                    origin: point(px(x), px(y - size * 0.25)),
+                    size: gpui_kit::size(px(max_w), px(size * 1.65)),
+                };
+                window.with_content_mask(Some(gpui_kit::ContentMask { bounds: clip }), |window| {
+                    chrome::paint_text(window, text, x - off, y, size, weight, color);
+                    if x - off + period < x + max_w {
+                        chrome::paint_text(window, text, x - off + period, y, size, weight, color);
+                    }
+                });
+            } else {
+                chrome::paint_text_fitted(window, text, x, y, max_w, size, weight, color);
+            }
+        };
         let album_meta_a = (plan.album_meta_alpha * cg_alpha).clamp(0.0, 1.0);
         if plan.mode == Mode::Album && m.column > 0.0 && album_meta_a > 0.005 {
             let max_w = (m.win_w - 32.0).max(1.0);
             let title_w = chrome::measure(window, &plan.track_title, 18.0, 650.0).0.min(max_w);
-            let title_x = (m.win_w - title_w) * 0.5;
-            chrome::paint_text_fitted(window, &plan.track_title, title_x, m.cover_meta_top, max_w, 18.0, 650., chrome::text(0.96 * album_meta_a));
+            let title_x = if plan.title_marquee.0 > 0.0 { 16.0 } else { (m.win_w - title_w) * 0.5 };
+            paint_meta_line(window, &plan.track_title, title_x, m.cover_meta_top, max_w, 18.0, 650., chrome::text(0.96 * album_meta_a), plan.title_marquee);
             let artist_w = chrome::measure(window, &plan.track_artist, 13.0, 500.0).0.min(max_w);
-            let artist_x = (m.win_w - artist_w) * 0.5;
-            chrome::paint_text_fitted(window, &plan.track_artist, artist_x, m.cover_meta_top + 24.0, max_w, 13.0, 500., chrome::text(0.66 * album_meta_a));
+            let artist_x = if plan.artist_marquee.0 > 0.0 { 16.0 } else { (m.win_w - artist_w) * 0.5 };
+            paint_meta_line(window, &plan.track_artist, artist_x, m.cover_meta_top + 24.0, max_w, 13.0, 500., chrome::text(0.66 * album_meta_a), plan.artist_marquee);
         } else if plan.mode != Mode::Album && m.column > 0.0 && cover_alpha > 0.01 && !(plan.mode == Mode::Window && !plan.display.show_cover && cover_vis <= 0.01) {
         let compact=matches!(plan.mode,Mode::Mini|Mode::Album|Mode::Lyrics);
         let ws = if plan.mode == Mode::Window { m.ui_scale } else { 1.0 };
         let x=if compact{m.cover.x+m.art_height+if m.art_height>0.{13.}else{0.}}else{m.cover.x};
-        let title_size=if compact{19.}else{22. * ws};let artist_size=if compact{13.5}else{17. * ws};
+        let title_size=if compact{19.}else{26. * ws};let artist_size=if compact{13.5}else{20. * ws};
         let width=if compact{m.win_w-x-16.}else{m.column};
-        let title_y = if compact { m.cover_meta_top } else { m.cover_meta_top - 3.0 * ws };
-        let artist_y = if compact { m.cover_meta_top + 28.0 } else { m.cover_meta_top + 25.0 * ws };
+        let title_y = if compact { m.cover_meta_top } else { m.cover_meta_top - 4.0 * ws };
+        let artist_y = if compact { m.cover_meta_top + 28.0 } else { m.cover_meta_top + 29.0 * ws };
         let meta_a = if plan.mode == Mode::Window { cover_alpha } else { fg_alpha };
-        if plan.wallpaper_mode && plan.mode == Mode::Window {
+        if plan.mode == Mode::Window {
+            // Smooth continuous pose interpolation between left-aligned controls pose (0.0)
+            // and centered silent/wallpaper pose (1.0):
+            // - Classic (`fusion_mix = 0`): glides horizontally to cover center axis, keeping default Y gap.
+            // - Fusion (`fusion_mix = 1`): glides to fusion center axis and settles lower into the vacated playbar band.
+            let center_meta_t = if plan.wallpaper_mode {
+                1.0
+            } else if plan.display.auto_hide_window_controls {
+                crate::player::transition::quintic(plan.window_meta_glide.clamp(0.0, 1.0))
+            } else {
+                0.0
+            };
+            let max_w = width + ((m.cover.w * 1.10).max(width) - width) * fusion_mix * center_meta_t;
             let center_x = m.cover.x + m.cover.w * 0.5;
-            let max_w = (m.cover.w * 1.15).max(width);
             let title_w = chrome::measure(window, &plan.track_title, title_size, 650.0).0.min(max_w);
             let artist_w = chrome::measure(window, &plan.track_artist, artist_size, 420.0).0.min(max_w);
+            let tx = x + ((center_x - title_w * 0.5) - x) * center_meta_t;
+            let ax = x + ((center_x - artist_w * 0.5) - x) * center_meta_t;
+            let fusion_lower_dy = (m.progress.y - title_y + 6.0 * ws).max(0.0);
+            let dy = fusion_lower_dy * fusion_mix * center_meta_t;
             if fusion_mix > 0.01 {
                 let sh = Hsla::from(rgb(0x00_00_00)).opacity(0.42 * fusion_mix * meta_a);
-                chrome::paint_text_fitted(window, &plan.track_title, center_x - title_w * 0.5, title_y + 1.2 * ws, max_w, title_size, 650., sh);
-                chrome::paint_text_fitted(window, &plan.track_artist, center_x - artist_w * 0.5, artist_y + 1.0 * ws, max_w, artist_size, 420., sh);
+                paint_meta_line(window, &plan.track_title, tx, title_y + dy + 1.2 * ws, max_w, title_size, 650., sh, plan.title_marquee);
+                paint_meta_line(window, &plan.track_artist, ax, artist_y + dy + 1.0 * ws, max_w, artist_size, 420., sh, plan.artist_marquee);
             }
-            chrome::paint_text_fitted(window, &plan.track_title, center_x - title_w * 0.5, title_y, max_w, title_size, 650., chrome::text(0.96 * meta_a));
-            chrome::paint_text_fitted(window, &plan.track_artist, center_x - artist_w * 0.5, artist_y, max_w, artist_size, 420., chrome::text(0.66 * meta_a));
+            paint_meta_line(window, &plan.track_title, tx, title_y + dy, max_w, title_size, 650., chrome::text(0.96 * meta_a), plan.title_marquee);
+            paint_meta_line(window, &plan.track_artist, ax, artist_y + dy, max_w, artist_size, 420., chrome::text(0.66 * meta_a), plan.artist_marquee);
         } else {
             if fusion_mix > 0.01 {
                 let sh = Hsla::from(rgb(0x00_00_00)).opacity(0.42 * fusion_mix * meta_a);
-                chrome::paint_text_fitted(window, &plan.track_title, x, title_y + 1.2 * ws, width, title_size, 650., sh);
-                chrome::paint_text_fitted(window, &plan.track_artist, x, artist_y + 1.0 * ws, width, artist_size, if compact { 500. } else { 420. }, sh);
+                paint_meta_line(window, &plan.track_title, x, title_y + 1.2 * ws, width, title_size, 650., sh, plan.title_marquee);
+                paint_meta_line(window, &plan.track_artist, x, artist_y + 1.0 * ws, width, artist_size, 500., sh, plan.artist_marquee);
             }
-            chrome::paint_text_fitted(window,&plan.track_title,x,title_y,width,title_size,650.,chrome::text(0.96 * meta_a));
-            chrome::paint_text_fitted(window,&plan.track_artist,x,artist_y,width,artist_size,if compact{500.}else{420.},chrome::text((if compact{0.60}else{0.66}) * meta_a));
+            paint_meta_line(window, &plan.track_title, x, title_y, width, title_size, 650., chrome::text(0.96 * meta_a), plan.title_marquee);
+            paint_meta_line(window, &plan.track_artist, x, artist_y, width, artist_size, 500., chrome::text(0.60 * meta_a), plan.artist_marquee);
         }
     }
 
@@ -482,24 +556,25 @@ pub(super) fn paint_frame(
         let ia = (ia * cg_alpha).clamp(0.0, 1.0);
         if ia > 0.005 {
             if let Some(gp) = &plan.island_glass_panel {
-                window.paint_custom_surface_with_scene(
-                    gpui_kit::Bounds {
-                        origin: point(px(gp.rect.left as f32), px(gp.rect.top as f32)),
-                        size: gpui_kit::size(px(gp.rect.width as f32), px(gp.rect.height as f32)),
-                    },
-                    gp.surface,
-                    gp.snapshot,
-                    gp.hook,
-                );
+                if let Some(g) = gp.glass {
+                    window.paint_custom_surface_with_scene(
+                        gpui_kit::Bounds {
+                            origin: point(px(gp.rect.left as f32), px(gp.rect.top as f32)),
+                            size: gpui_kit::size(px(gp.rect.width as f32), px(gp.rect.height as f32)),
+                        },
+                        g.surface,
+                        g.snapshot,
+                        g.hook,
+                    );
+                }
             } else {
-                chrome::fill_round(
+                crate::player::ui_v2::paint_embedded_dwm_card(
                     window,
-                    ir.x,
-                    ir.y,
-                    ir.w,
-                    ir.h,
+                    ir,
                     18.0,
-                    chrome::themed_surface(0.86 * ia),
+                    oly_ui::glass::GlassRole::Popover,
+                    plan.display.theme_mode.to_ui(),
+                    ia,
                 );
             }
             chrome::stroke_round(
@@ -555,20 +630,24 @@ pub(super) fn paint_frame(
         && plan.chrome_visible
         && compact_cg_alpha > 0.005
         && (plan.mode != Mode::Window || cover_vis > 0.01 || plan.island.is_some());
+    let island_light = if plan.island.is_some() { light_panel } else { light_window };
     if show_bottom_progress {
+    chrome::set_light_theme(island_light);
     let progress = plan.chrome.progress;
     let fraction = if plan.duration_ms > 0.0 {
         (plan.position_ms / plan.duration_ms).clamp(0.0, 1.0) as f32
     } else {
         0.0
     };
+    let window_ctrl_alpha = crate::player::transition::quintic(plan.window_chrome_alpha.clamp(0.0, 1.0));
     let bar_alpha = if let Some((_, ia)) = plan.island {
         (ia * cg_alpha).clamp(0.0, 1.0)
     } else if plan.mode == Mode::Window {
-        cover_alpha
+        (cover_alpha * window_ctrl_alpha).clamp(0.0, 1.0)
     } else {
         compact_cg_alpha
     };
+    if bar_alpha > 0.005 {
     chrome::progress_rail_interactive_alpha(window, progress, fraction, feedback(Hot::Progress), bar_alpha);
     if let Some((ref label, anchor, ta)) = plan.seek_preview_tip {
         let time_sample = if plan.duration_ms >= 3_600_000.0 {
@@ -627,11 +706,15 @@ pub(super) fn paint_frame(
     }
 
     }
+    }
+    chrome::set_light_theme(light_window);
 
     // The scrollbar stays a thin hairline at rest and thickens into a liquid capsule while held.
     if cg_alpha > 0.005 {
         if let Some(panel)=&plan.scroll_glass {
-            window.paint_custom_surface_with_scene(gpui_kit::Bounds{origin:point(px(panel.rect.left as f32),px(panel.rect.top as f32)),size:gpui_kit::size(px(panel.rect.width as f32),px(panel.rect.height as f32))},panel.surface,panel.snapshot,panel.hook);
+            if let Some(g) = panel.glass {
+                window.paint_custom_surface_with_scene(gpui_kit::Bounds{origin:point(px(panel.rect.left as f32),px(panel.rect.top as f32)),size:gpui_kit::size(px(panel.rect.width as f32),px(panel.rect.height as f32))},g.surface,g.snapshot,g.hook);
+            }
         }
         if let Some((line, alpha)) = plan.scroll_line {
             chrome::fill_round(
@@ -651,15 +734,17 @@ pub(super) fn paint_frame(
     let paint_btn_lens_alpha = |window: &mut Window, target: Hot, alpha: f32| {
         if let Some((hot, panel, lens_box, bf)) = &plan.button_lens {
             if *hot == target {
-                window.paint_custom_surface_with_scene(
-                    gpui_kit::Bounds {
-                        origin: point(px(panel.rect.left as f32), px(panel.rect.top as f32)),
-                        size: gpui_kit::size(px(panel.rect.width as f32), px(panel.rect.height as f32)),
-                    },
-                    panel.surface,
-                    panel.snapshot,
-                    panel.hook,
-                );
+                if let Some(g) = panel.glass {
+                    window.paint_custom_surface_with_scene(
+                        gpui_kit::Bounds {
+                            origin: point(px(panel.rect.left as f32), px(panel.rect.top as f32)),
+                            size: gpui_kit::size(px(panel.rect.width as f32), px(panel.rect.height as f32)),
+                        },
+                        g.surface,
+                        g.snapshot,
+                        g.hook,
+                    );
+                }
                 let radius = lens_box.w.min(lens_box.h) * 0.5;
                 let swell = if target == Hot::WindowClose {
                     (bf.hover * 0.45 + bf.press * 0.48).clamp(0.0, 1.0)
@@ -674,12 +759,13 @@ pub(super) fn paint_frame(
         if let Some((_, ia)) = plan.island {
             (ia * cg_alpha).clamp(0.0, 1.0)
         } else {
-            cover_alpha
+            (cover_alpha * crate::player::transition::quintic(plan.window_chrome_alpha.clamp(0.0, 1.0))).clamp(0.0, 1.0)
         }
     } else {
         compact_cg_alpha
     };
     if plan.chrome_visible && btn_alpha > 0.005 {
+    chrome::set_light_theme(island_light);
     let play = plan.chrome.play;
     let (pcx, pcy) = play.centre();
     let play_feedback = feedback(Hot::Play);
@@ -752,6 +838,34 @@ pub(super) fn paint_frame(
         volume_feedback,
     );
 
+    let trans_btn = plan.chrome.translate_toggle;
+    if trans_btn.w > 0.0 && trans_btn.h > 0.0 {
+        let (tx, ty) = trans_btn.centre();
+        let tf = if plan.has_translation {
+            feedback(Hot::TranslateToggle)
+        } else {
+            Feedback::default()
+        };
+        if plan.has_translation {
+            paint_btn_lens_alpha(window, Hot::TranslateToggle, btn_alpha);
+        }
+        let icon_color = if !plan.has_translation {
+            chrome::text(0.24 * btn_alpha)
+        } else if plan.translation {
+            chrome::text((0.95 + 0.05 * tf.hover) * btn_alpha)
+        } else {
+            chrome::text((0.38 + 0.22 * tf.hover) * btn_alpha)
+        };
+        icons::paint_elastic(
+            window,
+            cx,
+            if plan.has_translation && plan.translation { Icon::TranslateOn } else { Icon::TranslateOff },
+            Box4::new(tx - aux_d * 0.5, ty - aux_d * 0.5, aux_d, aux_d),
+            icon_color,
+            tf,
+        );
+    }
+
     let lyrics_btn = plan.chrome.lyrics_toggle;
     if lyrics_btn.w > 0.0 && lyrics_btn.h > 0.0 {
         let (lx, ly) = lyrics_btn.centre();
@@ -775,6 +889,7 @@ pub(super) fn paint_frame(
     // 7. Replay badge: the experiment never pretends the buttons reach a real
     //    player.
     }
+    chrome::set_light_theme(light_window);
     }
     let fold_fb = feedback(Hot::Fold);
     let fold_shown = !plan.settings_only
@@ -839,6 +954,32 @@ pub(super) fn paint_frame(
             (Hot::WindowClose, cap_close, Icon::Close),
         ];
         if plan.mode == Mode::Album {
+            // Soft top gradient scrim matching the bottom playback bar scrim for natural icon legibility.
+            let scrim_h = 96.0_f32.min(m.win_h * 0.5);
+            let top_r = win_radius.min(scrim_h * 0.5);
+            window.paint_quad(gpui_kit::quad(
+                gpui_kit::bounds(
+                    gpui_kit::point(px(0.0), px(0.0)),
+                    gpui_kit::size(px(m.win_w), px(scrim_h)),
+                ),
+                gpui_kit::Corners {
+                    top_left: px(top_r),
+                    top_right: px(top_r),
+                    bottom_left: px(0.0),
+                    bottom_right: px(0.0),
+                },
+                gpui_kit::linear_gradient(
+                    180.0,
+                    gpui_kit::linear_color_stop(
+                        Hsla::from(rgb(0x00_00_00)).opacity((0.48 * wca).clamp(0.0, 0.55)),
+                        0.0,
+                    ),
+                    gpui_kit::linear_color_stop(Hsla::from(rgb(0x00_00_00)).opacity(0.0), 1.0),
+                ),
+                gpui_kit::Edges::default(),
+                Hsla::default(),
+                gpui_kit::BorderStyle::Solid,
+            ));
             items.push((Hot::AlbumReturn, album_return_rect(), Icon::CoverCollapse));
         }
         for (hot_key, box_r, icon) in items {
@@ -888,6 +1029,11 @@ pub(super) fn paint_frame(
             origin: point(px(panel_box.x), px(panel_box.y)),
             size: gpui_kit::size(px(panel_box.w), px(panel_box.h)),
         };
+        let role = if panel.kind == PanelKind::Settings {
+            oly_ui::glass::GlassRole::Modal
+        } else {
+            oly_ui::glass::GlassRole::Popover
+        };
         if plan.settings_only && panel.kind == PanelKind::Settings {
             if let Some(dda) = plan.dda_backdrop {
                 window.paint_custom_surface_rounded(
@@ -900,32 +1046,37 @@ pub(super) fn paint_frame(
                 );
             }
         }
-        if matches!(panel.kind, PanelKind::More | PanelKind::Volume | PanelKind::Picker)
-            || (panel.kind == PanelKind::Settings && !plan.settings_only)
-        {
-            crate::player::ui_v2::paint_overlay_glass(
-                window,
-                panel_box,
-                crate::player::ui_v2::OverlayGlassHandle {
-                    surface: panel.surface,
-                    snapshot: panel.snapshot,
-                    hook: panel.hook,
-                },
-            );
-        } else if plan.settings_only && panel.kind == PanelKind::Settings && plan.dda_backdrop.is_some() {
-            window.paint_custom_surface_with_scene(bounds, panel.surface, panel.snapshot, panel.hook);
-        } else if plan.settings_only && matches!(panel.kind, PanelKind::Settings | PanelKind::Dropdown) {
-            crate::player::ui_v2::paint_dwm_popover_rim(
+        if let Some(glass) = panel.glass {
+            if plan.settings_only && panel.kind == PanelKind::Settings {
+                window.paint_custom_surface_with_scene(bounds, glass.surface, glass.snapshot, glass.hook);
+            } else if matches!(panel.kind, PanelKind::More | PanelKind::Volume | PanelKind::Picker | PanelKind::Settings) {
+                crate::player::ui_v2::paint_overlay_glass(window, panel_box, glass);
+            } else {
+                window.paint_custom_surface_with_scene(bounds, glass.surface, glass.snapshot, glass.hook);
+            }
+        } else if plan.settings_only && panel.kind == PanelKind::Settings {
+            crate::player::ui_v2::paint_dwm_surface(
                 window,
                 panel_box,
                 8.0,
+                role,
                 panel_theme,
+                panel.surface_alpha,
             );
         } else {
-            if !plan.settings_only && plan.immersion {
-                chrome::elevation(window, panel_box, panel_radius, panel.surface_alpha);
-            }
-            window.paint_custom_surface_with_scene(bounds, panel.surface, panel.snapshot, panel.hook);
+            let card_radius = if matches!(panel.kind, PanelKind::More | PanelKind::Volume | PanelKind::Picker) {
+                (panel_box.h * 0.45).min(24.0)
+            } else {
+                panel_radius
+            };
+            crate::player::ui_v2::paint_embedded_dwm_card(
+                window,
+                panel_box,
+                card_radius,
+                role,
+                panel_theme,
+                panel.surface_alpha,
+            );
         }
         let text = |alpha: f32| chrome::text(alpha*panel.content_alpha);
         match panel.kind {
@@ -958,34 +1109,45 @@ pub(super) fn paint_frame(
                     mode_lens_rect: plan.mode_lens_rect,
                     mode_swell: plan.mode_swell,
                     active_mode: plan.active_mode,
-                    mode_lens_glass: plan.mode_lens_glass.as_ref().map(|g| ModeLensGlass {
-                        rect: g.rect,
-                        surface: g.surface,
-                        snapshot: g.snapshot,
-                        hook: g.hook,
+                    mode_lens_glass: plan.mode_lens_glass.as_ref().and_then(|p| {
+                        let g = p.glass?;
+                        Some(ModeLensGlass {
+                            rect: p.rect,
+                            surface: g.surface,
+                            snapshot: g.snapshot,
+                            hook: g.hook,
+                        })
                     }),
+                    has_tiles: plan.more_has_tiles,
+                    desktop_active: plan.desktop_lyrics_active,
+                    wallpaper_active: plan.wallpaper_mode,
                     show_cover_row: plan.show_cover_row,
                     show_wallpaper_row: plan.show_wallpaper_row,
                     show_media_row: plan.show_media_row,
                     sync_label: &plan.sync_label,
                     sync_enabled: plan.sync_enabled,
+                    lyrics_summary: &plan.more_lyrics_summary,
+                    cover_summary: &plan.more_cover_summary,
                 };
                 paint_more_menu(window, cx, &props, |target| match target {
                     MoreMenuTarget::Mode(i) => feedback(Hot::MenuMode(i)),
+                    MoreMenuTarget::Tile(i) => feedback(Hot::MoreTile(i)),
                     MoreMenuTarget::Row(i) => feedback(Hot::MoreRow(i)),
                     MoreMenuTarget::SyncMinus => feedback(Hot::SyncMinus),
                     MoreMenuTarget::SyncPlus => feedback(Hot::SyncPlus),
                 });
             }
             PanelKind::Volume => {
-                paint_volume_panel_contents(
+                paint_volume_pill_panel_contents(
                     window,
+                    cx,
                     panel.rect,
                     volume_value,
                     plan.volume_enabled,
                     plan.status.as_str(),
                     plan.volume_label.as_str(),
                     plan.display.accent_hex,
+                    light_panel,
                     feedback(Hot::VolumeTrack),
                     panel.content_alpha,
                 );
@@ -1002,7 +1164,7 @@ pub(super) fn paint_frame(
                     let cover_rows = [
                         ("显示封面", Icon::CoverArt, plan.display.show_cover, plan.cover_switch_fractions[0]),
                         ("动态封面", Icon::MotionCover, plan.display.motion_cover, plan.cover_switch_fractions[1]),
-                        ("融入背景", Icon::Wallpaper, plan.display.cover_layout == model::CoverLayout::Fusion, plan.cover_switch_fractions[2]),
+                        ("融合封面", Icon::FusionCover, plan.display.cover_layout != model::CoverLayout::Classic, plan.cover_switch_fractions[2]),
                     ];
                     for (idx, (label, icon, on, frac)) in cover_rows.into_iter().enumerate() {
                         let r = cover_switch_row_rect(
@@ -1013,7 +1175,7 @@ pub(super) fn paint_frame(
                         );
                         let f = feedback(Hot::CoverSwitch(idx as u8));
                         if f.hover > 0.01 {
-                            chrome::fill_round(window, r.x, r.y, r.w, r.h, 10.0, text(0.045 * f.hover));
+                            chrome::fill_round(window, r.x, r.y, r.w, r.h, 16.0, text(0.055 * f.hover));
                         }
                         icons::paint(
                             window,
@@ -1056,6 +1218,26 @@ pub(super) fn paint_frame(
                         );
                         chrome::paint_pseudo3d_tilt_sheen(window, sw_box, sw_box.h * 0.5, f.pull, panel.content_alpha);
                     }
+                } else if plan.picker_kind == PickerKind::Lyrics && plan.manual_search_open {
+                    paint_manual_search_panel_contents(
+                        window,
+                        cx,
+                        panel.rect,
+                        plan.manual_search_text.as_str(),
+                        plan.manual_search_caret,
+                        plan.manual_search_selection,
+                        plan.manual_search_focused,
+                        plan.manual_search_searching,
+                        plan.manual_search_submitted,
+                        &plan.manual_search_candidates,
+                        plan.manual_search_scroll_px,
+                        plan.display.accent_hex,
+                        light_panel,
+                        panel.content_alpha,
+                        feedback(Hot::ManualSearchBack),
+                        feedback(Hot::ManualSearchSubmit),
+                        |i| feedback(Hot::ManualSearchCandidate(i)),
+                    );
                 } else {
                     paint_lyrics_picker_contents(
                         window,
@@ -1071,6 +1253,7 @@ pub(super) fn paint_frame(
                         light_panel,
                         panel.content_alpha,
                         plan.track_title.as_str(),
+                        Some(feedback(Hot::PickerSearchOpen)),
                         feedback(Hot::PickerImport),
                         feedback(Hot::PickerRefresh),
                         |i| feedback(Hot::Candidate(i)),
@@ -1083,15 +1266,17 @@ pub(super) fn paint_frame(
     }
     });
     if let Some(lens) = &plan.slider_lens {
-        window.paint_custom_surface_with_scene(
-            gpui_kit::Bounds {
-                origin: point(px(lens.rect.left as f32), px(lens.rect.top as f32)),
-                size: gpui_kit::size(px(lens.rect.width as f32), px(lens.rect.height as f32)),
-            },
-            lens.surface,
-            lens.snapshot,
-            lens.hook,
-        );
+        if let Some(g) = lens.glass {
+            window.paint_custom_surface_with_scene(
+                gpui_kit::Bounds {
+                    origin: point(px(lens.rect.left as f32), px(lens.rect.top as f32)),
+                    size: gpui_kit::size(px(lens.rect.width as f32), px(lens.rect.height as f32)),
+                },
+                g.surface,
+                g.snapshot,
+                g.hook,
+            );
+        }
     }
     if !plan.settings_only && !plan.fullscreen && win_radius > 0.5 && plan.dda_window_glass.is_none() {
         chrome::stroke_round(
@@ -1128,6 +1313,36 @@ pub(super) fn paint_frame(
                 );
             }
         });
+    }
+
+    if let Some(fps_val) = plan.fps_value {
+        let num_str = format!("{}", fps_val);
+        let (num_w, _) = chrome::measure(window, &num_str, 11.0, 650.0);
+        let (unit_w, _) = chrome::measure(window, "FPS", 9.5, 500.0);
+        let dot_sz = 5.5_f32;
+        let pw = (10.0 + dot_sz + 6.0 + num_w + 4.0 + unit_w + 10.0).max(66.0);
+        let ph = 22.0_f32;
+        let px_x = (m.win_w - pw - 12.0).max(8.0);
+        let py_y = if matches!(plan.mode, Mode::Window | Mode::Album) {
+            42.0
+        } else {
+            10.0
+        };
+        let dot_rgb = if fps_val >= 50 {
+            0x34C759
+        } else if fps_val >= 30 {
+            0xFF9F0A
+        } else {
+            0xFF453A
+        };
+        chrome::fill_round(window, px_x, py_y, pw, ph, ph * 0.5, Hsla::from(rgb(0x14161A)).opacity(0.62));
+        chrome::stroke_round(window, px_x, py_y, pw, ph, ph * 0.5, 1.0, Hsla::from(rgb(0xFFFFFF)).opacity(0.16));
+        let cy = py_y + ph * 0.5;
+        let dot_x = px_x + 9.0;
+        chrome::fill_round(window, dot_x, cy - dot_sz * 0.5, dot_sz, dot_sz, dot_sz * 0.5, Hsla::from(rgb(dot_rgb)).opacity(0.95));
+        let num_x = dot_x + dot_sz + 6.0;
+        chrome::paint_text_vcentred(window, &num_str, num_x, cy, 11.0, 650.0, Hsla::from(rgb(0xFFFFFF)).opacity(0.95));
+        chrome::paint_text_vcentred(window, "FPS", num_x + num_w + 3.5, cy + 0.5, 9.5, 500.0, Hsla::from(rgb(0xFFFFFF)).opacity(0.55));
     }
 
     // 9. Cursor: the pointer is drawn by the OS; this only feeds hover.

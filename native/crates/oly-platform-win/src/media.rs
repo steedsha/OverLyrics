@@ -1,23 +1,10 @@
-//! Task 9: the motion-poster media path.
+//! Motion-poster Media Foundation decoder.
 //!
-//! Two layers live here:
-//!
-//! * [`MotionPlayback`] — the deterministic lifecycle state machine, a
-//!   call-for-call port of the shipped `src/windows/lyrics/motion-playback.ts`.
-//!   The legacy `setTimeout` timer and the `play()` promise are replaced by an
-//!   explicit [`MotionPlayback::tick`] clock and explicit callbacks, so tests
-//!   assert exact boundaries without racing a real clock.
-//! * [`VideoDecoder`] — the Media Foundation source-reader decoder that hands
-//!   NV12 frames to the caller's D3D11 device, bounded at
-//!   [`VIDEO_MAX_PENDING_SAMPLES`] pending samples, with the seek/drop/release
-//!   semantics the plan's lifecycle list requires.
-//!
-//! The decoder never performs a per-frame CPU readback or upload on the main
-//! path: with the DXGI device manager wired through `MF_SOURCE_READER_D3D_MANAGER`
-//! the hardware MFT decodes onto *our* device, and each frame lands here as an
-//! owned NV12 texture via a same-device GPU copy. A system-memory upload exists
-//! only as the software-decode fallback, which the plan's performance gate does
-//! not count.
+//! [`VideoDecoder`] decodes NV12 frames onto the caller's D3D11 device, bounded
+//! at [`VIDEO_MAX_PENDING_SAMPLES`] pending samples, with seek/drop/release
+//! semantics and zero per-frame CPU readback on the hardware path (via
+//! `MF_SOURCE_READER_D3D_MANAGER`). System-memory upload exists only as a
+//! software-decode fallback.
 
 #![allow(unsafe_code)]
 // Every decoder function is a Media Foundation / COM boundary; marking the
@@ -28,7 +15,7 @@ use std::collections::VecDeque;
 use std::path::Path;
 
 use anyhow::{Context, anyhow};
-use oly_contracts::{MediaMs, MonoMs};
+use oly_contracts::MediaMs;
 use oly_contracts::video::video_nv12_bytes;
 use windows::core::Interface;
 use windows::Win32::Graphics::Direct3D11::{
@@ -45,7 +32,8 @@ use windows::Win32::Media::MediaFoundation::{
     MF_SOURCE_READERF_ERROR,
     MF_SOURCE_READER_D3D_MANAGER, MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_LOW_LATENCY,
     MF_SOURCE_READER_MEDIASOURCE,
-    MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_MT_TRANSFER_FUNCTION,
+    MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE,
+    MF_MT_TRANSFER_FUNCTION,
     MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_YUV_MATRIX, MFSTARTUP_LITE, MF_VERSION, MFMediaType_Video,
     MFVideoFormat_NV12, MFVideoTransFunc_709, MFVideoTransFunc_Unknown,
     MFVideoTransferMatrix_BT601, MFVideoTransferMatrix_BT709, MFVideoTransferMatrix_Unknown,
@@ -57,10 +45,6 @@ use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITH
 use windows::Win32::System::Variant::VT_I8;
 
 pub use oly_contracts::video::VIDEO_MAX_PENDING_SAMPLES;
-
-/// The legacy release delay: `motion-playback.ts` arms a 1500 ms timer on hide
-/// and releases the decoder when it fires.
-pub const RELEASE_AFTER_MS: u64 = 1500;
 
 /// COM initializes per thread; `VideoDecoder` takes a reference when it had to
 /// initialize it itself, so `Drop` can balance it.
@@ -78,256 +62,6 @@ fn ensure_com() -> bool {
         }
         // S_OK and S_FALSE both leave us holding one reference.
         true
-    }
-}
-
-// ---------------------------------------------------------------------------
-// The lifecycle state machine (pure CPU)
-// ---------------------------------------------------------------------------
-
-/// The host-side video element the state machine drives. The shipped code
-/// drives an `HTMLVideoElement`; the decoder layer (or a test fake) implements
-/// this so the machine is identical either way.
-pub trait VideoHost {
-    /// `video.src !== ""`.
-    fn has_source(&self) -> bool;
-    /// `video.src = src; video.load()` — resets the playhead until metadata.
-    fn load(&mut self, src: &str);
-    /// `video.play()` — asynchronous in the DOM, synchronous here; the async
-    /// completion is reported separately through
-    /// [`MotionPlayback::on_play_completed`].
-    fn play(&mut self);
-    /// `video.pause()`.
-    fn pause(&mut self);
-    /// `video.currentTime`, `None` while no media is loaded (the DOM's NaN).
-    fn current_time_ms(&self) -> Option<MediaMs>;
-    /// `video.duration`, `None` until metadata has loaded (the DOM's NaN).
-    fn duration_ms(&self) -> Option<MediaMs>;
-    /// `video.currentTime = target`. Returns false when the decoder is not
-    /// seekable (the DOM throws; the reference catches and starts from head).
-    fn seek_ms(&mut self, to: MediaMs) -> bool;
-    /// The release path: `pause(); removeAttribute('src'); load()`.
-    fn unload(&mut self);
-}
-
-/// The motion-poster lifecycle, ported call-for-call from
-/// `src/windows/lyrics/motion-playback.ts`.
-///
-/// Differences from the reference are all mechanical:
-///
-/// * the 1500 ms release timer is not a `setTimeout`; it is a deadline the
-///   caller drives with [`MotionPlayback::tick`], so a test asserts the
-///   boundary exactly (`now == armed_at + RELEASE_AFTER_MS` fires, one
-///   millisecond earlier does not);
-/// * the `play()` promise's late pause is reported through
-///   [`MotionPlayback::on_play_completed`] instead of a `.then`;
-/// * `loadedmetadata` is reported through [`MotionPlayback::on_metadata`].
-///
-/// Everything else — arm/cancel ordering, the non-finite `currentTime` guard,
-/// the `duration - 0.01` seek clamp, `release(false)` at dispose — is
-/// identical.
-pub struct MotionPlayback<H: VideoHost> {
-    host: H,
-    src: String,
-    visible: bool,
-    loaded: bool,
-    disposed: bool,
-    /// The playhead as of the last hide. `None` mirrors the DOM's non-finite
-    /// `currentTime` (nothing loaded), which the metadata handler skips.
-    saved_position: Option<MediaMs>,
-    /// The monotonic instant the release timer fires, if armed.
-    release_at: Option<MonoMs>,
-    /// Set by `play()`, consumed by `on_play_completed` — models the DOM's
-    /// play-promise resolution.
-    play_pending: bool,
-    on_release: Option<Box<dyn FnOnce(&mut H) + 'static>>,
-}
-
-impl<H: VideoHost> MotionPlayback<H> {
-    pub fn new(host: H, src: &str, visible: bool) -> Self {
-        let mut playback = Self {
-            host,
-            src: src.to_string(),
-            visible,
-            loaded: false,
-            disposed: false,
-            saved_position: None,
-            release_at: None,
-            play_pending: false,
-            on_release: None,
-        };
-        // `if (visible) play()` — the constructor's only side effect.
-        if visible {
-            playback.play();
-        }
-        playback
-    }
-
-    /// Installs the `onRelease` callback. Returns `self` so construction
-    /// chains like the reference's options object.
-    pub fn with_release_hook<F>(mut self, hook: F) -> Self
-    where
-        F: FnOnce(&mut H) + 'static,
-    {
-        self.on_release = Some(Box::new(hook));
-        self
-    }
-
-    /// The `setVisible` entry point.
-    pub fn set_visible(&mut self, visible: bool, now: MonoMs) {
-        if self.disposed || visible == self.visible {
-            return;
-        }
-        self.visible = visible;
-        self.cancel_release();
-        if visible {
-            self.play();
-            return;
-        }
-        if self.loaded {
-            // `if (Number.isFinite(video.currentTime)) position = ...` — a
-            // playhead of None (nothing loaded) is skipped, but a *zero*
-            // playhead is saved (the reference assigns it; the metadata
-            // handler is what skips zero).
-            self.saved_position = self.host.current_time_ms();
-            self.host.pause();
-        }
-        self.release_at = Some(now.saturating_add(RELEASE_AFTER_MS as i64));
-    }
-
-    /// Drives the release timer. Fire condition: armed and `now >= deadline`.
-    /// The reference's `setTimeout` fires at-or-after the deadline, so the
-    /// boundary is inclusive.
-    pub fn tick(&mut self, now: MonoMs) {
-        if self.disposed {
-            return;
-        }
-        let Some(deadline) = self.release_at else {
-            return;
-        };
-        if now >= deadline {
-            self.release_at = None;
-            if !self.visible && !self.disposed {
-                self.release(true);
-            }
-        }
-    }
-
-    /// The `loadedmetadata` handler: restore the saved position, clamped to
-    /// `duration - 0.01 s` like the reference.
-    pub fn on_metadata(&mut self) {
-        if self.disposed || !self.visible {
-            return;
-        }
-        let Some(position) = self.saved_position else {
-            return;
-        };
-        self.saved_position = None;
-        // The reference skips position 0 (`if (... || !position) return`).
-        if position.millis() == 0 {
-            return;
-        }
-        let Some(duration) = self.host.duration_ms() else {
-            // `Number.isFinite(duration) && duration > 0` failed: seek raw.
-            let _ = self.host.seek_ms(position);
-            return;
-        };
-        if duration.millis() <= 0 {
-            let _ = self.host.seek_ms(position);
-            return;
-        }
-        // `Math.min(position, duration - 0.01)` — 0.01 s before the end.
-        let target = position.min(MediaMs::from_millis(duration.millis() - 10));
-        // try/catch: a non-seekable decoder starts from the head.
-        let _ = self.host.seek_ms(target);
-    }
-
-    /// The `play()` promise resolution: if the poster became hidden or
-    /// disposed while the play was in flight, pause again.
-    pub fn on_play_completed(&mut self) {
-        let was_pending = self.play_pending;
-        self.play_pending = false;
-        if was_pending && (self.disposed || !self.visible) {
-            self.host.pause();
-        }
-    }
-
-    /// The `dispose` entry point: cancel the timer, unload silently (the
-    /// reference's `release(false)` — no `onRelease` callback), mark disposed.
-    pub fn dispose(&mut self) {
-        if self.disposed {
-            return;
-        }
-        self.disposed = true;
-        self.cancel_release();
-        self.release(false);
-    }
-
-    pub fn is_visible(&self) -> bool {
-        self.visible
-    }
-
-    pub fn is_loaded(&self) -> bool {
-        self.loaded
-    }
-
-    pub fn is_disposed(&self) -> bool {
-        self.disposed
-    }
-
-    /// The pending release deadline, if armed. Tests assert the exact
-    /// boundary through this.
-    pub fn pending_release_at(&self) -> Option<MonoMs> {
-        self.release_at
-    }
-
-    /// The source string the playback was constructed with.
-    pub fn src(&self) -> &str {
-        &self.src
-    }
-
-    /// Read access to the host (tests assert its call log).
-    pub fn host(&self) -> &H {
-        &self.host
-    }
-
-    /// Mutable access to the host (tests stage `duration` and seekability).
-    pub fn host_mut(&mut self) -> &mut H {
-        &mut self.host
-    }
-
-    // -- internals ----------------------------------------------------------
-
-    fn cancel_release(&mut self) {
-        self.release_at = None;
-    }
-
-    fn play(&mut self) {
-        if self.disposed || !self.visible {
-            return;
-        }
-        if !self.loaded {
-            self.host.load(&self.src);
-            self.loaded = true;
-        }
-        // `void video.play()?.then(...)` — the async completion is reported
-        // back separately.
-        self.play_pending = true;
-        self.host.play();
-    }
-
-    fn release(&mut self, notify: bool) {
-        if !self.loaded {
-            return;
-        }
-        self.host.pause();
-        self.host.unload();
-        self.loaded = false;
-        if notify {
-            if let Some(hook) = self.on_release.take() {
-                hook(&mut self.host);
-            }
-        }
     }
 }
 
@@ -352,6 +86,7 @@ pub struct VideoColourInfo {
 pub struct StreamInfo {
     pub width: u32,
     pub height: u32,
+    pub default_stride: u32,
     pub fps_num: u32,
     pub fps_den: u32,
     pub duration_ms: MediaMs,
@@ -549,6 +284,12 @@ impl VideoDecoder {
             media_type.GetUINT64(&MF_MT_FRAME_SIZE).context("reading MF_MT_FRAME_SIZE")?;
         let width = (frame_size >> 32) as u32;
         let height = frame_size as u32;
+        let default_stride = media_type
+            .GetUINT32(&MF_MT_DEFAULT_STRIDE)
+            .ok()
+            .map(|raw| (raw as i32).unsigned_abs())
+            .filter(|&s| s >= width)
+            .unwrap_or(width);
         let frame_rate =
             media_type.GetUINT64(&MF_MT_FRAME_RATE).context("reading MF_MT_FRAME_RATE")?;
         let fps_num = (frame_rate >> 32) as u32;
@@ -598,6 +339,7 @@ impl VideoDecoder {
         Ok(StreamInfo {
             width,
             height,
+            default_stride,
             fps_num,
             fps_den,
             duration_ms: MediaMs::from_millis((duration_100ns / 10_000) as i64),
@@ -927,12 +669,17 @@ impl VideoDecoder {
         contiguous
             .Lock(&mut ptr, Some(&mut max_len), Some(&mut cur_len))
             .context("locking the NV12 buffer")?;
-        let needed = video_nv12_bytes(info.width, info.height) as usize;
+        let row_pitch = if (cur_len as u64) >= video_nv12_bytes(info.default_stride, info.height) {
+            info.default_stride
+        } else {
+            info.width
+        };
+        let needed = video_nv12_bytes(row_pitch, info.height) as usize;
         if (cur_len as usize) < needed {
             let _ = contiguous.Unlock();
             anyhow::bail!("the NV12 buffer holds {cur_len} bytes, expected at least {needed}");
         }
-        context.UpdateSubresource(&own, 0, None, ptr as _, info.width, 0);
+        context.UpdateSubresource(&own, 0, None, ptr as _, row_pitch, 0);
         let _ = contiguous.Unlock();
         Ok(own)
     }

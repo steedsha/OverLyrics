@@ -175,6 +175,7 @@ impl LyricsService {
             }
         }
         let policy = self.sort_policy();
+        crate::crosslang::mark_language_mismatches(track, &mut entry.list);
         entry.list.sort_by(|a, b| crate::picker::cand_sort_with(a, b, &policy));
         let list = entry.list.clone();
         progress(&list);
@@ -214,6 +215,7 @@ impl LyricsService {
             return SearchResult { cancelled: true, ..Default::default() };
         }
         let policy = self.sort_policy();
+        crate::crosslang::mark_language_mismatches(track, &mut list);
         list.sort_by(|a, b| crate::picker::cand_sort_with(a, b, &policy));
         let entry = CacheEntry {
             list: list.clone(),
@@ -354,6 +356,91 @@ impl LyricsService {
         }
         let offline = total_sources > 0 && network_failures == total_sources && out.is_empty();
         self.finalize_search(&key, track, out, completed, all_probed, offline, epoch)
+    }
+
+    /// Raw free-text search across enabled sources for the manual search page:
+    /// passes `raw_query` verbatim as the title, skips cache/memory/thresholds/
+    /// duration filtering, and only deduplicates by `(source, id)`.
+    pub fn search_raw_live(
+        self: &Arc<Self>,
+        transport: &Arc<dyn Transport>,
+        raw_query: &str,
+        epoch: u64,
+        progress: &mut dyn FnMut(&[Candidate]),
+    ) -> (Vec<Candidate>, bool) {
+        if !self.current(epoch) {
+            return (Vec::new(), true);
+        }
+        let q = raw_query.trim();
+        if q.is_empty() {
+            return (Vec::new(), false);
+        }
+        let raw_track = Track {
+            title: q.to_string(),
+            ..Default::default()
+        };
+        let mut out: Vec<Candidate> = Vec::new();
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        let ids = self.enabled_ids();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        for id in &ids {
+            let Some(index) = self.by_id.get(id).copied() else {
+                continue;
+            };
+            let id = *id;
+            let svc = Arc::clone(self);
+            let http = Arc::clone(transport);
+            let track_cloned = raw_track.clone();
+            let sender = sender.clone();
+            let _ = std::thread::Builder::new()
+                .name(format!("lyric-raw-{id}"))
+                .spawn(move || {
+                    if !svc.current(epoch) {
+                        return;
+                    }
+                    let source = &svc.sources[index];
+                    let budget = BudgetTransport::new(
+                        http.as_ref(),
+                        source.search_budget_ms(),
+                        epoch,
+                        &svc.cache_epoch,
+                    );
+                    let opts = SourceSearchOptions { keep_plain: true };
+                    let mut rows = source.search(&budget, &track_cloned, &opts).unwrap_or_default();
+                    for row in &mut rows {
+                        row.source = id.to_string();
+                        row.source_name = Some(source.name().to_string());
+                        row.cap_word = Some(source.supports().word);
+                        row.cap_trans = Some(source.supports().trans);
+                    }
+                    let _ = sender.send((id, rows));
+                });
+        }
+        drop(sender);
+        loop {
+            if !self.current(epoch) {
+                return (out, true);
+            }
+            match receiver.recv_timeout(std::time::Duration::from_millis(25)) {
+                Ok((id, rows)) => {
+                    if !self.current(epoch) {
+                        return (out, true);
+                    }
+                    for mut row in rows {
+                        if row.source.is_empty() {
+                            row.source = id.to_string();
+                        }
+                        if seen.insert(format!("{}\u{1}{}", row.source, row.id)) {
+                            out.push(row);
+                        }
+                    }
+                    progress(&out);
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        (out, false)
     }
 
     /// Non-blocking variant of [`Self::cross_lang_rescue`] for the live worker.
@@ -846,6 +933,7 @@ impl LyricsService {
                                 timeline: Some(true),
                                 first_ms: Some(0.0),
                                 foreign: Some(false),
+                                script: None,
                             };
                             verified_rows.push((row.id.clone(), verified));
                             break;
@@ -860,6 +948,7 @@ impl LyricsService {
                                 l.bg.is_some()
                                     || l.bg_words.as_ref().is_some_and(|w| !w.is_empty())
                             });
+                        let texts: Vec<String> = doc.lines.iter().map(|l| l.text.clone()).collect();
                         let verified = Verified {
                             word: Some(doc.has_word_level),
                             trans: Some(doc.has_translation),
@@ -867,7 +956,8 @@ impl LyricsService {
                             lines: Some(doc.lines.len() as i64),
                             timeline: Some(true),
                             first_ms: Some(first_ms),
-                            foreign: Some(has_foreign_lyrics(&doc.lines.iter().map(|l| l.text.clone()).collect::<Vec<_>>())),
+                            foreign: Some(has_foreign_lyrics(&texts)),
+                            script: crate::crosslang::detect_lyrics_script(&texts).map(str::to_string),
                         };
                         verified_rows.push((row.id.clone(), verified));
                         if row.resolved_duration_ms().is_some() {

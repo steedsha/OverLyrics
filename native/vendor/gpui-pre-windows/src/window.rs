@@ -98,9 +98,17 @@ pub struct WindowsWindowState {
     pub(crate) backdrop: RefCell<Option<HostBackdropState>>,
 }
 
-pub(crate) struct HostBackdropState {
-    _compositor: windows::UI::Composition::Compositor,
+struct SharedHostBackdrop {
     _queue: Option<windows::System::DispatcherQueueController>,
+    compositor: windows::UI::Composition::Compositor,
+    brush: windows::UI::Composition::CompositionBackdropBrush,
+}
+
+thread_local! {
+    static SHARED_HOST_BACKDROP: RefCell<Option<SharedHostBackdrop>> = const { RefCell::new(None) };
+}
+
+pub(crate) struct HostBackdropState {
     target: windows::UI::Composition::Desktop::DesktopWindowTarget,
     visual: windows::UI::Composition::SpriteVisual,
     geometry: windows::UI::Composition::CompositionRoundedRectangleGeometry,
@@ -131,29 +139,40 @@ impl HostBackdropState {
 
         let mut guard = slot.borrow_mut();
         if guard.is_none() {
-            let queue = if DispatcherQueue::GetForCurrentThread().is_ok() {
-                None
-            } else {
-                Some(unsafe {
-                    CreateDispatcherQueueController(WinRtQueueOptions {
-                        dwSize: std::mem::size_of::<WinRtQueueOptions>() as u32,
-                        threadType: DQTYPE_THREAD_CURRENT,
-                        apartmentType: DQTAT_COM_NONE,
-                    })?
-                })
-            };
-            let compositor = Compositor::new()?;
+            let (compositor, brush) = SHARED_HOST_BACKDROP.with(|cell| -> anyhow::Result<_> {
+                let mut shared = cell.borrow_mut();
+                if shared.is_none() {
+                    let queue = if DispatcherQueue::GetForCurrentThread().is_ok() {
+                        None
+                    } else {
+                        Some(unsafe {
+                            CreateDispatcherQueueController(WinRtQueueOptions {
+                                dwSize: std::mem::size_of::<WinRtQueueOptions>() as u32,
+                                threadType: DQTYPE_THREAD_CURRENT,
+                                apartmentType: DQTAT_COM_NONE,
+                            })?
+                        })
+                    };
+                    let compositor = Compositor::new()?;
+                    let brush = compositor.CreateHostBackdropBrush()?;
+                    *shared = Some(SharedHostBackdrop {
+                        _queue: queue,
+                        compositor,
+                        brush,
+                    });
+                }
+                let s = shared.as_ref().unwrap();
+                Ok((s.compositor.clone(), s.brush.clone()))
+            })?;
             let interop: ICompositorDesktopInterop = compositor.cast()?;
             let target = unsafe { interop.CreateDesktopWindowTarget(hwnd, false)? };
             let visual = compositor.CreateSpriteVisual()?;
-            visual.SetBrush(&compositor.CreateHostBackdropBrush()?)?;
+            visual.SetBrush(&brush)?;
             visual.SetBorderMode(CompositionBorderMode::Soft)?;
             let geometry = compositor.CreateRoundedRectangleGeometry()?;
             visual.SetClip(&compositor.CreateGeometricClipWithGeometry(&geometry)?)?;
             target.SetRoot(&visual)?;
             *guard = Some(Self {
-                _compositor: compositor,
-                _queue: queue,
                 target,
                 visual,
                 geometry,
@@ -1359,6 +1378,15 @@ impl PlatformWindow for WindowsWindow {
             .renderer
             .borrow_mut()
             .register_surface_gpu(texture)
+    }
+
+    fn set_hdr_output(&self, enabled: bool, sdr_white_nits: f32, peak_boost: f32) -> bool {
+        self.state
+            .renderer
+            .borrow_mut()
+            .set_hdr_output(enabled, sdr_white_nits, peak_boost)
+            .log_err()
+            .unwrap_or(false)
     }
 
     fn update_ime_position(&self, bounds: Bounds<Pixels>) {

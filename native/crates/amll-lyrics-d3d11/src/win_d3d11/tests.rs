@@ -719,3 +719,62 @@ fn desktop_renderer_draws_horizontal_single_word_karaoke_and_vertical_mixed_scri
     let lit_vert = count_visible_alpha_pixels(&renderer);
     assert!(lit_vert > 100, "vertical desktop scene produced {lit_vert} visible pixels");
 }
+
+#[test]
+fn intermediate_weight_650_matches_bold_700_for_cjk() {
+    use amll_lyrics_core::{LyricStyle, MotionConfig};
+    let font_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("assets")
+        .join("fonts");
+    let base = LyricSurfaceRenderer::new_own().expect("device");
+    let pretendard = read_test_font(&font_dir, "Pretendard.ttf");
+    let qinfeng = read_test_font(&font_dir, "QynFlavorGroteskCHS-Medium.ttf");
+    let mut renderer = LyricSurfaceRenderer::from_device_with_fonts(
+        base.device().clone(),
+        base.context().clone(),
+        &[&pretendard, &qinfeng],
+    )
+    .expect("renderer");
+    renderer.resize_scaled(800, 200, 1.0).unwrap();
+    let doc = LyricDoc {
+        lines: vec![LyricLine {
+            start: Some(0),
+            end: Some(5000),
+            text: "期待着一个幸运和一个冲击".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let motion = MotionConfig::default();
+    let mut counts = Vec::new();
+    for fw in [650u32, 700u32] {
+        let mut style = LyricStyle::default();
+        style.font_family = "Pretendard".into();
+        style.font_weight = fw;
+        style.cjk_font_weight = fw;
+        style.font_size = 48.0;
+        let mut stage = amll_lyrics_core::LyricStage::new(style.clone(), motion.clone());
+        stage.load_doc(&doc);
+        let frame = stage.step(
+            amll_lyrics_core::FrameInput {
+                playhead_ms: 1000.0,
+                wall_ms: 1000.0,
+                dt_ms: 16.0,
+                is_playing: true,
+                viewport_w: 800.0,
+                viewport_h: 200.0,
+                force_seek: true,
+            },
+            None,
+        );
+        renderer.render(&frame, &style, &motion, [0.0; 4]).unwrap();
+        counts.push(count_visible_alpha_pixels(&renderer));
+    }
+    assert_eq!(
+        counts[0], counts[1],
+        "weight 650 ({}) should match bold 700 ({}) via DWRITE_FONT_WEIGHT",
+        counts[0], counts[1]
+    );
+}

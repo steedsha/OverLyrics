@@ -1,0 +1,335 @@
+//! Frame redraw cadence, cursor/chrome idle timers, and window drag regions.
+
+use super::*;
+
+pub(super) struct RedrawInputs {
+    pub(super) render_mode: Mode,
+    pub(super) immersion: bool,
+    pub(super) use_amll: bool,
+    pub(super) amll_animating: bool,
+    pub(super) tooltip_animating: bool,
+    pub(super) toast_animating: bool,
+    pub(super) marquee_animating: bool,
+    pub(super) hover_wait_cover: bool,
+    pub(super) nocover_island: bool,
+    pub(super) smart_switch_pending: bool,
+    pub(super) feedback_pending: bool,
+    pub(super) translation_pending: bool,
+    pub(super) cap_hovered: bool,
+    pub(super) window_auto_hide: bool,
+    pub(super) want_dda: bool,
+    pub(super) dda_has_frame: bool,
+    pub(super) dda_changed: bool,
+    pub(super) dda_origin_changed: bool,
+    pub(super) tooltip_wait_ms: Option<u64>,
+    pub(super) now: f64,
+}
+
+impl PlayerView {
+    pub(super) fn schedule_frame_redraw(
+        &mut self,
+        inp: RedrawInputs,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let now = inp.now;
+        if self.sync_repeat.is_active() {
+            if matches!(self.pressed, Some(Hot::SyncMinus | Hot::SyncPlus))
+                && oly_ui::win32_window::is_left_mouse_down()
+            {
+                self.sync_repeat
+                    .set_shift(oly_ui::win32_window::is_shift_down());
+                let step = self.sync_repeat.step(now);
+                if step != 0 {
+                    self.nudge_sync(step as i64 * 200);
+                }
+            } else {
+                self.sync_repeat.cancel();
+            }
+        }
+
+        let dda_warming_up = self.glass.dda_reset_pending
+            || (self.display.desktop_refraction
+                && window.is_visible()
+                && self.glass.dda_visible_frames < 2
+                && (!inp.immersion || self.settings_host.is_some()));
+        let animating = self.settings.animating()
+            || dda_warming_up
+            || inp.tooltip_animating
+            || inp.toast_animating
+            || inp.marquee_animating
+            || self.sync_repeat.is_active()
+            || !self.picker_scroll_spring.arrived()
+            || !self.manual_search_scroll_spring.arrived()
+            || inp.hover_wait_cover
+            || self.settings.status_alpha > 0.001
+            || !self.lyrics_center.arrived()
+            || (self.lyrics_reveal_alpha > 0.001 && self.lyrics_reveal_alpha < 0.999)
+            || !self.cover_scale_spring.arrived()
+            || !self.cover_vis_spring.arrived()
+            || !self.fusion_mix_spring.arrived()
+            || !self.extended_mix_spring.arrived()
+            || (inp.render_mode == Mode::Window && self.fusion_enter_alpha < 0.999)
+            || self.mode_lens.pending()
+            || self.staged_mode.is_some()
+            || self.pending_mode.is_some()
+            || self.mode_transition.is_some()
+            || self.volume.has_pending_write()
+            || self.motion_art.cover_fade < 1.0
+            || (self.motion_art.fade > 0.001 && self.motion_art.fade < 0.999)
+            || (self.island_drop > 0.001 && self.island_drop < 0.999)
+            || (inp.nocover_island && (now - self.island_wake_ms) < 3800.0)
+            || self.cover_gone_at_ms.is_some_and(|t| now - t < 240.0)
+            || (self.compact_chrome_alpha > 0.001 && self.compact_chrome_alpha < 0.999)
+            || (self.window_chrome_alpha > 0.001 && self.window_chrome_alpha < 0.999)
+            || (self.window_meta_glide > 0.001 && self.window_meta_glide < 0.999)
+            || self.window_meta_hide_since.is_some_and(|t| now - t < 240.0)
+            || self.window_meta_wake_since.is_some_and(|t| now - t < 200.0)
+            || (self.album_meta_alpha > 0.001 && self.album_meta_alpha < 0.999)
+            || (!self.display.motion_cover && self.motion_art.fade > 0.001)
+            || self
+                .scene
+                .as_ref()
+                .is_some_and(|s| s.has_motion() && !s.has_motion_frame())
+            || inp.smart_switch_pending
+            || self.children.pending_settings_window.is_some()
+            || !self.play_morph.arrived()
+            || inp.feedback_pending
+            || inp.translation_pending
+            || self.panel_motion.iter().any(PanelMotion::pending)
+            || self.dropdown_scroll_drag.is_some()
+            || (self.dropdown_scroll_press > 0.005 && self.dropdown_scroll_press < 0.995)
+            || self.picker_refresh_spinning
+            || self.picker_refresh_angle > 0.0
+            || (!inp.use_amll
+                && ((self.browse_state.is_none() && self.follow.pending())
+                    || self.group_motion.iter().any(model::RowMotion::pending)
+                    || self.group_bg_slide.iter().any(model::RowMotion::pending)
+                    || self.main_scale.iter().any(model::RowMotion::pending)
+                    || self.bg_scale.iter().any(model::RowMotion::pending)
+                    || self
+                        .bottom_motion
+                        .as_ref()
+                        .is_some_and(model::RowMotion::pending)
+                    || self
+                        .group_bg_alpha
+                        .iter()
+                        .any(|&a| a > 0.001 && a < 0.999)
+                    || self
+                        .group_passed_alpha
+                        .iter()
+                        .any(|&a| a > 0.001 && a < 0.999)
+                    || (self.bottom_alpha - self.bottom_target_alpha).abs() > 0.001
+                    || (!self.rows.is_empty() && self.interlude_dots.pending())
+                    || self.scroll.engine().is_interacting()
+                    || self.scroll.engine().has_inertia()))
+            || self
+                .scene
+                .as_ref()
+                .is_some_and(PlayerScene::has_background_work)
+            || (inp.immersion
+                && self
+                    .scene
+                    .as_ref()
+                    .is_some_and(PlayerScene::is_background_moving))
+            || self.playing
+            || self.scenario.is_some()
+            || self.cfg.seconds.is_some()
+            || inp.amll_animating
+            || (inp.use_amll && self.playing && self.amll.is_browsing())
+            || self.thumb_elastic.pending()
+            || self.drag_thumb.is_some()
+            || (inp.cap_hovered && self.window_controls_alpha < 0.999)
+            || (!inp.cap_hovered && self.window_controls_alpha > 0.001);
+        let sidecar_open = self
+            .children
+            .settings_child_view
+            .as_ref()
+            .is_some_and(|w| w.upgrade().is_some());
+        if !sidecar_open && self.children.settings_child.is_some() {
+            self.children.settings_child = None;
+            self.children.settings_child_view = None;
+        }
+        let cursor_can_hide = self.settings_host.is_none()
+            && !self.wp.active
+            && !sidecar_open
+            && self.children.close_dialog.is_none()
+            && window.is_window_active()
+            && matches!(inp.render_mode, Mode::Window | Mode::Lyrics)
+            && !self.tool.panels().any_open()
+            && !self.settings.open
+            && !self.picker_open
+            && self.pressed.is_none()
+            && self.drag_thumb.is_none()
+            && self.active_switch_rubber.is_none()
+            && self.settings.editing_key.is_none()
+            && (self.cursor.is_some() || window.is_fullscreen());
+        if cursor_can_hide && now - self.cursor_idle_ms >= 3000.0 && cx.is_cursor_visible() {
+            window.hide_cursor_until_mouse_moves(cx);
+        }
+        if (self.settings_host.is_none() || self.display.desktop_refraction)
+            && self.frames == 1
+            && self.cfg.capture_rgba.is_none()
+            && self.cfg.scenario.is_none()
+        {
+            window.request_animation_frame();
+        }
+        let dda_cadence = if inp.want_dda {
+            Some(self.glass.dda_pacer.next(
+                animating,
+                !inp.dda_has_frame,
+                inp.dda_changed,
+                inp.dda_origin_changed,
+            ))
+        } else {
+            self.glass.dda_pacer.reset();
+            None
+        };
+        let drive_immediate = match dda_cadence {
+            Some(oly_ui::dda::DdaCadence::Immediate) => true,
+            Some(oly_ui::dda::DdaCadence::PollAfter(_)) => false,
+            None => animating,
+        };
+        if drive_immediate && window.is_visible() && !self.wp.sleeping {
+            window.request_animation_frame();
+        } else {
+            if let Some(oly_ui::dda::DdaCadence::PollAfter(delay)) = dda_cadence {
+                if window.is_visible() && !self.wp.sleeping && !self.glass.dda_poll_pending {
+                    self.glass.dda_poll_pending = true;
+                    let timer = cx.background_executor().timer(delay);
+                    cx.spawn(async move |view, cx| {
+                        timer.await;
+                        let _ = view.update(cx, |view, cx| {
+                            view.glass.dda_poll_pending = false;
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                }
+            }
+            if (self.source == Source::Live || crate::updater::global().is_busy())
+                && !self.live_poll_pending
+            {
+                self.live_poll_pending = true;
+                let poll_ms = if window.is_visible() && !self.wp.sleeping {
+                    120
+                } else {
+                    250
+                };
+                let timer = cx
+                    .background_executor()
+                    .timer(std::time::Duration::from_millis(poll_ms));
+                cx.spawn(async move |view, cx| {
+                    timer.await;
+                    let _ = view.update(cx, |view, cx| {
+                        view.live_poll_pending = false;
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            if let Some(wait_ms) = inp.tooltip_wait_ms {
+                if !self.tooltip_wake_pending {
+                    self.tooltip_wake_pending = true;
+                    let timer = cx
+                        .background_executor()
+                        .timer(std::time::Duration::from_millis(wait_ms));
+                    cx.spawn(async move |view, cx| {
+                        timer.await;
+                        let _ = view.update(cx, |view, cx| {
+                            view.tooltip_wake_pending = false;
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                }
+            }
+        }
+        // Keep auto-hide timers armed regardless of `drive_immediate` so
+        // transitioning from animated/playing frames to idle never drops the wakeup.
+        if cursor_can_hide && now - self.cursor_idle_ms < 3000.0 && !self.cursor_hide_pending {
+            self.cursor_hide_pending = true;
+            let wait_ms = ((3050.0 - (now - self.cursor_idle_ms)).clamp(50.0, 3050.0)) as u64;
+            let timer = cx
+                .background_executor()
+                .timer(std::time::Duration::from_millis(wait_ms));
+            cx.spawn(async move |view, cx| {
+                timer.await;
+                let _ = view.update(cx, |view, cx| {
+                    view.cursor_hide_pending = false;
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        if inp.window_auto_hide
+            && now - self.chrome_wake_ms < 3000.0
+            && !self.window_chrome_hide_pending
+        {
+            self.window_chrome_hide_pending = true;
+            let wait_ms = ((3050.0 - (now - self.chrome_wake_ms)).clamp(50.0, 3050.0)) as u64;
+            let timer = cx
+                .background_executor()
+                .timer(std::time::Duration::from_millis(wait_ms));
+            cx.spawn(async move |view, cx| {
+                timer.await;
+                let _ = view.update(cx, |view, cx| {
+                    view.window_chrome_hide_pending = false;
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn build_drag_regions(
+        &self,
+        m: &model::Metrics,
+        render_mode: Mode,
+        fold_obstacle: bool,
+        fold_box: Box4,
+        island_plan: Option<(Box4, f32)>,
+        cap_allowed: bool,
+        cap_rects: [Box4; 4],
+    ) -> Vec<Box4> {
+        let [_, cap_min, cap_fs, cap_close] = cap_rects;
+        let mut drag_metrics = m.clone();
+        if render_mode == Mode::Window && self.lyrics_hidden() {
+            drag_metrics.lyric_viewport = Box4::default();
+        }
+        if self.settings_host.is_some() {
+            if self.settings.modal.is_none() && self.settings.open_choice.is_none() {
+                let r = Box4::new(0.0, 0.0, m.win_w.max(320.0), m.win_h.max(280.0));
+                let close_box = Settings::close_rect_for(self.settings.kind, r);
+                let mut regs = vec![Box4::new(0.0, 0.0, (close_box.x - 8.0).max(40.0), 44.0)];
+                if self.settings.kind == settings::SettingsKind::Application {
+                    let sw = Settings::sidebar_width_for(self.settings.kind, r);
+                    let last_tab_bot = 52.0 + self.settings.pages().len() as f32 * 38.0 + 6.0;
+                    if m.win_h > last_tab_bot + 16.0 {
+                        regs.push(Box4::new(0.0, last_tab_bot, sw, m.win_h - last_tab_bot));
+                    }
+                }
+                regs
+            } else {
+                Vec::new()
+            }
+        } else {
+            input::drag_regions(
+                &drag_metrics,
+                self.hot
+                    .iter()
+                    .map(|(_, r)| *r)
+                    .chain(self.panel_bounds.iter().copied())
+                    .chain(fold_obstacle.then_some(fold_box))
+                    .chain(island_plan.map(|(ir, _)| ir))
+                    .chain(
+                        cap_allowed
+                            .then_some([cap_min, cap_fs, cap_close])
+                            .into_iter()
+                            .flatten(),
+                    ),
+            )
+        }
+    }
+}

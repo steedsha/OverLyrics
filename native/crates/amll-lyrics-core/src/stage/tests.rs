@@ -1915,3 +1915,249 @@ use crate::lyrics::{AmllWord, LyricLine, Word};
             "interlude dots should be vertically centered between rows (above={gap_above}, below={gap_below})"
         );
     }
+
+    #[test]
+    fn harmony_row_keeps_full_gap_below_and_wins_interior_hit_test() {
+        let mut style = LyricStyle::default();
+        style.line_gap = 40.0;
+        let mut stage = LyricStage::new(style, MotionConfig::default());
+        stage.load_lines(vec![
+            AmllLine {
+                words: vec![AmllWord { start_time: 1_000, end_time: 5_000, word: "Main line".into() }],
+                translated_lyric: String::new(),
+                roman_lyric: String::new(),
+                start_time: 1_000.0,
+                end_time: 5_000.0,
+                is_bg: false,
+                is_duet: false,
+                src_index: 0,
+                word_timed: true,
+            },
+            AmllLine {
+                words: vec![AmllWord { start_time: 2_000, end_time: 5_000, word: "Harmony line".into() }],
+                translated_lyric: String::new(),
+                roman_lyric: String::new(),
+                start_time: 2_000.0,
+                end_time: 5_000.0,
+                is_bg: true,
+                is_duet: false,
+                src_index: 0,
+                word_timed: true,
+            },
+            AmllLine {
+                words: vec![AmllWord { start_time: 5_500, end_time: 9_000, word: "Next main line".into() }],
+                translated_lyric: String::new(),
+                roman_lyric: String::new(),
+                start_time: 5_500.0,
+                end_time: 9_000.0,
+                is_bg: false,
+                is_duet: false,
+                src_index: 1,
+                word_timed: true,
+            },
+        ]);
+        let heights = [48.0_f32, 34.0_f32, 48.0_f32];
+        let frame = stage.step(
+            FrameInput {
+                playhead_ms: 2_500.0,
+                wall_ms: 2_500.0,
+                dt_ms: 16.0,
+                is_playing: true,
+                viewport_w: 1000.0,
+                viewport_h: 600.0,
+                force_seek: true,
+            },
+            Some(&heights),
+        );
+        let gap_above = frame.rows[1].y - (frame.rows[0].y + frame.rows[0].height);
+        let gap_below = frame.rows[2].y - (frame.rows[1].y + frame.rows[1].height);
+        assert!(
+            (10.0..=18.0).contains(&gap_above),
+            "expected harmony top gap in 10..=18px, got {gap_above}"
+        );
+        assert!(
+            (gap_below - 40.0).abs() < 0.5,
+            "expected full line_gap below harmony row, got {gap_below}"
+        );
+        let bg_top_inside = frame.rows[1].y + 2.0;
+        assert_eq!(
+            LyricStage::hit_test_row_index(&frame, bg_top_inside),
+            Some(1),
+            "hovering inside harmony row must hit harmony row rather than parent padding"
+        );
+    }
+
+    #[test]
+    fn multi_line_overlap_shifts_scroll_up_to_keep_newest_active_line_visible() {
+        let mut style = LyricStyle::default();
+        style.anchor_fraction = 0.34;
+        style.line_gap = 40.0;
+        let mut stage = LyricStage::new(style, MotionConfig::default());
+        let mk = |start: f64, end: f64, text: &str, idx: usize| AmllLine {
+            words: vec![AmllWord { start_time: start as i64, end_time: end as i64, word: text.into() }],
+            translated_lyric: String::new(),
+            roman_lyric: String::new(),
+            start_time: start,
+            end_time: end,
+            is_bg: false,
+            is_duet: false,
+            src_index: idx,
+            word_timed: true,
+        };
+        stage.load_lines(vec![
+            mk(1_000.0, 9_000.0, "Line 1", 0),
+            mk(2_000.0, 9_000.0, "Line 2", 1),
+            mk(3_000.0, 9_000.0, "Line 3", 2),
+        ]);
+        let heights = [120.0_f32, 120.0, 120.0];
+        let f_single = stage.step(
+            FrameInput {
+                playhead_ms: 1_500.0,
+                wall_ms: 1_500.0,
+                dt_ms: 16.0,
+                is_playing: true,
+                viewport_w: 800.0,
+                viewport_h: 500.0,
+                force_seek: true,
+            },
+            Some(&heights),
+        );
+        let f_multi = stage.step(
+            FrameInput {
+                playhead_ms: 3_500.0,
+                wall_ms: 3_500.0,
+                dt_ms: 16.0,
+                is_playing: true,
+                viewport_w: 800.0,
+                viewport_h: 500.0,
+                force_seek: true,
+            },
+            Some(&heights),
+        );
+        assert!(
+            f_multi.scroll_offset > f_single.scroll_offset + 50.0,
+            "expected overflow shift: single={} multi={}",
+            f_single.scroll_offset,
+            f_multi.scroll_offset
+        );
+    }
+
+    #[test]
+    fn multi_line_overlap_uses_spring_wave_without_teleport() {
+        let mut style = LyricStyle::default();
+        style.anchor_fraction = 0.34;
+        style.line_gap = 40.0;
+        let mut stage = LyricStage::new(style, MotionConfig::default());
+        let mk = |start: f64, end: f64, text: &str, idx: usize| AmllLine {
+            words: vec![AmllWord { start_time: start as i64, end_time: end as i64, word: text.into() }],
+            translated_lyric: String::new(),
+            roman_lyric: String::new(),
+            start_time: start,
+            end_time: end,
+            is_bg: false,
+            is_duet: false,
+            src_index: idx,
+            word_timed: true,
+        };
+        stage.load_lines(vec![
+            mk(1_000.0, 9_000.0, "Line 1", 0),
+            mk(2_000.0, 9_000.0, "Line 2", 1),
+            mk(3_000.0, 9_000.0, "Line 3", 2),
+            mk(12_000.0, 15_000.0, "Upcoming 4", 3),
+            mk(15_000.0, 18_000.0, "Upcoming 5", 4),
+        ]);
+        let heights = [120.0_f32; 5];
+        let step_at = |stage: &mut LyricStage, ms: f64, force_seek: bool| {
+            stage.step(
+                FrameInput {
+                    playhead_ms: ms,
+                    wall_ms: ms,
+                    dt_ms: 16.0,
+                    is_playing: true,
+                    viewport_w: 800.0,
+                    viewport_h: 500.0,
+                    force_seek,
+                },
+                Some(&heights),
+            )
+        };
+        let f_single = step_at(&mut stage, 1_500.0, true);
+        let y0_start = f_single.rows[0].y;
+        let y4_start = f_single.rows[4].y;
+
+        // First frame after overlap begins (normal playback, NO force_seek):
+        // scroll_offset updates immediately, while row Y must spring smoothly instead of teleporting.
+        let f1 = step_at(&mut stage, 3_016.0, false);
+        let scroll_delta = (f1.scroll_offset - f_single.scroll_offset) as f32;
+        assert!(scroll_delta > 50.0, "expected overlap scroll delta, got {scroll_delta}");
+        let moved_f1 = y0_start - f1.rows[0].y;
+        assert!(
+            moved_f1 < scroll_delta * 0.25,
+            "row 0 teleported on overlap frame 1: moved={moved_f1} scroll_delta={scroll_delta}"
+        );
+        // Trailing unlit row lags behind active row via stagger delay.
+        let moved_y4_f1 = y4_start - f1.rows[4].y;
+        assert!(moved_y4_f1 < moved_f1 + 0.5, "trailing row moved ahead of active row");
+
+        let mut prev_y0 = f1.rows[0].y;
+        let mut t = 3_016.0;
+        let mut mid_moved_y0 = 0.0;
+        let mut mid_moved_y4 = 0.0;
+        for step in 0..50 {
+            t += 16.0;
+            let f = step_at(&mut stage, t, false);
+            if step == 4 {
+                mid_moved_y0 = y0_start - f.rows[0].y;
+                mid_moved_y4 = y4_start - f.rows[4].y;
+            }
+            prev_y0 = f.rows[0].y;
+        }
+        assert!(
+            mid_moved_y0 > mid_moved_y4 + 1.0,
+            "expected wave stagger lag at +80ms: active={mid_moved_y0} trailing={mid_moved_y4}"
+        );
+        let total_moved = y0_start - prev_y0;
+        assert!(
+            (total_moved - scroll_delta).abs() < 4.0,
+            "expected spring to converge to scroll delta: total_moved={total_moved} scroll_delta={scroll_delta}"
+        );
+    }
+
+    #[test]
+    fn partial_held_syllable_promotes_entire_latin_word_emphasis() {
+        let mut stage = LyricStage::new(LyricStyle::default(), MotionConfig::default());
+        stage.load_lines(vec![AmllLine {
+            words: vec![
+                AmllWord { start_time: 1_000, end_time: 1_120, word: "e".into() },
+                AmllWord { start_time: 1_120, end_time: 2_300, word: "nou".into() },
+                AmllWord { start_time: 2_300, end_time: 2_480, word: "gh?".into() },
+            ],
+            translated_lyric: String::new(),
+            roman_lyric: String::new(),
+            start_time: 1_000.0,
+            end_time: 2_480.0,
+            is_bg: false,
+            is_duet: false,
+            src_index: 0,
+            word_timed: true,
+        }]);
+        let frame = stage.step(
+            FrameInput {
+                playhead_ms: 1_750.0,
+                wall_ms: 1_750.0,
+                dt_ms: 16.0,
+                is_playing: true,
+                viewport_w: 800.0,
+                viewport_h: 500.0,
+                force_seek: true,
+            },
+            Some(&[120.0]),
+        );
+        let ws = &frame.rows[0].words;
+        assert_eq!(ws.len(), 3);
+        assert!(ws[0].glow_alpha > 0.1, "expected leading syllable glow, got {}", ws[0].glow_alpha);
+        assert!((ws[0].glow_alpha - ws[1].glow_alpha).abs() < 1e-5);
+        assert!((ws[1].glow_alpha - ws[2].glow_alpha).abs() < 1e-5);
+        assert!((ws[0].lift_em - ws[2].lift_em).abs() < 1e-5);
+        assert!((ws[0].scale - ws[2].scale).abs() < 1e-5);
+    }

@@ -1,10 +1,10 @@
 use super::*;
 
-pub(crate) const VOLUME_POPOVER_W: f32 = 240.0 + POPOVER_ELASTIC_PAD * 2.0;
-pub(crate) const VOLUME_POPOVER_H: f32 = 96.0 + POPOVER_ELASTIC_PAD * 2.0;
+pub(crate) const VOLUME_POPOVER_W: f32 = 264.0 + POPOVER_ELASTIC_PAD * 2.0;
+pub(crate) const VOLUME_POPOVER_H: f32 = 72.0 + POPOVER_ELASTIC_PAD * 2.0;
 
-/// Independent Liquid Glass Volume popover window — reuses `paint_volume_panel_contents`
-/// with elastic panel dragging inside outer padding (matching More popover & Close dialog).
+/// Independent Liquid Glass Volume popover window — reuses `paint_volume_pill_panel_contents`
+/// with Apple Control Center thick liquid-pill geometry (shared by Desktop Lyrics & Wallpaper Bar).
 pub(crate) struct DesktopVolumePopover {
     bridge: Arc<SharedDesktopBridge>,
     host: crate::player::ui_v2::SidecarPopoverHost,
@@ -23,7 +23,6 @@ impl DesktopVolumePopover {
         let snap = bridge.read_snapshot();
         let host = crate::player::ui_v2::SidecarPopoverHost::new(
             snap.display.desktop_refraction,
-            snap.display.theme_mode == ThemeMode::LiquidGlass,
             cx.focus_handle(),
         );
         Self {
@@ -35,8 +34,8 @@ impl DesktopVolumePopover {
             drag_pct: None,
             panel_dragging: false,
             press_gesture: PressGesture::default(),
-            card: Box4::new(POPOVER_ELASTIC_PAD, POPOVER_ELASTIC_PAD, 240.0, 96.0),
-            track: Box4::new(POPOVER_ELASTIC_PAD + 14.0, POPOVER_ELASTIC_PAD + 50.0, 212.0, 24.0),
+            card: Box4::new(POPOVER_ELASTIC_PAD, POPOVER_ELASTIC_PAD, 264.0, 72.0),
+            track: Box4::new(POPOVER_ELASTIC_PAD + 10.0, POPOVER_ELASTIC_PAD + 8.0, 244.0, 34.0),
         }
     }
 
@@ -54,7 +53,7 @@ impl Render for DesktopVolumePopover {
             self.host.step_window(window, cx, self.dragging || self.panel_dragging);
         if should_close {
             self.bridge.mark_volume_closed();
-            window.remove_window();
+            self.host.hide_window(window);
             return div().into_any_element();
         }
         if !win32_window::is_left_mouse_down() {
@@ -92,7 +91,7 @@ impl Render for DesktopVolumePopover {
         let card_w = (w - pad_x * 2.0).max(120.0);
         let card_h = (h - pad_top - pad_bot).max(60.0);
         let card = Box4::new(pad_x, pad_top, card_w, card_h);
-        let track = Box4::new(card.x + 14.0, card.y + 50.0, (card.w - 28.0).max(60.0), 24.0);
+        let track = Box4::new(card.x + 10.0, card.y + 8.0, (card.w - 20.0).max(60.0), 34.0);
         self.card = card;
         self.track = track;
         let hovered = self.cursor.is_some_and(|(mx, my)| track.contains(mx, my));
@@ -101,7 +100,7 @@ impl Render for DesktopVolumePopover {
         let surf_a = self.host.motion.surface_alpha();
         let cont_a = self.host.motion.content_alpha();
         let theme_mode = snap.display.theme_mode;
-        let panel_radius = snap.display.corner_radius.clamp(12.0, 22.0);
+        let light_panel = theme_mode == ThemeMode::Light;
         let dda_enabled = self.host.dda_window && snap.display.desktop_refraction;
         let animating = just_configured
             || self.host.motion.pending()
@@ -112,14 +111,13 @@ impl Render for DesktopVolumePopover {
             window,
             cx,
             card,
-            16.0,
+            (card.h * 0.45).min(24.0),
             dda_enabled,
-            snap.display.panel_glass_preset,
+            oly_ui::glass::GlassRole::Popover,
             theme_mode.to_ui(),
             animating,
             |v| &mut v.host.dda_glass,
         );
-        let clear_transparent = self.host.clear_transparent;
         let panel_rect = GlassRect {
             left: card.x as f64,
             top: card.y as f64,
@@ -140,7 +138,7 @@ impl Render for DesktopVolumePopover {
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key.as_str() == "escape" {
                     this.bridge.mark_volume_closed();
-                    window.remove_window();
+                    this.host.hide_window(window);
                     cx.stop_propagation();
                 }
             }))
@@ -200,26 +198,27 @@ impl Render for DesktopVolumePopover {
             .child(
                 canvas(
                     |_, _, _| (),
-                    move |_, _, window, _| {
+                    move |_, _, window, cx| {
                         chrome::with_theme_mode(theme_mode.to_ui(), || {
                             crate::player::ui_v2::paint_sidecar_popover_backdrop(
                                 window,
                                 dda_frame,
                                 card,
                                 8.0,
-                                panel_radius,
+                                oly_ui::glass::GlassRole::Popover,
                                 theme_mode.to_ui(),
                                 surf_a,
-                                clear_transparent,
                             );
-                            paint_volume_panel_contents(
+                            paint_volume_pill_panel_contents(
                                 window,
+                                cx,
                                 panel_rect,
                                 display_pct,
                                 snap.volume_enabled,
                                 display_status.as_str(),
                                 snap.volume_label.as_str(),
                                 snap.display.accent_hex,
+                                light_panel,
                                 track_fb,
                                 cont_a,
                             );

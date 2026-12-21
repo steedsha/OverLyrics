@@ -11,6 +11,7 @@ pub(super) struct WallpaperRuntimeState {
     pub(super) saved_win: Option<crate::player::wallpaper::win32_workerw::SavedWindowState>,
     pub(super) target_phys: (i32, i32, i32, i32),
     pub(super) attached_gen: u64,
+    pub(super) attach_seq: u64,
     pub(super) paused_since_ms: Option<f64>,
     pub(super) last_occlusion_ms: f64,
     pub(super) occluded: bool,
@@ -29,6 +30,7 @@ impl Default for WallpaperRuntimeState {
             saved_win: None,
             target_phys: (0, 0, 1, 1),
             attached_gen: u64::MAX,
+            attach_seq: 0,
             paused_since_ms: None,
             last_occlusion_ms: -1000.0,
             occluded: false,
@@ -78,6 +80,8 @@ pub(super) struct TranslationSyncState {
     pub(super) last_priority_cfg_rev: Option<u64>,
     pub(super) last_fast_key: Option<(u64, u64, u64)>,
     pub(super) rows_rev: u64,
+    pub(super) last_error_toast_ms: Option<f64>,
+    pub(super) last_error_toast_gen: Option<u64>,
 }
 
 impl TranslationSyncState {

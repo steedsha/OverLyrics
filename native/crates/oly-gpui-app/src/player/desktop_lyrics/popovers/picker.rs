@@ -35,9 +35,8 @@ impl DesktopLyricsPickerPopover {
         let mut scroll_spring = Spring::new(0.0);
         scroll_spring.update_params(SpringParams::new(220.0, 26.0));
         let snap = bridge.read_snapshot();
-        let host = crate::player::ui_v2::SidecarPopoverHost::new(
+        let host = crate::player::ui_v2::SidecarPopoverHost::new_child(
             snap.display.desktop_refraction,
-            snap.display.theme_mode == ThemeMode::LiquidGlass,
             cx.focus_handle(),
         );
         Self {
@@ -69,7 +68,9 @@ impl Render for DesktopLyricsPickerPopover {
             .host
             .step_window(window, cx, self.keep_open_for_dialog || self.panel_dragging);
         if should_close {
-            window.remove_window();
+            self.bridge.picker_popover_open.store(false, Ordering::SeqCst);
+            self.bridge.dispatch_popover(PopoverAction::DismissCascadeIfInactive, window, cx);
+            self.host.hide_window(window);
             return div().into_any_element();
         }
         if !win32_window::is_left_mouse_down() {
@@ -91,15 +92,7 @@ impl Render for DesktopLyricsPickerPopover {
         let vp = window.viewport_size();
         let w = f32::from(vp.width).max(1.0);
         let h = f32::from(vp.height).max(1.0);
-        let (pad_x, pad_top, pad_bot) = if self.host.dda_window {
-            (
-                crate::player::ui_v2::OVERLAY_PAD_X,
-                crate::player::ui_v2::OVERLAY_PAD_TOP,
-                crate::player::ui_v2::OVERLAY_PAD_BOT,
-            )
-        } else {
-            (PICKER_PAD, PICKER_PAD, PICKER_PAD)
-        };
+        let (pad_x, pad_top, pad_bot) = self.host.card_padding(PICKER_PAD);
         let card_w = (w - pad_x * 2.0).max(120.0);
         let card_h = (h - pad_top - pad_bot).max(80.0);
         let card = Box4::new(pad_x, pad_top, card_w, card_h);
@@ -188,7 +181,6 @@ impl Render for DesktopLyricsPickerPopover {
         let cont_a = self.host.motion.content_alpha();
         let theme_mode = snap.display.theme_mode;
         let light_panel = theme_mode == ThemeMode::Light;
-        let panel_radius = snap.display.corner_radius.clamp(12.0, 22.0);
         let dda_enabled = self.host.dda_window && snap.display.desktop_refraction;
         let animating = just_configured
             || self.host.motion.pending()
@@ -202,9 +194,9 @@ impl Render for DesktopLyricsPickerPopover {
             window,
             cx,
             card,
-            16.0,
+            (card.h * 0.45).min(24.0),
             dda_enabled,
-            snap.display.panel_glass_preset,
+            oly_ui::glass::GlassRole::Popover,
             theme_mode.to_ui(),
             animating,
             |v| &mut v.host.dda_glass,
@@ -214,7 +206,6 @@ impl Render for DesktopLyricsPickerPopover {
         let refresh_fb = self.refresh_fb;
         let cand_fb = self.cand_fb.clone();
         let smart_fb = self.smart_fb.clone();
-        let clear_transparent = self.host.clear_transparent;
         let candidates_for_click = snap.candidates.clone();
         let candidates_for_rclick = snap.candidates.clone();
         let can_pick_folder = snap.candidates.is_empty()
@@ -225,9 +216,9 @@ impl Render for DesktopLyricsPickerPopover {
             .size_full()
             .track_focus(&self.host.focus)
             .bg(gpui_kit::transparent_black())
-            .on_key_down(cx.listener(|_this, ev: &KeyDownEvent, window, cx| {
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key.as_str() == "escape" {
-                    window.remove_window();
+                    this.host.hide_window(window);
                     cx.stop_propagation();
                 }
             }))
@@ -381,10 +372,9 @@ impl Render for DesktopLyricsPickerPopover {
                                 dda_frame,
                                 card,
                                 8.0,
-                                panel_radius,
+                                oly_ui::glass::GlassRole::Popover,
                                 theme_mode.to_ui(),
                                 surf_a,
-                                clear_transparent,
                             );
                             paint_lyrics_picker_contents(
                                 window,
@@ -400,6 +390,7 @@ impl Render for DesktopLyricsPickerPopover {
                                 light_panel,
                                 cont_a,
                                 snap.track_title.as_str(),
+                                None,
                                 import_fb,
                                 refresh_fb,
                                 |i| cand_fb.get(&i).copied().unwrap_or_default(),

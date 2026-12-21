@@ -34,7 +34,7 @@ pub struct PosterBlendParams {
     pub spill: [f32; 4],
     /// `(lyrics_x_norm, center_t, poster_b_alpha, enter_alpha)`
     pub layout: [f32; 4],
-    /// `(poster_b_w, poster_b_h, 0.0, 0.0)` secondary poster native dimensions
+    /// `(poster_b_w, poster_b_h, extended_glass_mix, 0.0)`
     pub poster_b_dims: [f32; 4],
 }
 
@@ -503,6 +503,9 @@ mod tests {
             (c"vs_main", c"vs_4_1"),
             (c"ps_poster_blend", c"ps_4_1"),
             (c"ps_copy", c"ps_4_1"),
+            (c"ps_ext_prep", c"ps_4_1"),
+            (c"ps_ext_blur_h", c"ps_4_1"),
+            (c"ps_ext_blur_v", c"ps_4_1"),
         ] {
             let mut blob = None;
             let mut err = None;
@@ -527,6 +530,55 @@ mod tests {
                 entry
             );
         }
+    }
+
+    #[test]
+    fn tpdf_ign_and_soft_knee_are_band_free_and_c1_smooth() {
+        let tpdf_ign = |x: f64, y: f64| -> f64 {
+            let ign = (52.9829189 * (x * 0.06711056 + y * 0.00583715).fract()).fract();
+            let o = ign * 2.0 - 1.0;
+            o.signum() * (1.0 - (1.0 - o.abs()).max(0.0).sqrt())
+        };
+        let mut min_var = f64::MAX;
+        let mut max_var = 0.0f64;
+        for step in 0..10 {
+            let base = 70.0 + step as f64 * 0.1;
+            let (mut sum, mut sum_sq, mut n) = (0.0, 0.0, 0.0);
+            for y in 0..64 {
+                for x in 0..64 {
+                    let q = (base + tpdf_ign(x as f64 + 0.5, y as f64 + 0.5)).round();
+                    let err = q - base;
+                    sum += err;
+                    sum_sq += err * err;
+                    n += 1.0;
+                }
+            }
+            let mean = sum / n;
+            let var = sum_sq / n - mean * mean;
+            assert!(mean.abs() < 0.03, "step {step} mean bias {mean}");
+            min_var = min_var.min(var);
+            max_var = max_var.max(var);
+        }
+        assert!(max_var / min_var < 1.15, "variance ratio {}", max_var / min_var);
+
+        let soft = |x: f64, knee: f64, slope: f64| -> f64 {
+            let w = (knee * 0.35).max(1e-4);
+            let d = x - (knee - w);
+            if d <= 0.0 {
+                return x;
+            }
+            let t = (d / (2.0 * w)).min(1.0);
+            if d < 2.0 * w {
+                x - (1.0 - slope) * w * t * t
+            } else {
+                knee + (x - knee) * slope
+            }
+        };
+        let (k, s, eps) = (0.16, 0.28, 1e-6);
+        let a = k * 0.65;
+        let b = k * 1.35;
+        assert!(((soft(a + eps, k, s) - soft(a - eps, k, s)) / (2.0 * eps) - 1.0).abs() < 1e-4);
+        assert!(((soft(b + eps, k, s) - soft(b - eps, k, s)) / (2.0 * eps) - s).abs() < 1e-4);
     }
 
     #[test]

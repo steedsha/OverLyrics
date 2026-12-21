@@ -38,6 +38,9 @@ impl PlayerView {
             }
         }
         self.pressed_candidate=if let Some(Hot::Candidate(i))=hit{self.candidates().get(i).map(|r|(r.source.clone(),r.id.clone(),r.candidate_index))}else{None};
+        if self.manual_search_focused && !matches!(hit, Some(Hot::ManualSearchInput | Hot::ManualSearchSubmit)) {
+            self.manual_search_focused = false;
+        }
         self.pressed = hit;
         self.press_gesture.begin(x,y);
         self.cursor=Some((x,y));
@@ -297,11 +300,24 @@ impl PlayerView {
             Some(Hot::More) => {
                 let _open = self.tool.toggle_more();
                 self.picker_open = false;
+                self.picker_locked = false;
+                self.close_manual_search_page();
                 self.close_volume_panel();
                 self.settings.close_choice();
                 self.settings.open=false;
                 if let Some((_, fb)) = self.feedback.iter_mut().find(|(h, _)| *h == Hot::More) {
                     fb.trigger_hop(1.3);
+                }
+            }
+            Some(Hot::TranslateToggle) => {
+                if self.has_any_translation() {
+                    self.change_setting(
+                        "showTranslation",
+                        serde_json::Value::Bool(!self.display.show_translation),
+                    );
+                    if let Some((_, fb)) = self.feedback.iter_mut().find(|(h, _)| *h == Hot::TranslateToggle) {
+                        fb.trigger_hop(1.3);
+                    }
                 }
             }
             Some(Hot::LyricsToggle) => {
@@ -385,15 +401,40 @@ impl PlayerView {
             }
             Some(Hot::MenuMode(mode))=>{self.pending_mode=Some(mode);},
             Some(Hot::MoreRow(1)) => {
-                self.picker_kind = PickerKind::Lyrics;
-                self.picker_scroll_spring.set_position(0.0);
-                self.picker_scroll_spring.set_target_position(0.0);
-                self.picker_open = true;
+                if self.picker_open && self.picker_kind == PickerKind::Lyrics && self.picker_locked {
+                    self.picker_open = false;
+                    self.picker_locked = false;
+                    self.close_manual_search_page();
+                } else {
+                    self.picker_kind = PickerKind::Lyrics;
+                    self.picker_locked = true;
+                    self.close_manual_search_page();
+                    self.picker_scroll_spring.set_position(0.0);
+                    self.picker_scroll_spring.set_target_position(0.0);
+                    self.picker_open = true;
+                }
+            }
+            Some(Hot::MoreTile(idx)) => {
+                if idx == 0 && self.settings_host.is_none() {
+                    self.children.pending_desktop_lyrics = true;
+                } else if idx == 1 && self.settings_host.is_none() {
+                    if self.wp.active {
+                        self.wp.pending_exit = true;
+                    } else {
+                        self.wp.pending_enter = true;
+                    }
+                }
+                self.tool.set_more_open(false);
+                self.picker_open = false;
+                self.picker_locked = false;
+                self.close_manual_search_page();
             }
             Some(Hot::MoreRow(i)) => {
                 let show_cover = !matches!(self.tool.mode(), Some(Mode::Lyrics | Mode::Album));
                 let show_wallpaper = self.settings_host.is_none()
                     && (self.tool.mode() == Some(Mode::Window) || self.last_fullscreen);
+                let has_tiles = show_wallpaper
+                    && self.hot.iter().any(|(h, _)| matches!(h, Hot::MoreTile(_)));
                 let has_media = self.has_multiple_media_sessions();
                 let mut cur = 2u8;
                 let cover_idx = if show_cover {
@@ -403,9 +444,14 @@ impl PlayerView {
                 } else {
                     None
                 };
-                let desktop_idx = cur;
-                cur += 1;
-                let wallpaper_idx = if show_wallpaper {
+                let desktop_idx = if !has_tiles {
+                    let idx = cur;
+                    cur += 1;
+                    Some(idx)
+                } else {
+                    None
+                };
+                let wallpaper_idx = if show_wallpaper && !has_tiles {
                     let idx = cur;
                     cur += 1;
                     Some(idx)
@@ -421,14 +467,23 @@ impl PlayerView {
                 };
                 let settings_idx = cur;
                 if Some(i) == cover_idx {
-                    self.picker_kind = PickerKind::Cover;
-                    self.picker_scroll_spring.set_position(0.0);
-                    self.picker_scroll_spring.set_target_position(0.0);
-                    self.picker_open = true;
-                } else if i == desktop_idx && self.settings_host.is_none() {
+                    if self.picker_open && self.picker_kind == PickerKind::Cover && self.picker_locked {
+                        self.picker_open = false;
+                        self.picker_locked = false;
+                    } else {
+                        self.picker_kind = PickerKind::Cover;
+                        self.picker_locked = true;
+                        self.close_manual_search_page();
+                        self.picker_scroll_spring.set_position(0.0);
+                        self.picker_scroll_spring.set_target_position(0.0);
+                        self.picker_open = true;
+                    }
+                } else if Some(i) == desktop_idx && self.settings_host.is_none() {
                     self.children.pending_desktop_lyrics = true;
                     self.tool.set_more_open(false);
                     self.picker_open = false;
+                    self.picker_locked = false;
+                    self.close_manual_search_page();
                 } else if Some(i) == wallpaper_idx {
                     if self.wp.active {
                         self.wp.pending_exit = true;
@@ -437,8 +492,12 @@ impl PlayerView {
                     }
                     self.tool.set_more_open(false);
                     self.picker_open = false;
+                    self.picker_locked = false;
+                    self.close_manual_search_page();
                 } else if Some(i) == media_idx {
                     self.picker_kind = PickerKind::Media;
+                    self.picker_locked = true;
+                    self.close_manual_search_page();
                     self.picker_scroll_spring.set_position(0.0);
                     self.picker_scroll_spring.set_target_position(0.0);
                     self.picker_open = true;
@@ -456,6 +515,8 @@ impl PlayerView {
                     }
                     self.tool.set_more_open(false);
                     self.picker_open = false;
+                    self.picker_locked = false;
+                    self.close_manual_search_page();
                 }
             }
             Some(Hot::SettingsClose)=>{self.settings.finish_edit(self.now_ms(),true);self.settings.close_choice();self.settings.open=false;}
@@ -534,10 +595,10 @@ impl PlayerView {
             }
             Some(Hot::CoverSwitch(i)) => {
                 if i == 2 {
-                    let next = if self.display.cover_layout == model::CoverLayout::Fusion {
-                        "classic"
-                    } else {
+                    let next = if self.display.cover_layout == model::CoverLayout::Classic {
                         "fusion"
+                    } else {
+                        "classic"
                     };
                     self.change_setting("coverLayout", serde_json::json!(next));
                 } else {
@@ -569,6 +630,21 @@ impl PlayerView {
                     self.pending_mode = Some(0);
                 }
             }
+            Some(Hot::PickerSearchOpen) => {
+                self.open_manual_search_page();
+            }
+            Some(Hot::ManualSearchBack) => {
+                self.close_manual_search_page();
+            }
+            Some(Hot::ManualSearchInput) => {
+                self.manual_search_focused = true;
+            }
+            Some(Hot::ManualSearchSubmit) => {
+                self.submit_manual_search();
+            }
+            Some(Hot::ManualSearchCandidate(i)) => {
+                self.pick_manual_search_candidate_at(i);
+            }
             Some(Hot::PickerImport) => {
                 self.trigger_picker_import();
             }
@@ -593,6 +669,8 @@ impl PlayerView {
                 if !self.panel_bounds.iter().any(|r|r.contains(x,y)) && !self.hot.iter().any(|(h, r)| r.contains(x, y) && !matches!(h, Hot::Progress)) {
                     self.tool.set_more_open(false);
                     self.picker_open = false;
+                    self.picker_locked = false;
+                    self.close_manual_search_page();
                     self.close_volume_panel();
                 }
             }

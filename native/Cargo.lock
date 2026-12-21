@@ -166,7 +166,7 @@ checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
 
 [[package]]
 name = "amll-lyrics-core"
-version = "1.2.5"
+version = "1.2.8"
 dependencies = [
  "oly-contracts",
  "oly-core",
@@ -174,7 +174,7 @@ dependencies = [
 
 [[package]]
 name = "amll-lyrics-d3d11"
-version = "1.2.5"
+version = "1.2.8"
 dependencies = [
  "amll-lyrics-core",
  "anyhow",
@@ -5079,7 +5079,7 @@ dependencies = [
 
 [[package]]
 name = "oly-contracts"
-version = "1.2.5"
+version = "1.2.8"
 dependencies = [
  "serde",
  "serde_json",
@@ -5087,7 +5087,7 @@ dependencies = [
 
 [[package]]
 name = "oly-core"
-version = "1.2.5"
+version = "1.2.8"
 dependencies = [
  "oly-contracts",
  "proptest",
@@ -5097,7 +5097,7 @@ dependencies = [
 
 [[package]]
 name = "oly-engine"
-version = "1.2.5"
+version = "1.2.8"
 dependencies = [
  "base64 0.22.1",
  "encoding_rs",
@@ -5112,7 +5112,7 @@ dependencies = [
 
 [[package]]
 name = "oly-gpui-app"
-version = "1.2.5"
+version = "1.2.8"
 dependencies = [
  "amll-lyrics-core",
  "amll-lyrics-d3d11",
@@ -5138,7 +5138,7 @@ dependencies = [
 
 [[package]]
 name = "oly-platform-win"
-version = "1.2.5"
+version = "1.2.8"
 dependencies = [
  "anyhow",
  "log",
@@ -5154,7 +5154,7 @@ dependencies = [
 
 [[package]]
 name = "oly-qa"
-version = "1.2.5"
+version = "1.2.8"
 dependencies = [
  "anyhow",
  "env_logger",
@@ -5170,7 +5170,7 @@ dependencies = [
 
 [[package]]
 name = "oly-render"
-version = "1.2.5"
+version = "1.2.8"
 dependencies = [
  "anyhow",
  "env_logger",
@@ -5187,7 +5187,7 @@ dependencies = [
 
 [[package]]
 name = "oly-ui"
-version = "1.2.5"
+version = "1.2.8"
 dependencies = [
  "anyhow",
  "gpui-kit",

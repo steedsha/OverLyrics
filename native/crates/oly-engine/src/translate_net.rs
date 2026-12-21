@@ -144,9 +144,10 @@ pub fn is_echo(output: &str, sources: &HashSet<String>) -> bool {
     false
 }
 
-fn is_ascii_text(text: &str) -> bool {
+fn is_latin_text(text: &str) -> bool {
     text.chars().all(|c| {
         c.is_ascii()
+            || ('\u{00C0}'..='\u{024F}').contains(&c)
             || matches!(
                 c,
                 '\u{00a0}' | '\u{2013}' | '\u{2014}' | '\u{2018}'..='\u{201f}' | '\u{2026}'
@@ -169,24 +170,52 @@ pub fn detect_source(text: &str) -> Option<&'static str> {
     static LATIN_WORDS: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"[a-z]+").expect("latin words"));
     let lower = text.to_lowercase();
+    let has_es_mark = lower.chars().any(|c| matches!(c, '¿' | '¡' | 'ñ'));
+    let has_es_accent = lower.chars().any(|c| matches!(c, 'á' | 'é' | 'í' | 'ó' | 'ú' | 'ü'));
+    const ES_COMMON: [&str; 38] = [
+        "que", "de", "la", "el", "en", "con", "por", "para", "mi", "tu", "te", "me", "se", "no",
+        "si", "un", "una", "los", "las", "del", "al", "amor", "corazon", "noche", "siempre",
+        "nunca", "soy", "estoy", "quiero", "cuando", "como", "sin", "pero", "mas", "todo", "nada",
+        "vida", "solo",
+    ];
     let mut word_count = 0usize;
     let mut common = 0usize;
+    let mut es_common = 0usize;
     const COMMON: [&str; 24] = [
         "i", "you", "your", "the", "this", "that", "is", "are", "was", "were", "my", "me", "we",
         "our", "they", "their", "with", "love", "heart", "night", "never", "forever", "lyric",
         "line",
     ];
-    for m in LATIN_WORDS.find_iter(&lower) {
+    let folded: String = lower
+        .chars()
+        .map(|c| match c {
+            'á' => 'a',
+            'é' => 'e',
+            'í' => 'i',
+            'ó' => 'o',
+            'ú' | 'ü' => 'u',
+            'ñ' => 'n',
+            other => other,
+        })
+        .collect();
+    for m in LATIN_WORDS.find_iter(&folded) {
         word_count += 1;
-        if COMMON.contains(&m.as_str()) {
+        let w = m.as_str();
+        if COMMON.contains(&w) {
             common += 1;
         }
+        if ES_COMMON.contains(&w) {
+            es_common += 1;
+        }
+    }
+    if has_es_mark || (has_es_accent && es_common >= 1) || (word_count >= 2 && es_common >= 2 && es_common > common) {
+        return Some("es");
     }
     static STRONG: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?i)\b(?:the|this|that|you|your|they|their|with|never|forever|lyrics?)\b")
             .expect("strong english")
     });
-    if is_ascii_text(text)
+    if is_latin_text(text)
         && word_count > 0
         && (STRONG.is_match(text) || common >= word_count.div_ceil(2))
     {
@@ -676,20 +705,28 @@ pub fn free_translate_lines(
         });
     }
 
-    // Inherit song-level English for Latin-only lines whose words aren't in
-    // the short single-line stopword list (e.g. place names / proper nouns).
+    // Inherit song-level English or Spanish for Latin-only lines whose words
+    // aren't in the short single-line stopword list (e.g. proper nouns / short phrases).
     let en_count = entries.iter().filter(|e| e.source == Some("en")).count();
+    let es_count = entries.iter().filter(|e| e.source == Some("es")).count();
     let other_count = entries
         .iter()
-        .filter(|e| matches!(e.source, Some(s) if s != "en"))
+        .filter(|e| matches!(e.source, Some(s) if s != "en" && s != "es"))
         .count();
-    if en_count > 0 && en_count >= other_count {
+    let inherited = if es_count > 0 && es_count >= en_count && es_count >= other_count {
+        Some("es")
+    } else if en_count > es_count && en_count >= other_count {
+        Some("en")
+    } else {
+        None
+    };
+    if let Some(lang) = inherited {
         for entry in &mut entries {
             if entry.source.is_none()
-                && is_ascii_text(&entry.text)
-                && entry.text.chars().any(|c| c.is_ascii_alphabetic())
+                && (lang == "es" || is_latin_text(&entry.text))
+                && entry.text.chars().any(|c| c.is_alphabetic())
             {
-                entry.source = Some("en");
+                entry.source = Some(lang);
             }
         }
     }
@@ -981,6 +1018,10 @@ mod context_window_tests {
 
     #[test]
     fn free_translate_inherits_english_and_splits_mismatched_batches() {
+        assert_eq!(detect_source("¿Cómo estás, mi amor?"), Some("es"));
+        assert_eq!(detect_source("I hit the Sunday matinée"), Some("en"));
+        assert_eq!(detect_source("Quiero bailar contigo en la noche"), Some("es"));
+        assert_eq!(detect_source("The night is young"), Some("en"));
         let tx = MockTx {
             handler: Box::new(|req| {
                 let is_mm = req.url.contains("mymemory");

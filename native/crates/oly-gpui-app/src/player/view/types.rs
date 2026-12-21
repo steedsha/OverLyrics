@@ -37,6 +37,8 @@ pub struct ViewConfig {
     pub freeze_ms: Option<f64>,
     /// Starts the player directly in Mini mode (380x176) on normal launch.
     pub start_mini: bool,
+    /// Optional autostart launch mode (`window`, `mini`, `album`, `wallpaper`, `tray`, `desktop`).
+    pub start_mode: Option<String>,
     /// True for the child settings sidecar window (skips GPU background/font reload).
     pub settings_only: bool,
 }
@@ -56,6 +58,7 @@ impl Default for ViewConfig {
             capture_at_ms: None,
             freeze_ms: None,
             start_mini: false,
+            start_mode: None,
             settings_only: false,
         }
     }
@@ -201,18 +204,25 @@ pub(super) enum Hot {
     Next,
     More,
     Volume,
+    TranslateToggle,
     LyricsToggle,
     Fold,
     Progress,
     Thumb,
     MoreRow(u8),
+    MoreTile(u8),
     VolumeTrack,
     Candidate(usize),
     SmartTranslation(usize),
     CoverSwitch(u8),
     PickerRefresh,
     PickerImport,
+    PickerSearchOpen,
     PickerPickFolder,
+    ManualSearchBack,
+    ManualSearchInput,
+    ManualSearchSubmit,
+    ManualSearchCandidate(usize),
     AlbumEnter,
     AlbumReturn,
     SyncMinus,
@@ -234,7 +244,7 @@ pub(super) enum Hot {
 
 pub(super) fn pointer_hit(hot: &[(Hot,Box4)], panels: &[Box4], x: f32, y: f32) -> Option<Hot> {
     let covered=panels.iter().any(|r| r.contains(x,y));
-    hot.iter().rev().find(|(h,r)| r.contains(x,y) && (!covered || matches!(h,Hot::MoreRow(_) | Hot::Candidate(_) | Hot::SmartTranslation(_) | Hot::CoverSwitch(_) | Hot::PickerRefresh | Hot::PickerImport | Hot::PickerPickFolder | Hot::VolumeTrack | Hot::SettingsClose | Hot::SettingsPage(_) | Hot::SettingSlider(_) | Hot::SettingChoice(_) | Hot::DropdownOption(_) | Hot::ModalCancel | Hot::ModalSave | Hot::SyncMinus | Hot::SyncPlus | Hot::MenuMode(_)))).map(|(h,_)| *h)
+    hot.iter().rev().find(|(h,r)| r.contains(x,y) && (!covered || matches!(h,Hot::MoreRow(_) | Hot::MoreTile(_) | Hot::Candidate(_) | Hot::SmartTranslation(_) | Hot::CoverSwitch(_) | Hot::PickerRefresh | Hot::PickerImport | Hot::PickerSearchOpen | Hot::PickerPickFolder | Hot::ManualSearchBack | Hot::ManualSearchInput | Hot::ManualSearchSubmit | Hot::ManualSearchCandidate(_) | Hot::VolumeTrack | Hot::SettingsClose | Hot::SettingsPage(_) | Hot::SettingSlider(_) | Hot::SettingChoice(_) | Hot::DropdownOption(_) | Hot::ModalCancel | Hot::ModalSave | Hot::SyncMinus | Hot::SyncPlus | Hot::MenuMode(_)))).map(|(h,_)| *h)
 }
 
 /// The fixed chrome geometry for one frame.
@@ -245,6 +255,7 @@ pub(super) struct Chrome {
     pub(super) next: Box4,
     pub(super) more: Box4,
     pub(super) volume: Box4,
+    pub(super) translate_toggle: Box4,
     pub(super) lyrics_toggle: Box4,
     pub(super) progress: Box4,
     /// The lyric scrollbar: a thin track down the right edge of the lyric
@@ -259,9 +270,8 @@ impl Chrome {
     /// lyric scrollbar is the only chrome that depends on it; passing it here
     /// keeps the painted thumb and the draggable rect the same rectangle.
     pub(super) fn build(m: &Metrics, scroll: (f64, f64, f64)) -> Self {
-        // Window / Fullscreen transport: Play/Pause sits strictly on the cover
-        // center axis with Prev/Next symmetric around it, Volume on the left,
-        // and More + LyricsToggle paired closely on the right.
+        // Window / Fullscreen transport: symmetric 2 + 3 + 2 around cover center axis:
+        // [Volume, More] — [Prev, Play, Next] — [TranslateToggle, LyricsToggle].
         let bar = m.toolbar;
         let s = m.ui_scale;
         let cy = |size: f32| bar.y + (bar.h - size) * 0.5;
@@ -272,11 +282,14 @@ impl Chrome {
         let prev = cx_box(center_x - transport_step, 44.0 * s);
         let next = cx_box(center_x + transport_step, 44.0 * s);
         let pair_step = (bar.w * 0.105).clamp(28.0 * s, 44.0 * s);
+        let volume_cx = (bar.x + 18.0 * s).min(center_x - 32.0 * s);
+        let volume = cx_box(volume_cx, 36.0 * s);
+        let more_cx = (volume_cx + pair_step).min(center_x - 16.0 * s);
+        let more = cx_box(more_cx, 36.0 * s);
         let lyrics_cx = (bar.right() - 18.0 * s).max(center_x + 32.0 * s);
         let lyrics_toggle = cx_box(lyrics_cx, 36.0 * s);
-        let more_cx = (lyrics_cx - pair_step).max(center_x + 16.0 * s);
-        let more = cx_box(more_cx, 36.0 * s);
-        let volume = cx_box((bar.x + 18.0 * s).min(center_x - 32.0 * s), 36.0 * s);
+        let translate_cx = (lyrics_cx - pair_step).max(center_x + 16.0 * s);
+        let translate_toggle = cx_box(translate_cx, 36.0 * s);
 
         let mut progress = m.progress;
         progress.h = (18.0 * s).max(12.0);
@@ -311,6 +324,7 @@ impl Chrome {
             next,
             more,
             volume,
+            translate_toggle,
             lyrics_toggle,
             progress,
             scroll_track,
@@ -356,15 +370,13 @@ pub(super) struct PlanBottom {
     pub(super) blur: f32,
 }
 
-/// One glass panel ready to paint.
+/// One floating panel ready to paint (`glass: None` renders a DWM-harmonized card without double refraction).
 pub(super) struct PlanPanel {
     pub(super) content_alpha: f32,
     pub(super) surface_alpha: f32,
     pub(super) kind: PanelKind,
     pub(super) rect: GlassRect,
-    pub(super) surface: CustomSurfaceHandle,
-    pub(super) snapshot: CustomSurfaceHandle,
-    pub(super) hook: PaintHook,
+    pub(super) glass: Option<crate::player::ui_v2::OverlayGlassHandle>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -391,6 +403,7 @@ pub(in crate::player) struct PickerEntry {
     pub(in crate::player) match_badge: String,
     pub(in crate::player) timing_badge: Option<&'static str>,
     pub(in crate::player) has_translation: bool,
+    pub(in crate::player) language_mismatch: bool,
     pub(in crate::player) smart_translation: bool,
     pub(in crate::player) smart_translation_key: String,
     pub(in crate::player) path: PathBuf,
@@ -399,7 +412,7 @@ pub(in crate::player) struct PickerEntry {
     pub(in crate::player) candidate_index: usize,
     pub(in crate::player) selected: bool,
 }
-pub(in crate::player) const VERSION_HEADER: f32 = 42.0;
+pub(in crate::player) const VERSION_HEADER: f32 = 44.0;
 pub(in crate::player) const VERSION_ROW: f32 = 64.0;
 
 pub(in crate::player) fn picker_smart_btn_rect(row: Box4) -> Box4 {
@@ -407,11 +420,31 @@ pub(in crate::player) fn picker_smart_btn_rect(row: Box4) -> Box4 {
 }
 
 pub(in crate::player) fn picker_refresh_rect(panel: GlassRect) -> Box4 {
-    Box4::new(panel.left as f32 + panel.width as f32 - 36.0, panel.top as f32 + 7.0, 26.0, 26.0)
+    Box4::new(panel.left as f32 + panel.width as f32 - 38.0, panel.top as f32 + 9.0, 26.0, 26.0)
 }
 
 pub(in crate::player) fn picker_import_rect(panel: GlassRect) -> Box4 {
-    Box4::new(panel.left as f32 + panel.width as f32 - 66.0, panel.top as f32 + 7.0, 26.0, 26.0)
+    Box4::new(panel.left as f32 + panel.width as f32 - 66.0, panel.top as f32 + 9.0, 26.0, 26.0)
+}
+
+pub(in crate::player) fn picker_search_rect(panel: GlassRect) -> Box4 {
+    Box4::new(panel.left as f32 + panel.width as f32 - 94.0, panel.top as f32 + 9.0, 26.0, 26.0)
+}
+
+pub(in crate::player) const MANUAL_SEARCH_HEADER: f32 = 88.0;
+
+pub(in crate::player) fn manual_search_back_rect(panel: GlassRect) -> Box4 {
+    Box4::new(panel.left as f32 + 8.0, panel.top as f32 + 7.0, 26.0, 26.0)
+}
+
+pub(in crate::player) fn manual_search_submit_rect(panel: GlassRect) -> Box4 {
+    Box4::new(panel.left as f32 + panel.width as f32 - 68.0, panel.top as f32 + 44.0, 56.0, 32.0)
+}
+
+pub(in crate::player) fn manual_search_input_rect(panel: GlassRect) -> Box4 {
+    let x = panel.left as f32 + 12.0;
+    let right = manual_search_submit_rect(panel).x - 8.0;
+    Box4::new(x, panel.top as f32 + 44.0, (right - x).max(80.0), 32.0)
 }
 
 pub(super) fn album_return_rect() -> Box4 {
@@ -442,10 +475,13 @@ pub(super) struct Plan {
     pub(super) duration_ms: f64,
     pub(super) play_morph: f32,
     pub(super) translation: bool,
+    pub(super) has_translation: bool,
     pub(super) badge: Option<String>,
     pub(super) status: String,
     pub(super) track_title: String,
     pub(super) track_artist: String,
+    pub(super) title_marquee: (f32, f32),
+    pub(super) artist_marquee: (f32, f32),
     pub(super) cursor: Option<(f32, f32)>,
     pub(super) drag_thumb: Option<(f32, f32)>,
     pub(super) scroll_glass: Option<PlanPanel>,
@@ -472,11 +508,26 @@ pub(super) struct Plan {
     pub(super) content_alpha: f32,
     pub(super) chrome_alpha: f32,
     pub(super) compact_chrome_alpha: f32,
+    pub(super) window_chrome_alpha: f32,
+    pub(super) window_meta_glide: f32,
     pub(super) album_meta_alpha: f32,
     pub(super) cover_scale: f32,
     pub(super) cover_vis: f32,
     pub(super) picker_scroll_px: f32,
     pub(super) picker_kind: PickerKind,
+    pub(super) manual_search_open: bool,
+    pub(super) manual_search_text: String,
+    pub(super) manual_search_caret: usize,
+    pub(super) manual_search_selection: Option<(usize, usize)>,
+    pub(super) manual_search_focused: bool,
+    pub(super) manual_search_searching: bool,
+    pub(super) manual_search_submitted: bool,
+    pub(super) manual_search_scroll_px: f32,
+    pub(super) manual_search_candidates: Vec<PickerEntry>,
+    pub(super) more_has_tiles: bool,
+    pub(super) desktop_lyrics_active: bool,
+    pub(super) more_lyrics_summary: String,
+    pub(super) more_cover_summary: String,
     pub(super) show_cover_row: bool,
     pub(super) show_media_row: bool,
     pub(super) show_wallpaper_row: bool,
@@ -495,6 +546,7 @@ pub(super) struct Plan {
     pub(super) seek_preview_tip: Option<(String, Box4, f32)>,
     pub(super) tooltip: Option<(String, Box4, f32)>,
     pub(super) toast: Option<(String, f32)>,
+    pub(super) fps_value: Option<u32>,
 }
 
 
@@ -603,5 +655,96 @@ impl GlassSlots {
             }
         }
         self.dda_backdrop.destroy(window);
+    }
+}
+
+#[derive(Default)]
+pub(super) struct MarqueeSlot {
+    text: String,
+    offset: f32,
+    hover_ms: f64,
+}
+
+impl MarqueeSlot {
+    /// Steps seamless hover-triggered marquee. Returns `(offset_px, period_px, animating)`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn step(
+        &mut self,
+        text: &str,
+        text_w: f32,
+        max_w: f32,
+        gap: f32,
+        speed_px_s: f32,
+        hovered: bool,
+        dt_ms: f64,
+    ) -> (f32, f32, bool) {
+        if self.text != text {
+            self.text.clear();
+            self.text.push_str(text);
+            self.offset = 0.0;
+            self.hover_ms = 0.0;
+        }
+        if text_w <= max_w + 1.0 || max_w <= 1.0 {
+            self.offset = 0.0;
+            self.hover_ms = 0.0;
+            return (0.0, 0.0, false);
+        }
+        let period = text_w + gap;
+        if hovered {
+            self.hover_ms += dt_ms;
+            if self.hover_ms >= 180.0 {
+                self.offset = (self.offset + speed_px_s * (dt_ms as f32 / 1000.0)) % period;
+            }
+            return (self.offset, period, true);
+        }
+        self.hover_ms = 0.0;
+        if self.offset > 0.0 {
+            let rate = 1.0 - (-(dt_ms as f32) / 110.0).exp();
+            if self.offset > period * 0.5 {
+                self.offset += (period - self.offset) * rate;
+                if period - self.offset < 0.5 {
+                    self.offset = 0.0;
+                    return (0.0, period, false);
+                }
+            } else {
+                self.offset -= self.offset * rate;
+                if self.offset < 0.5 {
+                    self.offset = 0.0;
+                    return (0.0, period, false);
+                }
+            }
+            return (self.offset, period, true);
+        }
+        (0.0, period, false)
+    }
+}
+
+#[cfg(test)]
+mod marquee_tests {
+    use super::MarqueeSlot;
+
+    #[test]
+    fn marquee_waits_wraps_resets_and_clears_on_track_change() {
+        let mut slot = MarqueeSlot::default();
+        assert_eq!(slot.step("Short", 80.0, 200.0, 48.0, 48.0, true, 16.0), (0.0, 0.0, false));
+        let (off0, period, anim0) = slot.step("Very Long Title", 300.0, 150.0, 48.0, 50.0, true, 100.0);
+        assert_eq!(off0, 0.0);
+        assert!((period - 348.0).abs() < 0.01);
+        assert!(anim0);
+        let (off1, _, anim1) = slot.step("Very Long Title", 300.0, 150.0, 48.0, 50.0, true, 100.0);
+        assert!(off1 > 0.0 && anim1);
+        let mut last = off1;
+        for _ in 0..80 {
+            let (o, _, anim) = slot.step("Very Long Title", 300.0, 150.0, 48.0, 50.0, false, 16.0);
+            last = o;
+            if !anim {
+                break;
+            }
+        }
+        assert_eq!(last, 0.0);
+        let (o, _, _) = slot.step("Very Long Title", 300.0, 150.0, 48.0, 50.0, true, 300.0);
+        assert!(o > 0.0);
+        let (o2, _, _) = slot.step("Another Long Title", 300.0, 150.0, 48.0, 50.0, false, 16.0);
+        assert_eq!(o2, 0.0);
     }
 }

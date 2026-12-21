@@ -34,7 +34,7 @@ use super::paint::{self, LineAlign, WrapperTransform};
 use super::rows::{RowLines, Shaper};
 use super::view::{
     PickerEntry, VERSION_HEADER, VERSION_ROW, paint_lyrics_picker_contents,
-    paint_volume_panel_contents, picker_import_rect, picker_offline_folder_btn_rect,
+    paint_volume_pill_panel_contents, picker_import_rect, picker_offline_folder_btn_rect,
     picker_refresh_rect, picker_smart_btn_rect,
 };
 use oly_ui::win32_window::{self, LockHotkeyListener};
@@ -58,6 +58,12 @@ pub const VERT_MIN_W: f32 = SHORT_MIN;
 pub const VERT_MIN_H: f32 = LONG_MIN;
 pub const VERT_MAX_W: f32 = SHORT_MAX;
 pub const VERT_MAX_H: f32 = LONG_MAX;
+pub const TASKBAR_DEFAULT_W: f32 = 420.0;
+pub const TASKBAR_MIN_W: f32 = 220.0;
+pub const TASKBAR_MAX_W: f32 = 900.0;
+pub const TASKBAR_DEFAULT_H: f32 = 48.0;
+pub const TASKBAR_MIN_H: f32 = 30.0;
+pub const TASKBAR_MAX_H: f32 = 96.0;
 pub const MIN_FONT: f32 = 20.0;
 pub const MAX_FONT: f32 = 64.0;
 const DESKTOP_DROP_SHADOW: f32 = 0.68;
@@ -175,9 +181,12 @@ mod tests {
             vertical_pos: Some((1740.0, 180.0)),
             horizontal_size: Some((960.0, 180.0)),
             vertical_size: Some((190.0, 720.0)),
+            taskbar_x: Some(84.0),
+            taskbar_w: Some(460.0),
         };
         let parsed = DesktopLyricsConfig::from_config(&cfg.to_patch());
         assert_eq!(parsed, cfg);
+        assert_eq!(DesktopOrientation::parse("taskbar"), DesktopOrientation::Taskbar);
 
         let mut indep = DesktopLyricsConfig::default();
         indep.orientation = DesktopOrientation::Horizontal;

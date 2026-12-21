@@ -4,6 +4,7 @@ use super::*;
 pub enum DesktopOrientation {
     Horizontal,
     Vertical,
+    Taskbar,
 }
 
 impl DesktopOrientation {
@@ -11,21 +12,35 @@ impl DesktopOrientation {
         match self {
             Self::Horizontal => "horizontal",
             Self::Vertical => "vertical",
+            Self::Taskbar => "taskbar",
         }
     }
 
     pub fn parse(s: &str) -> Self {
         if s.eq_ignore_ascii_case("vertical") {
             Self::Vertical
+        } else if s.eq_ignore_ascii_case("taskbar") {
+            Self::Taskbar
         } else {
             Self::Horizontal
         }
+    }
+
+    #[inline]
+    pub fn is_horizontal_like(self) -> bool {
+        matches!(self, Self::Horizontal | Self::Taskbar)
+    }
+
+    #[inline]
+    pub fn is_taskbar(self) -> bool {
+        matches!(self, Self::Taskbar)
     }
 
     pub fn window_size(self) -> (f32, f32) {
         match self {
             Self::Horizontal => (HORIZ_W, HORIZ_H),
             Self::Vertical => (VERT_W, VERT_H),
+            Self::Taskbar => (TASKBAR_DEFAULT_W, TASKBAR_DEFAULT_H),
         }
     }
 
@@ -33,6 +48,7 @@ impl DesktopOrientation {
         match self {
             Self::Horizontal => (HORIZ_MIN_W, HORIZ_MIN_H),
             Self::Vertical => (VERT_MIN_W, VERT_MIN_H),
+            Self::Taskbar => (TASKBAR_MIN_W, TASKBAR_MIN_H),
         }
     }
 
@@ -40,6 +56,7 @@ impl DesktopOrientation {
         match self {
             Self::Horizontal => (HORIZ_MAX_W, HORIZ_MAX_H),
             Self::Vertical => (VERT_MAX_W, VERT_MAX_H),
+            Self::Taskbar => (TASKBAR_MAX_W, TASKBAR_MAX_H),
         }
     }
 
@@ -65,6 +82,8 @@ pub struct DesktopLyricsConfig {
     pub vertical_pos: Option<(f32, f32)>,
     pub horizontal_size: Option<(f32, f32)>,
     pub vertical_size: Option<(f32, f32)>,
+    pub taskbar_x: Option<f32>,
+    pub taskbar_w: Option<f32>,
 }
 
 impl Default for DesktopLyricsConfig {
@@ -81,6 +100,8 @@ impl Default for DesktopLyricsConfig {
             vertical_pos: None,
             horizontal_size: None,
             vertical_size: None,
+            taskbar_x: None,
+            taskbar_w: None,
         }
     }
 }
@@ -138,6 +159,16 @@ impl DesktopLyricsConfig {
         cfg.vertical_pos = read_pos("verticalPos");
         cfg.horizontal_size = read_size("horizontalSize", DesktopOrientation::Horizontal);
         cfg.vertical_size = read_size("verticalSize", DesktopOrientation::Vertical);
+        cfg.taskbar_x = obj
+            .get("taskbarX")
+            .and_then(|v| v.as_f64())
+            .filter(|v| v.is_finite())
+            .map(|v| v as f32);
+        cfg.taskbar_w = obj
+            .get("taskbarW")
+            .and_then(|v| v.as_f64())
+            .filter(|v| v.is_finite())
+            .map(|v| (v as f32).clamp(TASKBAR_MIN_W, TASKBAR_MAX_W));
         cfg
     }
 
@@ -163,6 +194,8 @@ impl DesktopLyricsConfig {
                 "verticalPos": pos_json(self.vertical_pos),
                 "horizontalSize": size_json(self.horizontal_size),
                 "verticalSize": size_json(self.vertical_size),
+                "taskbarX": self.taskbar_x.map(|v| v.round()),
+                "taskbarW": self.taskbar_w.map(|v| v.round()),
             }
         })
     }
@@ -174,6 +207,7 @@ impl DesktopLyricsConfig {
         let saved = match self.orientation {
             DesktopOrientation::Horizontal => self.horizontal_size,
             DesktopOrientation::Vertical => self.vertical_size,
+            DesktopOrientation::Taskbar => self.taskbar_w.map(|w| (w, TASKBAR_DEFAULT_H)),
         };
         match saved {
             Some((w, h)) => (w.clamp(min_w, max_w), h.clamp(min_h, max_h)),
@@ -192,6 +226,9 @@ impl DesktopLyricsConfig {
             DesktopOrientation::Vertical => {
                 self.vertical_size = Some(clamped);
             }
+            DesktopOrientation::Taskbar => {
+                self.taskbar_w = Some(clamped.0);
+            }
         }
     }
 
@@ -199,6 +236,7 @@ impl DesktopLyricsConfig {
         match self.orientation {
             DesktopOrientation::Horizontal => self.horizontal_pos,
             DesktopOrientation::Vertical => self.vertical_pos,
+            DesktopOrientation::Taskbar => self.taskbar_x.map(|x| (x, 0.0)),
         }
     }
 
@@ -206,6 +244,7 @@ impl DesktopLyricsConfig {
         match self.orientation {
             DesktopOrientation::Horizontal => self.horizontal_pos = Some((x, y)),
             DesktopOrientation::Vertical => self.vertical_pos = Some((x, y)),
+            DesktopOrientation::Taskbar => self.taskbar_x = Some(x),
         }
     }
 }

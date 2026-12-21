@@ -655,6 +655,33 @@ pub fn score_candidate(track: &Track, cand: &Candidate) -> TrackScore {
         result.score = result.score.min(14.0);
         result.percent = result.percent.min(75.0);
     }
+    // Prefer exact feat / multi-artist parity (e.g. `Levitating (feat. DaBaby)` over solo).
+    let has_feat = |title: &str, artists: Option<&[String]>| {
+        let lt = title.to_lowercase();
+        lt.contains("feat.")
+            || lt.contains("feat ")
+            || lt.contains("ft.")
+            || lt.contains("ft ")
+            || lt.contains("featuring ")
+            || artists.is_some_and(|a| a.len() >= 2)
+    };
+    let track_feat = has_feat(&track.title, track.artist_list().as_deref());
+    let cand_feat = has_feat(&normalized.title, normalized.artist_list().as_deref());
+    if track_feat != cand_feat && result.score > 16.0 {
+        result.score = ((result.score - 2.0) * 100.0).round() / 100.0;
+        result.percent = result.percent.min(95.0);
+    }
+    // Distinct same-length typos/cross-language names (e.g. `revalacion` vs `revelation`, 2 diffs in 10 chars)
+    // should not earn `high`/`veryHigh` when neither exact nor diacritic-folded.
+    let nt1 = normalize(&track.title);
+    let nt2 = normalize(&normalized.title);
+    if nt1 != nt2 && nt1.chars().count() == nt2.chars().count() && nt1.chars().count() >= 6 {
+        let diffs = nt1.chars().zip(nt2.chars()).filter(|(a, b)| a != b).count();
+        if diffs >= 2 && result.score > 14.0 && !nt1.contains('(') && !nt2.contains('(') {
+            result.score = result.score.min(14.0);
+            result.percent = result.percent.min(75.0);
+        }
+    }
     result
 }
 
@@ -806,5 +833,42 @@ mod candidate_scoring_tests {
         };
         let cross = score_candidate(&kr_song, &kr_cand);
         assert!(cross.percent >= 70.0, "expected >= 70%, got {}", cross.percent);
+    }
+
+    #[test]
+    fn feat_parity_and_distinct_spelling_are_separated() {
+        let song = Track {
+            title: "Levitating (feat. DaBaby)".into(),
+            artist: Some("Dua Lipa".into()),
+            duration_ms: Some(203_000.0),
+            ..Default::default()
+        };
+        let with_feat = Candidate {
+            title: "Levitating (feat. DaBaby)".into(),
+            artists: Some(vec!["Dua Lipa".into(), "DaBaby".into()]),
+            duration_ms: Some(203_000.0),
+            ..Default::default()
+        };
+        let solo = Candidate {
+            title: "Levitating".into(),
+            artists: Some(vec!["Dua Lipa".into()]),
+            duration_ms: Some(203_000.0),
+            ..Default::default()
+        };
+        assert!(score_candidate(&song, &with_feat).score > score_candidate(&song, &solo).score);
+
+        let rev_song = Track {
+            title: "revelation".into(),
+            artist: Some("Artist".into()),
+            duration_ms: Some(200_000.0),
+            ..Default::default()
+        };
+        let reval_cand = Candidate {
+            title: "revalacion".into(),
+            artists: Some(vec!["Artist".into()]),
+            duration_ms: Some(200_000.0),
+            ..Default::default()
+        };
+        assert!(score_candidate(&rev_song, &reval_cand).percent <= 75.0);
     }
 }

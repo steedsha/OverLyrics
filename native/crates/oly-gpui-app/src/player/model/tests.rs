@@ -101,11 +101,11 @@ mod tests {
         assert!(d.uses_fusion());
         let m = metrics(1920.0, 1080.0, (1920.0, 1080.0), true, &d);
         assert!(
-            m.lyrics.x >= 1920.0 * 0.48 && m.lyrics.x <= 1920.0 * 0.505,
+            m.lyrics.x >= 1920.0 * 0.50 && m.lyrics.x <= 1920.0 * 0.535,
             "lyrics_x={}",
             m.lyrics.x
         );
-        assert!(m.lyrics.w >= 1920.0 * 0.44, "lyrics_w={}", m.lyrics.w);
+        assert!(m.lyrics.w >= 1920.0 * 0.42, "lyrics_w={}", m.lyrics.w);
         assert!(m.toolbar.bottom() <= 1080.0 && m.toolbar.y >= 1080.0 * 0.85);
         assert!(m.cover_meta_top >= 1080.0 * 0.72 && m.cover_meta_top < m.progress.y);
         assert!(m.progress.right() < m.lyrics.x);
@@ -114,6 +114,33 @@ mod tests {
         let narrow = metrics(760.0, 500.0, (1920.0, 1080.0), false, &d);
         assert!(narrow.progress.right() < narrow.lyrics.x);
         assert!(narrow.lyrics.w >= 120.0);
+    }
+
+    #[test]
+    fn extended_layout_parses_and_enables_fusion_pipeline() {
+        let cfg = serde_json::json!({
+            "display": {
+                "coverLayout": "fusion",
+                "fusionStyle": "extended",
+                "windowBackground": "immersion",
+                "showCover": true
+            }
+        });
+        let d = Display::from_config(&cfg);
+        assert_eq!(d.fusion_style, FusionStyle::Extended);
+        assert!(d.uses_fusion());
+        assert!(d.uses_extended_glass());
+        // Turning off fusion cover (classic) disables extended glass while keeping fusionStyle preference.
+        let classic = Display::from_config(&serde_json::json!({
+            "display": { "coverLayout": "classic", "fusionStyle": "extended" }
+        }));
+        assert_eq!(classic.fusion_style, FusionStyle::Extended);
+        assert!(!classic.uses_extended_glass());
+        let fusion_only = Display::from_config(&serde_json::json!({
+            "display": { "coverLayout": "fusion", "fusionStyle": "fusion" }
+        }));
+        assert!(!fusion_only.uses_extended_glass());
+        assert!(Display::default().uses_extended_glass());
     }
 
     #[test]
@@ -187,8 +214,8 @@ mod tests {
         assert!((without.cover.w - with.cover.w).abs() < 0.01);
         assert_eq!(without.cover.h, 0.0);
         assert!((without.cover.y - (with.cover.y + 20.0 * with.ui_scale)).abs() < 0.01);
-        assert!((without.progress.y - (with.cover.y + 92.0 * with.ui_scale)).abs() < 0.01);
-        assert!((without.toolbar.y - (with.cover.y + 146.0 * with.ui_scale)).abs() < 0.01);
+        assert!((without.progress.y - (with.cover.y + 102.0 * with.ui_scale)).abs() < 0.01);
+        assert!((without.toolbar.y - (with.cover.y + 156.0 * with.ui_scale)).abs() < 0.01);
         assert!((without.cover_meta_top - (without.cover.y + 12.0 * with.ui_scale)).abs() < 0.01);
         assert!((with.cover_meta_top - (with.cover.bottom() + 24.0 * with.ui_scale)).abs() < 0.01);
     }

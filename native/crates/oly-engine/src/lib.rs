@@ -32,6 +32,7 @@ pub mod custom_lyrics;
 pub mod data;
 pub mod decrypt;
 pub mod doc;
+pub mod export;
 pub mod hd_cover;
 pub mod identity;
 pub mod local_folder;

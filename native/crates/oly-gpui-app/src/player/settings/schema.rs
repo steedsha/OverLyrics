@@ -103,7 +103,7 @@ pub enum SettingsKind {
     Lyrics,
 }
 pub const PAGES: &[&str] = &["排版", "字体", "亮度", "动效", "高级"];
-pub const APPLICATION_PAGES: &[&str] = &["外观", "排版", "视觉", "词源", "翻译", "全局", "关于"];
+pub const APPLICATION_PAGES: &[&str] = &["外观", "画面", "歌词", "词源", "翻译", "程序", "实验", "关于"];
 
 pub(super) const ACTIVE_PLAYER_OFFSET_KEY: &str = "lyrics.playerSyncOffsets._current";
 pub(super) const CUSTOM_PLAYER_OFFSET_KEY: &str = "lyrics.playerSyncOffsets._custom";
@@ -117,11 +117,11 @@ pub(super) enum ConfigPath<'a> {
 }
 pub(super) fn config_path(key: &str) -> ConfigPath<'_> {
     if key.contains('.') { return ConfigPath::Document(key); }
-    if matches!(key, "showCover" | "showProgress" | "uiAccentColor" | "coverRadius"
-        | "coverLayout" | "cornerRadius" | "motionCover" | "motionUltraHevc" | "motionCoverCacheMB" | "windowBackground"
-        | "immersionCompact" | "desktopRefraction" | "beatFollow" | "beatFlashThreshold" | "beatFlashStrength"
+    if matches!(key, "showCover" | "showProgress" | "autoHideWindowControls" | "uiAccentColor" | "coverRadius"
+        | "coverLayout" | "fusionStyle" | "cornerRadius" | "motionCover" | "motionUltraHevc" | "motionCoverCacheMB" | "windowBackground"
+        | "immersionCompact" | "desktopRefraction" | "showLyricFps" | "hdrOutput" | "hdrPeakBoost" | "lyricEditorEnabled" | "beatFollow" | "beatFlashThreshold" | "beatFlashStrength"
         | "beatWobbleThreshold" | "beatWobbleStrength" | "posterBeatWobble" | "backdropStyle" | "themeMode"
-        | "glassPreset" | "panelGlassPreset" | "lyricEngine") {
+        | "ddaGlassStyle" | "lyricEngine") {
         ConfigPath::Display(key)
     } else { ConfigPath::Profile(key) }
 }
@@ -153,8 +153,34 @@ pub(super) fn ai_models_for(provider: &str) -> &'static [(&'static str, &'static
         .unwrap_or(&[])
 }
 
+/// Delayed explanatory tooltip copy for technical/non-obvious settings.
+pub fn item_tooltip(key: &str) -> Option<&'static str> {
+    match key {
+        "themeMode" => Some("控制主窗与浮层面板的明暗配色；未开启实时桌面折射时自动跟随系统深浅色，开启折射后可选择液态玻璃。"),
+        "ddaGlassStyle" => Some("开启实时桌面折射后，切换主窗口玻璃的光学质感（清透、柔雾、透镜、棱镜）。"),
+        "autoHideWindowControls" => Some("开启后，主窗口与全屏模式下鼠标静止 3 秒时自动淡出底部进度条与控制图标，移动鼠标或打开面板时立即唤醒。"),
+        "hdCoverUpgrade" => Some("原封面分辨率较低时自动检索高清静态封面；开启“动态封面”时会优先等待动态封面，避免多次画面跳变。"),
+        "motionUltraHevc" => Some("优先拉取更高码率的 HEVC 超清动态封面，画面更细腻，但会增加解码功耗与缓存占用。"),
+        "fusionStyle" => Some("融合：适应更多封面场景；延伸：延展封面本身，更贴近原图。"),
+        "lineBreakMode" => Some("自然：按行宽顺序折行；均衡：尽量让折行后的多行长度接近，减少末尾孤字。"),
+        "lyrics.tierPreference" => Some("按顺序：严格按词源列表先后自动选词；译文优先 / 逐字优先：按歌词质量徽章等级优先挑选。"),
+        "lyrics.matchThreshold" => Some("自动匹配歌词所需的最低相似度门槛，调高可减少错配，调低可提升冷门曲目命中率。"),
+        "window.ignoreBrowserSmtc" => Some("忽略 Chrome、Edge、Firefox 等浏览器上报的网页音视频，避免误触发歌词。"),
+        "window.updateProxyUrl" => Some("为检查更新与安装包下载指定 HTTP/SOCKS 代理地址（如 http://127.0.0.1:7890），留空则直连。"),
+        "lyrics.playerSyncOffsets.apple" => Some("针对 Apple Music 全局补偿歌词超前或滞后（正值提前、负值延后），对所有曲目生效。"),
+        "desktopRefraction" => Some("实时捕获窗口后方桌面画面并进行折射渲染；受 Windows 保护机制限制，截屏软件中不可见。"),
+        "hdrOutput" => Some("仅对主窗口（含全屏与壁纸模式）启用 16-bit scRGB HDR 输出；需在 Windows 显示设置中开启 HDR，SDR 显示器会自动回落。"),
+        "lyricEditorEnabled" => Some("开启后，在主窗口歌词区域右键任意一句歌词即可打开独立歌词编辑器并定位到该句；支持微调逐字时间轴、插入和声、切换对唱及导出 TTML/LRC。"),
+        "hdrPeakBoost" => Some("控制高亮逐字歌词与高光区域突破系统 SDR 白点的幅度，默认 1.35× 兼顾通透感与耐看度。"),
+        "longSyllableThreshold" => Some("持续时长超过该毫秒数的音节会触发慢抬升与辉光强调效果。"),
+        "wordFadeWidth" => Some("控制逐字扫过时明暗交界处的柔和渐变宽度。"),
+        _ => None,
+    }
+}
+
 pub(super) fn application_items(page: usize) -> Vec<Item> {
     match page {
+        // 外观
         0 => vec![
             segmented("themeMode", "主题配色", &[("glass", "玻璃"), ("light", "浅色"), ("dark", "深色")]),
             segmented(
@@ -162,60 +188,21 @@ pub(super) fn application_items(page: usize) -> Vec<Item> {
                 "强调色",
                 &[("auto", "封面"), ("#0a84ff", "蓝"), ("#ff9f0a", "橙")],
             ),
-            segmented(
-                "glassPreset",
-                "主窗口材质",
-                &[
-                    ("clear_crystal", "水晶"),
-                    ("frost_veil", "雾面"),
-                    ("lens_bulge", "透镜"),
-                    ("prism_warp", "棱镜"),
-                ],
-            ),
-            segmented(
-                "panelGlassPreset",
-                "面板材质",
-                &[
-                    ("clear_crystal", "水晶"),
-                    ("frost_veil", "雾面"),
-                    ("lens_bulge", "透镜"),
-                    ("prism_warp", "棱镜"),
-                ],
-            ),
+            toggle("autoHideWindowControls", "主窗口控制栏自动隐藏"),
             slider("cornerRadius", "窗口与面板圆角", 0., 36., 1.),
+        ],
+        // 画面（背景 + 封面）
+        1 => vec![
             segmented("windowBackground", "窗口背景", &[("immersion", "沉浸"), ("glass", "玻璃")]),
             toggle("immersionCompact", "迷你与歌词模式使用沉浸背景"),
-            toggle("desktopRefraction", "实时桌面折射（实验性，截屏不可见）"),
             toggle("beatFollow", "沉浸背景跟随鼓点"),
-            toggle("showCover", "显示封面"),
-            segmented("coverLayout", "封面布局", &[("classic", "经典"), ("fusion", "融入背景")]),
-            toggle("motionCover", "动态封面"),
+            toggle("hdCoverUpgrade", "高清封面补齐"),
             toggle("motionUltraHevc", "动态封面超清 HEVC"),
+            segmented("fusionStyle", "融合封面样式", &[("fusion", "融合"), ("extended", "延伸")]),
+            toggle("coverShadow", "封面外圈阴影"),
             slider("coverRadius", "封面圆角", 0., 48., 1.),
         ],
-        1 => vec![
-            choice(
-                "fontFamily",
-                "原文字体",
-                crate::player::fonts::primary_font_options(),
-            ),
-            choice(
-                "transFontFamily",
-                "译文字体",
-                crate::player::fonts::trans_font_options(),
-            ),
-            slider("fontSize", "原文字号", 50., 200., 1.),
-            slider("transFontSize", "译文字号", 50., 200., 1.),
-            segmented("align", "歌词对齐", &[("left", "居左"), ("right", "居右")]),
-            segmented("lineBreakMode", "折行方式", &[("natural", "自然"), ("balanced", "均衡")]),
-            slider("lineGap", "行间距", -0.6, 1.5, 0.02),
-            slider("innerGap", "原文与译文间距", 0., 1.2, 0.02),
-            slider("playingLineTopOffset", "当前行位置", 15., 85., 1.),
-            toggle("showTranslation", "显示译文"),
-            toggle("showRomanization", "显示罗马音 / 注音"),
-            slider("romanFontScale", "注音字号比例", 20., 150., 1.),
-            slider("bgLineScale", "和声行缩放", 30., 150., 1.),
-        ],
+        // 歌词（渲染与动效 + 字体与排版 + 亮度）
         2 => vec![
             segmented(
                 "lyricEngine",
@@ -231,20 +218,43 @@ pub(super) fn application_items(page: usize) -> Vec<Item> {
             toggle("enableScale", "当前行缩放"),
             toggle("hidePassedLines", "隐藏已唱歌词"),
             toggle("blurMax", "非当前行模糊"),
+            slider("edgeFeather", "上下羽化", 0., 160., 2.),
+            choice(
+                "fontFamily",
+                "外文字体",
+                crate::player::fonts::primary_font_options(),
+            ),
+            choice(
+                "transFontFamily",
+                "中文字体",
+                crate::player::fonts::trans_font_options(),
+            ),
+            slider("fontSize", "原文字号", 50., 200., 1.),
+            slider("transFontSize", "译文字号", 50., 200., 1.),
+            segmented("align", "歌词对齐", &[("left", "居左"), ("right", "居右")]),
+            segmented("lineBreakMode", "折行方式", &[("natural", "自然"), ("balanced", "均衡")]),
+            slider("lineGap", "行间距", -0.6, 1.5, 0.02),
+            slider("innerGap", "原文与译文间距", 0., 1.2, 0.02),
+            slider("playingLineTopOffset", "当前行位置", 15., 85., 1.),
+            toggle("showTranslation", "显示译文"),
+            toggle("showRomanization", "显示罗马音 / 注音"),
+            slider("romanFontScale", "注音字号比例", 20., 150., 1.),
+            slider("bgLineScale", "和声行缩放", 30., 150., 1.),
             slider("idleLineOpacity", "非当前行亮度", 5., 100., 1.),
             slider("unplayedOriginalOpacity", "未唱部分亮度", 5., 100., 1.),
             slider("translatedLyricsOpacity", "非当前行译文亮度", 10., 100., 1.),
-            slider("edgeFeather", "上下羽化", 0., 160., 2.),
         ],
+        // 词源
         3 => vec![
             segmented(
                 "lyrics.tierPreference",
-                "版本偏好",
-                &[("trans", "译文"), ("word", "逐字")],
+                "选词策略",
+                &[("source", "按顺序"), ("trans", "译文优先"), ("word", "逐字优先")],
             ),
             slider("lyrics.matchThreshold", "歌词匹配阈值", 0., 100., 1.),
             action("lyrics.addArtistAlias", "添加歌手名映射", "+ 添加", false),
         ],
+        // 翻译
         4 => vec![
             toggle("lyrics.autoTranslate", "自动翻译"),
             segmented("lyrics.translateEngine", "翻译引擎", &[("free", "免费"), ("ai", "AI")]),
@@ -253,6 +263,7 @@ pub(super) fn application_items(page: usize) -> Vec<Item> {
                 ("en", "英语"), ("ja", "日语"), ("ko", "韩语"),
             ]),
         ],
+        // 程序（运行与行为 + 存储与重置）
         5 => vec![
             segmented(
                 "window.closeAction",
@@ -260,6 +271,21 @@ pub(super) fn application_items(page: usize) -> Vec<Item> {
                 &[("ask", "询问"), ("minimize", "托盘"), ("quit", "退出")],
             ),
             toggle("window.wallpaperPauseOnOcclude", "壁纸遮挡时自动休眠"),
+            toggle("window.ignoreBrowserSmtc", "忽略浏览器媒体控制"),
+            choice(
+                "window.autoStartMode",
+                "开机自启",
+                &[
+                    ("off", "关闭"),
+                    ("tray", "托盘模式"),
+                    ("mini", "迷你模式"),
+                    ("album", "专辑模式"),
+                    ("window", "窗口模式"),
+                    ("wallpaper", "壁纸模式"),
+                    ("desktop", "桌面歌词"),
+                ],
+            ),
+            text("window.updateProxyUrl", "更新代理地址", false),
             slider("lyrics.playerSyncOffsets.apple", "Apple Music 同步偏移", -2000., 2000., 50.),
             slider("lyrics.lyricsCacheMB", "本地歌词缓存上限", 10., 500., 10.),
             slider("motionCoverCacheMB", "动态封面缓存上限", 100., 2000., 100.),
@@ -269,7 +295,16 @@ pub(super) fn application_items(page: usize) -> Vec<Item> {
             action("action.clearSourceMemory", "手动选词记录", "清除", false),
             action("action.resetDefaults", "恢复默认设置", "恢复默认", true),
         ],
+        // 实验
         6 => vec![
+            toggle("desktopRefraction", "实时桌面折射（截图不可见）"),
+            toggle("hdrOutput", "HDR 高动态范围输出"),
+            slider("hdrPeakBoost", "HDR 高光增益", 1.0, 1.8, 0.05),
+            toggle("lyricEditorEnabled", "歌词编辑器（右键歌词打开，半成品，慎用）"),
+            toggle("showLyricFps", "显示帧率（FPS）"),
+        ],
+        // 关于
+        7 => vec![
             info("about.author", "制作者", "steedsha"),
             info("about.version", "版本", concat!("v", env!("CARGO_PKG_VERSION"))),
             action("action.openWebsite", "官方网站", "查看", false),
@@ -322,12 +357,12 @@ pub fn items(page: usize) -> Vec<Item> {
         1 => vec![
             choice(
                 "fontFamily",
-                "原文字体",
+                "外文字体",
                 crate::player::fonts::primary_font_options(),
             ),
             choice(
                 "transFontFamily",
-                "译文字体",
+                "中文字体",
                 crate::player::fonts::trans_font_options(),
             ),
             slider("fontWeight", "原文字重", 300., 900., 10.),

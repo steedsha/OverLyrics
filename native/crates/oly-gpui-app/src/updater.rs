@@ -154,7 +154,7 @@ impl UpdateManager {
             *self.state.lock().unwrap_or_else(|e| e.into_inner()) = UpdateState::Checking;
         }
         let mgr = Arc::clone(self);
-        let _ = std::thread::Builder::new()
+        if let Err(err) = std::thread::Builder::new()
             .name("oly-update-check".into())
             .spawn(move || {
                 let res = check_latest_sync();
@@ -188,7 +188,16 @@ impl UpdateManager {
                     }
                 }
                 mgr.busy.store(false, Ordering::SeqCst);
-            });
+            })
+        {
+            log::warn!("[updater] spawn check thread failed: {err}");
+            if !silent {
+                *self.state.lock().unwrap_or_else(|e| e.into_inner()) =
+                    UpdateState::Error(err.to_string());
+            }
+            self.busy.store(false, Ordering::SeqCst);
+            return false;
+        }
         true
     }
 
@@ -202,7 +211,8 @@ impl UpdateManager {
             progress: Some(0),
         };
         let mgr = Arc::clone(self);
-        let _ = std::thread::Builder::new()
+        let fallback_info = info.clone();
+        if let Err(err) = std::thread::Builder::new()
             .name("oly-update-install".into())
             .spawn(move || {
                 let mut last_pct: Option<u8> = Some(0);
@@ -235,7 +245,14 @@ impl UpdateManager {
                     }
                 }
                 mgr.busy.store(false, Ordering::SeqCst);
-            });
+            })
+        {
+            log::warn!("[updater] spawn install thread failed: {err}");
+            *self.state.lock().unwrap_or_else(|e| e.into_inner()) =
+                UpdateState::Available(fallback_info);
+            self.busy.store(false, Ordering::SeqCst);
+            return false;
+        }
         true
     }
 }
@@ -306,7 +323,7 @@ pub fn parse_website_manifest(body: &str) -> Option<ReleaseInfo> {
         .or_else(|| v.get("url"))
         .and_then(|x| x.as_str())
         .map(str::trim)
-        .filter(|s| s.starts_with("https://") || s.starts_with("http://"))
+        .filter(|s| s.starts_with("https://"))
         .map(str::to_string);
     let sha256 = v
         .get("sha256")
@@ -571,6 +588,14 @@ fn escape_cmd_arg(arg: &str) -> String {
     }
 }
 
+fn escape_batch_var(value: &str) -> String {
+    value
+        .chars()
+        .filter(|&c| c != '\r' && c != '\n' && c != '\0' && c != '"')
+        .collect::<String>()
+        .replace('%', "%%")
+}
+
 #[cfg(windows)]
 fn spawn_windows_replacer(current_exe: &Path, staged_exe: &Path) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
@@ -580,9 +605,9 @@ fn spawn_windows_replacer(current_exe: &Path, staged_exe: &Path) -> Result<(), S
     let backup_exe = PathBuf::from(format!("{}.old", current_exe.display()));
     let script_path = std::env::temp_dir().join(format!("overlyrics-update-{pid}.cmd"));
 
-    let cur_s = current_exe.display().to_string();
-    let new_s = staged_exe.display().to_string();
-    let old_s = backup_exe.display().to_string();
+    let cur_s = escape_batch_var(&current_exe.display().to_string());
+    let new_s = escape_batch_var(&staged_exe.display().to_string());
+    let old_s = escape_batch_var(&backup_exe.display().to_string());
     let args: Vec<String> = std::env::args().skip(1).collect();
     let relaunch_args = args
         .iter()
@@ -590,8 +615,10 @@ fn spawn_windows_replacer(current_exe: &Path, staged_exe: &Path) -> Result<(), S
         .collect::<Vec<_>>()
         .join(" ");
 
+    // Switch cmd.exe to UTF-8 (CP65001) so non-ASCII / CJK install paths work on GBK/ANSI Windows.
     let script = format!(
         "@echo off\r\n\
+         chcp 65001 >NUL\r\n\
          setlocal\r\n\
          set \"CUR={cur_s}\"\r\n\
          set \"NEW={new_s}\"\r\n\
@@ -712,6 +739,9 @@ mod tests {
         assert_eq!(parse_sha256sums_for_asset(sums, "other.exe"), None);
         assert_eq!(escape_cmd_arg("--live"), "--live");
         assert_eq!(escape_cmd_arg("a&b%PATH%"), "\"a&b%%PATH%%\"");
+        assert_eq!(escape_batch_var(r"D:\软件\100%\overlyrics.exe"), r"D:\软件\100%%\overlyrics.exe");
+        let insecure = r#"{"version":"1.3.0","download_url":"http://example.com/overlyrics.exe"}"#;
+        assert_eq!(parse_website_manifest(insecure).and_then(|i| i.download_url), None);
     }
 
     #[test]

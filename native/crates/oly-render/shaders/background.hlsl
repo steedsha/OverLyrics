@@ -277,6 +277,31 @@ float4 mix_fragment(QuadVertexOut input) : SV_Target
 // so the exact origin does not change its statistics, but it does change the
 // pattern: the offset below reproduces the WebGL phase (x+0.5, y+0.5) with the
 // row order the header describes.
+// C1-smooth soft-knee luminance compression: identity below `0.65 * knee`,
+// quadratic transition across `[0.65 * knee, 1.35 * knee]`, linear tail `slope` above.
+float soft_compress_luma(float x, float knee, float slope)
+{
+    float w = max(knee * 0.35, 1e-4);
+    float d = x - (knee - w);
+    if (d <= 0.0)
+    {
+        return x;
+    }
+    float t = min(d / (2.0 * w), 1.0);
+    float quad = x - (1.0 - slope) * w * t * t;
+    float lin = knee + (x - knee) * slope;
+    return (d < 2.0 * w) ? quad : lin;
+}
+
+// Exact 1-LSB Triangular PDF via single-sample IGN inverse CDF (preserves
+// IGN's blue-noise spatial spectrum without affine-difference cancellation).
+float tpdf_ign(float2 px)
+{
+    float ign = frac(52.9829189 * frac(dot(px, float2(0.06711056, 0.00583715))));
+    float o = ign * 2.0 - 1.0;
+    return sign(o) * (1.0 - sqrt(max(1.0 - abs(o), 0.0)));
+}
+
 float4 final_fragment(QuadVertexOut input) : SV_Target
 {
     float2 uv = float2(input.uv.x, (p_final2.x + input.uv.y * p_final2.y) / p_final2.z);
@@ -390,6 +415,19 @@ float4 final_fragment(QuadVertexOut input) : SV_Target
 
     // Soft filmic shoulder roll-off in linear light to keep bright glows silky.
     c = c / (1.0 + 0.14 * c);
+    // Unified velvet dark-depth & bright-blob protection (shared by Classic and Fusion):
+    // deepens murky low-luma pockets without crushing color, and softly caps bright
+    // blobs in the right-hand lyrics reading zone so white lyrics stay legible.
+    float lin_luma = dot(c, float3(0.2126, 0.7152, 0.0722));
+    c *= lerp(0.80, 1.00, smoothstep(0.012, 0.18, lin_luma));
+    float lyr_zone = smoothstep(0.42, 0.58, screen_x);
+    float max_blob_luma = lerp(0.34, 0.24, lyr_zone);
+    float post_luma = dot(c, float3(0.2126, 0.7152, 0.0722));
+    float capped = soft_compress_luma(post_luma, max_blob_luma, 0.28);
+    if (capped < post_luma)
+    {
+        c *= capped / max(post_luma, 1e-4);
+    }
     // Back to sRGB display space.
     c = pow(clamp(c, 0.0, 1.0), 1.0 / 2.2);
 
@@ -409,13 +447,13 @@ float4 final_fragment(QuadVertexOut input) : SV_Target
 
     c *= clamp(1.0 - shade - vignette - right_calm + cover_halo, 0.0, 1.12);
 
-    // Interleaved Gradient Noise (IGN) + subtle tactile film grain (~1.5 LSB)
-    // eliminates 8-bit banding and adds frosted-velvet surface texture.
-    float2 frag = float2(input.position.x, p_target.y - input.position.y);
-    float ign1 = frac(52.9829189 * frac(dot(frag, float2(0.06711056, 0.00583715))));
-    float ign2 = frac(52.9829189 * frac(dot(frag + float2(17.0, 31.0), float2(0.06711056, 0.00583715))));
-    float tri_noise = ign1 + ign2 - 1.0; // triangular PDF in [-1, 1]
-    c += tri_noise * (1.6 / 255.0);
+    // Exact 1-LSB TPDF IGN dithering on 8-bit SDR targets eliminates banding
+    // with uniform variance; skipped on RGBA16F (Fusion input or HDR swap chain).
+    if (p_final.x < 1.5)
+    {
+        float2 frag = float2(input.position.x, p_target.y - input.position.y);
+        c += tpdf_ign(frag) * (1.0 / 255.0);
+    }
 
     return float4(clamp(c, 0.0, 1.0), p_final2.w);
 }

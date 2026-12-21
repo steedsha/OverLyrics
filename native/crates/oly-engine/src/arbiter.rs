@@ -26,11 +26,11 @@ pub fn grade_of_with(c: &Candidate, pref: TierPreference) -> u8 {
         "both_bg" => GRADE_BOTH_BG,
         "both" => GRADE_BOTH,
         "trans" => match pref {
-            TierPreference::TransFirst => GRADE_TRANS,
+            TierPreference::TransFirst | TierPreference::SourceOrder => GRADE_TRANS,
             TierPreference::WordFirst => GRADE_WORD,
         },
         "word" => match pref {
-            TierPreference::TransFirst => GRADE_WORD,
+            TierPreference::TransFirst | TierPreference::SourceOrder => GRADE_WORD,
             TierPreference::WordFirst => GRADE_TRANS,
         },
         "line" => GRADE_LINE,
@@ -218,6 +218,7 @@ mod tests {
                 timeline: Some(true),
                 first_ms: Some(1000.0),
                 foreign: None,
+                script: None,
             }),
             ..Default::default()
         }

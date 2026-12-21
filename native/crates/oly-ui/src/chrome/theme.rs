@@ -4,8 +4,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The body text colour (`--text` in the shipped stylesheet).
 pub const TEXT_HEX: u32 = 0xF4_F6_F8;
-/// Light theme body text colour (soft charcoal slate for comfortable contrast on bright glass).
-pub const LIGHT_TEXT_HEX: u32 = 0x1F_24_2D;
+/// Light theme body text colour (crisp deep slate for sharp readability on frosted porcelain).
+pub const LIGHT_TEXT_HEX: u32 = 0x15_18_1E;
 /// The default UI accent colour (Liquid Blue).
 pub const ACCENT_HEX: u32 = 0x0A_84_FF;
 

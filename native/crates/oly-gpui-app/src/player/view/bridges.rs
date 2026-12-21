@@ -109,7 +109,11 @@ impl PlayerView {
         self.pending_mode = None;
         self.mode_transition = None;
         self.release_hidden_main_window_resources(window);
-        if let Some(h) = self.main_hwnd {
+        let hwnd = self
+            .main_hwnd
+            .or_else(|| oly_ui::win32_window::hwnd_from_window(window));
+        if let Some(h) = hwnd {
+            self.main_hwnd = Some(h);
             oly_ui::win32_window::set_window_visible(h, false);
         }
     }
@@ -162,10 +166,10 @@ impl PlayerView {
                     );
                 }
                 crate::player::wallpaper::WallpaperCommand::ToggleFusionCover => {
-                    let next = if self.display.cover_layout == model::CoverLayout::Fusion {
-                        "classic"
-                    } else {
+                    let next = if self.display.cover_layout == model::CoverLayout::Classic {
                         "fusion"
+                    } else {
+                        "classic"
                     };
                     self.change_setting("display.coverLayout", serde_json::json!(next));
                 }
@@ -261,12 +265,48 @@ impl PlayerView {
         self.sync_desktop_bridge();
 
         let (px_x, px_y, px_w, px_h) = phys_rect;
+        self.wp.attach_seq = self.wp.attach_seq.wrapping_add(1);
+        let attach_seq = self.wp.attach_seq;
         // Detach outer shadow before re-parenting into WorkerW so full-monitor sizing never rasterizes one.
         self.window_shadow.detach();
         // Hide briefly before re-parenting into WorkerW so the old window size never flashes.
         oly_ui::win32_window::set_window_visible(hwnd, false);
-        window.defer(cx, move |_, _| {
-            crate::player::wallpaper::win32_workerw::attach_to_workerw(hwnd, px_x, px_y, px_w, px_h);
+        let weak = cx.entity().downgrade();
+        window.defer(cx, move |_, cx| {
+            if crate::player::wallpaper::win32_workerw::attach_to_workerw(hwnd, px_x, px_y, px_w, px_h) {
+                return;
+            }
+            // Explorer / WorkerW may not be ready during Windows cold boot; retry up to 10s.
+            let _ = weak.update(cx, |_, cx| {
+                cx.spawn(async move |weak, cx| {
+                    for attempt in 1..=20u8 {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(500))
+                            .await;
+                        let still_active = weak
+                            .update(cx, |pv, _| pv.wp.active && pv.wp.attach_seq == attach_seq)
+                            .unwrap_or(false);
+                        if !still_active {
+                            return;
+                        }
+                        if crate::player::wallpaper::win32_workerw::attach_to_workerw(
+                            hwnd, px_x, px_y, px_w, px_h,
+                        ) {
+                            log::info!("[wallpaper] attached to WorkerW on retry #{attempt}");
+                            let _ = weak.update(cx, |_, cx| cx.notify());
+                            return;
+                        }
+                    }
+                    log::warn!("[wallpaper] WorkerW attach failed after 20 retries; restoring main window");
+                    let _ = weak.update(cx, |pv, cx| {
+                        if pv.wp.active && pv.wp.attach_seq == attach_seq {
+                            pv.exit_wallpaper_mode(cx, true);
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            });
         });
 
         // Spawn minimalist draggable 7-button glass control bar (restoring saved pos or top-center).
@@ -350,6 +390,7 @@ impl PlayerView {
             let _ = bar.update(cx, |_, w, _| w.remove_window());
         }
         self.wp.taskbar_listener = None;
+        self.wp.attach_seq = self.wp.attach_seq.wrapping_add(1);
         self.wp.active = false;
         self.wp.sleeping = false;
         self.wp.occluded = false;
@@ -401,7 +442,6 @@ impl PlayerView {
         let bridge = self.children.close_dialog_bridge.clone();
         let theme_mode = self.display.theme_mode;
         let accent_hex = self.display.accent_hex;
-        let panel_glass_preset = self.display.panel_glass_preset;
         if let Ok((child, _)) = gpui_kit::open_window(options, cx, move |_, cx| {
             cx.new(|cx| {
                 crate::player::close_dialog::CloseConfirmDialog::new(
@@ -409,7 +449,6 @@ impl PlayerView {
                     theme_mode,
                     accent_hex,
                     dda,
-                    panel_glass_preset,
                     cx,
                 )
             })
@@ -531,7 +570,6 @@ impl PlayerView {
                         corner_radius: self.display.corner_radius,
                         accent_hex: self.display.accent_hex,
                         desktop_refraction: self.display.desktop_refraction,
-                        panel_glass_preset: self.display.panel_glass_preset,
                         desktop_open: self.children.desktop_child.is_some(),
                         desktop_locked: cfg.locked,
                         wallpaper_open: self.wp.active,
@@ -643,7 +681,6 @@ impl PlayerView {
             corner_radius: self.display.corner_radius,
             accent_hex: self.display.accent_hex,
             desktop_refraction: self.display.desktop_refraction,
-            panel_glass_preset: self.display.panel_glass_preset,
             desktop_open,
             desktop_locked: dcfg.locked,
             wallpaper_open: self.wp.active,

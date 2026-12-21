@@ -298,11 +298,13 @@ impl LyricsSource for AppleMusicSource {
     }
 
     fn search_budget_ms(&self) -> u64 {
-        3000
+        // Leave headroom for cold developer-token bootstrap before catalog search.
+        10_000
     }
 
     fn probe_budget_ms(&self) -> u64 {
-        4000
+        // Lyrics probing may try up to 3 sequential endpoints.
+        9_000
     }
 
     fn search(
@@ -331,7 +333,7 @@ impl LyricsSource for AppleMusicSource {
             net::encode_component(storefront),
             net::encode_component(&kw),
         );
-        let (status, val) = amp_get_json(transport, &url, &auth.media_user_token, 3_000)?;
+        let (status, val) = amp_get_json(transport, &url, &auth.media_user_token, 6_000)?;
         if status == 401 || status == 403 {
             mark_expired();
             return Err(ProviderError::Message("Apple Music 登录已过期".into()));
@@ -420,7 +422,7 @@ impl LyricsSource for AppleMusicSource {
             format!("https://amp-api.music.apple.com/v1/catalog/{sf}/songs/{id}/lyrics"),
         ];
         for url in &endpoints {
-            let (status, val) = amp_get_json(transport, url, &auth.media_user_token, 4_000)?;
+            let (status, val) = amp_get_json(transport, url, &auth.media_user_token, 5_000)?;
             if status == 401 || status == 403 {
                 mark_expired();
                 return Err(ProviderError::Message("Apple Music 登录已过期".into()));

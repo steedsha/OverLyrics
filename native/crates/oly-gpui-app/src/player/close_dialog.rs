@@ -181,7 +181,6 @@ pub struct CloseConfirmDialog {
     theme_mode: ThemeMode,
     accent_hex: u32,
     dda_window: bool,
-    panel_glass_preset: oly_ui::glass::FigmaGlassPreset,
     remember: bool,
     remember_spring: Spring,
     switch_drag: Option<SwitchDrag>,
@@ -214,7 +213,6 @@ impl CloseConfirmDialog {
         theme_mode: ThemeMode,
         accent_hex: u32,
         dda_window: bool,
-        panel_glass_preset: oly_ui::glass::FigmaGlassPreset,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut remember_spring = Spring::new(0.0);
@@ -226,7 +224,6 @@ impl CloseConfirmDialog {
             theme_mode,
             accent_hex,
             dda_window,
-            panel_glass_preset,
             remember: false,
             remember_spring,
             switch_drag: None,
@@ -404,7 +401,7 @@ impl Render for CloseConfirmDialog {
             self.dda_window,
             card,
             16.0,
-            self.panel_glass_preset,
+            oly_ui::glass::GlassRole::Modal,
             theme_mode.to_ui(),
             surf_a,
         );
@@ -530,11 +527,13 @@ impl Render for CloseConfirmDialog {
                             if let Some(frame) = dda_frame {
                                 ui_v2::paint_sidecar_dda_glass(window, frame);
                             } else {
-                                ui_v2::paint_dwm_popover_rim(
+                                ui_v2::paint_dwm_surface(
                                     window,
                                     card,
                                     8.0,
+                                    oly_ui::glass::GlassRole::Modal,
                                     theme_mode.to_ui(),
+                                    surf_a,
                                 );
                             }
 

@@ -1,6 +1,10 @@
 use super::*;
 
+mod rows;
+use rows::paint_page_rows;
+
 pub struct DropdownPresentation {
+
     pub row_index: usize,
     pub option_count: usize,
     pub rect: Box4,
@@ -70,6 +74,13 @@ pub struct SegmentedPresentation {
     )>,
 }
 
+pub struct TooltipPresentation {
+    pub text: &'static str,
+    pub cursor: (f32, f32),
+    pub progress: f32,
+    pub alpha: f32,
+}
+
 pub struct Presentation {
     pub kind: SettingsKind,
     pub pages: &'static [&'static str],
@@ -126,6 +137,7 @@ pub struct Presentation {
     pub source_drag_swell: f32,
     pub source_drag_y: f32,
     pub source_row_offsets: std::collections::HashMap<&'static str, f32>,
+    pub tooltip: Option<TooltipPresentation>,
 }
 impl Settings {
     pub fn presentation(&self, rect: Box4) -> Presentation {
@@ -300,6 +312,19 @@ impl Settings {
                 .iter()
                 .map(|(&k, &(pos, _))| (k, pos))
                 .collect(),
+            tooltip: self.tooltip_key.and_then(|key| {
+                let text = schema::item_tooltip(key)?;
+                if self.tooltip_progress > 0.001 || self.tooltip_alpha > 0.005 {
+                    Some(TooltipPresentation {
+                        text,
+                        cursor: self.tooltip_cursor,
+                        progress: self.tooltip_progress,
+                        alpha: self.tooltip_alpha,
+                    })
+                } else {
+                    None
+                }
+            }),
         }
     }
 }
@@ -538,8 +563,14 @@ pub fn paint(
                 },
             );
         } else {
-            chrome::fill_round(window, d.rect.x, d.rect.y, d.rect.w, d.rect.h, 14.0, chrome::themed_surface(0.92 * opacity));
-            chrome::stroke_round(window, d.rect.x, d.rect.y, d.rect.w, d.rect.h, 14.0, 0.85, color(0.22));
+            crate::player::ui_v2::paint_embedded_dwm_card(
+                window,
+                d.rect,
+                14.0,
+                oly_ui::glass::GlassRole::Popover,
+                chrome::theme_mode(),
+                opacity,
+            );
         }
         let inner_mask = gpui_kit::ContentMask {
             bounds: gpui_kit::Bounds {
@@ -626,8 +657,14 @@ pub fn paint(
                 },
             );
         } else {
-            chrome::fill_round(window, box_r.x, box_r.y, box_r.w, box_r.h, 16.0, chrome::themed_surface(0.94 * opacity));
-            chrome::stroke_round(window, box_r.x, box_r.y, box_r.w, box_r.h, 16.0, 0.9, chrome::themed_border(0.22 * opacity));
+            crate::player::ui_v2::paint_embedded_dwm_card(
+                window,
+                box_r,
+                16.0,
+                oly_ui::glass::GlassRole::Modal,
+                chrome::theme_mode(),
+                opacity,
+            );
         }
         if matches!(modal, SettingsModal::PrivacyPolicy) {
             chrome::paint_text(window, "隐私条款", box_r.x + 18.0, box_r.y + 15.0, 15.0, 650.0, color(0.95));
@@ -738,6 +775,115 @@ pub fn paint(
         chrome::paint_glass_button(window, cancel, "取消", p.accent_hex, false, false, modal_btns[0], opacity);
         chrome::paint_glass_button(window, save, "保存", p.accent_hex, true, false, modal_btns[1], opacity);
     }
+    if p.modal.is_none() && p.dropdown.is_none() {
+        if let Some(ref tip) = p.tooltip {
+            paint_settings_tooltip(window, p.rect, tip, p.accent_hex, opacity);
+        }
+    }
+}
+
+fn paint_settings_tooltip(
+    window: &mut gpui_kit::Window,
+    bounds: Box4,
+    tip: &TooltipPresentation,
+    accent_hex: u32,
+    opacity: f32,
+) {
+    use crate::player::chrome;
+    use gpui_kit::{Hsla, PathBuilder, point, px, rgb};
+
+    if tip.alpha < 0.5 && tip.progress > 0.001 {
+        let ring_a = ((1.0 - tip.alpha * 2.0).clamp(0.0, 1.0)) * opacity;
+        let radius = 7.5_f32;
+        let cx = (tip.cursor.0 + 16.0).clamp(bounds.x + radius + 4.0, bounds.right() - radius - 4.0);
+        let cy = (tip.cursor.1 + 16.0).clamp(bounds.y + radius + 4.0, bounds.bottom() - radius - 4.0);
+        let segs = 32usize;
+        // Subtle full track circle.
+        let mut track = PathBuilder::stroke(px(2.0));
+        for i in 0..=segs {
+            let ang = -std::f32::consts::FRAC_PI_2 + (i as f32 / segs as f32) * std::f32::consts::TAU;
+            let pt = point(px(cx + radius * ang.cos()), px(cy + radius * ang.sin()));
+            if i == 0 {
+                track.move_to(pt);
+            } else {
+                track.line_to(pt);
+            }
+        }
+        if let Ok(path) = track.build() {
+            window.paint_path(path, chrome::text(0.18 * ring_a));
+        }
+        // Active clockwise loading arc (0..1 over 1 second).
+        let arc_segs = ((tip.progress * segs as f32).ceil() as usize).clamp(1, segs);
+        let mut arc = PathBuilder::stroke(px(2.2));
+        for i in 0..=arc_segs {
+            let frac = (i as f32 / arc_segs as f32) * tip.progress;
+            let ang = -std::f32::consts::FRAC_PI_2 + frac * std::f32::consts::TAU;
+            let pt = point(px(cx + radius * ang.cos()), px(cy + radius * ang.sin()));
+            if i == 0 {
+                arc.move_to(pt);
+            } else {
+                arc.line_to(pt);
+            }
+        }
+        if let Ok(path) = arc.build() {
+            window.paint_path(path, Hsla::from(rgb(accent_hex)).opacity(0.95 * ring_a));
+        }
+    }
+
+    if tip.alpha > 0.01 {
+        let ta = tip.alpha * opacity;
+        let max_text_w = 248.0_f32;
+        let font_sz = 11.5_f32;
+        let line_h = 16.5_f32;
+        let lines = wrap_modal_lines(window, tip.text, max_text_w, font_sz, 450.0);
+        if lines.is_empty() {
+            return;
+        }
+        let widest = lines
+            .iter()
+            .map(|l| chrome::measure(window, l, font_sz, 450.0).0)
+            .fold(0.0_f32, f32::max);
+        let pad_x = 12.0_f32;
+        let pad_y = 9.0_f32;
+        let card_w = (widest + pad_x * 2.0).min(max_text_w + pad_x * 2.0);
+        let card_h = lines.len() as f32 * line_h + pad_y * 2.0 - 2.0;
+        let mut x = tip.cursor.0 + 12.0;
+        // Prefer placing the tooltip above the cursor; flip below only near the top edge.
+        let mut y = tip.cursor.1 - card_h - 14.0;
+        if x + card_w > bounds.right() - 10.0 {
+            x = (bounds.right() - card_w - 10.0).max(bounds.x + 10.0);
+        }
+        if y < bounds.y + 10.0 {
+            y = (tip.cursor.1 + 18.0).min(bounds.bottom() - card_h - 10.0).max(bounds.y + 10.0);
+        }
+        let light = chrome::is_light_theme();
+        let bg = if light {
+            Hsla::from(rgb(0xF6F7FA)).opacity(0.96 * ta)
+        } else {
+            Hsla::from(rgb(0x181A20)).opacity(0.94 * ta)
+        };
+        let border = if light {
+            Hsla::from(rgb(0x000000)).opacity(0.12 * ta)
+        } else {
+            Hsla::from(rgb(0xFFFFFF)).opacity(0.16 * ta)
+        };
+        let shadow = Hsla::from(rgb(0x000000)).opacity(if light { 0.14 } else { 0.36 } * ta);
+        chrome::fill_round(window, x, y + 3.0, card_w, card_h, 10.0, shadow);
+        chrome::fill_round(window, x, y, card_w, card_h, 10.0, bg);
+        chrome::stroke_round(window, x, y, card_w, card_h, 10.0, 1.0, border);
+        let text_col = chrome::text(0.90 * ta);
+        for (i, line) in lines.iter().enumerate() {
+            chrome::paint_text(
+                window,
+                line,
+                x + pad_x,
+                y + pad_y + i as f32 * line_h,
+                font_sz,
+                450.0,
+                text_col,
+            );
+        }
+    }
 }
 
 fn wrap_modal_lines(window: &mut gpui_kit::Window, text: &str, max_w: f32, size: f32, weight: f32) -> Vec<String> {
@@ -756,727 +902,4 @@ fn wrap_modal_lines(window: &mut gpui_kit::Window, text: &str, max_w: f32, size:
         lines.push(cur);
     }
     lines
-}
-
-#[allow(clippy::too_many_arguments)]
-fn paint_page_rows(
-    window: &mut gpui_kit::Window,
-    p: &Presentation,
-    rows: &[(usize, Item, Box4)],
-    dx: f32,
-    dy: f32,
-    opacity: f32,
-    feedback: &impl Fn(u8) -> crate::player::interaction::Feedback,
-    choice_feedback: &impl Fn(u8) -> crate::player::interaction::Feedback,
-) {
-    use crate::player::chrome;
-    let color = |a| chrome::text(a * opacity);
-    let mut section_starts: Vec<usize> = Vec::new();
-    let mut has_sources = false;
-    let mut has_sync = false;
-    let mut has_alias = false;
-    for (idx, (_, item, _)) in rows.iter().enumerate() {
-        let label = if item.key.starts_with("lyrics.enabledSources.") {
-            if !has_sources {
-                has_sources = true;
-                Some("歌词来源")
-            } else {
-                None
-            }
-        } else if matches!(item.key, "lyrics.playerSyncOffsets.apple")
-            || item.key == ACTIVE_PLAYER_OFFSET_KEY
-            || item.key == CUSTOM_PLAYER_OFFSET_KEY
-        {
-            if !has_sync {
-                has_sync = true;
-                Some("播放器同步")
-            } else {
-                None
-            }
-        } else if item.key == "lyrics.artistAliases" {
-            if !has_alias {
-                has_alias = true;
-                Some("歌手名映射")
-            } else {
-                None
-            }
-        } else if item.key == "lyrics.addArtistAlias" && !has_alias {
-            has_alias = true;
-            Some("歌手名映射")
-        } else {
-            Settings::section_label(item.key)
-        };
-        if idx == 0 || label.is_some() {
-            section_starts.push(idx);
-        }
-    }
-    for (g_idx, &start) in section_starts.iter().enumerate() {
-        let end = section_starts.get(g_idx + 1).copied().unwrap_or(rows.len());
-        let (_, first_item, first) = &rows[start];
-        let (_, _, last) = &rows[end - 1];
-        let header = if first_item.key.starts_with("lyrics.enabledSources.") {
-            Some("歌词来源")
-        } else if first_item.key == ACTIVE_PLAYER_OFFSET_KEY || first_item.key == CUSTOM_PLAYER_OFFSET_KEY {
-            Some("播放器同步")
-        } else if matches!(first_item.key, "lyrics.artistAliases" | "lyrics.addArtistAlias") {
-            Some("歌手名映射")
-        } else {
-            Settings::section_label(first_item.key)
-        };
-        if let Some(title) = header {
-            chrome::paint_text(
-                window,
-                title,
-                first.x + dx + 6.0,
-                first.y + dy - 20.5,
-                12.0,
-                650.0,
-                color(0.78),
-            );
-        }
-        let group_box = Box4::new(
-            first.x + dx - 2.0,
-            first.y + dy - 3.0,
-            first.w + 4.0,
-            (last.bottom() - first.y) + 6.0,
-        );
-        if chrome::is_light_theme() {
-            // Keep Light Settings open and airy like oly-ui-lab: no grey nested card box.
-        } else if chrome::is_clear_glass() {
-            chrome::fill_round(
-                window,
-                group_box.x,
-                group_box.y,
-                group_box.w,
-                group_box.h,
-                12.0,
-                gpui_kit::Hsla::from(gpui_kit::rgb(0xFF_FF_FF)).opacity(0.05 * opacity),
-            );
-            chrome::stroke_round(
-                window,
-                group_box.x,
-                group_box.y,
-                group_box.w,
-                group_box.h,
-                12.0,
-                0.75,
-                gpui_kit::Hsla::from(gpui_kit::rgb(0xFF_FF_FF)).opacity(0.11 * opacity),
-            );
-        } else {
-            chrome::fill_round(window, group_box.x, group_box.y, group_box.w, group_box.h, 12.0, color(0.04));
-            chrome::stroke_round(window, group_box.x, group_box.y, group_box.w, group_box.h, 12.0, 0.75, color(0.07));
-        }
-    }
-    for (row_pos, (i, item, raw_row)) in rows.iter().enumerate() {
-        let row = Box4::new(raw_row.x + dx, raw_row.y + dy, raw_row.w, raw_row.h);
-        if row_pos > 0 && !section_starts.contains(&row_pos) {
-            chrome::fill_round(window, row.x + 8.0, row.y - 2.0, row.w - 16.0, 0.75, 0.35, color(0.045));
-        }
-        let value = &p.values[item.key];
-        match item.control {
-            Control::Slider { min, max, .. } => {
-                let label: std::borrow::Cow<'_, str> = if item.key == ACTIVE_PLAYER_OFFSET_KEY {
-                    std::borrow::Cow::Owned(format!(
-                        "{} 同步偏移",
-                        oly_core::mapping::player_display_name(&p.active_player_bucket)
-                    ))
-                } else {
-                    std::borrow::Cow::Borrowed(item.label)
-                };
-                let slider_top_cy = row.y + 11.0;
-                chrome::paint_text_vcentred(
-                    window,
-                    &label,
-                    row.x + 8.,
-                    slider_top_cy,
-                    12.5,
-                    500.,
-                    color(0.82),
-                );
-                let v = value.as_f64().unwrap_or(min);
-                let text = if item.key.starts_with("lyrics.playerSyncOffsets.") {
-                    let iv = v.round() as i64;
-                    if iv == 0 {
-                        "0 ms".to_string()
-                    } else {
-                        format!("{iv:+} ms")
-                    }
-                } else if item.key == "letterSpacing" {
-                    format!("{v:.3} em")
-                } else if matches!(item.key, "lineGap" | "innerGap" | "linePaddingX" | "lineRadius") {
-                    format!("{v:.2} em")
-                } else if matches!(item.key, "coverRadius" | "cornerRadius" | "edgeFeather") {
-                    format!("{v:.0} px")
-                } else if matches!(item.key, "motionCoverCacheMB" | "lyrics.lyricsCacheMB") {
-                    format!("{v:.0} MB")
-                } else if matches!(
-                    item.key,
-                    "fontSize"
-                        | "transFontSize"
-                        | "playingLineTopOffset"
-                        | "romanFontScale"
-                        | "bgLineScale"
-                        | "idleLineOpacity"
-                        | "unplayedOriginalOpacity"
-                        | "brightAlpha"
-                        | "translatedLyricsOpacity"
-                        | "transCurrentAlpha"
-                        | "bgLineOpacity"
-                        | "phoneticLyricsOpacity"
-                        | "blurStrength"
-                        | "lyrics.matchThreshold"
-                ) {
-                    format!("{v:.0}%")
-                } else if matches!(
-                    item.key,
-                    "beatFlashThreshold"
-                        | "beatFlashStrength"
-                        | "beatWobbleThreshold"
-                        | "beatWobbleStrength"
-                ) {
-                    format!("{v:.2}x")
-                } else if max <= 4. {
-                    format!("{v:.2}")
-                } else {
-                    format!("{v:.0}")
-                };
-                let vw = chrome::measure(window, &text, 12., 550.).0;
-                chrome::paint_text_vcentred(
-                    window,
-                    &text,
-                    (row.right() - 8. - vw).max(row.x + 120.),
-                    slider_top_cy,
-                    12.,
-                    550.,
-                    color(0.9),
-                );
-                chrome::paint_slider(
-                    window,
-                    row.x + 8.,
-                    row.y + 34.,
-                    row.w - 16.,
-                    ((v - min) / (max - min)) as f32,
-                    chrome::accent_rgb(p.accent_hex, 0.9 * opacity),
-                    color(0.18),
-                    feedback(*i as u8),
-                    opacity,
-                );
-            }
-            Control::PlayerOffset(idx) => {
-                if let Some((bucket, v)) = p.custom_player_offsets.get(idx) {
-                    let label = format!(
-                        "{} 同步偏移",
-                        oly_core::mapping::player_display_name(bucket)
-                    );
-                    let slider_top_cy = row.y + 11.0;
-                    chrome::paint_text_vcentred(
-                        window,
-                        &label,
-                        row.x + 8.,
-                        slider_top_cy,
-                        12.5,
-                        500.,
-                        color(0.82),
-                    );
-                    let iv = v.round() as i64;
-                    let text = if iv == 0 {
-                        "0 ms".to_string()
-                    } else {
-                        format!("{iv:+} ms")
-                    };
-                    let vw = chrome::measure(window, &text, 12., 550.).0;
-                    chrome::paint_text_vcentred(
-                        window,
-                        &text,
-                        (row.right() - 8. - vw).max(row.x + 120.),
-                        slider_top_cy,
-                        12.,
-                        550.,
-                        color(0.9),
-                    );
-                    chrome::paint_slider(
-                        window,
-                        row.x + 8.,
-                        row.y + 34.,
-                        row.w - 16.,
-                        ((*v - (-2000.0)) / 4000.0) as f32,
-                        chrome::accent_rgb(p.accent_hex, 0.9 * opacity),
-                        color(0.18),
-                        feedback(*i as u8),
-                        opacity,
-                    );
-                }
-            }
-            Control::Switch => {
-                let is_source_row = item.key.starts_with("lyrics.enabledSources.");
-                let is_dragging = is_source_row && p.dragging_source_row == Some(*i);
-                if is_dragging {
-                    // Paint the dragged source row in a second pass on top of sliding neighbors.
-                    continue;
-                }
-                let row_dy = if is_source_row {
-                    p.source_row_offsets.get(item.key).copied().unwrap_or(0.0)
-                } else {
-                    0.0
-                };
-                let draw_row = Box4::new(row.x, row.y + row_dy, row.w, row.h);
-                let track = if is_source_row {
-                    Settings::source_switch_track(draw_row)
-                } else {
-                    oly_ui::details::switch_track(draw_row)
-                };
-                let grip_x = track.x - 24.0;
-                let label_right = if is_source_row { grip_x - 10.0 } else { track.x - 8.0 };
-                let label_w = (label_right - draw_row.x - 8.0).max(40.0);
-                chrome::paint_text_fitted_vcentred(
-                    window,
-                    item.label,
-                    draw_row.x + 8.,
-                    draw_row.centre().1,
-                    label_w,
-                    12.5,
-                    500.,
-                    color(0.84),
-                );
-                if is_source_row {
-                    let cy = draw_row.centre().1;
-                    let grip_color = color(0.34);
-                    for dy_bar in [-4.2f32, 0.0, 4.2] {
-                        chrome::fill_round(window, grip_x, cy + dy_bar - 0.75, 12.5, 1.5, 0.75, grip_color);
-                    }
-                }
-                let on = value.as_bool().unwrap_or(false);
-                let frac = p
-                    .switch_fractions
-                    .get(item.key)
-                    .copied()
-                    .unwrap_or(if on { 1.0 } else { 0.0 });
-                let sf = choice_feedback(*i as u8);
-                let sw_w = (track.w * (1.0 + sf.squeeze[0])).max(24.0);
-                let sw_h = (track.h * (1.0 + sf.squeeze[1])).max(16.0);
-                let sw_box = Box4::new(
-                    track.x + (track.w - sw_w) * 0.5 + sf.pull[0],
-                    track.y + (track.h - sw_h) * 0.5 + sf.pull[1],
-                    sw_w,
-                    sw_h,
-                );
-                let sw_fb = crate::player::interaction::Feedback {
-                    pull: [0.0, 0.0],
-                    squeeze: [0.0, 0.0],
-                    ..sf
-                };
-                chrome::paint_pseudo3d_shadow(window, sw_box, sw_box.h * 0.5, sf.pull, opacity);
-                chrome::paint_switch_with_accent(
-                    window,
-                    sw_box.x,
-                    sw_box.y,
-                    sw_box.w,
-                    sw_box.h,
-                    on,
-                    frac,
-                    sw_fb,
-                    p.accent_hex,
-                    opacity,
-                );
-                chrome::paint_pseudo3d_tilt_sheen(window, sw_box, sw_box.h * 0.5, sf.pull, opacity);
-            }
-            Control::Text { secret } => {
-                let field = Settings::choice_pill_rect(row);
-                let label_w = (field.x - row.x - 16.).max(40.);
-                chrome::paint_text_fitted_vcentred(
-                    window,
-                    item.label,
-                    row.x + 8.,
-                    row.centre().1,
-                    label_w,
-                    12.5,
-                    500.,
-                    color(0.84),
-                );
-                let active = p.editing_key == Some(item.key);
-                let raw = if active { p.editing_field.text.as_str() } else { value.as_str().unwrap_or_default() };
-                let caret_char = if active { p.editing_field.caret() } else { raw.chars().count() };
-                let selection = if active { p.editing_field.selection() } else { None };
-                let placeholder = if active { "输入后按回车确认" } else { "点击输入" };
-                chrome::paint_glass_input_selectable(
-                    window,
-                    field,
-                    placeholder,
-                    raw,
-                    secret,
-                    active,
-                    p.caret_visible,
-                    caret_char,
-                    selection,
-                    p.accent_hex,
-                    opacity,
-                );
-            }
-            Control::Segmented(options) => {
-                let count = options.len().max(1);
-                let fallback_track = Settings::segmented_track_rect(*raw_row, count);
-                let seg = p.segmented.get(item.key);
-                let base_track = seg.map(|s| s.track_rect).unwrap_or(fallback_track);
-                let well = seg.map(|s| s.well_rect).unwrap_or(base_track);
-                let lens = seg.map(|s| s.lens_rect).unwrap_or(base_track);
-                let swell = seg.map(|s| s.swell).unwrap_or(0.0).max(0.0);
-                let active_slot = seg.map(|s| s.active_slot).unwrap_or(0);
-                let fb = choice_feedback(*i as u8);
-                let track = Box4::new(base_track.x + dx, base_track.y + dy, base_track.w, base_track.h);
-                let well_d = Box4::new(well.x + dx, well.y + dy, well.w, well.h);
-                let lens_d = Box4::new(
-                    lens.x + dx + fb.pull[0] * 0.35,
-                    lens.y + dy + fb.pull[1] * 0.25,
-                    lens.w,
-                    lens.h,
-                );
-                let label_w = (track.x - row.x - 16.).max(40.);
-                chrome::paint_text_fitted_vcentred(
-                    window,
-                    item.label,
-                    row.x + 8.,
-                    row.centre().1,
-                    label_w,
-                    12.5,
-                    500.,
-                    color(0.84),
-                );
-                chrome::paint_segmented_well(window, well_d, well_d.h * 0.5, opacity);
-                let pill_radius = lens_d.h * 0.5;
-                let (rest_alpha, _) = chrome::segmented_crossfade(swell);
-                chrome::paint_segmented_rest_pill(
-                    window,
-                    lens_d,
-                    pill_radius,
-                    p.accent_hex,
-                    rest_alpha,
-                    opacity,
-                );
-                let cell_w = track.w / count as f32;
-                let base_cx = track.centre().0;
-                let spread = if track.w > 2.0 { well_d.w / track.w } else { 1.0 };
-                let font_sz = 13.0 * (1.0 + 0.08 * swell);
-                for (slot_i, (_, opt_label)) in options.iter().enumerate() {
-                    let slot_cx = base_cx + ((track.x + (slot_i as f32 + 0.5) * cell_w) - base_cx) * spread;
-                    let sb = Box4::new(slot_cx - cell_w * 0.5, track.y, cell_w, track.h);
-                    let selected = slot_i == active_slot;
-                    chrome::paint_text_box_centred(
-                        window,
-                        opt_label,
-                        sb,
-                        font_sz,
-                        if selected { 600.0 } else { 500.0 },
-                        if selected {
-                            chrome::segmented_active_text_blended(p.accent_hex, rest_alpha, 0.98 * opacity)
-                        } else {
-                            color(0.66 + 0.20 * fb.hover)
-                        },
-                    );
-                }
-                if dx.abs() < 0.5 && dy.abs() < 0.5 && swell > 0.005 {
-                    if let Some((grect, surface, snapshot, hook)) = seg.and_then(|s| s.glass) {
-                        window.paint_custom_surface_with_scene(
-                            gpui_kit::Bounds {
-                                origin: gpui_kit::point(
-                                    gpui_kit::px(grect.left as f32),
-                                    gpui_kit::px(grect.top as f32),
-                                ),
-                                size: gpui_kit::size(
-                                    gpui_kit::px(grect.width as f32),
-                                    gpui_kit::px(grect.height as f32),
-                                ),
-                            },
-                            surface,
-                            snapshot,
-                            hook,
-                        );
-                    } else {
-                        chrome::paint_segmented_lens(window, lens_d, pill_radius, swell, fb, opacity);
-                    }
-                }
-            }
-            Control::Choice(options) => {
-                let pill = Settings::choice_pill_rect(row);
-                let label_w = (pill.x - row.x - 16.).max(40.);
-                chrome::paint_text_fitted_vcentred(
-                    window,
-                    item.label,
-                    row.x + 8.,
-                    row.centre().1,
-                    label_w,
-                    12.5,
-                    500.,
-                    color(0.84),
-                );
-                let label = options
-                    .iter()
-                    .find(|(k, _)| Some(*k) == value.as_str())
-                    .map(|(_, v)| *v)
-                    .or_else(|| {
-                        if item.key == "lyrics.aiModel" {
-                            value
-                                .as_str()
-                                .and_then(|cur| p.custom_models.iter().find(|m| m.as_str() == cur).map(String::as_str))
-                        } else {
-                            None
-                        }
-                    })
-                    .unwrap_or("默认");
-                let is_open = p.dropdown.as_ref().is_some_and(|d| d.row_index == *i);
-                chrome::paint_choice_pill_state(
-                    window,
-                    pill,
-                    label,
-                    is_open,
-                    p.accent_hex,
-                    choice_feedback(*i as u8),
-                    opacity,
-                );
-            }
-            Control::Action { button, danger } => {
-                let fb = choice_feedback(*i as u8);
-                let dynamic_btn: Option<String> = if item.key == "action.checkUpdate" {
-                    Some(crate::updater::global().button_label())
-                } else {
-                    None
-                };
-                let btn_text = if item.key == "action.resetDefaults" && p.reset_armed {
-                    "再次点击确认"
-                } else if let Some(ref dyn_label) = dynamic_btn {
-                    dyn_label.as_str()
-                } else {
-                    button
-                };
-                let primary = item.key == "action.checkUpdate"
-                    && crate::updater::global().is_update_available();
-                let is_about_btn = matches!(
-                    item.key,
-                    "action.openWebsite"
-                        | "action.openRepo"
-                        | "action.checkUpdate"
-                        | "action.privacyPolicy"
-                );
-                let btn_w = if is_about_btn {
-                    64.0
-                } else {
-                    (chrome::measure(window, btn_text, 12.0, 580.0).0 + 24.0).clamp(64.0, 184.0)
-                };
-                let btn = Box4::new(row.right() - 8.0 - btn_w, row.y + (row.h - 28.0) * 0.5, btn_w, 28.0);
-                let label_w = (btn.x - row.x - 16.0).max(40.0);
-                let dynamic_row_label: Option<String> = match item.key {
-                    "action.appleMusicLogin" => {
-                        if oly_engine::apple_music::is_expired() {
-                            Some("Apple Music · 登录已过期".into())
-                        } else {
-                            Some("Apple Music（需订阅，右键可粘贴 Token）".into())
-                        }
-                    }
-                    "action.appleMusicLogout" => {
-                        let sf = oly_engine::apple_music::get_auth()
-                            .map(|a| oly_engine::apple_music::storefront_label(&a.storefront))
-                            .unwrap_or_else(|| "已连接".into());
-                        Some(format!("Apple Music · 已登录（{sf}）"))
-                    }
-                    _ => None,
-                };
-                let row_label = dynamic_row_label.as_deref().unwrap_or(item.label);
-                chrome::paint_text_fitted_vcentred(
-                    window,
-                    row_label,
-                    row.x + 8.,
-                    row.centre().1,
-                    label_w,
-                    12.5,
-                    500.,
-                    color(0.84),
-                );
-                chrome::paint_glass_button(
-                    window,
-                    btn,
-                    btn_text,
-                    p.accent_hex,
-                    primary,
-                    danger,
-                    fb,
-                    opacity,
-                );
-            }
-            Control::Info(val) => {
-                let dynamic_val = if item.key == "about.version" {
-                    Some(crate::updater::global().version_badge(val))
-                } else {
-                    None
-                };
-                let val_str = dynamic_val.as_deref().unwrap_or(val);
-                let val_w = chrome::measure(window, val_str, 12.5, 500.0).0;
-                let label_w = (row.w - val_w - 28.0).max(40.0);
-                chrome::paint_text_fitted_vcentred(
-                    window,
-                    item.label,
-                    row.x + 8.,
-                    row.centre().1,
-                    label_w,
-                    12.5,
-                    500.,
-                    color(0.84),
-                );
-                chrome::paint_text_vcentred(
-                    window,
-                    val_str,
-                    row.right() - 8. - val_w,
-                    row.centre().1,
-                    12.5,
-                    500.,
-                    color(0.60),
-                );
-            }
-            Control::AliasRow(alias_idx) => {
-                if let Some((from, to)) = p.artist_aliases.get(alias_idx) {
-                    let fb = choice_feedback(*i as u8);
-                    let del_w = 50.0;
-                    let del_r = Box4::new(row.right() - 8.0 - del_w, row.y + (row.h - 26.0) * 0.5, del_w, 26.0);
-                    let text_w = (del_r.x - row.x - 16.0).max(40.0);
-                    let display = format!("{from}  →  {to}");
-                    chrome::paint_text_fitted_vcentred(
-                        window,
-                        &display,
-                        row.x + 8.0,
-                        row.centre().1,
-                        text_w,
-                        12.5,
-                        500.0,
-                        color(0.88),
-                    );
-                    chrome::paint_glass_button(
-                        window,
-                        del_r,
-                        "删除",
-                        p.accent_hex,
-                        false,
-                        false,
-                        fb,
-                        opacity,
-                    );
-                }
-            }
-        }
-    }
-    if let Some(drag_idx) = p.dragging_source_row {
-        if let Some((i, item, raw_row)) = rows
-            .iter()
-            .find(|(idx, item, _)| *idx == drag_idx && item.key.starts_with("lyrics.enabledSources."))
-        {
-            let swell = p.source_drag_swell.clamp(0.0, 1.0);
-            let scale = 1.0 + 0.028 * swell;
-            let expand_x = 4.0 * swell;
-            let expand_y = 2.0 * swell;
-            let base_row = Box4::new(
-                raw_row.x + dx,
-                raw_row.y + dy + p.source_drag_y,
-                raw_row.w,
-                raw_row.h,
-            );
-            let card = Box4::new(
-                base_row.x - expand_x,
-                base_row.y - expand_y,
-                base_row.w + expand_x * 2.0,
-                base_row.h + expand_y * 2.0,
-            );
-            chrome::elevation(window, card, 10.5, 0.14 * swell * opacity);
-            let fill = if chrome::is_light_theme() {
-                gpui_kit::Hsla::from(gpui_kit::rgb(0xFF_FF_FF))
-                    .opacity((0.86 + 0.08 * swell) * opacity)
-            } else {
-                color(0.075 + 0.045 * swell)
-            };
-            chrome::fill_round(window, card.x, card.y, card.w, card.h, 10.5, fill);
-            chrome::stroke_round(
-                window,
-                card.x,
-                card.y,
-                card.w,
-                card.h,
-                10.5,
-                0.75,
-                if chrome::is_light_theme() {
-                    chrome::themed_border((0.10 + 0.06 * swell) * opacity)
-                } else {
-                    color(0.14 + 0.08 * swell)
-                },
-            );
-            let base_track = Settings::source_switch_track(base_row);
-            let sw = base_track.w * scale;
-            let sh = base_track.h * scale;
-            let track = Box4::new(
-                base_track.centre().0 - sw * 0.5 + expand_x * 0.45,
-                base_track.centre().1 - sh * 0.5,
-                sw,
-                sh,
-            );
-            let grip_w = 12.5 * scale;
-            let grip_h = 1.5 * scale;
-            let grip_gap = 4.2 * scale;
-            let grip_x = track.x - 24.0 * scale;
-            let label_x = base_row.x + 8.0 - expand_x * 0.35;
-            let label_w = (grip_x - 10.0 - label_x).max(40.0);
-            chrome::paint_text_fitted_vcentred(
-                window,
-                item.label,
-                label_x,
-                base_row.centre().1,
-                label_w,
-                12.5 * scale,
-                550.,
-                color(0.95),
-            );
-            let cy = base_row.centre().1;
-            let grip_color = color(0.66 + 0.18 * swell);
-            for dy_bar in [-grip_gap, 0.0, grip_gap] {
-                chrome::fill_round(
-                    window,
-                    grip_x,
-                    cy + dy_bar - grip_h * 0.5,
-                    grip_w,
-                    grip_h,
-                    grip_h * 0.5,
-                    grip_color,
-                );
-            }
-            let value = &p.values[item.key];
-            let on = value.as_bool().unwrap_or(false);
-            let frac = p
-                .switch_fractions
-                .get(item.key)
-                .copied()
-                .unwrap_or(if on { 1.0 } else { 0.0 });
-            let sf = choice_feedback(*i as u8);
-            let sw_w = (track.w * (1.0 + sf.squeeze[0])).max(24.0);
-            let sw_h = (track.h * (1.0 + sf.squeeze[1])).max(16.0);
-            let sw_box = Box4::new(
-                track.x + (track.w - sw_w) * 0.5 + sf.pull[0],
-                track.y + (track.h - sw_h) * 0.5 + sf.pull[1],
-                sw_w,
-                sw_h,
-            );
-            let sw_fb = crate::player::interaction::Feedback {
-                pull: [0.0, 0.0],
-                squeeze: [0.0, 0.0],
-                ..sf
-            };
-            chrome::paint_pseudo3d_shadow(window, sw_box, sw_box.h * 0.5, sf.pull, opacity);
-            chrome::paint_switch_with_accent(
-                window,
-                sw_box.x,
-                sw_box.y,
-                sw_box.w,
-                sw_box.h,
-                on,
-                frac,
-                sw_fb,
-                p.accent_hex,
-                opacity,
-            );
-            chrome::paint_pseudo3d_tilt_sheen(window, sw_box, sw_box.h * 0.5, sf.pull, opacity);
-        }
-    }
 }

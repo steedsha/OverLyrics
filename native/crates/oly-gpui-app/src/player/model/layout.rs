@@ -119,12 +119,12 @@ pub fn metrics(w: f32, h: f32, screen: (f32, f32), fullscreen: bool, d: &Display
             ctrl_w,
             progress_h,
         );
-        let cover_meta_top = (progress.y - 58.0 * ui_scale).max(0.0);
+        let cover_meta_top = (progress.y - 70.0 * ui_scale).max(0.0);
         let cover = Box4::new(ctrl_x, 0.0, ctrl_w, (cover_meta_top - 12.0 * ui_scale).max(80.0));
 
         let top = h * 0.075;
         let bottom = h * 0.075;
-        let lyrics_x = (w * 0.490).max(ctrl_x + ctrl_w + 18.0 * ui_scale);
+        let lyrics_x = (w * 0.520).max(ctrl_x + ctrl_w + 18.0 * ui_scale);
         let lyrics_right = (w * 0.042).clamp(16.0, 72.0);
         let lyrics_w = (w - lyrics_x - lyrics_right).max(120.0);
         let lyrics = Box4::new(lyrics_x, top, lyrics_w, (h - top - bottom).max(1.0));
@@ -208,18 +208,18 @@ pub fn metrics(w: f32, h: f32, screen: (f32, f32), fullscreen: bool, d: &Display
         let centered_x = ((w - reading_w) * 0.5).max(32.0);
         Box4::new(centered_x, top, reading_w, (h - top - bottom).max(1.0))
     };
-    let wide_top = ((h - column - 210.0 * ui_scale) / 2.0).max(20.0 * ui_scale);
+    let wide_top = ((h - column - 220.0 * ui_scale) / 2.0).max(20.0 * ui_scale);
     let cover_top = if d.show_cover { wide_top } else { wide_top + 20.0 * ui_scale };
     let cover = Box4::new(wide_left, cover_top, column, art_height);
     let progress = Box4::new(
         wide_left,
-        (wide_top + art_height + 92.0 * ui_scale).max(0.0),
+        (wide_top + art_height + 102.0 * ui_scale).max(0.0),
         column,
         36.0 * ui_scale,
     );
     let toolbar = Box4::new(
         wide_left,
-        (wide_top + art_height + 146.0 * ui_scale).max(0.0),
+        (wide_top + art_height + 156.0 * ui_scale).max(0.0),
         column,
         64.0 * ui_scale,
     );

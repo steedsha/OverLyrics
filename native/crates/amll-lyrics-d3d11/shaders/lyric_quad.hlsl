@@ -148,6 +148,16 @@ float4 ps_quad(VsOut i) : SV_TARGET {
     if (mode < 0.5) {
         // Mode 0: Monochrome coverage in A8_UNORM (.a channel).
         cov = sample_atlas_filtered(i.uv).a;
+        if (mask_only == 0) {
+            // Match GPUI's light-on-dark gamma & contrast compensation (gamma=1.8 ratios)
+            // so static Medium CJK faces keep classic stroke fullness in dark mode.
+            float brightness = dot(rgb, float3(0.30, 0.59, 0.11));
+            float k = 0.5 * saturate(4.0 * (0.75 - brightness));
+            float contrasted = cov * (k + 1.0) / (cov * k + 1.0);
+            float4 g = float4(0.14805, -0.89459, 1.47590, -0.32467);
+            float correction = (g.x * brightness + g.y) * contrasted + (g.z * brightness + g.w);
+            cov = saturate(contrasted + contrasted * (1.0 - contrasted) * correction);
+        }
     } else if (mode < 1.5) {
         // Mode 1: Premultiplied BGRA8 color emoji / fallback atlas.
         float4 texel = sample_atlas_filtered(i.uv);

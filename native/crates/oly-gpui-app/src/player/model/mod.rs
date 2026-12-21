@@ -59,10 +59,15 @@ pub struct Display {
     pub inner_gap: f32,
     pub bright: f32,
     pub show_cover: bool,
+    pub cover_shadow: bool,
+    pub hd_cover_upgrade: bool,
     pub motion_cover: bool,
     pub immersion_background: bool,
     pub immersion_compact: bool,
     pub desktop_refraction: bool,
+    pub show_lyric_fps: bool,
+    pub hdr_output: bool,
+    pub hdr_peak_boost: f32,
     pub beat_follow: bool,
     pub beat_flash_threshold: f32,
     pub beat_flash_strength: f32,
@@ -70,12 +75,13 @@ pub struct Display {
     pub beat_wobble_strength: f32,
     pub poster_beat_wobble: f32,
     pub cover_layout: CoverLayout,
+    pub fusion_style: FusionStyle,
     pub motion_ultra_hevc: bool,
     pub motion_cache_mb: u64,
     pub show_progress: bool,
+    pub auto_hide_window_controls: bool,
     pub theme_mode: ThemeMode,
-    pub glass_preset: oly_ui::glass::FigmaGlassPreset,
-    pub panel_glass_preset: oly_ui::glass::FigmaGlassPreset,
+    pub dda_glass_style: oly_ui::glass::WindowGlassStyle,
     pub accent_auto: bool,
     pub accent_hex: u32,
     pub cover_radius: f32,
@@ -88,6 +94,14 @@ pub enum CoverLayout {
     Classic,
     #[default]
     Fusion,
+    Extended,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum FusionStyle {
+    #[default]
+    Fusion,
+    Extended,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -111,6 +125,15 @@ impl ThemeMode {
             Self::Light => oly_ui::theme::ThemeMode::Light,
             Self::Dark => oly_ui::theme::ThemeMode::Dark,
         }
+    }
+}
+
+pub(crate) fn resolve_theme_mode(raw: &str, desktop_refraction: bool) -> ThemeMode {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "light" => ThemeMode::Light,
+        "dark" => ThemeMode::Dark,
+        "glass" if desktop_refraction => ThemeMode::LiquidGlass,
+        _ => Display::system_default_theme_mode(),
     }
 }
 
@@ -245,10 +268,15 @@ impl Display {
             inner_gap: num("innerGap", 0.0).clamp(0.0, 4.0) as f32,
             bright: pct("brightAlpha", 100.0),
             show_cover: boolean("showCover", true),
+            cover_shadow: boolean("coverShadow", true),
+            hd_cover_upgrade: boolean("hdCoverUpgrade", true),
             motion_cover: boolean("motionCover", true),
             immersion_background: string("windowBackground") != "glass",
             immersion_compact: boolean("immersionCompact", false),
             desktop_refraction: boolean("desktopRefraction", false),
+            show_lyric_fps: boolean("showLyricFps", false),
+            hdr_output: boolean("hdrOutput", false),
+            hdr_peak_boost: num("hdrPeakBoost", 1.35).clamp(1.0, 1.8) as f32,
             beat_follow: boolean("beatFollow", true),
             beat_flash_threshold: num("beatFlashThreshold", 1.08).clamp(1.01, 2.0) as f32,
             beat_flash_strength: num("beatFlashStrength", 1.15).clamp(0.0, 2.50) as f32,
@@ -257,22 +285,25 @@ impl Display {
             poster_beat_wobble: num("posterBeatWobble", 0.4).clamp(0.0, 2.0) as f32,
             cover_layout: match string("coverLayout").trim().to_ascii_lowercase().as_str() {
                 "classic" => CoverLayout::Classic,
+                "extended" => CoverLayout::Extended,
                 _ => CoverLayout::Fusion,
+            },
+            fusion_style: match string("fusionStyle").trim().to_ascii_lowercase().as_str() {
+                "extended" => FusionStyle::Extended,
+                _ if string("coverLayout").trim().eq_ignore_ascii_case("extended") => {
+                    FusionStyle::Extended
+                }
+                _ => FusionStyle::Fusion,
             },
             motion_ultra_hevc: boolean("motionUltraHevc", false),
             motion_cache_mb: (num("motionCoverCacheMB", 500.0).clamp(50.0, 4096.0).round()) as u64,
             show_progress: boolean("showProgress", true),
-            theme_mode: match string("themeMode").trim().to_ascii_lowercase().as_str() {
-                "light" => ThemeMode::Light,
-                "dark" => ThemeMode::Dark,
-                _ => ThemeMode::LiquidGlass,
+            auto_hide_window_controls: boolean("autoHideWindowControls", false),
+            theme_mode: {
+                let dda = boolean("desktopRefraction", false);
+                resolve_theme_mode(string("themeMode"), dda)
             },
-            glass_preset: oly_ui::glass::FigmaGlassPreset::from_config_str(
-                string("glassPreset").trim(),
-            ),
-            panel_glass_preset: oly_ui::glass::FigmaGlassPreset::from_config_str(
-                string("panelGlassPreset").trim(),
-            ),
+            dda_glass_style: oly_ui::glass::WindowGlassStyle::from_config_str(string("ddaGlassStyle")),
             accent_auto: {
                 let s = string("uiAccentColor").trim();
                 s.is_empty() || s.eq_ignore_ascii_case("auto")
@@ -298,21 +329,36 @@ impl Display {
     }
 
     pub fn theme_mode_from_config(config: &serde_json::Value) -> ThemeMode {
-        let s = config
-            .get("display")
-            .unwrap_or(config)
+        let disp = config.get("display").unwrap_or(config);
+        let s = disp
             .get("themeMode")
             .and_then(serde_json::Value::as_str)
             .unwrap_or("");
-        match s.trim().to_ascii_lowercase().as_str() {
-            "light" => ThemeMode::Light,
-            "dark" => ThemeMode::Dark,
-            _ => ThemeMode::LiquidGlass,
+        let dda = disp
+            .get("desktopRefraction")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        resolve_theme_mode(s, dda)
+    }
+
+    pub fn system_default_theme_mode() -> ThemeMode {
+        if oly_ui::win32_window::system_uses_light_theme() {
+            ThemeMode::Light
+        } else {
+            ThemeMode::Dark
         }
     }
 
     pub fn uses_fusion(&self) -> bool {
-        self.cover_layout == CoverLayout::Fusion && self.immersion_background && self.show_cover
+        matches!(self.cover_layout, CoverLayout::Fusion | CoverLayout::Extended)
+            && self.immersion_background
+            && self.show_cover
+    }
+
+    pub fn uses_extended_glass(&self) -> bool {
+        self.uses_fusion()
+            && (self.cover_layout == CoverLayout::Extended
+                || self.fusion_style == FusionStyle::Extended)
     }
 
     pub fn spring_params(&self) -> oly_core::scroll::SpringParams {

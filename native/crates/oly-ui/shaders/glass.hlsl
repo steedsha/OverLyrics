@@ -308,11 +308,26 @@ float4 glass_fragment(QuadOutput input) : SV_Target
       float3 pm = fg_rgb * bg_a;
       float a = bg_a;
 
-      // Base translucent fill: positive = light white tint, negative = dark smoked-glass tint.
+      // Base translucent fill: positive = light porcelain tint, negative = dark smoked-glass tint.
       float raw_fill = p_figma4.z;
       bool is_dark = (raw_fill < 0.0);
-      float3 fill_rgb = is_dark ? float3(0.085, 0.095, 0.125) : float3(1.0, 1.0, 1.0);
       float fill_a = saturate(abs(raw_fill));
+      if (!is_dark && bg_a > 0.001)
+      {
+        // Apple-style Light vibrancy: lift dark covers into luminous tinted glass while
+        // preserving hue so dark ink stays >= 7:1 contrast without turning flat white.
+        float vib = saturate((fill_a - 0.10) / 0.22);
+        if (vib > 0.001)
+        {
+          float luma = dot(fg_rgb, float3(0.2126, 0.7152, 0.0722));
+          float3 chroma = fg_rgb - luma;
+          float lifted = lerp(0.58, 0.96, pow(saturate(luma), 0.72));
+          float3 vib_rgb = saturate(lifted + chroma * 1.18);
+          fg_rgb = lerp(fg_rgb, vib_rgb, vib);
+          pm = fg_rgb * bg_a;
+        }
+      }
+      float3 fill_rgb = is_dark ? float3(0.085, 0.095, 0.125) : float3(0.985, 0.992, 1.0);
       pm = fill_rgb * fill_a + pm * (1.0 - fill_a);
       a = fill_a + a * (1.0 - fill_a);
 
@@ -324,9 +339,10 @@ float4 glass_fragment(QuadOutput input) : SV_Target
       // Gentle pillowy recession in the flat interior so the bevel reads as raised glass.
       float dome_shade = 1.0 - (is_dark ? 0.055 : 0.032) * (1.0 - bevel) * light_intensity;
       pm *= dome_shade;
-      // On dark smoked glass, keep specular crisp and concentrated along the rim (no chalky interior fog).
-      float bevel_pow = is_dark ? 5.0 : 1.7;
-      float spec_scale = is_dark ? 0.36 : 1.0;
+      // Keep specular tight along the bevel rim on both dark and light frosted glass
+      // so light popovers avoid a hazy milky halo around their perimeter.
+      float bevel_pow = is_dark ? 5.0 : 3.2;
+      float spec_scale = is_dark ? 0.36 : 0.45;
       float spec_a = (0.09 + 0.28 * key_dir + 0.18 * opp_dir) * pow(bevel, bevel_pow) * light_intensity * spec_scale;
       // Splay internal bevel caustic (prominent on light/clear Prism Warp; omitted as white haze on dark glass).
       if (splay > 0.01)
@@ -356,7 +372,8 @@ float4 glass_fragment(QuadOutput input) : SV_Target
       pm = float3(1.0, 1.0, 1.0) * inner_a + pm * (1.0 - inner_a);
       a = inner_a + a * (1.0 - inner_a);
 
-      // Vertical-gradient INSIDE stroke (white top -> mid -> bottom).
+      // Vertical-gradient INSIDE stroke: specular white on Dark/Clear/Lens; subtle cool-slate
+      // hairline on Light frosted surfaces so edges stay crisp over both dark covers and white desktops.
       float sw = p_figma2.x;
       if (sw > 0.05 && inside <= sw + aa_w)
       {
@@ -367,7 +384,10 @@ float4 glass_fragment(QuadOutput input) : SV_Target
           ? lerp(p_figma2.y, p_figma2.z, ty * 2.0)
           : lerp(p_figma2.z, p_figma2.w, (ty - 0.5) * 2.0);
         float st_a = saturate(sa * stroke_cov);
-        pm = float3(1.0, 1.0, 1.0) * st_a + pm * (1.0 - st_a);
+        float3 stroke_rgb = (!is_dark && fill_a > 0.15)
+          ? float3(0.08, 0.11, 0.17)
+          : float3(1.0, 1.0, 1.0);
+        pm = stroke_rgb * st_a + pm * (1.0 - st_a);
         a = st_a + a * (1.0 - st_a);
       }
 

@@ -23,6 +23,7 @@ struct LaunchArgs {
     capture_rgba: Option<PathBuf>,
     freeze_ms: Option<f64>,
     explicit_viewport: bool,
+    start_mode: Option<String>,
 }
 
 fn parse_args() -> LaunchArgs {
@@ -41,6 +42,7 @@ fn parse_args() -> LaunchArgs {
         capture_rgba: None,
         freeze_ms: None,
         explicit_viewport: false,
+        start_mode: None,
     };
     let mut argv = std::env::args().skip(1);
     while let Some(arg) = argv.next() {
@@ -72,6 +74,10 @@ fn parse_args() -> LaunchArgs {
             "--capture-rgba" => args.capture_rgba = Some(PathBuf::from(take("--capture-rgba"))),
             "--freeze-ms" => {
                 args.freeze_ms = Some(take("--freeze-ms").parse().expect("freeze-ms"))
+            }
+            "--start-mode" => args.start_mode = Some(take("--start-mode")),
+            s if s.starts_with("--start-mode=") => {
+                args.start_mode = Some(s["--start-mode=".len()..].to_string());
             }
             other => eprintln!("ignoring unknown argument: {other}"),
         }
@@ -303,12 +309,25 @@ fn main() {
             theme.tokens.colors.background = gpui_kit::transparent_black();
         }
 
-        let start_mini = !args.explicit_viewport
-            && args.scenario.is_none()
-            && args.capture_at_ms.is_none()
-            && args.capture_rgba.is_none();
+        let start_mini = match args.start_mode.as_deref() {
+            Some("mini") => true,
+            Some("window" | "album" | "wallpaper" | "tray" | "desktop") => false,
+            _ => {
+                !args.explicit_viewport
+                    && args.scenario.is_none()
+                    && args.capture_at_ms.is_none()
+                    && args.capture_rgba.is_none()
+            }
+        };
+        let start_album = matches!(args.start_mode.as_deref(), Some("album"));
+        let hide_on_start = matches!(
+            args.start_mode.as_deref(),
+            Some("tray" | "desktop" | "wallpaper")
+        );
         if start_mini {
             args.viewport = (380.0, 176.0);
+        } else if start_album {
+            args.viewport = (350.0, 350.0);
         }
 
         let options = WindowOptions {
@@ -323,12 +342,13 @@ fn main() {
                 appears_transparent: true,
                 traffic_light_position: None,
             }),
-            window_background: if start_mini {
+            window_background: if start_mini || start_album {
                 WindowBackgroundAppearance::Blurred
             } else {
                 WindowBackgroundAppearance::Transparent
             },
-            is_resizable: !start_mini,
+            is_resizable: !start_mini && !start_album,
+            focus: !hide_on_start,
             ..Default::default()
         };
 
@@ -360,6 +380,7 @@ fn main() {
             capture_at_ms: args.capture_at_ms.map(|at| at as f64),
             freeze_ms: args.freeze_ms,
             start_mini,
+            start_mode: args.start_mode.clone(),
             settings_only: false,
         };
         let log_fixture = cfg.fixture.clone();
@@ -370,7 +391,9 @@ fn main() {
         .expect("failed to open the player window");
         make_root_transparent(player_window, cx);
         let _ = player_window.update(cx, |_, window, _| {
-            window.activate_window();
+            if !hide_on_start {
+                window.activate_window();
+            }
             window.refresh();
         });
         log::info!(
