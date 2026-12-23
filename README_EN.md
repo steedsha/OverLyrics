@@ -34,7 +34,8 @@
 
 - **Wallpaper Profile Fix**: Entering Wallpaper Mode via the tray directly from Mini, Lyrics, or Album mode now reads the `Window` / `No-Cover` profile and updates the mode label consistently, restoring the previous mode on exit.
 - **Cover Shadow & Popover Polish**: Added alpha TPDF dithering and raised the vertical Gaussian sample cap in the shadow shader, and refined artwork shadows to two softer layers to eliminate 8-bit banding and murky haze on dark-grey backdrops; removed the redundant header title from the cover-state submenu and tightened its padding.
-- **Picker Unification & Reliability**: Unified the lyric picker and manual search entry across Desktop Lyrics, Wallpaper Mode, and the main window; migrated HTTP networking to native WinHTTP for a smaller binary and fixed multiple safety and race-condition bugs.
+- **Desktop Lyrics & Lyrics Mode Polish**: Opening Desktop Lyrics no longer auto-hides the main window and now works directly from the tray even when minimized; replaced the "Return to Main" button with "Exit Desktop Lyrics"; fixed Wallpaper Mode's manual search panel failing to open while Desktop Lyrics is active; unified Lyrics Mode progress timestamps underneath and refined vertical lyrics frosted-glass blending and defaults.
+- **Picker Unification, Reliability & Refactor**: Unified the lyric picker and manual search entry across Desktop Lyrics, Wallpaper Mode, and the main window; migrated HTTP networking to native WinHTTP for a smaller binary; fixed multiple safety and race-condition bugs and modularized core subsystems.
 
 > See full release notes on <a href="https://github.com/steedsha/OverLyrics/releases/tag/v1.2.9" target="_blank" rel="noopener noreferrer"><strong>GitHub Releases (v1.2.9)</strong></a>.
 

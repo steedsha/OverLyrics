@@ -23,7 +23,9 @@
 ## Highlights in v1.2.9
 
 - **Wallpaper Profile, Shadow & UI Polish**: Fixed entering Wallpaper Mode from Mini/Lyrics/Album mode via tray so profile and label match Window/No-Cover mode; added alpha TPDF dithering and higher sample cap in the GPUI shadow shader with refined 2-layer artwork shadows; removed the redundant cover-state submenu header and tightened vertical padding.
-- **Picker Unification, WinHTTP & Stability**: Unified the lyric picker and manual search flow across Desktop Lyrics, Wallpaper Mode, and main window; switched networking to native WinHTTP (shrinking `overlyrics.exe` with fat LTO and `panic = "abort"`) and fixed multiple hidden safety/race bugs.
+- **Desktop Lyrics, Lyrics Mode & Motion Cover**: Opening Desktop Lyrics no longer hides the main window and works from the tray while minimized; replaced "Return to Main" with neutral "Exit Desktop Lyrics"; isolated `PickerOwner` so Wallpaper Mode manual search works while Desktop Lyrics is open; retired outgoing motion covers immediately on track switch; unified Lyrics Mode progress timestamps below the bar; refined vertical fusion frosted glass and synced `immersionCompact` / `mini` defaults.
+- **Picker Unification, WinHTTP & Architecture Refactor**: Unified the lyric picker and manual search flow across Desktop Lyrics, Wallpaper Mode, and main window; migrated networking to native WinHTTP (fat LTO, `panic = "abort"`, release binary ~22.00 MiB); hardened `DdaHub` (`AcquireNextFrame(0)`, reset on `OpenSharedResource` failure, `hide_window` state reset) and `http.rs` total deadline; split oversized modules across `oly-gpui-app`, `oly-engine`, `oly-ui`, and `oly-render` (790 tests pass, clippy 0 warnings).
+- **Known Deferred Item**: On Win11 23H2 (`22631`), `IDXGIOutputDuplication::AcquireNextFrame` returns opaque black over `WDA_EXCLUDEFROMCAPTURE` + DirectComposition transparent popovers when live desktop refraction (DDA) is enabled (deferred for future investigation).
 
 ## Highlights in v1.2.8
 
