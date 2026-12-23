@@ -50,6 +50,7 @@ pub(super) struct LayoutStyleKey {
     duet_narrow_all: bool,
     balanced_wrap: bool,
     bg_scale_millis: u32,
+    bg_trans_scale_millis: u32,
     trans_gap_tenths: u32,
     show_translation: bool,
     show_romanization: bool,
@@ -76,6 +77,7 @@ impl LayoutStyleKey {
             duet_narrow_all: style.duet_narrow_all,
             balanced_wrap: style.balanced_wrap,
             bg_scale_millis: (style.bg_scale.clamp(0.3, 1.5) * 1000.0).round() as u32,
+            bg_trans_scale_millis: (style.bg_trans_scale.clamp(0.3, 1.5) * 1000.0).round() as u32,
             trans_gap_tenths: (style.trans_gap.max(0.0) * 10.0).round() as u32,
             show_translation: style.show_translation,
             show_romanization: style.show_romanization,
@@ -699,7 +701,8 @@ impl LayoutCache {
         let mut trans_height = 0.0_f32;
         let mut trans_is_color = false;
         if style.show_translation && !translation.trim().is_empty() {
-            let trans_size = (style.trans_font_size * base_scale).max(11.0);
+            let trans_scale = if is_bg { style.bg_trans_scale } else { 1.0 };
+            let trans_size = (style.trans_font_size * trans_scale).max(11.0);
             let trans_fmt = self.get_or_create_format(
                 dwrite_factory,
                 &style.trans_font_family,

@@ -181,19 +181,31 @@ pub(super) fn build_word_motion_groups(
         word_emphasis.push(emp);
     }
 
-    // Temporarily promote multi-syllable Latin words (e.g. Apple Music `e`+`nou`+`gh?`)
-    // so the entire cohesive word lifts and glows together instead of splitting mid-word.
+    // Promote multi-syllable Latin words (e.g. Apple Music `e`+`nou`+`gh?`) so the
+    // entire cohesive word rides one continuous left-to-right character wave and
+    // shares the same center/duration as a single-token word (`enough?`).
     let mut group_counts = vec![0usize; groups.len()];
     let mut group_has_emp = vec![false; groups.len()];
+    let mut group_body_totals = vec![0usize; groups.len()];
     for (wi, &g_idx) in word_to_group.iter().enumerate() {
         group_counts[g_idx] += 1;
         if word_emphasis[wi].is_some() {
             group_has_emp[g_idx] = true;
         }
+        group_body_totals[g_idx] += line.words[wi]
+            .word
+            .chars()
+            .filter(|&ch| !ch.is_whitespace() && !is_emphasis_punct(ch))
+            .count();
     }
     let last_group = last_non_ws.map(|wi| word_to_group[wi]);
+    let mut group_body_cursor = vec![0usize; groups.len()];
     for (wi, &g_idx) in word_to_group.iter().enumerate() {
         if group_counts[g_idx] <= 1 || !group_has_emp[g_idx] {
+            continue;
+        }
+        let total_body = group_body_totals[g_idx];
+        if total_body == 0 || total_body > 14 {
             continue;
         }
         let has_cjk = line.words[wi].word.chars().any(is_cjk);
@@ -207,13 +219,28 @@ pub(super) fn build_word_motion_groups(
         } else {
             long_syllable_ms.max(350)
         };
+        let mut chars = Vec::new();
+        let mut utf16_off: u32 = 0;
+        for ch in line.words[wi].word.chars() {
+            let ulen = ch.len_utf16() as u32;
+            if !ch.is_whitespace() {
+                if is_emphasis_punct(ch) {
+                    chars.push((utf16_off, ulen, None));
+                } else {
+                    let bi = group_body_cursor[g_idx];
+                    group_body_cursor[g_idx] += 1;
+                    chars.push((utf16_off, ulen, Some(bi)));
+                }
+            }
+            utf16_off += ulen;
+        }
         word_emphasis[wi] = Some(SyllableEmphasis {
             duration_ms: (g.end_ms - g.start_ms).max(0),
             start_ms: g.start_ms,
             threshold_ms: g_th,
             is_last_word: g_is_last,
-            chars: Vec::new(),
-            body_char_count: 0,
+            chars,
+            body_char_count: total_body,
         });
     }
 

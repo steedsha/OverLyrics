@@ -378,7 +378,12 @@ impl RowAtlas {
             if self.slots.contains_key(&job.key) {
                 continue;
             }
-            let max_w = self.page_w.saturating_sub(SLOT_GUTTER_PX * 2).max(64);
+            let target_pw = if job.is_color {
+                2048.min(self.page_w)
+            } else {
+                self.page_w
+            };
+            let max_w = target_pw.saturating_sub(SLOT_GUTTER_PX * 2).max(64);
             let max_h = self.page_h.saturating_sub(SLOT_GUTTER_PX * 2).max(64);
             let mut scale = self.raster_scale;
             let raw_w = (job.dip_w * scale).ceil().max(1.0);
@@ -539,19 +544,23 @@ impl RowAtlas {
                 return Ok(None);
             }
             let mut page = AtlasPage::new(device, d2d_factory, 2048.min(self.page_w), 2048, false)?;
-            let pos = page.try_alloc(px_w, px_h);
+            let Some((x, y)) = page.try_alloc(px_w, px_h) else {
+                return Ok(None);
+            };
             let idx = self.pages.len();
             self.pages.push(page);
-            return Ok(pos.map(|(x, y)| (idx, x, y)));
+            return Ok(Some((idx, x, y)));
         }
         if mono_count >= MAX_MONO_PAGES || (mono_count == 0 && color_count >= MAX_MONO_PAGES) {
             return Ok(None);
         }
         let mut page = AtlasPage::new(device, d2d_factory, self.page_w, self.page_h, true)?;
-        let pos = page.try_alloc(px_w, px_h);
+        let Some((x, y)) = page.try_alloc(px_w, px_h) else {
+            return Ok(None);
+        };
         let idx = self.pages.len();
         self.pages.push(page);
-        Ok(pos.map(|(x, y)| (idx, x, y)))
+        Ok(Some((idx, x, y)))
     }
 }
 

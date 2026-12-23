@@ -25,6 +25,19 @@ impl PlayerView {
         if let Some(msg) = crate::updater::global().take_notice() {
             self.settings.status = msg;
         }
+        if let Some(msg) = crate::poll::global().take_notice() {
+            self.settings.status = msg;
+        }
+        if let Some((poll_id, option_id)) = crate::poll::global().take_completed_vote() {
+            let mut voted = serde_json::Map::new();
+            voted.insert(poll_id, serde_json::Value::String(option_id));
+            let patch = serde_json::json!({ "poll": { "votedPolls": voted } });
+            if let Some(live) = self.live.as_ref() {
+                let _ = live.config.patch(patch.clone());
+            }
+            oly_core::config::merge(&mut self.settings.config, patch);
+            self.children.sync_settings_child_config = true;
+        }
         if crate::updater::global().take_restart_ready() {
             self.pending_quit = true;
         }
@@ -85,7 +98,7 @@ impl PlayerView {
                 let this = cx.entity().downgrade();
                 window.defer(cx, move |w, cx| {
                     let _ = this.update(cx, |pv, cx| {
-                        pv.open_desktop_lyrics_window(w, cx);
+                        pv.open_desktop_lyrics_window_cx(w.scale_factor().max(0.5), cx);
                     });
                 });
             }
@@ -230,6 +243,7 @@ impl PlayerView {
                         target_area,
                         self.geometry_memory.wide_bounds,
                         self.geometry_memory.compact_origin,
+                        self.geometry_memory.lyrics_size,
                     );
                     self.mode_transition = Some(crate::player::transition::ModeTransition::new(
                         from_shape,
@@ -304,30 +318,81 @@ impl PlayerView {
                 .as_ref()
                 .is_none_or(|t| !t.involves_fullscreen())
         {
-            let allow_resize = !matches!(self.tool.mode(), Some(Mode::Mini | Mode::Lyrics));
+            if self.pending_lyrics_size_reset {
+                self.pending_lyrics_size_reset = false;
+                if self.tool.mode() == Some(Mode::Lyrics) && self.mode_transition.is_none() {
+                    window.resize(gpui_kit::size(
+                        px(crate::player::transition::MINI_WIDTH),
+                        px(crate::player::transition::LYRICS_HEIGHT),
+                    ));
+                }
+            }
+            let allow_resize = self.tool.mode() != Some(Mode::Mini);
             if window.is_resizable() != allow_resize {
                 window.set_resizable(allow_resize);
             }
-            let is_album_resize = self.tool.mode() == Some(Mode::Album)
-                && self.cfg.capture_rgba.is_none()
-                && self.cfg.scenario.is_none();
+            let sf = window.scale_factor();
+            let sf_key = (sf * 100.0).round() as u32;
+            let want_aspect_mode = if self.cfg.capture_rgba.is_none() && self.cfg.scenario.is_none() {
+                match self.tool.mode() {
+                    Some(Mode::Album) => Some((Mode::Album, sf_key)),
+                    Some(Mode::Lyrics) => Some((Mode::Lyrics, sf_key)),
+                    _ => None,
+                }
+            } else {
+                None
+            };
             if let Some(hwnd) = self
                 .main_hwnd
                 .or_else(|| oly_ui::win32_window::hwnd_from_window(window))
             {
-                // Keep native WM_SIZING 1:1 lock in sync with Album mode so single-edge
-                // drags grow/shrink smoothly without fighting Windows' resize loop.
-                static LAST_LOCK: std::sync::atomic::AtomicBool =
-                    std::sync::atomic::AtomicBool::new(false);
-                if LAST_LOCK.swap(is_album_resize, std::sync::atomic::Ordering::Relaxed)
-                    != is_album_resize
-                {
-                    oly_ui::win32_window::set_square_resize_lock(
-                        hwnd,
-                        is_album_resize,
-                        220.0,
-                        window.scale_factor(),
-                    );
+                // Keep native WM_SIZING aspect lock in sync with Album / Lyrics mode so single-edge
+                // drags grow/shrink smoothly within min/max bounds without fighting Windows' resize loop.
+                if self.aspect_resize_lock != want_aspect_mode {
+                    self.aspect_resize_lock = want_aspect_mode;
+                    let lock = want_aspect_mode.map(|(m, _)| match m {
+                        Mode::Album => oly_ui::win32_window::AspectResizeLock {
+                            aspect: 1.0,
+                            min_w_dip: crate::player::transition::ALBUM_MIN_SIZE,
+                            max_w_dip: crate::player::transition::ALBUM_MAX_SIZE,
+                        },
+                        _ => oly_ui::win32_window::AspectResizeLock {
+                            aspect: crate::player::transition::LYRICS_ASPECT,
+                            min_w_dip: crate::player::transition::LYRICS_MIN_WIDTH,
+                            max_w_dip: crate::player::transition::LYRICS_MAX_WIDTH,
+                        },
+                    });
+                    oly_ui::win32_window::set_aspect_resize_lock(hwnd, lock, sf);
+                }
+            }
+            if self.tool.mode() == Some(Mode::Lyrics)
+                && self.mode_transition.is_none()
+                && self.pending_mode.is_none()
+                && self.cfg.capture_rgba.is_none()
+                && self.cfg.scenario.is_none()
+            {
+                let vp = window.viewport_size();
+                let clamped = crate::player::transition::clamp_lyrics_size(f32::from(vp.width));
+                let saved = self.geometry_memory.lyrics_size.unwrap_or((
+                    crate::player::transition::MINI_WIDTH,
+                    crate::player::transition::LYRICS_HEIGHT,
+                ));
+                if (clamped.0 - saved.0).abs() >= 2.0 {
+                    self.geometry_memory.lyrics_size = Some(clamped);
+                    self.pending_lyrics_size_save = Some((clamped, step_now + 450.0));
+                }
+            }
+            if let Some(((lw, lh), due)) = self.pending_lyrics_size_save {
+                if step_now >= due && !oly_ui::win32_window::is_left_mouse_down() {
+                    self.pending_lyrics_size_save = None;
+                    let patch = serde_json::json!({
+                        "window": { "lyricsWidth": lw.round() as i32, "lyricsHeight": lh.round() as i32 }
+                    });
+                    if let Some(live) = self.live.as_ref() {
+                        let _ = live.config.patch(patch.clone());
+                    }
+                    oly_core::config::merge(&mut self.settings.config, patch);
+                    self.children.sync_settings_child_config = true;
                 }
             }
             if self.tool.mode() == Some(Mode::Window)

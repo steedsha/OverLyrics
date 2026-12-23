@@ -43,6 +43,9 @@ impl DesktopLyricsView {
     }
 
     fn close_picker_popover(&mut self, cx: &mut App) {
+        if self.bridge.reset_manual_search_ui_if_owned(PickerOwner::Desktop) {
+            self.bridge.push(DesktopCommand::ClearManualSearch);
+        }
         Self::hide_side_slot(
             &mut self.picker_popover,
             &self.bridge.picker_popover_open,
@@ -71,6 +74,9 @@ impl DesktopLyricsView {
         self.bridge.color_popover_open.store(false, Ordering::SeqCst);
         self.bridge.color_popover_side.store(0, Ordering::SeqCst);
         self.bridge.picker_popover_open.store(false, Ordering::SeqCst);
+        if self.bridge.reset_manual_search_ui_if_owned(PickerOwner::Desktop) {
+            self.bridge.push(DesktopCommand::ClearManualSearch);
+        }
         self.bridge.mark_volume_closed();
         self.bridge.mark_more_closed();
         self.color_popover.destroy(cx);
@@ -403,36 +409,40 @@ impl DesktopLyricsView {
         }
         self.close_orient_popover(cx);
         self.close_display_popover(cx);
-        let snap = self.bridge.read_snapshot();
-        let visible_rows = snap.candidates.len().clamp(1, 4);
-        let pad = popovers::PICKER_PAD;
-        let card_w = 420.0_f32;
-        let card_h = VERSION_HEADER + visible_rows as f32 * VERSION_ROW + 8.0;
-        let (pw, ph) = (card_w + pad * 2.0, card_h + pad * 2.0);
-        let (pos, _) = crate::player::ui_v2::side_popover_origin(
-            more_card_screen,
-            more_card_screen.centre().1,
-            card_w,
-            card_h,
-            pad,
-            0.0,
-            true,
-            1,
-            window,
-            cx,
-        );
-        let dda = snap.display.desktop_refraction;
-        let bridge = self.bridge.clone();
+        self.last_picker_more_rect = more_card_screen;
+        self.bridge.reset_manual_search_ui();
         self.bridge.picker_popover_open.store(true, Ordering::SeqCst);
-        self.picker_popover.show_or_spawn(
+        open_or_resize_lyrics_picker(
+            &mut self.picker_popover,
             "OverLyrics Desktop Lyrics Picker",
-            pos,
-            (pw, ph),
-            dda,
+            &self.bridge,
+            PickerHostTarget::Desktop,
+            more_card_screen,
             false,
             window,
             cx,
-            move |_, cx| DesktopLyricsPickerPopover::new(bridge, cx),
+        );
+    }
+
+    fn resize_lyrics_picker_popover(
+        &mut self,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.picker_popover.is_visible(cx) || self.last_picker_more_rect.w <= 1.0 {
+            return;
+        }
+        self.bridge.picker_popover_open.store(true, Ordering::SeqCst);
+        open_or_resize_lyrics_picker(
+            &mut self.picker_popover,
+            "OverLyrics Desktop Lyrics Picker",
+            &self.bridge,
+            PickerHostTarget::Desktop,
+            self.last_picker_more_rect,
+            focus,
+            window,
+            cx,
         );
     }
 
@@ -498,6 +508,12 @@ impl DesktopLyricsView {
                 PopoverAction::OpenLyricsPicker(more_card_screen) => {
                     self.toggle_lyrics_picker_popover(more_card_screen, window, cx);
                 }
+                PopoverAction::ResizeLyricsPicker { focus } => {
+                    self.resize_lyrics_picker_popover(focus, window, cx);
+                }
+                PopoverAction::CloseLyricsPicker => {
+                    self.close_picker_popover(cx);
+                }
                 PopoverAction::DismissCascadeIfInactive => {
                     let any_active = self.more_popover.is_active(cx)
                         || self.orient_popover.is_active(cx)
@@ -508,7 +524,7 @@ impl DesktopLyricsView {
                         self.hide_popovers(cx);
                     }
                 }
-                PopoverAction::ReturnToMain => {
+                PopoverAction::CloseDesktop => {
                     let wb = window.bounds();
                     self.cfg
                         .set_pos(f32::from(wb.origin.x), f32::from(wb.origin.y));
@@ -520,7 +536,7 @@ impl DesktopLyricsView {
                     let parent = self.parent.clone();
                     let _ = parent.update(cx, |pv, cx| {
                         pv.save_desktop_lyrics_cfg(&saved_cfg);
-                        pv.restore_from_desktop_lyrics();
+                        pv.clear_desktop_child_state();
                         cx.notify();
                     });
                     window.remove_window();

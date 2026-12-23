@@ -217,6 +217,7 @@ impl LiveSession {
                 crate::updater::cleanup_old_binary();
             });
         crate::updater::global().start_silent_check_once();
+        crate::poll::global().start_silent_fetch_once();
         let inbox = Arc::new(Mutex::new(crate::commands::Inbox::default()));
         let host = crate::commands::ShellHost::start(Arc::new(crate::commands::ShellSink::new(
             inbox.clone(),

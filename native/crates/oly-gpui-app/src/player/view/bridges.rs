@@ -150,7 +150,14 @@ impl PlayerView {
                 }
                 crate::player::wallpaper::WallpaperCommand::SwitchToDesktopLyrics => {
                     if !self.close_desktop_child(cx) {
-                        self.children.pending_desktop_lyrics = true;
+                        let sf = self
+                            .main_hwnd
+                            .and_then(|h| oly_ui::win32_window::window_rect_physical(h))
+                            .and_then(|(x, y, w, h)| {
+                                oly_ui::win32_window::monitor_scale_at_point(x + w / 2, y + h / 2)
+                            })
+                            .unwrap_or(1.0);
+                        self.open_desktop_lyrics_window_cx(sf, cx);
                     }
                 }
                 crate::player::wallpaper::WallpaperCommand::ToggleShowCover => {
@@ -255,6 +262,7 @@ impl PlayerView {
         self.wp.last_occlusion_ms = -1000.0;
         self.wp.occluded = false;
         self.wp.sleeping = false;
+        self.sync_profile_display();
         self.children.wallpaper_bridge.register_hwnd(hwnd);
 
         self.wp.taskbar_listener = Some(
@@ -273,6 +281,12 @@ impl PlayerView {
         oly_ui::win32_window::set_window_visible(hwnd, false);
         let weak = cx.entity().downgrade();
         window.defer(cx, move |_, cx| {
+            let still_active = weak
+                .update(cx, |pv, _| pv.wp.active && pv.wp.attach_seq == attach_seq)
+                .unwrap_or(false);
+            if !still_active {
+                return;
+            }
             if crate::player::wallpaper::win32_workerw::attach_to_workerw(hwnd, px_x, px_y, px_w, px_h) {
                 return;
             }
@@ -395,13 +409,12 @@ impl PlayerView {
         self.wp.sleeping = false;
         self.wp.occluded = false;
         self.wp.paused_since_ms = None;
+        self.sync_profile_display();
         let saved_win = self.wp.saved_win.take();
         let show = restore_main && self.children.desktop_child.is_none();
         if let Some(h) = self.main_hwnd {
             self.children.wallpaper_bridge.unregister_hwnd(h);
-            if show {
-                self.prepare_main_window_dda_reset();
-            }
+            self.prepare_main_window_dda_reset();
             crate::player::wallpaper::win32_workerw::detach_from_workerw_and_refresh(h, saved_win, show);
             if show {
                 crate::player::tray::focus_main_hwnd(h);
@@ -482,17 +495,9 @@ impl PlayerView {
         }
     }
 
-    pub fn restore_from_desktop_lyrics(&mut self) {
+    pub fn clear_desktop_child_state(&mut self) {
         self.children.desktop_child = None;
         self.children.desktop_child_view = None;
-        if self.wp.active || self.quitting {
-            return;
-        }
-        self.prepare_main_window_dda_reset();
-        if let Some(h) = self.main_hwnd {
-            oly_ui::win32_window::set_window_visible(h, true);
-            crate::player::tray::focus_main_hwnd(h);
-        }
     }
 
     pub(super) fn handle_tray_pending(&mut self, scale_factor: f32, cx: &mut Context<Self>) {
@@ -541,15 +546,10 @@ impl PlayerView {
                 }
                 crate::player::tray::TrayAction::ToggleDesktopLyrics => {
                     if self.close_desktop_child(cx) {
-                        self.restore_from_desktop_lyrics();
                         cx.notify();
                     } else {
-                        self.children.pending_desktop_lyrics = true;
-                        if !self.wp.active {
-                            if let Some(h) = self.main_hwnd {
-                                crate::player::tray::focus_main_hwnd(h);
-                            }
-                        }
+                        self.open_desktop_lyrics_window_cx(scale_factor, cx);
+                        cx.notify();
                     }
                 }
                 crate::player::tray::TrayAction::ToggleDesktopLock => {
@@ -686,8 +686,10 @@ impl PlayerView {
             wallpaper_open: self.wp.active,
         });
         let (pw, ph) = crate::player::tray::TrayMenuPopover::window_size(desktop_open);
-        let lx = screen_x as f32 / scale_factor.max(0.5);
-        let ly = screen_y as f32 / scale_factor.max(0.5);
+        let tray_sf = oly_ui::win32_window::monitor_scale_at_point(screen_x, screen_y)
+            .unwrap_or(scale_factor);
+        let lx = screen_x as f32 / tray_sf.max(0.5);
+        let ly = screen_y as f32 / tray_sf.max(0.5);
         let mut chosen_display = None;
         let mut work = (0.0_f32, 0.0_f32, 1920.0_f32, 1040.0_f32);
         for d in cx.displays() {
@@ -758,8 +760,9 @@ impl PlayerView {
     }
 
     pub fn tick_live_for_desktop(&mut self) {
+        let now_ms = self.now_ms();
+        self.settings.tick(now_ms);
         if !self.wp.active {
-            let now_ms = self.now_ms();
             let live_now_ms = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs_f64() * 1000.0)
@@ -829,14 +832,34 @@ impl PlayerView {
                         });
                     }
                 }
-                crate::player::desktop_lyrics::DesktopCommand::PickCandidate(i) => {
+                crate::player::desktop_lyrics::DesktopCommand::PickCandidate {
+                    source,
+                    id,
+                    candidate_index,
+                    fallback_index,
+                } => {
                     self.picker_kind = PickerKind::Lyrics;
-                    self.pick_lyric_candidate_at(i);
+                    self.pressed_candidate = Some((source, id, candidate_index));
+                    self.pick_lyric_candidate_at(fallback_index);
+                    self.pressed_candidate = None;
                     candidates_dirty = true;
                 }
-                crate::player::desktop_lyrics::DesktopCommand::ToggleSmartTranslation(i) => {
+                crate::player::desktop_lyrics::DesktopCommand::ToggleSmartTranslation {
+                    key,
+                    fallback_index,
+                } => {
                     self.picker_kind = PickerKind::Lyrics;
-                    self.toggle_smart_translation_at(i);
+                    let idx = if !key.is_empty() {
+                        self.candidates()
+                            .iter()
+                            .position(|e| e.smart_translation_key == key)
+                            .unwrap_or(fallback_index)
+                    } else {
+                        fallback_index
+                    };
+                    self.toggle_smart_translation_at(idx);
+                    self.settings.tick(now_ms);
+                    self.sync_smart_translation();
                     candidates_dirty = true;
                 }
                 crate::player::desktop_lyrics::DesktopCommand::RefreshLyrics => {
@@ -848,8 +871,22 @@ impl PlayerView {
                     self.trigger_picker_import();
                     candidates_dirty = true;
                 }
+                crate::player::desktop_lyrics::DesktopCommand::ImportLyricPath(path) => {
+                    self.import_lyric_file(&path, false);
+                    candidates_dirty = true;
+                }
                 crate::player::desktop_lyrics::DesktopCommand::PickLyricsFolder => {
                     self.trigger_picker_folder();
+                    candidates_dirty = true;
+                }
+                crate::player::desktop_lyrics::DesktopCommand::SetLyricsFolder(dir) => {
+                    let dir_str = dir.to_string_lossy().to_string();
+                    self.change_setting(oly_core::config::keys::LYRICS_CUSTOM_DIR, serde_json::json!(dir_str));
+                    if let Some(live) = self.live.as_mut() {
+                        live.local_folder.set_dir(Some(dir));
+                        live.status = "已添加本地歌词目录，正在后台扫描匹配…".into();
+                    }
+                    self.settings.status = "已设置本地歌词扫描目录，正在后台建立索引…".into();
                     candidates_dirty = true;
                 }
                 crate::player::desktop_lyrics::DesktopCommand::DeleteCustomLyric(id) => {
@@ -857,10 +894,35 @@ impl PlayerView {
                         candidates_dirty = true;
                     }
                 }
-                crate::player::desktop_lyrics::DesktopCommand::ReturnToMain
-                | crate::player::desktop_lyrics::DesktopCommand::Close => {
+                crate::player::desktop_lyrics::DesktopCommand::SubmitManualSearch(query) => {
+                    self.submit_manual_search_query(query);
+                    candidates_dirty = true;
+                }
+                crate::player::desktop_lyrics::DesktopCommand::PickManualSearchCandidate {
+                    source,
+                    id,
+                    fallback_index,
+                } => {
+                    let idx = if !source.is_empty() || !id.is_empty() {
+                        self.manual_search_candidates
+                            .iter()
+                            .position(|c| c.source == source && c.id == id)
+                            .unwrap_or(fallback_index)
+                    } else {
+                        fallback_index
+                    };
+                    self.pick_manual_search_candidate_at(idx);
+                    candidates_dirty = true;
+                }
+                crate::player::desktop_lyrics::DesktopCommand::ClearManualSearch => {
+                    self.close_manual_search_page();
+                    self.manual_search_candidates.clear();
+                    self.manual_search_submitted = false;
+                    candidates_dirty = true;
+                }
+                crate::player::desktop_lyrics::DesktopCommand::Close => {
                     self.flush_pending_desktop_cfg_save();
-                    self.restore_from_desktop_lyrics();
+                    self.clear_desktop_child_state();
                 }
                 crate::player::desktop_lyrics::DesktopCommand::SaveConfig(cfg) => {
                     // Apply immediately in memory, debounce disk persist so
@@ -950,6 +1012,13 @@ impl PlayerView {
             Some((idx, r)) => (Some(idx), Some(r.clone())),
             None => (None, None),
         };
+        let track_key = self
+            .live
+            .as_ref()
+            .and_then(|l| l.model.packet.as_ref())
+            .filter(|p| !p.is_idle_state())
+            .map(|p| p.track_key())
+            .unwrap_or_default();
         let (track_title, track_artist) = self
             .live
             .as_ref()
@@ -965,6 +1034,8 @@ impl PlayerView {
                     .map(|d| (d.title.clone(), d.artist.clone()))
             })
             .unwrap_or_default();
+        let lyrics_summary = self.lyrics_menu_summary();
+        let manual_search_prefill = self.manual_search_prefill_query();
         let volume_enabled = self.volume.status().is_editable();
         let volume_pct = if volume_enabled {
             self.volume.value()
@@ -981,20 +1052,27 @@ impl PlayerView {
         };
         let volume_label = self.volume.status().label().to_string();
         if candidates_dirty || now_ms >= self.children.desktop_candidates_next_ms {
-            let saved_kind = self.picker_kind;
-            self.picker_kind = PickerKind::Lyrics;
-            self.children.desktop_candidates_cache = Arc::new(self.candidates());
-            self.picker_kind = saved_kind;
+            self.children.desktop_candidates_cache =
+                Arc::new(self.candidates_for(PickerKind::Lyrics));
+            self.children.desktop_manual_search_cache = if self.manual_search_candidates.is_empty() {
+                Arc::new(Vec::new())
+            } else {
+                Arc::new(self.manual_search_entries())
+            };
             self.children.desktop_candidates_next_ms = now_ms + 350.0;
         }
         let candidates = Arc::clone(&self.children.desktop_candidates_cache);
+        let manual_search_entries = Arc::clone(&self.children.desktop_manual_search_cache);
+        let picker_locked_rows = self.picker_locked_rows.filter(|_| self.picker_refresh_active);
         let refresh_searching = self.picker_refresh_active
             || self.live.as_ref().is_some_and(|l| l.status == "正在搜索歌词…");
         self.children.desktop_bridge
             .update_snapshot(crate::player::desktop_lyrics::DesktopSnapshot {
                 playing: self.playing,
+                track_key,
                 track_title,
                 track_artist,
+                lyrics_summary,
                 display: self.display,
                 position_ms: pos,
                 duration_ms: self.duration_ms,
@@ -1011,7 +1089,12 @@ impl PlayerView {
                 volume_status,
                 volume_label,
                 candidates,
+                picker_locked_rows,
                 refresh_searching,
+                manual_search_prefill,
+                manual_search_entries,
+                manual_search_searching: self.manual_search_searching,
+                manual_search_submitted: self.manual_search_submitted,
             });
     }
 }

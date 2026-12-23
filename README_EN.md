@@ -8,7 +8,7 @@
   <p>
     <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D4?style=flat-square" alt="Windows" />
     <img src="https://img.shields.io/badge/Stack-Rust%20%2B%20GPUI%20%2B%20D3D11-orange?style=flat-square" alt="Rust + GPUI + D3D11" />
-    <img src="https://img.shields.io/badge/Version-v1.2.8-brightgreen?style=flat-square" alt="v1.2.8" />
+    <img src="https://img.shields.io/badge/Version-v1.2.9-brightgreen?style=flat-square" alt="v1.2.9" />
     <img src="https://img.shields.io/badge/License-AGPL--3.0-blue?style=flat-square" alt="AGPL-3.0" />
   </p>
 </div>
@@ -30,15 +30,13 @@
   ▶ Demo Video: <a href="https://www.bilibili.com/video/BV1P6UAzWEzJ/" target="_blank" rel="noopener noreferrer"><strong>Blinding Lights - OverLyrics Lyrics Demo (Bilibili)</strong></a>
 </p>
 
-## Latest Updates (v1.2.8)
+## Latest Updates (v1.2.9)
 
-- **Taskbar Lyrics Mode**: Added a Windows taskbar-docked lyrics mode that follows taskbar visibility and stays visible when clicking the taskbar.
-- **Fusion / Extended Backdrop & Image Quality**: Added `Fusion` / `Extended` cover styles (defaulting to `Extended`) with a dedicated icon; eliminated dark-gradient banding and fixed HDR overexposure on classic immersion backdrops.
-- **Liquid Glass & UI Polish**: Unified the 4-preset glass style selector, improved Light-theme popover clarity and no-cover island contrast, upgraded artwork to 3-layer physical shadows, and refined the `2+3+2` control bar with a translation toggle and auto-hide metadata glide.
-- **Settings Overhaul & Experimental Tools**: Reorganized settings into 8 pages with multi-mode autostart, browser SMTC ignore, update proxy, and lyric selection strategy; added HDR output, real-time desktop refraction (DDA), and a standalone NLE lyric editor (TTML / LRC export) under `Experimental`.
-- **Lyrics & Artwork Stability**: Fixed AMLL multi-line karaoke spring wave scrolling, Apple Music whole-word long-syllable emphasis, and harmony translation; extended SMTC cover retries and isolated backdrop state to reduce stale covers and noisy translation alerts.
+- **Wallpaper Profile Fix**: Entering Wallpaper Mode via the tray directly from Mini, Lyrics, or Album mode now reads the `Window` / `No-Cover` profile and updates the mode label consistently, restoring the previous mode on exit.
+- **Cover Shadow & Popover Polish**: Added alpha TPDF dithering and raised the vertical Gaussian sample cap in the shadow shader, and refined artwork shadows to two softer layers to eliminate 8-bit banding and murky haze on dark-grey backdrops; removed the redundant header title from the cover-state submenu and tightened its padding.
+- **Picker Unification & Reliability**: Unified the lyric picker and manual search entry across Desktop Lyrics, Wallpaper Mode, and the main window; migrated HTTP networking to native WinHTTP for a smaller binary and fixed multiple safety and race-condition bugs.
 
-> See full release notes on <a href="https://github.com/steedsha/OverLyrics/releases/tag/v1.2.8" target="_blank" rel="noopener noreferrer"><strong>GitHub Releases (v1.2.8)</strong></a>.
+> See full release notes on <a href="https://github.com/steedsha/OverLyrics/releases/tag/v1.2.9" target="_blank" rel="noopener noreferrer"><strong>GitHub Releases (v1.2.9)</strong></a>.
 
 ## Features
 

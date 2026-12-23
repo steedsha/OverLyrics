@@ -73,7 +73,7 @@ impl PlayerView {
                     .live
                     .as_ref()
                     .is_some_and(|l| l.model.generation() == generation))
-            .then_some(path)
+            .then_some((generation, path))
         });
         let tick_playing = if self.source == Source::Live {
             self.live
@@ -94,13 +94,15 @@ impl PlayerView {
             .scene
             .as_ref()
             .is_some_and(PlayerScene::has_motion_frame);
+        let lyrics_fusion = self.is_lyrics_fusion(render_mode);
+        let motion_visible_in_mode = render_mode != Mode::Lyrics || lyrics_fusion;
         let keep_motion_alive = self.display.motion_cover
             && self.display.show_cover
             && window.is_visible()
             && !self.wp.sleeping;
         if keep_motion_alive {
             if motion_frame_ready_pre
-                && render_mode != Mode::Lyrics
+                && motion_visible_in_mode
                 && !self.motion_art.frozen_for_switch
             {
                 self.motion_art.fade = (self.motion_art.fade + (dt_s as f32) / 0.45).min(1.0);
@@ -118,10 +120,12 @@ impl PlayerView {
                 self.motion_art.dispatched = None;
                 self.motion_art.debounce_deadline_ms = None;
                 self.motion_art.frozen_for_switch = false;
+                self.motion_art.frozen_since_ms = None;
             }
         } else {
             self.motion_art.fade = 0.0;
             self.motion_art.frozen_for_switch = false;
+            self.motion_art.frozen_since_ms = None;
             if self.motion_surface.is_some()
                 || self.scene.as_ref().is_some_and(PlayerScene::has_motion)
             {
@@ -136,17 +140,19 @@ impl PlayerView {
         };
         let fusion_enter_t = if render_mode == Mode::Window && render_bg {
             (content_alpha.clamp(0.0, 1.0) * cover_vis).clamp(0.0, 1.0)
+        } else if lyrics_fusion && render_bg {
+            content_alpha.clamp(0.0, 1.0)
         } else {
             0.0
         };
-        let fusion_active_now = render_mode == Mode::Window
+        let fusion_active_now = (render_mode == Mode::Window || lyrics_fusion)
             && render_bg
             && fusion_mix_raw > 0.001
             && fusion_enter_t > 0.001;
         let mut hevc_open_failed_path: Option<PathBuf> = None;
         if let Some(scene) = self.scene.as_mut() {
-            if let Some(path) = motion_path {
-                if let Err(error) = scene.open_motion_looped(&path) {
+            if let Some((path_gen, path)) = motion_path {
+                if let Err(error) = scene.open_motion_looped(&path, Some(path_gen)) {
                     log::warn!("live motion cover {}: {error:#}", path.display());
                     if path
                         .file_name()
@@ -157,6 +163,13 @@ impl PlayerView {
                     }
                 } else {
                     self.motion_art.frozen_for_switch = false;
+                    self.motion_art.frozen_since_ms = None;
+                    self.motion_art.video_gen = Some(path_gen);
+                    // If the current track has no matching static cover yet, avoid fading
+                    // over a stale track's cover by presenting the motion cover directly.
+                    if self.motion_art.bg_cover_gen != Some(path_gen) {
+                        self.motion_art.fade = 1.0;
+                    }
                 }
             }
             scene.set_beat(crate::player::scene::BeatConfig {
@@ -194,11 +207,18 @@ impl PlayerView {
                     enabled: fusion_active_now,
                     output_size: phys,
                     fusion_mix: fusion_mix_raw,
-                    extended_mix: self.extended_mix_spring.position().clamp(0.0, 1.0) as f32,
+                    extended_mix: if lyrics_fusion {
+                        1.0
+                    } else {
+                        self.extended_mix_spring.position().clamp(0.0, 1.0) as f32
+                    },
                     enter_alpha: fusion_enter_t,
-                    pump_motion: render_mode != Mode::Lyrics && !self.motion_art.frozen_for_switch,
+                    pump_motion: motion_visible_in_mode && !self.motion_art.frozen_for_switch,
                     lyrics_x_norm: (m.lyric_viewport.x / m.win_w.max(1.0)).clamp(0.42, 0.65),
-                    center_t,
+                    vertical_split_y: lyrics_fusion.then_some(
+                        (m.lyrics.y / m.win_h.max(1.0)).clamp(0.35, 0.65),
+                    ),
+                    center_t: if lyrics_fusion { 0.0 } else { center_t },
                     poster_beat_wobble: self.display.poster_beat_wobble,
                     cover_fade: self.motion_art.cover_fade,
                     motion_alpha,
@@ -332,6 +352,21 @@ impl Render for PlayerView {
         let (render_mode, content_alpha, chrome_alpha, render_fullscreen) =
             self.resolve_frame_mode_and_bounds(window);
         let (now, dt, live_now) = self.sync_frame_runtime_and_children(window, cx);
+        if self.cursor.is_some()
+            && !self.wp.active
+            && !self.has_active_press()
+            && self.cfg.scenario.is_none()
+            && self.cfg.capture_rgba.is_none()
+        {
+            if let Some(hwnd) = self
+                .main_hwnd
+                .or_else(|| oly_ui::win32_window::hwnd_from_window(window))
+            {
+                if !oly_ui::win32_window::cursor_in_window(hwnd) {
+                    self.cursor = None;
+                }
+            }
+        }
 
         self.apply_scenario(now, window, cx);
         if self.cfg.evidence_dir.is_some() {
@@ -380,6 +415,7 @@ impl Render for PlayerView {
             window,
         );
 
+        let lyrics_fusion = self.is_lyrics_fusion(render_mode);
         let use_amll = self.amll_active();
         let amll_render_allowed = use_amll
             && !matches!(render_mode, Mode::Mini | Mode::Album)
@@ -391,9 +427,15 @@ impl Render for PlayerView {
             let chrome_vis_est = !self.wp.active
                 && (!matches!(render_mode, Mode::Lyrics | Mode::Album)
                     || self.compact_chrome_alpha > 0.005);
+            let playbar_blocks_pointer = render_mode == Mode::Lyrics
+                && chrome_vis_est
+                && self
+                    .cursor
+                    .is_some_and(|(_, y)| y >= (m.progress.y - 18.0 * m.ui_scale).max(0.0));
             let pointer_blocked = self.settings.open
                 || self.picker_open
                 || self.tool.panels().any_open()
+                || playbar_blocks_pointer
                 || (self.source == Source::Live && !self.can_seek_live())
                 || self
                     .cursor
@@ -414,6 +456,7 @@ impl Render for PlayerView {
                     &m,
                     &self.display,
                     render_mode,
+                    lyrics_fusion,
                     immersion,
                     self.display.desktop_refraction && !immersion,
                     self.wp.active,
@@ -743,10 +786,43 @@ impl Render for PlayerView {
                 if render_mode == Mode::Album {
                     let mw = (m.win_w - 32.0).max(1.0);
                     (16.0, m.cover_meta_top, mw, 18.0, 650.0, 16.0, m.cover_meta_top + 24.0, mw, 13.0, 500.0, 40.0, 44.0)
+                } else if lyrics_fusion {
+                    let s = m.ui_scale;
+                    let x = m.wide_left;
+                    let title_mw = (m.column - 106.0 * self.window_controls_alpha).max(60.0);
+                    let artist_mw = m.column.max(1.0);
+                    (
+                        x,
+                        m.cover_meta_top,
+                        title_mw,
+                        17.5 * s,
+                        680.0,
+                        x,
+                        m.cover_meta_top + 23.0 * s,
+                        artist_mw,
+                        12.5 * s,
+                        500.0,
+                        40.0 * s,
+                        44.0 * s.clamp(0.85, 1.25),
+                    )
                 } else if matches!(render_mode, Mode::Mini | Mode::Lyrics) {
-                    let x = m.cover.x + m.art_height + if m.art_height > 0.0 { 13.0 } else { 0.0 };
-                    let mw = (m.win_w - x - 16.0).max(1.0);
-                    (x, m.cover_meta_top, mw, 19.0, 650.0, x, m.cover_meta_top + 28.0, mw, 13.5, 500.0, 40.0, 44.0)
+                    let s = if render_mode == Mode::Lyrics { m.ui_scale } else { 1.0 };
+                    let x = m.cover.x + m.art_height + if m.art_height > 0.0 { 13.0 * s } else { 0.0 };
+                    let mw = (m.win_w - x - 16.0 * s).max(1.0);
+                    (
+                        x,
+                        m.cover_meta_top,
+                        mw,
+                        19.0 * s,
+                        650.0,
+                        x,
+                        m.cover_meta_top + 28.0 * s,
+                        mw,
+                        13.5 * s,
+                        500.0,
+                        40.0 * s,
+                        44.0 * s.clamp(0.85, 1.25),
+                    )
                 } else {
                     let ws = m.ui_scale;
                     let f_mix = if render_bg { fusion_mix_raw } else { 0.0 };
@@ -803,11 +879,12 @@ impl Render for PlayerView {
         let plan = Plan {
             settings_only: self.settings_host.is_some(),
             immersion,
-            fusion_mix: if render_mode == Mode::Window && render_bg {
+            fusion_mix: if (render_mode == Mode::Window || lyrics_fusion) && render_bg {
                 fusion_mix_raw
             } else {
                 0.0
             },
+            lyrics_fusion,
             metrics: m.clone(),
             chrome: cl.chrome.clone(),
             bg: if !immersion || !self.scene.as_ref().is_some_and(PlayerScene::has_background) {
@@ -972,7 +1049,8 @@ impl Render for PlayerView {
         let drag_view = cx.entity().downgrade();
         let input_entity = cx.entity();
         let input_focus = self.focus.clone();
-        let input_active = self.settings.open && self.settings.active_text_field().is_some();
+        let input_active = (self.settings.open && self.settings.active_text_field().is_some())
+            || self.manual_search_input_active();
         let view_w = plan.metrics.win_w;
         let view_h = plan.metrics.win_h;
         let canvas = canvas(

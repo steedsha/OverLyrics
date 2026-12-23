@@ -133,9 +133,10 @@ pub struct TrayService {
 }
 
 #[cfg(target_os = "windows")]
-static GLOBAL_TRAY_BRIDGE: Mutex<Option<Arc<SharedTrayBridge>>> = Mutex::new(None);
-#[cfg(target_os = "windows")]
-static TASKBAR_CREATED_MSG: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+struct TrayWindowState {
+    bridge: Arc<SharedTrayBridge>,
+    taskbar_msg: u32,
+}
 
 #[cfg(target_os = "windows")]
 const WM_TRAYICON: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 1;
@@ -237,13 +238,18 @@ unsafe extern "system" fn tray_wnd_proc(
     use windows::Win32::Foundation::{LRESULT, POINT};
     use windows::Win32::UI::Shell::NIN_BALLOONUSERCLICK;
     use windows::Win32::UI::WindowsAndMessaging::{
-        DefWindowProcW, DestroyWindow, GetCursorPos, PostQuitMessage, WM_CLOSE, WM_CONTEXTMENU,
-        WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP,
+        DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetCursorPos, GetWindowLongPtrW,
+        PostQuitMessage, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP,
+        WM_RBUTTONUP,
     };
 
     unsafe {
-        let taskbar_msg = TASKBAR_CREATED_MSG.load(Ordering::Relaxed);
-        if taskbar_msg != 0 && msg == taskbar_msg {
+        let state_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const TrayWindowState;
+        let state = (!state_ptr.is_null()).then(|| &*state_ptr);
+        if let Some(st) = state
+            && st.taskbar_msg != 0
+            && msg == st.taskbar_msg
+        {
             register_tray_icon(hwnd);
             return LRESULT(0);
         }
@@ -253,20 +259,20 @@ unsafe extern "system" fn tray_wnd_proc(
                 let ev = (lparam.0 & 0xFFFF) as u32;
                 match ev {
                     WM_LBUTTONUP | WM_LBUTTONDBLCLK => {
-                        if let Some(b) = GLOBAL_TRAY_BRIDGE.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-                            b.push_event(TrayEvent::ShowMain);
+                        if let Some(st) = state {
+                            st.bridge.push_event(TrayEvent::ShowMain);
                         }
                     }
                     WM_RBUTTONUP | WM_CONTEXTMENU => {
                         let mut pt = POINT::default();
                         let _ = GetCursorPos(&mut pt);
-                        if let Some(b) = GLOBAL_TRAY_BRIDGE.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-                            b.push_event(TrayEvent::ContextMenu(pt.x, pt.y));
+                        if let Some(st) = state {
+                            st.bridge.push_event(TrayEvent::ContextMenu(pt.x, pt.y));
                         }
                     }
                     NIN_BALLOONUSERCLICK => {
-                        if let Some(b) = GLOBAL_TRAY_BRIDGE.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-                            b.push_event(TrayEvent::BalloonClicked);
+                        if let Some(st) = state {
+                            st.bridge.push_event(TrayEvent::BalloonClicked);
                         }
                     }
                     _ => {}
@@ -274,8 +280,8 @@ unsafe extern "system" fn tray_wnd_proc(
                 LRESULT(0)
             }
             WM_ACTIVATE_INSTANCE => {
-                if let Some(b) = GLOBAL_TRAY_BRIDGE.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-                    b.push_event(TrayEvent::ActivateInstance);
+                if let Some(st) = state {
+                    st.bridge.push_event(TrayEvent::ActivateInstance);
                 }
                 LRESULT(0)
             }
@@ -298,10 +304,6 @@ impl TrayService {
         let hwnd_slot = Arc::new(AtomicIsize::new(0));
         let hwnd_bg = hwnd_slot.clone();
 
-        #[cfg(target_os = "windows")]
-        {
-            *GLOBAL_TRAY_BRIDGE.lock().unwrap_or_else(|e| e.into_inner()) = Some(bridge);
-        }
         #[cfg(not(target_os = "windows"))]
         let _ = bridge;
 
@@ -312,9 +314,9 @@ impl TrayService {
                 unsafe {
                     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
                     use windows::Win32::UI::WindowsAndMessaging::{
-                        CW_USEDEFAULT, CreateWindowExW, DispatchMessageW, GetMessageW, MSG,
-                        RegisterClassW, RegisterWindowMessageW, TranslateMessage, WNDCLASSW,
-                        WS_OVERLAPPED,
+                        CW_USEDEFAULT, CreateWindowExW, DispatchMessageW, GWLP_USERDATA,
+                        GetMessageW, MSG, RegisterClassW, RegisterWindowMessageW,
+                        SetWindowLongPtrW, TranslateMessage, WNDCLASSW, WS_OVERLAPPED,
                     };
                     use windows::core::w;
 
@@ -328,7 +330,6 @@ impl TrayService {
                     };
                     let _ = RegisterClassW(&wc);
                     let tb_msg = RegisterWindowMessageW(w!("TaskbarCreated"));
-                    TASKBAR_CREATED_MSG.store(tb_msg, Ordering::Relaxed);
 
                     let Ok(hwnd) = CreateWindowExW(
                         Default::default(),
@@ -346,14 +347,21 @@ impl TrayService {
                     ) else {
                         return;
                     };
+                    let state_ptr = Box::into_raw(Box::new(TrayWindowState {
+                        bridge,
+                        taskbar_msg: tb_msg,
+                    }));
+                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr as isize);
                     hwnd_bg.store(hwnd.0 as isize, Ordering::SeqCst);
                     register_tray_icon(hwnd);
 
                     let mut msg = MSG::default();
-                    while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                    while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
                         let _ = TranslateMessage(&msg);
                         DispatchMessageW(&msg);
                     }
+                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                    drop(Box::from_raw(state_ptr));
                     hwnd_bg.store(0, Ordering::SeqCst);
                 }
                 #[cfg(not(target_os = "windows"))]
@@ -409,10 +417,6 @@ impl Drop for TrayService {
         }
         if let Some(h) = self.join.take() {
             let _ = h.join();
-        }
-        #[cfg(target_os = "windows")]
-        {
-            *GLOBAL_TRAY_BRIDGE.lock().unwrap_or_else(|e| e.into_inner()) = None;
         }
     }
 }
@@ -584,7 +588,7 @@ impl TrayMenuPopover {
     }
 
     pub fn window_size(desktop_open: bool) -> (f32, f32) {
-        let card_h = if desktop_open { 242.0 } else { 206.0 };
+        let card_h = if desktop_open { 249.0 } else { 213.0 };
         (
             TRAY_MENU_CARD_W + TRAY_PAD_X * 2.0,
             card_h + TRAY_PAD_TOP + TRAY_PAD_BOT,

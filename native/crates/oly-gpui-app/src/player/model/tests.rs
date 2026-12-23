@@ -140,6 +140,11 @@ mod tests {
             "display": { "coverLayout": "fusion", "fusionStyle": "fusion" }
         }));
         assert!(!fusion_only.uses_extended_glass());
+        let legacy_override = Display::from_config(&serde_json::json!({
+            "display": { "coverLayout": "extended", "fusionStyle": "fusion" }
+        }));
+        assert_eq!(legacy_override.fusion_style, FusionStyle::Fusion);
+        assert!(!legacy_override.uses_extended_glass());
         assert!(Display::default().uses_extended_glass());
     }
 
@@ -521,5 +526,26 @@ mod tests {
     assert_eq!(Display::effective_field_for(&cfg, profile, field), expected, "profile={profile:?} field={field}");
    }
   }
+ }
+
+ #[test] fn font_size_and_trans_font_size_scale_independently() {
+  for layout in [CoverLayout::Classic, CoverLayout::Fusion] {
+   let base = Display { cover_layout: layout, font_size: 100.0, trans_font_size: 100.0, ..Default::default() };
+   let bigger_orig = Display { font_size: 160.0, ..base };
+   let bigger_trans = Display { trans_font_size: 150.0, ..base };
+   let m0 = metrics(1280.0, 840.0, (1920.0, 1080.0), false, &base);
+   let m1 = metrics(1280.0, 840.0, (1920.0, 1080.0), false, &bigger_orig);
+   let m2 = metrics(1280.0, 840.0, (1920.0, 1080.0), false, &bigger_trans);
+   assert!(m1.font > m0.font);
+   assert!((m1.trans_font - m0.trans_font).abs() < 1e-4, "layout={layout:?}");
+   assert!((m2.font - m0.font).abs() < 1e-4, "layout={layout:?}");
+   assert!(m2.trans_font > m0.trans_font);
+  }
+  let base = Display { font_size: 100.0, trans_font_size: 100.0, ..Default::default() };
+  let bigger_orig = Display { font_size: 160.0, ..base };
+  let c0 = compact_metrics(380.0, 650.0, true, &base);
+  let c1 = compact_metrics(380.0, 650.0, true, &bigger_orig);
+  assert!(c1.font > c0.font);
+  assert!((c1.trans_font - c0.trans_font).abs() < 1e-4);
  }
 }

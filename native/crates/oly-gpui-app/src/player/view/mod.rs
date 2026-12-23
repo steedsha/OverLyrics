@@ -71,6 +71,24 @@ pub(super) use frame_paint::*;
 use state::{MotionSurfaceState, TranslationSyncState, VolumeSyncState, WallpaperRuntimeState};
 pub use types::*;
 
+pub(super) fn effective_mode_for(wp_active: bool, tool_mode: Option<Mode>) -> Mode {
+    if wp_active {
+        Mode::Window
+    } else {
+        tool_mode.unwrap_or(Mode::Window)
+    }
+}
+
+pub(super) fn profile_for_mode(mode: Mode, show_cover: bool) -> &'static str {
+    if matches!(mode, Mode::Mini | Mode::Lyrics) {
+        "mini"
+    } else if show_cover {
+        "cover"
+    } else {
+        "nocover"
+    }
+}
+
 /// Handles, bridges, and pending-launch flags for standalone sidecar/child windows.
 pub(super) struct ChildWindows {
     pub(super) settings_child: Option<AnyWindowHandle>,
@@ -87,6 +105,7 @@ pub(super) struct ChildWindows {
     pub(super) pending_editor_row: Option<usize>,
     pub(super) desktop_rows_cache: Arc<Vec<Row>>,
     pub(super) desktop_candidates_cache: Arc<Vec<PickerEntry>>,
+    pub(super) desktop_manual_search_cache: Arc<Vec<PickerEntry>>,
     pub(super) desktop_candidates_next_ms: f64,
     pub(super) pending_desktop_lyrics: bool,
     pub(super) tray: Option<super::tray::TrayService>,
@@ -107,6 +126,9 @@ pub struct PlayerView {
     settings_host: Option<SettingsHost>,
     children: ChildWindows,
     main_hwnd: Option<isize>,
+    aspect_resize_lock: Option<(Mode, u32)>,
+    pending_lyrics_size_save: Option<((f32, f32), f64)>,
+    pending_lyrics_size_reset: bool,
     window_shadow: oly_ui::window_shadow::WindowShadow,
     wp: WallpaperRuntimeState,
     last_local_scan_version: u64,
@@ -382,6 +404,7 @@ impl PlayerView {
             pending_editor_row: None,
             desktop_rows_cache: Arc::new(Vec::new()),
             desktop_candidates_cache: Arc::new(Vec::new()),
+            desktop_manual_search_cache: Arc::new(Vec::new()),
             desktop_candidates_next_ms: 0.0,
             pending_desktop_lyrics: false,
             tray,
@@ -400,7 +423,7 @@ impl PlayerView {
         } else {
             oly_ui::win32_window::hwnd_from_window(window)
         };
-        let mut this = Self {settings_host:None,children,main_hwnd,window_shadow:oly_ui::window_shadow::WindowShadow::new(),wp:WallpaperRuntimeState::default(),last_local_scan_version:0,pending_import_rx:None,pending_folder_rx:None,pending_apple_login_rx:None,native_background:None,doc_auto_picked:false,auto_pick_persisted:false,qa_frame_sample:None,trans:TranslationSyncState::default(),pending_desktop_cfg_save:None,pressed_candidate:None,
+        let mut this = Self {settings_host:None,children,main_hwnd,aspect_resize_lock:None,pending_lyrics_size_save:None,pending_lyrics_size_reset:false,window_shadow:oly_ui::window_shadow::WindowShadow::new(),wp:WallpaperRuntimeState::default(),last_local_scan_version:0,pending_import_rx:None,pending_folder_rx:None,pending_apple_login_rx:None,native_background:None,doc_auto_picked:false,auto_pick_persisted:false,qa_frame_sample:None,trans:TranslationSyncState::default(),pending_desktop_cfg_save:None,pressed_candidate:None,
             cfg,
             focus: cx.focus_handle(),
             scene: None,
@@ -585,6 +608,17 @@ impl PlayerView {
                 .pointer("/window/alwaysOnTop")
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false);
+            if let Some(lw) = this
+                .settings
+                .config
+                .pointer("/window/lyricsWidth")
+                .and_then(serde_json::Value::as_f64)
+            {
+                let clamped = super::transition::clamp_lyrics_size(lw as f32);
+                if (clamped.0 - super::transition::MINI_WIDTH).abs() > 0.5 {
+                    this.geometry_memory.lyrics_size = Some(clamped);
+                }
+            }
         }
         this.pos_y_params = this.display.spring_params();
         this.prev_playing = this.playing;
@@ -741,27 +775,27 @@ impl PlayerView {
         this
     }
 
+    fn effective_mode(&self) -> Mode {
+        effective_mode_for(self.wp.active, self.tool.mode())
+    }
+
     fn active_profile_for(&self) -> &'static str {
-        if matches!(self.tool.mode(), Some(Mode::Mini | Mode::Lyrics)) {
-            "mini"
-        } else if self.settings.config["display"]["showCover"]
-            .as_bool()
-            .unwrap_or(true)
-        {
-            "cover"
-        } else {
-            "nocover"
-        }
+        profile_for_mode(
+            self.effective_mode(),
+            self.settings.config["display"]["showCover"]
+                .as_bool()
+                .unwrap_or(true),
+        )
     }
 
     fn sync_profile_display(&mut self) {
         if self.settings_host.is_none() {
             self.settings.profile = self.active_profile_for();
             let show_cover = self.settings.config["display"]["showCover"].as_bool().unwrap_or(true);
-            self.settings.display_mode_label = Some(match self.tool.mode() {
-                Some(Mode::Lyrics) => "歌词模式",
-                Some(Mode::Mini) => "迷你模式",
-                Some(Mode::Album) => "封面模式",
+            self.settings.display_mode_label = Some(match self.effective_mode() {
+                Mode::Lyrics => "歌词模式",
+                Mode::Mini => "迷你模式",
+                Mode::Album => "封面模式",
                 _ if show_cover => "窗口模式",
                 _ => "无封面模式",
             });
@@ -982,6 +1016,16 @@ impl PlayerView {
         self.metrics_for_mode(self.tool.mode().unwrap_or(Mode::Window), window, cx)
     }
 
+    pub(super) fn is_lyrics_fusion(&self, mode: Mode) -> bool {
+        mode == Mode::Lyrics
+            && !self.wp.active
+            && self.settings_host.is_none()
+            && self.display.immersion_background
+            && self.display.immersion_compact
+            && self.display.uses_fusion()
+            && self.has_any_cover()
+    }
+
     fn metrics_for_mode(&self, mode: Mode, window: &Window, cx: &App) -> Metrics {
         let size = window.viewport_size();
         let (w, h) = (f32::from(size.width), f32::from(size.height));
@@ -1003,7 +1047,11 @@ impl PlayerView {
         }
         let mut m = model::metrics(w, h, screen, window.is_fullscreen(), &display_for_layout);
         if matches!(mode, Mode::Mini | Mode::Album | Mode::Lyrics) {
-            m = model::compact_metrics(w, h, mode == Mode::Lyrics, &self.display);
+            m = if self.is_lyrics_fusion(mode) {
+                model::compact_lyrics_fusion_metrics(w, h, &self.display)
+            } else {
+                model::compact_metrics(w, h, mode == Mode::Lyrics, &self.display)
+            };
             if mode == Mode::Album {
                 m.cover = Box4::new(0.0, 0.0, w, h);
                 m.art_height = h;

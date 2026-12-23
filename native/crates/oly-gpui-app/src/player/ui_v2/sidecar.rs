@@ -109,6 +109,11 @@ impl SidecarDdaGlass {
                 theme_mode,
                 opacity,
             )?;
+            if let Some(panel) = self.panel.as_mut() {
+                if let Some(err) = panel.take_error() {
+                    log::warn!("sidecar popover glass error: {err}");
+                }
+            }
             Some(SidecarDdaFrame {
                 dda_surface: dda_frame.surface,
                 glass,
@@ -133,6 +138,11 @@ impl SidecarDdaGlass {
                 bucketed,
                 opacity,
             )?;
+            if let Some(panel) = self.panel.as_mut() {
+                if let Some(err) = panel.take_error() {
+                    log::warn!("sidecar bar glass error: {err}");
+                }
+            }
             Some(SidecarDdaFrame {
                 dda_surface: dda_frame.surface,
                 glass,
@@ -303,7 +313,20 @@ impl SidecarPopoverHost {
         self.guard.was_active = false;
         self.motion = oly_ui::panel_motion::PanelMotion::default();
         self.last_ms = None;
+        // Release per-window GPU glass & DdaHub registration while hidden so pooled
+        // popovers do not pin a 4K desktop copy in VRAM.
+        self.dda_glass.backdrop.destroy(window);
+        if let Some(mut old) = self.dda_glass.panel.take() {
+            old.destroy(window);
+        }
+        self.dda_glass.frames = 0;
+        self.dda_glass.pacer.reset();
+        self.dda_glass.poll_pending = false;
         if let Some(hwnd) = oly_ui::win32_window::hwnd_from_window(window) {
+            if self.dda_glass.exclude_applied {
+                oly_ui::win32_window::set_exclude_from_capture(hwnd, false);
+                self.dda_glass.exclude_applied = false;
+            }
             oly_ui::win32_window::set_popover_visible(hwnd, false, false);
         }
     }
@@ -411,7 +434,7 @@ impl SidecarPopoverHost {
             animating,
             dda_enabled,
             dda_frame.as_ref(),
-            Some(std::time::Duration::from_millis(120)),
+            Some(std::time::Duration::from_millis(if dda_enabled { 120 } else { 250 })),
             get_glass,
             &mut self.dda_glass,
         );

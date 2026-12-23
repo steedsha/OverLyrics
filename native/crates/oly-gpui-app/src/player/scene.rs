@@ -130,6 +130,7 @@ pub struct FusionFrame {
     pub enter_alpha: f32,
     pub pump_motion: bool,
     pub lyrics_x_norm: f32,
+    pub vertical_split_y: Option<f32>,
     pub center_t: f32,
     pub poster_beat_wobble: f32,
     pub cover_fade: f32,
@@ -146,6 +147,7 @@ impl Default for FusionFrame {
             enter_alpha: 1.0,
             pump_motion: true,
             lyrics_x_norm: 0.490,
+            vertical_split_y: None,
             center_t: 0.0,
             poster_beat_wobble: 0.55,
             cover_fade: 1.0,
@@ -163,6 +165,7 @@ pub struct PlayerScene {
     fusion: Option<FusionCompositor>,
     video_sampler: Option<VideoFrameSampler>,
     fusion_static_cover: Option<StaticCoverTexture>,
+    fusion_static_cover_gen: Option<u64>,
     fusion_prev_cover: Option<StaticCoverTexture>,
     fusion_last_cover_sig: Option<(usize, u64)>,
     static_prepared: Option<Arc<PreparedArtwork>>,
@@ -194,6 +197,7 @@ struct MotionCover {
     last_now_ms: Option<f64>,
     frame_rendered: bool,
     last_rendered_pts_ms: Option<i64>,
+    track_gen: Option<u64>,
 }
 
 impl PlayerScene {
@@ -210,6 +214,7 @@ impl PlayerScene {
             fusion: None,
             video_sampler: None,
             fusion_static_cover: None,
+            fusion_static_cover_gen: None,
             fusion_prev_cover: None,
             fusion_last_cover_sig: None,
             static_prepared: None,
@@ -294,6 +299,7 @@ impl PlayerScene {
 
     pub fn clear_static_cover(&mut self) {
         self.fusion_static_cover = None;
+        self.fusion_static_cover_gen = None;
         self.fusion_prev_cover = None;
         self.fusion_last_cover_sig = None;
         self.static_prepared = None;
@@ -360,7 +366,15 @@ impl PlayerScene {
 
     /// Install a decoded cover as the immersion background's artwork.
     pub fn set_cover(&mut self, cover: &Cover) -> Result<()> {
-        self.set_cover_with_options(cover, true, true)
+        self.set_cover_with_options(cover, None, true, true)
+    }
+
+    /// Updates the track generation tag on the current static cover without re-uploading
+    /// (used when a same-album track shares the identical decoded cover signature).
+    pub fn set_static_cover_gen(&mut self, track_gen: Option<u64>) {
+        if self.fusion_static_cover.is_some() {
+            self.fusion_static_cover_gen = track_gen;
+        }
     }
 
     /// Install a decoded cover, optionally skipping `BackgroundRenderer::set_artwork`
@@ -371,6 +385,7 @@ impl PlayerScene {
     pub fn set_cover_with_options(
         &mut self,
         cover: &Cover,
+        track_gen: Option<u64>,
         update_background: bool,
         retire_motion: bool,
     ) -> Result<()> {
@@ -379,51 +394,33 @@ impl PlayerScene {
         if update_background {
             self.video_sync.reset();
         }
-        if self.fusion_last_cover_sig != Some(cover.sig) || self.fusion_static_cover.is_none() {
+        let same_sig =
+            self.fusion_last_cover_sig == Some(cover.sig) && self.fusion_static_cover.is_some();
+        if retire_motion {
+            // Always retire outgoing motion even on same-sig album switches so stale
+            // video can never stay frozen over the incoming track.
+            self.clear_motion();
+        }
+        if !same_sig {
             match StaticCoverTexture::from_rgba(&self.device, &cover.rgba) {
                 Ok(tex) => {
-                    // On track switch while a previous motion cover was frozen on screen,
-                    // snapshot its final GPU frame as `fusion_prev_cover` and retire the old
-                    // decoder cleanly so the new track crossfades directly from the motion frame
-                    // without flashing back to the previous track's static art.
-                    let mut captured_motion = None;
-                    if retire_motion {
-                        if let Some(video) = self.video.as_ref().filter(|v| v.frame_rendered) {
-                            let avg = if self.video_sync.is_synced() {
-                                self.video_sync.avg_luma()
-                            } else {
-                                self.fusion_smoother.avg_luma
-                            };
-                            let bot = if self.video_sync.is_synced() {
-                                self.video_sync.bottom_luma()
-                            } else {
-                                self.fusion_smoother.bottom_luma
-                            };
-                            captured_motion = StaticCoverTexture::from_texture_copy(
-                                &self.device,
-                                &self.context,
-                                &video.renderer.output_texture(),
-                                avg,
-                                bot,
-                            )
-                            .ok();
-                            self.clear_motion();
-                        }
-                    }
-                    self.fusion_prev_cover =
-                        captured_motion.or_else(|| self.fusion_static_cover.take());
+                    self.fusion_prev_cover = self.fusion_static_cover.take();
                     if self.fusion_prev_cover.is_none() {
                         self.fusion_smoother = FusionSmoother::new(tex.avg_luma, tex.bottom_luma);
                     }
                     self.fusion_static_cover = Some(tex);
+                    self.fusion_static_cover_gen = track_gen;
                     self.fusion_last_cover_sig = Some(cover.sig);
                 }
                 Err(err) => {
                     log::warn!("fusion static cover upload failed: {err:#}");
                     self.fusion_static_cover = None;
+                    self.fusion_static_cover_gen = None;
                     self.fusion_last_cover_sig = None;
                 }
             }
+        } else {
+            self.fusion_static_cover_gen = track_gen;
         }
         if update_background {
             if let Some(background) = self.background.as_mut() {
@@ -447,20 +444,21 @@ impl PlayerScene {
 
     /// Open a motion cover synced to `lyric_ms + MOTION_LEAD_MS`. Idempotent for the same path.
     pub fn open_motion(&mut self, path: &Path) -> Result<()> {
-        self.open_motion_mode(path, false)
+        self.open_motion_mode(path, false, None)
     }
 
     /// Open a motion cover that loops continuously from EOF back to `0 ms`.
-    pub fn open_motion_looped(&mut self, path: &Path) -> Result<()> {
-        self.open_motion_mode(path, true)
+    pub fn open_motion_looped(&mut self, path: &Path, track_gen: Option<u64>) -> Result<()> {
+        self.open_motion_mode(path, true, track_gen)
     }
 
-    fn open_motion_mode(&mut self, path: &Path, looped: bool) -> Result<()> {
-        if self
+    fn open_motion_mode(&mut self, path: &Path, looped: bool, track_gen: Option<u64>) -> Result<()> {
+        if let Some(v) = self
             .video
-            .as_ref()
-            .is_some_and(|v| v.path == path && v.looped == looped)
+            .as_mut()
+            .filter(|v| v.path == path && v.looped == looped)
         {
+            v.track_gen = track_gen;
             return Ok(());
         }
         self.video = None;
@@ -488,6 +486,7 @@ impl PlayerScene {
             last_now_ms: None,
             frame_rendered: false,
             last_rendered_pts_ms: None,
+            track_gen,
         });
         self.video_sync.reset();
         Ok(())
@@ -641,63 +640,99 @@ impl PlayerScene {
             }
         }
         if let Some(video) = self.video.as_mut() {
-            let dt = video
-                .last_now_ms
-                .map(|prev| (now_ms - prev).clamp(0.0, 200.0))
-                .unwrap_or(0.0);
-            video.last_now_ms = Some(now_ms);
-            let target = if video.looped {
-                if playing {
-                    video.playhead_ms = (video.playhead_ms.max(0.0) + dt).max(0.0);
-                } else if video.playhead_ms < 0.0 {
-                    video.playhead_ms = 0.0;
-                }
-                video.playhead_ms
+            if !fusion_cfg.pump_motion {
+                // Keep playhead paused while decoding is suspended (e.g. Mode::Lyrics)
+                // so returning to fullscreen never jumps far past the loop duration.
+                video.last_now_ms = None;
             } else {
-                lyric_ms + MOTION_LEAD_MS
-            };
-            let need_pump = fusion_cfg.pump_motion
-                && if video.looped {
+                let dt = video
+                    .last_now_ms
+                    .map(|prev| (now_ms - prev).clamp(0.0, 200.0))
+                    .unwrap_or(0.0);
+                video.last_now_ms = Some(now_ms);
+                let target = if video.looped {
+                    if playing {
+                        video.playhead_ms = (video.playhead_ms.max(0.0) + dt).max(0.0);
+                    } else if video.playhead_ms < 0.0 {
+                        video.playhead_ms = 0.0;
+                    }
+                    video.playhead_ms
+                } else {
+                    lyric_ms + MOTION_LEAD_MS
+                };
+                let need_pump = if video.looped {
                     playing || !video.frame_rendered
                 } else {
                     (video.playhead_ms - target).abs() >= 0.5 || playing
                 };
-            if need_pump {
-                video
-                    .decoder
-                    .pump(MediaMs::from_millis(target.max(0.0) as i64))?;
-                if video.looped && video.decoder.at_eof() && video.decoder.pending() == 0 {
-                    video.playhead_ms = 0.0;
-                    video.just_restarted = true;
-                    video.last_rendered_pts_ms = None;
-                    let seek_ok = video.decoder.seek(MediaMs::from_millis(0)).is_ok()
-                        && video.decoder.pump(MediaMs::from_millis(0)).is_ok()
-                        && video.decoder.pending() > 0;
-                    if !seek_ok {
-                        // Fragmented MP4s without a seek index can reject SetCurrentPosition(0);
-                        // reopen the local cached clip cleanly instead of dropping back to static.
-                        video.decoder.open(&video.path)?;
-                        video.decoder.pump(MediaMs::from_millis(0))?;
-                    }
-                }
-                if let Some(sample) = video.decoder.front() {
-                    let pts = sample.pts_ms.millis();
-                    if video.looped && video.just_restarted {
-                        if (pts as f64) > video.playhead_ms {
-                            video.playhead_ms = pts as f64;
-                        }
-                        video.just_restarted = false;
-                    }
-                    if video.last_rendered_pts_ms != Some(pts) || !video.frame_rendered {
+                if need_pump {
+                    let device = &self.device;
+                    let context = &self.context;
+                    let video_res: Result<()> = (|| {
                         video
-                            .renderer
-                            .render_nv12_texture(&self.context, &sample.texture)?;
-                        video.last_rendered_pts_ms = Some(pts);
-                        video.frame_rendered = true;
+                            .decoder
+                            .pump(MediaMs::from_millis(target.max(0.0) as i64))?;
+                        if video.looped && video.decoder.at_eof() && video.decoder.pending() == 0 {
+                            video.playhead_ms = 0.0;
+                            video.just_restarted = true;
+                            video.last_rendered_pts_ms = None;
+                            let seek_ok = video.decoder.seek(MediaMs::from_millis(0)).is_ok()
+                                && video.decoder.pump(MediaMs::from_millis(0)).is_ok()
+                                && video.decoder.pending() > 0;
+                            if !seek_ok {
+                                // Fragmented MP4s without a seek index can reject SetCurrentPosition(0);
+                                // reopen the local cached clip cleanly instead of dropping back to static.
+                                video.decoder.open(&video.path)?;
+                                video.decoder.pump(MediaMs::from_millis(0))?;
+                            }
+                        }
+                        if let Some(sample) = video.decoder.front() {
+                            let pts = sample.pts_ms.millis();
+                            if video.looped && video.just_restarted {
+                                if (pts as f64) > video.playhead_ms {
+                                    video.playhead_ms = pts as f64;
+                                }
+                                video.just_restarted = false;
+                            }
+                            if video.renderer.size() != (sample.width, sample.height)
+                                && let Some(info) = video.decoder.info()
+                            {
+                                let space = oly_render::video::ColourSpace {
+                                    matrix: info.colour.matrix,
+                                    range: info.colour.range,
+                                    transfer: info.colour.transfer.to_string(),
+                                };
+                                video.renderer = VideoRenderer::new(
+                                    device,
+                                    context,
+                                    sample.width,
+                                    sample.height,
+                                    &space,
+                                )?;
+                                video.last_rendered_pts_ms = None;
+                            }
+                            if video.last_rendered_pts_ms != Some(pts) || !video.frame_rendered {
+                                video
+                                    .renderer
+                                    .render_nv12_texture(context, &sample.texture)?;
+                                video.last_rendered_pts_ms = Some(pts);
+                                video.frame_rendered = true;
+                            }
+                        }
+                        if !video.looped {
+                            video.playhead_ms = target;
+                        }
+                        Ok(())
+                    })();
+                    if let Err(err) = video_res {
+                        // Never abort scene.tick on motion decoder errors, or Fusion
+                        // stays frozen on plain BackgroundRenderer until manual reset.
+                        log::warn!(
+                            "motion cover tick failed ({}); falling back to static artwork: {err:#}",
+                            video.path.display()
+                        );
+                        self.clear_motion();
                     }
-                }
-                if !video.looped {
-                    video.playhead_ms = target;
                 }
             }
         }
@@ -810,7 +845,13 @@ impl PlayerScene {
                 ) = if let Some(video) = self.video.as_ref().filter(|v| v.frame_rendered) {
                     let ma = fusion_cfg.motion_alpha.clamp(0.0, 1.0);
                     let vid_size = video.renderer.size();
-                    let (a_srv, b_srv, b_alpha, a_size, b_size, m_blend) = if ma < 0.999 {
+                    // Invariant: NEVER blend a previous track's static cover beneath a new
+                    // track's motion cover during fade-in.
+                    let same_track_static =
+                        can_blend_static_under_motion(self.fusion_static_cover_gen, video.track_gen);
+                    let (a_srv, b_srv, b_alpha, a_size, b_size, m_blend) = if ma < 0.999
+                        && same_track_static
+                    {
                         if let Some(sc) = self.fusion_static_cover.as_ref() {
                             (
                                 sc.srv(),
@@ -926,7 +967,11 @@ impl PlayerScene {
                         self.fusion_smoother.spill_strength,
                     ],
                     layout: [
-                        fusion_cfg.lyrics_x_norm.clamp(0.42, 0.65),
+                        if let Some(vy) = fusion_cfg.vertical_split_y {
+                            -vy.clamp(0.35, 0.70)
+                        } else {
+                            fusion_cfg.lyrics_x_norm.clamp(0.42, 0.65)
+                        },
                         fusion_cfg.center_t.clamp(0.0, 1.0),
                         poster_b_alpha,
                         fusion_cfg.enter_alpha.clamp(0.0, 1.0),
@@ -978,6 +1023,15 @@ impl Drop for PlayerScene {
         self.audio = None;
         self.clear_motion();
     }
+}
+
+/// Invariant: only composite `fusion_static_cover` underneath a fading-in motion cover
+/// when both assets belong to the same track generation (never cross-blend two tracks).
+pub(crate) fn can_blend_static_under_motion(
+    static_gen: Option<u64>,
+    video_gen: Option<u64>,
+) -> bool {
+    static_gen == video_gen
 }
 
 #[cfg(test)]

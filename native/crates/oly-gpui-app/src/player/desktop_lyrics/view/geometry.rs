@@ -332,11 +332,26 @@ pub fn resolve_restored_origin(
     window: &Window,
     cx: &App,
 ) -> ((f32, f32), Option<DisplayId>) {
+    let sf = window.scale_factor().max(0.5);
+    let hwnd = win32_window::hwnd_from_window(window).unwrap_or(0);
+    resolve_restored_origin_cx(saved, w, h, orientation, sf, hwnd, cx)
+}
+
+/// Window-handle-free variant of [`resolve_restored_origin`] so tray/background
+/// actions can open Desktop Lyrics even when the main window is minimized or hidden.
+pub fn resolve_restored_origin_cx(
+    saved: Option<(f32, f32)>,
+    w: f32,
+    h: f32,
+    orientation: DesktopOrientation,
+    scale_factor: f32,
+    fallback_hwnd: isize,
+    cx: &App,
+) -> ((f32, f32), Option<DisplayId>) {
     if orientation.is_taskbar() {
-        let sf = window.scale_factor().max(0.5);
-        let hwnd = win32_window::hwnd_from_window(window).unwrap_or(0);
+        let sf = scale_factor.max(0.5);
         if let Some((tx, ty, _, _, _)) =
-            taskbar_target_rect_logical(saved.map(|p| p.0), Some(w), sf, hwnd)
+            taskbar_target_rect_logical(saved.map(|p| p.0), Some(w), sf, fallback_hwnd)
         {
             return ((tx, ty), cx.primary_display().map(|d| d.id()));
         }
@@ -372,7 +387,7 @@ pub fn resolve_restored_origin(
             return (pos, Some(did));
         }
     }
-    if let Some(primary) = cx.primary_display().or_else(|| window.display(cx)) {
+    if let Some(primary) = cx.primary_display().or_else(|| displays.first().cloned()) {
         let vb = primary.visible_bounds();
         let dx = f32::from(vb.origin.x);
         let dy = f32::from(vb.origin.y);
@@ -387,8 +402,15 @@ pub fn resolve_restored_origin(
         let max_y = (dy + dh - h).max(dy);
         return ((def_x.clamp(dx, max_x), def_y.clamp(dy, max_y)), Some(primary.id()));
     }
-    let def = default_origin_for(orientation, window, cx);
-    (clamp_origin(def.0, def.1, w, h, window, cx), window.display(cx).map(|d| d.id()))
+    let (def_x, def_y) = match orientation {
+        DesktopOrientation::Horizontal => ((1920.0 - w) * 0.5, 1080.0 - h - 72.0),
+        DesktopOrientation::Vertical => (1920.0 - w - 28.0, (1080.0 - h) * 0.5),
+        DesktopOrientation::Taskbar => (16.0, 1080.0 - h),
+    };
+    (
+        (def_x.clamp(0.0, (1920.0 - w).max(0.0)), def_y.clamp(0.0, (1080.0 - h).max(0.0))),
+        None,
+    )
 }
 
 pub(in crate::player::desktop_lyrics) fn snap_axis(

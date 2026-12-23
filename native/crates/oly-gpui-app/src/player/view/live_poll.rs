@@ -85,6 +85,7 @@ impl PlayerView {
         }
         self.motion_size = (0, 0);
         self.motion_art.pending_path = None;
+        self.motion_art.video_gen = None;
     }
 
     pub(super) fn poll_live(&mut self, mono_now: f64, live_now: f64) {
@@ -236,6 +237,7 @@ impl PlayerView {
             self.close_manual_search_page();
             self.manual_search_candidates.clear();
             self.manual_search_submitted = false;
+            self.children.desktop_candidates_next_ms = 0.0;
             self.doc = None; self.doc_provider.clear();self.doc_identity=None; self.doc_auto_picked=false; self.auto_pick_persisted=false; self.lines.clear(); self.rows.clear(); self.trans.rows_rev = self.trans.rows_rev.wrapping_add(1); self.amll_doc_rev = self.amll_doc_rev.wrapping_add(1); self.children.desktop_rows_cache = Arc::new(Vec::new());
             self.lyrics_auto_hidden = idle_reset;
             self.lyrics_user_force_shown = false;
@@ -286,6 +288,7 @@ impl PlayerView {
             }
         }
         if let Some(answer) = answer {
+            self.children.desktop_candidates_next_ms = 0.0;
             if answer.is_raw_search {
                 self.manual_search_candidates = answer.candidates;
                 self.manual_search_searching = answer.searching;
@@ -446,6 +449,69 @@ impl PlayerView {
                 }
             }
         }
+        if track_meta.is_none() {
+            if let Some(live) = self.live.as_ref() {
+                live.motion.cancel();
+            }
+            self.motion_art.pending_path = None;
+            self.motion_art.debounce_deadline_ms = None;
+            self.motion_art.dispatched = None;
+            self.motion_art.fade = 0.0;
+            self.motion_art.frozen_for_switch = false;
+            self.motion_art.frozen_since_ms = None;
+            self.motion_art.needs_clear = true;
+        } else if after_gen != prev_gen {
+            if let Some(live) = self.live.as_ref() {
+                live.motion.cancel();
+            }
+            self.motion_art.pending_path = None;
+            self.motion_art.debounce_deadline_ms = None;
+            self.motion_art.dispatched = None;
+            // Immediately retire the outgoing track's motion cover on track switch so
+            // stale video can never stay visible over or compete with the incoming cover.
+            self.motion_art.fade = 0.0;
+            self.motion_art.frozen_for_switch = false;
+            self.motion_art.frozen_since_ms = None;
+            self.motion_art.video_gen = None;
+            self.motion_art.needs_clear = true;
+            if let Some(scene) = self.scene.as_mut() {
+                scene.clear_motion();
+            }
+        } else if !self.display.motion_cover && self.motion_art.last_enabled {
+            if let Some(live) = self.live.as_ref() {
+                live.motion.cancel();
+            }
+            self.motion_art.pending_path = None;
+            self.motion_art.debounce_deadline_ms = None;
+            self.motion_art.dispatched = None;
+            self.motion_art.frozen_for_switch = false;
+            self.motion_art.frozen_since_ms = None;
+        } else if self.display.motion_ultra_hevc != self.motion_art.last_ultra_hevc {
+            if let Some(live) = self.live.as_ref() {
+                live.motion.cancel();
+            }
+            self.motion_art.pending_path = None;
+            self.motion_art.debounce_deadline_ms = None;
+            self.motion_art.dispatched = None;
+            self.motion_art.frozen_for_switch = false;
+            self.motion_art.frozen_since_ms = None;
+            self.motion_art.needs_clear = true;
+        }
+        // Watchdog: never leave an outgoing motion cover frozen for >1.5s if SMTC delivers no cover.
+        if self.motion_art.frozen_for_switch
+            && self
+                .motion_art
+                .frozen_since_ms
+                .is_some_and(|t| mono_now - t >= 1500.0)
+        {
+            self.motion_art.fade = 0.0;
+            self.motion_art.frozen_for_switch = false;
+            self.motion_art.frozen_since_ms = None;
+            self.motion_art.needs_clear = true;
+            self.motion_art.video_gen = None;
+        }
+        self.motion_art.last_enabled = self.display.motion_cover;
+        self.motion_art.last_ultra_hevc = self.display.motion_ultra_hevc;
         let active_motion_for_gen = after_gen == prev_gen
             && !self.motion_art.frozen_for_switch
             && self.motion_art.dispatched.as_ref().is_some_and(|d| d.0 == after_gen)
@@ -474,7 +540,7 @@ impl PlayerView {
                     && self.motion_art.bg_cover_gen != Some(after_gen)
                     && !motion_won_this_gen =>
                 {
-                    self.clear_stale_cover_card_only();
+                    self.clear_stale_cover();
                 }
                 None => {}
             }
@@ -489,54 +555,6 @@ impl PlayerView {
         if (after_gen != prev_gen || (reset && !idle_reset)) && track_meta.is_some() {
             self.island_wake_ms = self.now_ms();
         }
-        if track_meta.is_none() {
-            if let Some(live) = self.live.as_ref() {
-                live.motion.cancel();
-            }
-            self.motion_art.pending_path = None;
-            self.motion_art.debounce_deadline_ms = None;
-            self.motion_art.dispatched = None;
-            self.motion_art.fade = 0.0;
-            self.motion_art.frozen_for_switch = false;
-            self.motion_art.needs_clear = true;
-        } else if after_gen != prev_gen {
-            if let Some(live) = self.live.as_ref() {
-                live.motion.cancel();
-            }
-            self.motion_art.pending_path = None;
-            self.motion_art.debounce_deadline_ms = None;
-            self.motion_art.dispatched = None;
-            // Freeze the outgoing motion cover's final frame until the incoming track's
-            // cover arrives so switching tracks never flashes back to the previous static art.
-            let has_visible_motion = self.motion_art.fade > 0.05
-                && self.scene.as_ref().is_some_and(PlayerScene::has_motion_frame);
-            if has_visible_motion {
-                self.motion_art.frozen_for_switch = true;
-            } else {
-                self.motion_art.fade = 0.0;
-                self.motion_art.frozen_for_switch = false;
-                self.motion_art.needs_clear = true;
-            }
-        } else if !self.display.motion_cover && self.motion_art.last_enabled {
-            if let Some(live) = self.live.as_ref() {
-                live.motion.cancel();
-            }
-            self.motion_art.pending_path = None;
-            self.motion_art.debounce_deadline_ms = None;
-            self.motion_art.dispatched = None;
-            self.motion_art.frozen_for_switch = false;
-        } else if self.display.motion_ultra_hevc != self.motion_art.last_ultra_hevc {
-            if let Some(live) = self.live.as_ref() {
-                live.motion.cancel();
-            }
-            self.motion_art.pending_path = None;
-            self.motion_art.debounce_deadline_ms = None;
-            self.motion_art.dispatched = None;
-            self.motion_art.frozen_for_switch = false;
-            self.motion_art.needs_clear = true;
-        }
-        self.motion_art.last_enabled = self.display.motion_cover;
-        self.motion_art.last_ultra_hevc = self.display.motion_ultra_hevc;
         // Keep the current track's motion cover alive across compact modes (including
         // Mode::Lyrics, where frame pumping simply pauses) so returning to Window mode
         // never flashes static artwork waiting for a 700ms debounce + decoder reopen.
@@ -727,25 +745,16 @@ impl PlayerView {
                 .is_some_and(|s| s.has_static_cover() || s.has_motion_frame())
     }
 
-    pub(super) fn clear_stale_cover_card_only(&mut self) {
-        self.cover = None;
-        self.cover_accent_hex = None;
-        self.motion_art.bg_cover_hash = None;
-        self.motion_art.bg_cover_gen = None;
-        self.motion_art.cover_fade = 1.0;
-        self.cover_dirty = true;
-        if let Some(scene) = self.scene.as_mut() {
-            scene.clear_static_cover();
-        }
-    }
-
     pub(super) fn clear_stale_cover(&mut self) {
         self.cover = None;
         self.cover_accent_hex = None;
         self.motion_art.bg_cover_hash = None;
         self.motion_art.bg_cover_gen = None;
         self.motion_art.cover_fade = 1.0;
+        self.motion_art.fade = 0.0;
         self.motion_art.frozen_for_switch = false;
+        self.motion_art.frozen_since_ms = None;
+        self.motion_art.video_gen = None;
         self.cover_dirty = true;
         if let Some(scene) = self.scene.as_mut() {
             scene.clear_cover();
@@ -753,11 +762,30 @@ impl PlayerView {
     }
 
     pub(super) fn install_cover(&mut self, cover: &Cover, track_gen: Option<u64>, update_background: bool) {
+        let retire_motion = state::should_retire_motion(
+            update_background,
+            self.motion_art.frozen_for_switch,
+            self.motion_art.video_gen,
+            track_gen,
+        );
         if self.motion_art.bg_cover_hash == Some(cover.sig)
             && (self.cover_surface.is_some() || self.cover.is_some())
         {
             if track_gen.is_some() {
                 self.motion_art.bg_cover_gen = track_gen;
+            }
+            if retire_motion {
+                self.motion_art.fade = 0.0;
+                self.motion_art.frozen_for_switch = false;
+                self.motion_art.frozen_since_ms = None;
+                self.motion_art.needs_clear = false;
+                self.motion_art.video_gen = None;
+                if let Some(scene) = self.scene.as_mut() {
+                    scene.clear_motion();
+                }
+            }
+            if let Some(scene) = self.scene.as_mut() {
+                scene.set_static_cover_gen(track_gen);
             }
             return;
         }
@@ -771,16 +799,19 @@ impl PlayerView {
         if track_gen.is_some() {
             self.motion_art.bg_cover_gen = track_gen;
         }
-        let retire_motion = update_background && self.motion_art.frozen_for_switch;
         if retire_motion {
             self.motion_art.fade = 0.0;
             self.motion_art.frozen_for_switch = false;
+            self.motion_art.frozen_since_ms = None;
             self.motion_art.needs_clear = false;
+            self.motion_art.video_gen = None;
         }
         let Some(scene) = self.scene.as_mut() else {
             return;
         };
-        if let Err(error) = scene.set_cover_with_options(cover, update_background, retire_motion) {
+        if let Err(error) =
+            scene.set_cover_with_options(cover, track_gen, update_background, retire_motion)
+        {
             log::warn!("background artwork: {error:#}");
         }
         self.cover_dirty = true;

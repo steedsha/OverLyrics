@@ -225,6 +225,28 @@ fn timing_badge(candidate: &Candidate) -> Option<&'static str> {
     }
 }
 
+/// Formats the compact "source · timing" label shared by main, taskbar, and wallpaper menus.
+pub fn format_lyrics_summary(source: &str, timing: Option<&str>) -> String {
+    let prov = match source.trim().to_ascii_lowercase().as_str() {
+        "qq" | "qqmusic" => "QQ",
+        "netease" | "ncm" => "网易云",
+        "amll" | "amlldb" | "amll-ttml-db" => "AMLL",
+        "apple" | "applemusic" => "Apple",
+        "kugou" => "酷狗",
+        "musixmatch" => "MXM",
+        "lrclib" => "LRCLIB",
+        "custom" => "本地",
+        _ => "",
+    };
+    let timing = timing.unwrap_or("").trim();
+    match (prov.is_empty(), timing.is_empty()) {
+        (false, false) => format!("{prov} · {timing}"),
+        (false, true) => prov.to_string(),
+        (true, false) => timing.to_string(),
+        (true, true) => String::new(),
+    }
+}
+
 fn duration_text(candidate: &Candidate) -> Option<String> {
     let seconds = candidate.duration_sec.filter(|n| n.is_finite() && *n >= 0.0)
         .or_else(|| candidate.duration_ms.filter(|n| n.is_finite() && *n >= 0.0).map(|n| n / 1000.0))?;
@@ -242,6 +264,15 @@ mod tests {
 
     fn candidate(source: &str, id: &str, percent: Option<f64>) -> Candidate {
         Candidate { source: source.into(), id: id.into(), title: "Song".into(), percent, ..Default::default() }
+    }
+
+    #[test]
+    fn format_lyrics_summary_unifies_provider_and_timing() {
+        assert_eq!(format_lyrics_summary("applemusic", Some("逐字")), "Apple · 逐字");
+        assert_eq!(format_lyrics_summary("qq", Some("逐行")), "QQ · 逐行");
+        assert_eq!(format_lyrics_summary("amlldb", Some("逐字")), "AMLL · 逐字");
+        assert_eq!(format_lyrics_summary("custom", None), "本地");
+        assert_eq!(format_lyrics_summary("", Some("逐行")), "逐行");
     }
 
     #[test]

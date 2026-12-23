@@ -162,6 +162,7 @@ impl AmllLyricsBridge {
         m: &Metrics,
         display: &Display,
         mode: Mode,
+        lyrics_fusion: bool,
         immersion: bool,
         has_dda_window_glass: bool,
         wallpaper_mode: bool,
@@ -191,8 +192,13 @@ impl AmllLyricsBridge {
         let dpr = scale_factor.clamp(0.5, 4.0);
         let snap_px = |v: f32| (v * dpr).round() / dpr;
         let pad_x = m.lyrics.x.min((m.win_w - m.lyrics.right()).max(0.0)).clamp(0.0, 48.0);
-        let lyric_h =
-            (m.lyrics.h - if mode == Mode::Lyrics && chrome_visible { 164.0 } else { 0.0 }).max(1.0);
+        let lyric_h = (m.lyrics.h
+            - if mode == Mode::Lyrics && chrome_visible && !lyrics_fusion {
+                164.0 * m.ui_scale
+            } else {
+                0.0
+            })
+        .max(1.0);
         let rx = snap_px((m.lyrics.x - pad_x).max(0.0));
         let ry = snap_px(m.lyrics.y);
         let phys_w = ((m.lyrics.w + pad_x * 2.0).min((m.win_w - rx).max(1.0)) * dpr)
@@ -213,6 +219,7 @@ impl AmllLyricsBridge {
             display,
             m,
             mode,
+            lyrics_fusion,
             has_duet,
             pad_x,
             light_window,
@@ -392,6 +399,7 @@ pub(crate) fn build_style_and_motion(
     d: &Display,
     m: &Metrics,
     mode: Mode,
+    lyrics_fusion: bool,
     has_duet: bool,
     padding_x: f32,
     light_window: bool,
@@ -440,8 +448,12 @@ pub(crate) fn build_style_and_motion(
         line_height_em: d.line_height_em,
         line_gap,
         trans_gap,
-        anchor_fraction: (d.top_offset / 100.0).clamp(0.10, 0.85),
-        anchor_top_pad_px: super::model::row_padding(m, d, false),
+        anchor_fraction: (d.top_offset / 100.0).clamp(0.0, 0.85),
+        anchor_top_pad_px: if lyrics_fusion {
+            super::model::row_padding(m, d, false).max(m.feather_px + 2.0 * m.ui_scale)
+        } else {
+            super::model::row_padding(m, d, false)
+        },
         anchor_viewport_h: m.lyrics.h,
         duet_width_fraction: 0.85,
         padding_x,
@@ -461,6 +473,7 @@ pub(crate) fn build_style_and_motion(
         trans_active_alpha: d.trans_current,
         trans_inactive_alpha: d.trans_opacity,
         bg_scale: d.bg_scale,
+        bg_trans_scale: d.bg_trans_scale,
         bg_opacity: d.bg_opacity,
     };
     let motion = MotionConfig {
@@ -492,11 +505,10 @@ pub(super) fn create_amll_renderer(
         LyricSurfaceRenderer::from_device_with_font_files(device, context, mapped_paths)
     } else {
         let blobs = super::fonts::decompress_embedded_fonts();
-        let refs: Vec<&[u8]> = blobs.iter().map(Vec::as_slice).collect();
-        if refs.is_empty() {
+        if blobs.is_empty() {
             LyricSurfaceRenderer::from_device(device, context)
         } else {
-            LyricSurfaceRenderer::from_device_with_fonts(device, context, &refs)
+            LyricSurfaceRenderer::from_device_with_owned_fonts(device, context, blobs)
         }
     };
     match created {
@@ -541,7 +553,7 @@ mod tests {
         let m = super::super::model::metrics(1272.0, 843.0, (1920.0, 1080.0), false, &d);
 
         let (style_light, motion) =
-            build_style_and_motion(&d, &m, Mode::Window, false, 18.0, true, false);
+            build_style_and_motion(&d, &m, Mode::Window, false, false, 18.0, true, false);
         assert_eq!(style_light.align, LineAlign::Right);
         assert!(style_light.text_rgb[0] < 0.2);
         assert!(style_light.balanced_wrap);
@@ -555,18 +567,30 @@ mod tests {
         // No-cover window mode auto-centers when not a duet (matches classic).
         d.show_cover = false;
         let (style_centered, _) =
-            build_style_and_motion(&d, &m, Mode::Window, false, 18.0, false, false);
+            build_style_and_motion(&d, &m, Mode::Window, false, false, 18.0, false, false);
         assert_eq!(style_centered.align, LineAlign::Center);
         let (style_duet, _) =
-            build_style_and_motion(&d, &m, Mode::Window, true, 18.0, false, false);
+            build_style_and_motion(&d, &m, Mode::Window, false, true, 18.0, false, false);
         assert_eq!(style_duet.align, LineAlign::Right);
         assert!(style_duet.duet_narrow_all);
         assert!((style_duet.duet_width_fraction - 0.85).abs() < 1e-6);
 
         let (style_wp, _) =
-            build_style_and_motion(&d, &m, Mode::Window, false, 18.0, false, true);
+            build_style_and_motion(&d, &m, Mode::Window, false, false, 18.0, false, true);
         assert_eq!(style_wp.text_rgb, [1.0, 1.0, 1.0]);
         assert_eq!(style_wp.hover_bg_alpha, 0.0);
+
+        d.top_offset = 15.0;
+        let mf = super::super::model::compact_lyrics_fusion_metrics(380.0, 650.0, &d);
+        let (style_lf, _) =
+            build_style_and_motion(&d, &mf, Mode::Lyrics, true, false, 20.0, false, false);
+        assert!((style_lf.anchor_fraction - 0.15).abs() < 1e-4);
+        assert!(style_lf.anchor_top_pad_px >= mf.feather_px);
+        d.top_offset = 0.0;
+        let mf0 = super::super::model::compact_lyrics_fusion_metrics(380.0, 650.0, &d);
+        let (style_lf0, _) =
+            build_style_and_motion(&d, &mf0, Mode::Lyrics, true, false, 20.0, false, false);
+        assert!(style_lf0.anchor_fraction.abs() < 1e-4);
     }
 
     #[test]

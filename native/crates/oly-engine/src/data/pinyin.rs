@@ -6,16 +6,26 @@
 //! - `[4 + count*4..4 + count*8]`: packed `(offset_u24 | (len_u8 << 24))`
 //! - `[4 + count*8..]`: concatenated UTF-8/ASCII comma-separated readings
 
-const BLOB: &[u8] = include_bytes!("pinyin.bin");
+use std::io::Read;
+use std::sync::OnceLock;
+
+const BLOB_GZ: &[u8] = include_bytes!("pinyin.bin.gz");
+
+fn blob() -> &'static [u8] {
+    static DECODED: OnceLock<Vec<u8>> = OnceLock::new();
+    DECODED.get_or_init(|| {
+        let mut out = Vec::with_capacity(242 * 1024);
+        flate2::read::GzDecoder::new(BLOB_GZ)
+            .read_to_end(&mut out)
+            .expect("valid bundled pinyin.bin.gz");
+        out
+    })
+}
 
 #[inline]
 fn read_u32(offset: usize) -> u32 {
-    u32::from_le_bytes([
-        BLOB[offset],
-        BLOB[offset + 1],
-        BLOB[offset + 2],
-        BLOB[offset + 3],
-    ])
+    let b = blob();
+    u32::from_le_bytes([b[offset], b[offset + 1], b[offset + 2], b[offset + 3]])
 }
 
 /// Number of entries in the compiled table.
@@ -41,7 +51,7 @@ pub fn lookup(ch: char) -> Option<&'static str> {
                 let str_off = (meta & 0x00FF_FFFF) as usize;
                 let str_len = (meta >> 24) as usize;
                 let base = 4 + count * 8 + str_off;
-                return std::str::from_utf8(&BLOB[base..base + str_len]).ok();
+                return std::str::from_utf8(&blob()[base..base + str_len]).ok();
             }
         }
     }

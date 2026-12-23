@@ -134,4 +134,17 @@ mod window_lyrics_toggle_tests {
         assert!(c_close.right() <= 380.0 && c_zone.contains(c_pin.centre().0, c_pin.centre().1) && c_zone.contains(c_close.centre().0, c_close.centre().1));
         assert!(c_min.w < w_min.w && c_min.h < w_min.h);
     }
+
+    #[::std::prelude::v1::test]
+    fn wallpaper_mode_uses_window_profile_regardless_of_previous_mode() {
+        for prev in [Mode::Mini, Mode::Lyrics, Mode::Album, Mode::Window] {
+            let eff = effective_mode_for(true, Some(prev));
+            assert_eq!(eff, Mode::Window);
+            assert_eq!(profile_for_mode(eff, true), "cover");
+            assert_eq!(profile_for_mode(eff, false), "nocover");
+        }
+        assert_eq!(profile_for_mode(effective_mode_for(false, Some(Mode::Mini)), true), "mini");
+        assert_eq!(profile_for_mode(effective_mode_for(false, Some(Mode::Lyrics)), true), "mini");
+        assert_eq!(profile_for_mode(effective_mode_for(false, Some(Mode::Album)), true), "cover");
+    }
 }

@@ -129,22 +129,24 @@ pub fn metrics(w: f32, h: f32, screen: (f32, f32), fullscreen: bool, d: &Display
         let lyrics_w = (w - lyrics_x - lyrics_right).max(120.0);
         let lyrics = Box4::new(lyrics_x, top, lyrics_w, (h - top - bottom).max(1.0));
 
-        let base_font = if fullscreen {
-            font_px(w, h, d.font_size)
+        let base_font_100 = if fullscreen {
+            font_px(w, h, BASE_FONT as f64)
         } else {
             let ref_h = if screen.1 <= 1.0 { h } else { h.min(screen.1) };
-            (0.05 * ref_h).max(12.0) * (d.font_size / BASE_FONT as f64) as f32
+            (0.05 * ref_h).max(12.0)
         };
-        let width_cap = (lyrics_w * 0.095).max(12.0) * (d.font_size / BASE_FONT as f64) as f32;
-        let font = base_font.min(width_cap).max(12.0);
+        let width_cap_100 = (lyrics_w * 0.095).max(12.0);
+        let font_scale = (d.font_size / BASE_FONT as f64) as f32;
+        let font = (base_font_100 * font_scale).min(width_cap_100 * font_scale).max(12.0);
+        let trans_base = (base_font_100.min(width_cap_100).max(12.0) * 0.5).max(10.0);
+        let trans_font = trans_base * (d.trans_font_size as f32 / 100.0);
         return Metrics {
             win_w: w,
             win_h: h,
             font,
             line_height: font * d.line_height_em,
-            trans_font: (font * 0.5).max(10.0) * (d.trans_font_size as f32 / 100.0),
-            trans_height: ((font * 0.5).max(10.0) * (d.trans_font_size as f32 / 100.0) * 1.5)
-                .max((font * 0.5).max(10.0)),
+            trans_font,
+            trans_height: (trans_font * 1.5).max(trans_font),
             lyrics,
             lyric_viewport: lyrics,
             cover,
@@ -228,23 +230,27 @@ pub fn metrics(w: f32, h: f32, screen: (f32, f32), fullscreen: bool, d: &Display
     } else {
         cover.bottom() + 12.0 * ui_scale
     };
+    let ref_font = if fullscreen {
+        font_px(w, h, BASE_FONT as f64)
+    } else {
+        let ref_h = if screen.1 <= 1.0 { h } else { h.min(screen.1) };
+        (0.05 * ref_h).max(12.0)
+    };
     let font = if fullscreen {
         font_px(w, h, d.font_size)
     } else {
-        let ref_h = if screen.1 <= 1.0 { h } else { h.min(screen.1) };
-        (0.05 * ref_h).max(12.0) * (d.font_size / BASE_FONT as f64) as f32
+        ref_font * (d.font_size / BASE_FONT as f64) as f32
     };
+    let trans_base = (ref_font * 0.5).max(10.0);
+    let trans_font = trans_base * (d.trans_font_size as f32 / 100.0);
     Metrics {
         win_w: w,
         win_h: h,
         font,
         line_height: font * d.line_height_em,
-        // `--ol-trans-size: calc(<pct> * max(.5em, 10px))`: a translation is
-        // half the base size before the user's multiplier, and never under
-        // 10 px.
-        trans_font: (font * 0.5).max(10.0) * (d.trans_font_size as f32 / 100.0),
-        trans_height: ((font * 0.5).max(10.0) * (d.trans_font_size as f32 / 100.0) * 1.5)
-            .max((font * 0.5).max(10.0)),
+        // Keep translation size independent of the original font-size slider.
+        trans_font,
+        trans_height: (trans_font * 1.5).max(trans_font),
         lyrics,
         lyric_viewport: lyrics,
         cover,
@@ -270,12 +276,57 @@ pub fn lyric_content(viewport:Box4,font:f32,window_width:f32,d:&Display)->Box4 {
 /// The two compact layouts from lyrics.css; window height never moves the header.
 pub fn compact_metrics(w:f32,h:f32,lyrics:bool,d:&Display)->Metrics {
  let mut m=metrics(w,h,(w,h),false,d);
- m.column=(w-32.).max(1.);m.wide_left=16.;m.art_height=56.;
- m.cover=Box4::new(16.,16.,m.art_height,m.art_height);m.cover_meta_top=22.;
- m.toolbar=if lyrics{Box4::new((w-296.)/2.,h-106.,296.,52.)}else{Box4::new((w-192.)/2.,86.,192.,44.)};
- m.progress=Box4::new(27.,if lyrics{h-160.}else{137.},(w-54.).max(1.),24.);
- m.lyrics=Box4::new(12.,104.,(w-24.).max(1.),(h-132.).max(1.));m.lyric_viewport=m.lyrics;
+ let s = if lyrics { (w / 380.0).clamp(0.84, 1.47) } else { 1.0 };
+ m.ui_scale = s;
+ m.column=(w-32.*s).max(1.);m.wide_left=16.*s;m.art_height=(56.*s).round();
+ m.cover=Box4::new(16.*s,16.*s,m.art_height,m.art_height);m.cover_meta_top=22.*s;
+ m.toolbar=if lyrics{Box4::new((w-296.*s)/2.,h-106.*s,296.*s,52.*s)}else{Box4::new((w-192.)/2.,86.,192.,44.)};
+ m.progress=Box4::new(27.*s,if lyrics{h-160.*s}else{137.},(w-54.*s).max(1.),24.*s);
+ m.lyrics=Box4::new(12.*s,104.*s,(w-24.*s).max(1.),(h-132.*s).max(1.));m.lyric_viewport=m.lyrics;
  m.font=font_px(w,if lyrics{h}else{650.},d.font_size);m.line_height=m.font*d.line_height_em;
- m.trans_font=(m.font*0.5).max(10.)*d.trans_font_size as f32/100.;m.trans_height=m.trans_font*1.5;
- m.anchor_px=m.lyrics.h*d.top_offset/100.;m.feather_px=40.;m
+ let ref_font=font_px(w,if lyrics{h}else{650.},BASE_FONT as f64);
+ m.trans_font=(ref_font*0.5).max(10.)*d.trans_font_size as f32/100.;m.trans_height=(m.trans_font*1.5).max(m.trans_font);
+ m.anchor_px=m.lyrics.h*d.top_offset/100.;m.feather_px=40.*s;m
+}
+
+/// Portrait progressive frosted-glass layout for `Mode::Lyrics`: full-bleed cover
+/// on top with top-left title & artist, and extended frosted lyrics starting higher
+/// while honoring the user's `playingLineTopOffset` setting.
+pub fn compact_lyrics_fusion_metrics(w: f32, h: f32, d: &Display) -> Metrics {
+    let mut m = compact_metrics(w, h, true, d);
+    let s = (w / 380.0).clamp(0.84, 1.47);
+    let pad_x = (20.0 * s).round();
+    m.ui_scale = s;
+    m.wide_left = pad_x;
+    m.column = (w - pad_x * 2.0).max(1.0);
+    // Cover is composited full-bleed by the Fusion GPU pass, so suppress the Classic card.
+    m.art_height = 0.0;
+    m.cover = Box4::new(0.0, 0.0, w, (h * 0.585).max(1.0));
+    m.cover_meta_top = (14.0 * s).round();
+    // Show nearly the entire 1:1 album cover on top; reserve the extended lower frosted
+    // zone (~43% height) cleanly for lyrics.
+    let lyrics_top = (h * 0.555).round();
+    let bottom_pad = (14.0 * s).round();
+    m.lyrics = Box4::new(
+        pad_x,
+        lyrics_top,
+        (w - pad_x * 2.0).max(1.0),
+        (h - lyrics_top - bottom_pad).max(80.0),
+    );
+    m.lyric_viewport = m.lyrics;
+    m.progress = Box4::new(
+        24.0 * s,
+        h - 134.0 * s,
+        (w - 48.0 * s).max(1.0),
+        22.0 * s,
+    );
+    m.toolbar = Box4::new(
+        (w - 280.0 * s) * 0.5,
+        h - 84.0 * s,
+        280.0 * s,
+        48.0 * s,
+    );
+    m.feather_px = (d.edge_feather * 0.32 * s).clamp(0.0, (20.0 * s).min(m.lyrics.h * 0.10));
+    m.anchor_px = m.lyrics.h * (d.top_offset.clamp(0.0, 85.0) / 100.0);
+    m
 }

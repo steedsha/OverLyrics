@@ -8,7 +8,8 @@ mod taskbar;
 
 pub(crate) use geometry::snap_and_clamp_drag;
 pub use geometry::{
-    clamp_origin, default_origin_for, resolve_restored_origin, taskbar_target_rect_logical,
+    clamp_origin, default_origin_for, resolve_restored_origin, resolve_restored_origin_cx,
+    taskbar_target_rect_logical,
 };
 pub use paint_helpers::compute_vertical_scroll_target;
 pub(in crate::player::desktop_lyrics) use paint_helpers::word_progress;
@@ -132,6 +133,7 @@ pub struct DesktopLyricsView {
     display_popover: crate::player::ui_v2::ReusablePopover,
     color_popover: crate::player::ui_v2::ReusablePopover,
     picker_popover: crate::player::ui_v2::ReusablePopover,
+    last_picker_more_rect: Box4,
     last_more_anchor: Box4,
     bar_rect: Box4,
     tooltip_hover: Option<(Btn, f64)>,
@@ -142,6 +144,7 @@ pub struct DesktopLyricsView {
     taskbar_target_vis: f32,
     taskbar_hwnd_hidden: bool,
     taskbar_hwnd: Arc<std::sync::atomic::AtomicIsize>,
+    taskbar_mode_active: Arc<std::sync::atomic::AtomicBool>,
     last_taskbar_poll_ms: f64,
     last_taskbar_rect_phys: Option<(i32, i32, i32, i32)>,
 }
@@ -175,7 +178,7 @@ impl DesktopLyricsView {
                     if let Some(parent) = dl.parent.upgrade() {
                         parent.update(cx, |pv, cx| {
                             pv.save_desktop_lyrics_cfg(&saved_cfg);
-                            pv.restore_from_desktop_lyrics();
+                            pv.clear_desktop_child_state();
                             cx.notify();
                         });
                     }
@@ -186,19 +189,27 @@ impl DesktopLyricsView {
         let taskbar_hwnd = Arc::new(std::sync::atomic::AtomicIsize::new(
             win32_window::hwnd_from_window(window).unwrap_or(0),
         ));
+        let taskbar_mode_active = Arc::new(std::sync::atomic::AtomicBool::new(
+            cfg.orientation.is_taskbar(),
+        ));
         // Independent watcher so an SW_HIDE'd taskbar lyrics window still wakes
         // up when the auto-hidden Windows taskbar slides back into view.
         {
             let owner_tb = cx.weak_entity();
             let tb_hwnd = taskbar_hwnd.clone();
+            let tb_active = taskbar_mode_active.clone();
             cx.spawn(async move |_this, cx| {
                 loop {
+                    let is_tb = tb_active.load(Ordering::Relaxed);
                     cx.background_executor()
-                        .timer(std::time::Duration::from_millis(33))
+                        .timer(std::time::Duration::from_millis(if is_tb { 33 } else { 250 }))
                         .await;
                     let Some(view) = owner_tb.upgrade() else {
                         break;
                     };
+                    if !tb_active.load(Ordering::Relaxed) {
+                        continue;
+                    }
                     let hwnd = tb_hwnd.load(Ordering::Relaxed);
                     if hwnd == 0 {
                         continue;
@@ -289,6 +300,7 @@ impl DesktopLyricsView {
             display_popover: crate::player::ui_v2::ReusablePopover::default(),
             color_popover: crate::player::ui_v2::ReusablePopover::default(),
             picker_popover: crate::player::ui_v2::ReusablePopover::default(),
+            last_picker_more_rect: Box4::default(),
             last_more_anchor: Box4::default(),
             bar_rect: Box4::default(),
             tooltip_hover: None,
@@ -298,6 +310,7 @@ impl DesktopLyricsView {
             taskbar_target_vis: 1.0,
             taskbar_hwnd_hidden: false,
             taskbar_hwnd,
+            taskbar_mode_active,
             last_taskbar_poll_ms: -1000.0,
             last_taskbar_rect_phys: None,
         }

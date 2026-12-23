@@ -158,6 +158,7 @@ pub struct LyricStyle {
     pub trans_active_alpha: f32,
     pub trans_inactive_alpha: f32,
     pub bg_scale: f32,
+    pub bg_trans_scale: f32,
     pub bg_opacity: f32,
 }
 
@@ -203,6 +204,7 @@ impl Default for LyricStyle {
             trans_active_alpha: 0.72,
             trans_inactive_alpha: 0.36,
             bg_scale: 0.80,
+            bg_trans_scale: 0.80,
             bg_opacity: 0.78,
         }
     }

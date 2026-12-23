@@ -72,6 +72,8 @@ pub struct SegmentedLens {
     swell: crate::spring::Spring,
     jelly: crate::spring::Spring,
     drag_x: Option<f32>,
+    drag_start_x: Option<f32>,
+    drag_moved: bool,
     prev_drag_target: Option<f32>,
     last_vx: f32,
     drag_vx: f32,
@@ -97,6 +99,8 @@ impl Default for SegmentedLens {
             swell,
             jelly,
             drag_x: None,
+            drag_start_x: None,
+            drag_moved: false,
             prev_drag_target: None,
             last_vx: 0.0,
             drag_vx: 0.0,
@@ -119,11 +123,21 @@ impl SegmentedLens {
         } else {
             raw
         };
+        if let Some(start) = self.drag_start_x {
+            if (cursor_x - start).abs() > 8.0 {
+                self.drag_moved = true;
+            }
+        } else {
+            self.drag_start_x = Some(cursor_x);
+            self.drag_moved = false;
+        }
         self.drag_x = Some(clamped);
     }
 
     pub fn end_drag(&mut self) {
         self.drag_x = None;
+        self.drag_start_x = None;
+        self.drag_moved = false;
         self.prev_drag_target = None;
         self.drag_vx = 0.0;
     }
@@ -148,7 +162,7 @@ impl SegmentedLens {
             return 0;
         }
         let cell_w = (track_w / count as f32).max(1.0);
-        let fling_shift = if self.drag_vx.abs() > 160.0 {
+        let fling_shift = if self.drag_moved && self.drag_vx.abs() > 160.0 {
             (self.drag_vx * 0.095).clamp(-cell_w * 0.92, cell_w * 0.92)
         } else {
             0.0

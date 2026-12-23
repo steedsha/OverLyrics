@@ -30,7 +30,7 @@ impl Settings {
                 false
             }
             Control::Text { .. } => self.begin_edit(index),
-            Control::Slider { .. } | Control::PlayerOffset(_) | Control::Info(_) => false,
+            Control::Slider { .. } | Control::PlayerOffset(_) | Control::Info(_) | Control::PollQuestion => false,
             Control::Action { .. } => {
                 self.finish_edit(now, true);
                 self.close_choice();
@@ -68,6 +68,46 @@ impl Settings {
                     self.remove_artist_alias(&from, now);
                 }
                 true
+            }
+            Control::PollOption(idx) => {
+                self.close_choice();
+                if let Some(poll) = crate::poll::global().active_poll() {
+                    let already_voted = self.voted_poll_option(&poll.id).is_some()
+                        || matches!(
+                            crate::poll::global().submit_state(),
+                            crate::poll::PollSubmitState::Voted
+                        );
+                    if !already_voted && !crate::poll::global().is_submitting() {
+                        if let Some(opt) = poll.options.get(idx) {
+                            self.poll_selected_option = Some((poll.id, opt.id.clone()));
+                        }
+                    }
+                }
+                false
+            }
+            Control::PollSubmit => {
+                self.close_choice();
+                if let Some(poll) = crate::poll::global().active_poll() {
+                    let already_voted = self.voted_poll_option(&poll.id).is_some()
+                        || matches!(
+                            crate::poll::global().submit_state(),
+                            crate::poll::PollSubmitState::Voted
+                        );
+                    if already_voted || crate::poll::global().is_submitting() {
+                        return false;
+                    }
+                    let has_sel = self
+                        .poll_selected_option
+                        .as_ref()
+                        .is_some_and(|(pid, oid)| pid == &poll.id && poll.options.iter().any(|o| &o.id == oid));
+                    if !has_sel {
+                        self.status = "请先选择一个选项".into();
+                        return false;
+                    }
+                    self.pending_action = Some("action.submitPollVote");
+                    return true;
+                }
+                false
             }
         }
     }

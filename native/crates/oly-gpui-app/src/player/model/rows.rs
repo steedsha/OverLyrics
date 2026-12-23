@@ -163,9 +163,10 @@ pub fn rows_from(lines: &[AmllLine]) -> Vec<Row> {
 /// Height of one drawn row, given how many visual lines it wrapped to.
 pub fn row_height(lines: usize, has_translation: bool, m: &Metrics, d: &Display, is_bg: bool) -> f32 {
     let scale = if is_bg { d.bg_scale } else { 1.0 };
+    let trans_scale = if is_bg { d.bg_trans_scale } else { 1.0 };
     let body = m.line_height * lines.max(1) as f32 * scale;
     let trans = if has_translation && d.show_translation {
-        m.trans_height * scale + m.trans_font * scale * d.inner_gap
+        m.trans_height * trans_scale + m.trans_font * trans_scale * d.inner_gap
     } else {
         0.0
     };

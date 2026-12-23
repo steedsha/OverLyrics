@@ -158,6 +158,7 @@ pub(super) fn paint_page_rows(
                         | "playingLineTopOffset"
                         | "romanFontScale"
                         | "bgLineScale"
+                        | "bgTransLineScale"
                         | "idleLineOpacity"
                         | "unplayedOriginalOpacity"
                         | "brightAlpha"
@@ -600,6 +601,134 @@ pub(super) fn paint_page_rows(
                         opacity,
                     );
                 }
+            }
+            Control::PollQuestion => {
+                if let Some(poll) = p.active_poll.as_ref() {
+                    let text_w = (row.w - 16.0).max(40.0);
+                    let mut lines = super::wrap_modal_lines(window, &poll.title, text_w, 12.5, 560.0);
+                    if lines.len() > 2 {
+                        lines.truncate(2);
+                    }
+                    let line_h = 18.0;
+                    let total_h = lines.len() as f32 * line_h;
+                    let start_y = row.centre().1 - total_h * 0.5 + line_h * 0.5;
+                    for (li, line) in lines.iter().enumerate() {
+                        chrome::paint_text_fitted_vcentred(
+                            window,
+                            line,
+                            row.x + 8.0,
+                            start_y + li as f32 * line_h,
+                            text_w,
+                            12.5,
+                            560.0,
+                            color(0.92),
+                        );
+                    }
+                }
+            }
+            Control::PollOption(idx) => {
+                if let Some(opt) = p.active_poll.as_ref().and_then(|poll| poll.options.get(idx)) {
+                    let voted_id = p.poll_voted_option.as_deref();
+                    let is_voted = voted_id.is_some();
+                    let selected = voted_id
+                        .map(|v| v == opt.id.as_str())
+                        .unwrap_or_else(|| p.poll_selected_option.as_deref() == Some(opt.id.as_str()));
+                    let fb = choice_feedback(*i as u8);
+                    let r = 8.0;
+                    let cx_d = row.x + 18.0;
+                    let cy_d = row.centre().1;
+                    let ring_alpha = if selected {
+                        0.95
+                    } else if is_voted {
+                        0.28
+                    } else {
+                        0.45 + 0.20 * fb.hover
+                    };
+                    let ring_color = if selected {
+                        gpui_kit::Hsla::from(gpui_kit::rgb(p.accent_hex)).opacity(ring_alpha * opacity)
+                    } else {
+                        color(ring_alpha)
+                    };
+                    chrome::stroke_round(window, cx_d - r, cy_d - r, r * 2.0, r * 2.0, r, 1.5, ring_color);
+                    if selected {
+                        let ir = 4.2;
+                        chrome::fill_round(
+                            window,
+                            cx_d - ir,
+                            cy_d - ir,
+                            ir * 2.0,
+                            ir * 2.0,
+                            ir,
+                            gpui_kit::Hsla::from(gpui_kit::rgb(p.accent_hex)).opacity(0.98 * opacity),
+                        );
+                    }
+                    let label_alpha = if selected {
+                        0.96
+                    } else if is_voted {
+                        0.48
+                    } else {
+                        0.84 + 0.10 * fb.hover
+                    };
+                    let label_x = cx_d + r + 10.0;
+                    let label_w = (row.right() - 10.0 - label_x).max(40.0);
+                    chrome::paint_text_fitted_vcentred(
+                        window,
+                        &opt.label,
+                        label_x,
+                        cy_d,
+                        label_w,
+                        12.5,
+                        if selected { 580.0 } else { 500.0 },
+                        color(label_alpha),
+                    );
+                }
+            }
+            Control::PollSubmit => {
+                let fb = choice_feedback(*i as u8);
+                let is_voted = p.poll_voted_option.is_some();
+                let btn_text = if is_voted {
+                    "已投票"
+                } else if p.poll_submitting {
+                    "提交中…"
+                } else {
+                    "提交"
+                };
+                let hint = if is_voted {
+                    "每个问题仅可投票一次，感谢参与"
+                } else if p.poll_selected_option.is_some() {
+                    "提交后不可修改"
+                } else {
+                    "请选择一个选项后提交"
+                };
+                let btn_w = 76.0;
+                let btn = Box4::new(row.right() - 8.0 - btn_w, row.y + (row.h - 28.0) * 0.5, btn_w, 28.0);
+                let hint_w = (btn.x - row.x - 16.0).max(40.0);
+                chrome::paint_text_fitted_vcentred(
+                    window,
+                    hint,
+                    row.x + 8.0,
+                    row.centre().1,
+                    hint_w,
+                    11.5,
+                    480.0,
+                    color(0.55),
+                );
+                let primary = !is_voted && !p.poll_submitting && p.poll_selected_option.is_some();
+                let btn_opacity = if is_voted || p.poll_submitting || p.poll_selected_option.is_none() {
+                    opacity * 0.72
+                } else {
+                    opacity
+                };
+                chrome::paint_glass_button(
+                    window,
+                    btn,
+                    btn_text,
+                    p.accent_hex,
+                    primary,
+                    false,
+                    fb,
+                    btn_opacity,
+                );
             }
         }
     }

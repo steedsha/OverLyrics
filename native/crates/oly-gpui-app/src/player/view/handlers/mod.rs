@@ -57,6 +57,52 @@ impl PlayerView {
             }
             return ("已在浏览器中打开开源仓库".into(), None);
         }
+        if action == "action.submitPollVote" {
+            let Some(poll) = crate::poll::global().active_poll() else {
+                return ("当前没有进行中的投票".into(), None);
+            };
+            if self.settings.voted_poll_option(&poll.id).is_some()
+                || matches!(
+                    crate::poll::global().submit_state(),
+                    crate::poll::PollSubmitState::Voted
+                )
+            {
+                return ("你已经投过票了".into(), None);
+            }
+            let Some(option_id) = self
+                .settings
+                .poll_selected_option
+                .as_ref()
+                .filter(|(pid, oid)| pid == &poll.id && poll.options.iter().any(|o| &o.id == oid))
+                .map(|(_, oid)| oid.clone())
+            else {
+                return ("请先选择一个选项".into(), None);
+            };
+            let voter_id = match self
+                .settings
+                .config
+                .pointer("/poll/voterId")
+                .and_then(serde_json::Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+            {
+                Some(existing) => existing.to_string(),
+                None => {
+                    let id = crate::poll::generate_voter_id();
+                    let patch = serde_json::json!({ "poll": { "voterId": id } });
+                    if let Some(live) = self.live.as_ref() {
+                        let _ = live.config.patch(patch.clone());
+                    }
+                    oly_core::config::merge(&mut self.settings.config, patch);
+                    self.children.sync_settings_child_config = true;
+                    id
+                }
+            };
+            return if crate::poll::global().submit_vote(poll, option_id, voter_id) {
+                ("正在提交投票…".into(), None)
+            } else {
+                ("投票提交中，请稍候…".into(), None)
+            };
+        }
         if action == "action.toggleWallpaperMode" {
             if self.wp.active {
                 self.wp.pending_exit = true;
@@ -204,10 +250,29 @@ impl PlayerView {
                 };
                 (msg, None)
             }
+            "action.resetLyricsSize" => {
+                let (dw, dh) = (
+                    crate::player::transition::MINI_WIDTH,
+                    crate::player::transition::LYRICS_HEIGHT,
+                );
+                self.geometry_memory.lyrics_size = None;
+                self.pending_lyrics_size_save = None;
+                self.pending_lyrics_size_reset = true;
+                let patch = serde_json::json!({
+                    "window": { "lyricsWidth": dw as i32, "lyricsHeight": dh as i32 }
+                });
+                let _ = live.config.patch(patch.clone());
+                oly_core::config::merge(&mut self.settings.config, patch);
+                self.children.sync_settings_child_config = true;
+                ("已恢复默认歌词窗口尺寸".into(), None)
+            }
             "action.resetDefaults" => {
                 if let Ok(fresh) = live.reset_all_settings() {
                     self.settings.config = fresh.clone();
                     self.pending_desktop_cfg_save = None;
+                    self.pending_lyrics_size_save = None;
+                    self.geometry_memory.lyrics_size = None;
+                    self.pending_lyrics_size_reset = true;
                     self.children.desktop_bridge.set_cfg(
                         crate::player::desktop_lyrics::DesktopLyricsConfig::from_config(&fresh),
                     );
@@ -270,7 +335,11 @@ impl PlayerView {
     }
 
     pub(super) fn candidates(&self) -> Vec<PickerEntry> {
-        if self.picker_kind == PickerKind::Media {
+        self.candidates_for(self.picker_kind)
+    }
+
+    pub(super) fn candidates_for(&self, kind: PickerKind) -> Vec<PickerEntry> {
+        if kind == PickerKind::Media {
             let mut out = Vec::new();
             if let Some(live) = self.live.as_ref() {
                 let pinned = live.pinned_media_app.as_deref();
@@ -455,9 +524,19 @@ impl PlayerView {
             .collect()
     }
 
-    pub(super) fn open_manual_search_page(&mut self) {
-        let prefill = self
-            .live
+    pub(super) fn lyrics_menu_summary(&self) -> String {
+        let timing = if self.rows.iter().any(|r| r.word_timed) {
+            Some("逐字")
+        } else if !self.rows.is_empty() {
+            Some("逐行")
+        } else {
+            None
+        };
+        crate::player::versions::format_lyrics_summary(&self.doc_provider, timing)
+    }
+
+    pub(super) fn manual_search_prefill_query(&self) -> String {
+        self.live
             .as_ref()
             .and_then(|l| l.track.as_ref())
             .map(|t| {
@@ -478,7 +557,11 @@ impl PlayerView {
                         .join(" ")
                 })
             })
-            .unwrap_or_default();
+            .unwrap_or_default()
+    }
+
+    pub(super) fn open_manual_search_page(&mut self) {
+        let prefill = self.manual_search_prefill_query();
         self.manual_search_open = true;
         self.manual_search_field = oly_ui::text_input::TextFieldState::new(prefill);
         self.manual_search_prefill_untouched = !self.manual_search_field.is_empty();
@@ -497,8 +580,8 @@ impl PlayerView {
         self.manual_search_prefill_untouched = false;
     }
 
-    pub(super) fn submit_manual_search(&mut self) {
-        let query = self.manual_search_field.text.trim().to_string();
+    pub(super) fn submit_manual_search_query(&mut self, raw_query: String) {
+        let query = raw_query.trim().to_string();
         if query.is_empty() {
             self.show_toast("请输入搜索关键词");
             return;
@@ -516,8 +599,14 @@ impl PlayerView {
         self.manual_search_candidates.clear();
         self.manual_search_scroll_spring.set_position(0.0);
         self.manual_search_scroll_spring.set_target_position(0.0);
+        self.children.desktop_candidates_next_ms = 0.0;
         live.search
             .request_raw_search(live.model.generation(), real_track, query);
+    }
+
+    pub(super) fn submit_manual_search(&mut self) {
+        let query = self.manual_search_field.text.clone();
+        self.submit_manual_search_query(query);
     }
 
     pub(super) fn pick_manual_search_candidate_at(&mut self, i: usize) {

@@ -293,7 +293,7 @@ impl Chrome {
 
         let mut progress = m.progress;
         progress.h = (18.0 * s).max(12.0);
-        if m.cover.w<=56. && m.cover_meta_top==22. {progress.x+=46.;progress.w=(progress.w-92.).max(1.);progress.y+=6.;}
+        if m.cover.w <= 56. && m.cover_meta_top == 22. && m.win_h < 300. {progress.x+=46.;progress.w=(progress.w-92.).max(1.);progress.y+=6.;}
         // The lyric scrollbar hugs the right edge of the lyric column. Its
         // thumb height is the visible fraction of the document, so it grows
         // when a window shows most of the song and shrinks on a long one.
@@ -414,6 +414,19 @@ pub(in crate::player) struct PickerEntry {
 }
 pub(in crate::player) const VERSION_HEADER: f32 = 44.0;
 pub(in crate::player) const VERSION_ROW: f32 = 64.0;
+pub(in crate::player) const PICKER_CARD_W: f32 = 420.0;
+
+/// Single source of truth for Lyrics Picker / Manual Search card dimensions
+/// shared by Main Window, Desktop Lyrics, and Wallpaper Mode.
+pub(in crate::player) fn lyrics_picker_card_size(manual_search_open: bool, rows: usize) -> (f32, f32) {
+    let header = if manual_search_open {
+        MANUAL_SEARCH_HEADER
+    } else {
+        VERSION_HEADER
+    };
+    let visible_rows = rows.clamp(1, 4) as f32;
+    (PICKER_CARD_W, header + visible_rows * VERSION_ROW + 8.0)
+}
 
 pub(in crate::player) fn picker_smart_btn_rect(row: Box4) -> Box4 {
     Box4::new(row.right() - 96.0, row.y + 30.0, 90.0, 22.0)
@@ -455,6 +468,7 @@ pub(super) struct Plan {
     pub(super) settings_only: bool,
     pub(super) immersion: bool,
     pub(super) fusion_mix: f32,
+    pub(super) lyrics_fusion: bool,
     pub(super) metrics: Metrics,
     pub(super) chrome: Chrome,
     pub(super) bg: Option<CustomSurfaceHandle>,
@@ -552,12 +566,13 @@ pub(super) struct Plan {
 
 pub(super) struct SettingsHost {pub(super) parent:WeakEntity<PlayerView>,pub(super) side:Option<oly_ui::details::PanelSide>,pub(super) last_config:serde_json::Value}
 
+pub(super) const COVER_SWITCH_PAD_Y: f32 = 8.0;
 pub(super) const COVER_SWITCH_ROW: f32 = 44.0;
 
 pub(super) fn cover_switch_row_rect(panel_left: f32, panel_top: f32, panel_w: f32, i: u8) -> Box4 {
     Box4::new(
         panel_left + 8.0,
-        panel_top + VERSION_HEADER + i as f32 * COVER_SWITCH_ROW,
+        panel_top + COVER_SWITCH_PAD_Y + i as f32 * COVER_SWITCH_ROW,
         panel_w - 16.0,
         COVER_SWITCH_ROW - 4.0,
     )
@@ -746,5 +761,13 @@ mod marquee_tests {
         assert!(o > 0.0);
         let (o2, _, _) = slot.step("Another Long Title", 300.0, 150.0, 48.0, 50.0, false, 16.0);
         assert_eq!(o2, 0.0);
+    }
+
+    #[test]
+    fn lyrics_picker_card_size_clamps_rows_and_expands_for_manual_search() {
+        assert_eq!(super::lyrics_picker_card_size(false, 0), (420.0, 116.0));
+        assert_eq!(super::lyrics_picker_card_size(false, 2), (420.0, 180.0));
+        assert_eq!(super::lyrics_picker_card_size(false, 9), (420.0, 308.0));
+        assert_eq!(super::lyrics_picker_card_size(true, 4), (420.0, 352.0));
     }
 }

@@ -73,10 +73,20 @@ impl PlayerView {
             || self.mode_lens.pending()
             || self.staged_mode.is_some()
             || self.pending_mode.is_some()
+            || self.pending_lyrics_size_save.is_some()
+            || self.pending_lyrics_size_reset
             || self.mode_transition.is_some()
             || self.volume.has_pending_write()
             || self.motion_art.cover_fade < 1.0
             || (self.motion_art.fade > 0.001 && self.motion_art.fade < 0.999)
+            || (self.display.motion_cover
+                && self.display.show_cover
+                && !self.motion_art.frozen_for_switch
+                && self.motion_art.fade < 0.999
+                && self
+                    .scene
+                    .as_ref()
+                    .is_some_and(PlayerScene::has_motion_frame))
             || (self.island_drop > 0.001 && self.island_drop < 0.999)
             || (inp.nocover_island && (now - self.island_wake_ms) < 3800.0)
             || self.cover_gone_at_ms.is_some_and(|t| now - t < 240.0)
@@ -213,8 +223,10 @@ impl PlayerView {
                 self.live_poll_pending = true;
                 let poll_ms = if window.is_visible() && !self.wp.sleeping {
                     120
-                } else {
+                } else if self.playing {
                     250
+                } else {
+                    500
                 };
                 let timer = cx
                     .background_executor()

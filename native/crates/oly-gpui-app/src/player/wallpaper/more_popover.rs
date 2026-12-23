@@ -177,12 +177,7 @@ impl Render for WallpaperMorePopover {
         let theme_mode = snap.display.theme_mode;
         let panel_radius = 8.0_f32;
         let sync_text = offset_label(snap.sync_offset_ms);
-        let lyrics_summary = snap
-            .candidates
-            .iter()
-            .find(|c| c.selected)
-            .and_then(|c| c.timing_badge)
-            .unwrap_or("");
+        let lyrics_summary = snap.lyrics_summary.clone();
         let cover_summary = if !snap.display.show_cover {
             "已隐藏"
         } else if snap.display.motion_cover {
@@ -439,7 +434,7 @@ impl Render for WallpaperMorePopover {
                                     },
                                 );
                                 let summary = match i {
-                                    1 => lyrics_summary,
+                                    1 => lyrics_summary.as_str(),
                                     2 => cover_summary,
                                     _ => "",
                                 };

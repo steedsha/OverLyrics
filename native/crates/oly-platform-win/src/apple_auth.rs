@@ -118,8 +118,10 @@ pub fn save_credentials(creds: &AppleMusicCredentials) -> Result<(), String> {
     let cipher = dpapi_protect(&plain)?;
     let tmp = path.with_extension("bin.tmp");
     std::fs::write(&tmp, &cipher).map_err(|e| format!("写入凭证失败: {e}"))?;
-    let _ = std::fs::remove_file(&path);
-    std::fs::rename(&tmp, &path).map_err(|e| format!("保存凭证失败: {e}"))?;
+    std::fs::rename(&tmp, &path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("保存凭证失败: {e}")
+    })?;
     Ok(())
 }
 

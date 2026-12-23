@@ -5,7 +5,22 @@ use crate::ui::controls::Mode;
 pub const MINI_WIDTH: f32 = 380.0;
 pub const MINI_HEIGHT: f32 = 176.0;
 pub const ALBUM_SIZE: f32 = 350.0;
+pub const ALBUM_MIN_SIZE: f32 = 220.0;
+pub const ALBUM_MAX_SIZE: f32 = 640.0;
 pub const LYRICS_HEIGHT: f32 = 650.0;
+pub const LYRICS_MIN_WIDTH: f32 = 320.0;
+pub const LYRICS_MAX_WIDTH: f32 = 560.0;
+pub const LYRICS_ASPECT: f32 = MINI_WIDTH / LYRICS_HEIGHT;
+
+pub fn clamp_lyrics_size(width: f32) -> (f32, f32) {
+    let w = if width.is_finite() {
+        width.clamp(LYRICS_MIN_WIDTH, LYRICS_MAX_WIDTH).round()
+    } else {
+        MINI_WIDTH
+    };
+    let h = (w / LYRICS_ASPECT).round();
+    (w, h)
+}
 pub const COMPACT_MORPH_MS: f32 = 380.0;
 pub const CROSS_FADE_OUT_MS: f32 = 50.0;
 pub const CROSS_MORPH_MS: f32 = 250.0;
@@ -114,12 +129,15 @@ pub fn clamp_to_work_area(mut rect: RectF, work: Option<RectF>) -> RectF {
 pub fn target_size_for_shape(
     shape: WindowShape,
     wide_size: (f32, f32),
+    lyrics_size: Option<(f32, f32)>,
     work: Option<RectF>,
 ) -> (f32, f32) {
     match shape {
         WindowShape::Mini => (MINI_WIDTH, MINI_HEIGHT),
         WindowShape::Album => (ALBUM_SIZE, ALBUM_SIZE),
-        WindowShape::Lyrics => (MINI_WIDTH, LYRICS_HEIGHT),
+        WindowShape::Lyrics => lyrics_size
+            .map(|(w, _)| clamp_lyrics_size(w))
+            .unwrap_or((MINI_WIDTH, LYRICS_HEIGHT)),
         WindowShape::Window => wide_size,
         WindowShape::Fullscreen => work
             .filter(|w| w.w > 0.0 && w.h > 0.0)
@@ -128,6 +146,7 @@ pub fn target_size_for_shape(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn transition_target(
     cur: RectF,
     from: WindowShape,
@@ -136,8 +155,9 @@ pub fn transition_target(
     work: Option<RectF>,
     saved_wide: Option<RectF>,
     saved_compact_origin: Option<(f32, f32)>,
+    saved_lyrics_size: Option<(f32, f32)>,
 ) -> RectF {
-    let (tw, th) = target_size_for_shape(to, wide_size, work);
+    let (tw, th) = target_size_for_shape(to, wide_size, saved_lyrics_size, work);
     let raw = match (from, to) {
         (
             WindowShape::Mini | WindowShape::Album | WindowShape::Lyrics,
@@ -477,13 +497,18 @@ impl ModeTransition {
 pub struct WindowGeometryMemory {
     pub wide_bounds: Option<RectF>,
     pub compact_origin: Option<(f32, f32)>,
+    pub lyrics_size: Option<(f32, f32)>,
 }
 
 impl WindowGeometryMemory {
     pub fn record_leaving(&mut self, shape: WindowShape, bounds: RectF) {
         match shape {
             WindowShape::Window => self.wide_bounds = Some(bounds),
-            WindowShape::Mini | WindowShape::Album | WindowShape::Lyrics => {
+            WindowShape::Lyrics => {
+                self.compact_origin = Some((bounds.x, bounds.y));
+                self.lyrics_size = Some(clamp_lyrics_size(bounds.w));
+            }
+            WindowShape::Mini | WindowShape::Album => {
                 self.compact_origin = Some((bounds.x, bounds.y));
             }
             WindowShape::Fullscreen => {}
@@ -519,6 +544,7 @@ mod tests {
             work,
             None,
             None,
+            None,
         );
         assert_eq!(high, RectF::new(120.0, 200.0, 380.0, 650.0));
 
@@ -530,8 +556,31 @@ mod tests {
             work,
             None,
             None,
+            None,
         );
         assert_eq!(low, RectF::new(120.0, 390.0, 380.0, 650.0));
+    }
+
+    #[test]
+    fn lyrics_size_clamp_and_memory_round_trip() {
+        assert_eq!(clamp_lyrics_size(200.0), (320.0, 547.0));
+        assert_eq!(clamp_lyrics_size(380.0), (380.0, 650.0));
+        assert_eq!(clamp_lyrics_size(900.0), (560.0, 958.0));
+        let work = Some(RectF::new(0.0, 0.0, 1920.0, 1040.0));
+        let mut memory = WindowGeometryMemory::default();
+        memory.record_leaving(WindowShape::Lyrics, RectF::new(100.0, 80.0, 460.0, 787.0));
+        assert_eq!(memory.lyrics_size, Some((460.0, 787.0)));
+        let restored = transition_target(
+            RectF::new(100.0, 80.0, 380.0, 176.0),
+            WindowShape::Mini,
+            WindowShape::Lyrics,
+            (1280.0, 840.0),
+            work,
+            memory.wide_bounds,
+            memory.compact_origin,
+            memory.lyrics_size,
+        );
+        assert_eq!(restored, RectF::new(100.0, 80.0, 460.0, 787.0));
     }
 
     #[test]
@@ -549,6 +598,7 @@ mod tests {
             work,
             memory.wide_bounds,
             memory.compact_origin,
+            memory.lyrics_size,
         );
         assert_eq!(to_mini.w, 380.0);
         assert_eq!(to_mini.h, 176.0);
@@ -563,6 +613,7 @@ mod tests {
             work,
             memory.wide_bounds,
             memory.compact_origin,
+            memory.lyrics_size,
         );
         assert_eq!(back_to_wide, wide);
 
@@ -574,6 +625,7 @@ mod tests {
             work,
             memory.wide_bounds,
             memory.compact_origin,
+            memory.lyrics_size,
         );
         assert_eq!(back_to_lyrics, RectF::new(1400.0, 120.0, 380.0, 650.0));
     }

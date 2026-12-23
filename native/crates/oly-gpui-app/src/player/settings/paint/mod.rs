@@ -138,6 +138,10 @@ pub struct Presentation {
     pub source_drag_y: f32,
     pub source_row_offsets: std::collections::HashMap<&'static str, f32>,
     pub tooltip: Option<TooltipPresentation>,
+    pub active_poll: Option<crate::poll::ActivePoll>,
+    pub poll_selected_option: Option<String>,
+    pub poll_voted_option: Option<String>,
+    pub poll_submitting: bool,
 }
 impl Settings {
     pub fn presentation(&self, rect: Box4) -> Presentation {
@@ -325,6 +329,30 @@ impl Settings {
                     None
                 }
             }),
+            active_poll: crate::poll::global().active_poll(),
+            poll_selected_option: {
+                let cur = crate::poll::global().active_poll();
+                match (cur.as_ref(), self.poll_selected_option.as_ref()) {
+                    (Some(p), Some((pid, oid))) if pid == &p.id => Some(oid.clone()),
+                    _ => None,
+                }
+            },
+            poll_voted_option: crate::poll::global().active_poll().and_then(|p| {
+                self.voted_poll_option(&p.id).map(str::to_string).or_else(|| {
+                    matches!(
+                        crate::poll::global().submit_state(),
+                        crate::poll::PollSubmitState::Voted
+                    )
+                    .then(|| {
+                        self.poll_selected_option
+                            .as_ref()
+                            .filter(|(pid, _)| pid == &p.id)
+                            .map(|(_, oid)| oid.clone())
+                            .unwrap_or_default()
+                    })
+                })
+            }),
+            poll_submitting: crate::poll::global().is_submitting(),
         }
     }
 }
@@ -886,7 +914,7 @@ fn paint_settings_tooltip(
     }
 }
 
-fn wrap_modal_lines(window: &mut gpui_kit::Window, text: &str, max_w: f32, size: f32, weight: f32) -> Vec<String> {
+pub(super) fn wrap_modal_lines(window: &mut gpui_kit::Window, text: &str, max_w: f32, size: f32, weight: f32) -> Vec<String> {
     let mut lines = Vec::new();
     let mut cur = String::new();
     for ch in text.chars() {

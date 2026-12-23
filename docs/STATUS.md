@@ -1,4 +1,4 @@
-# Project Status & Architecture Notes (v1.2.8)
+# Project Status & Architecture Notes (v1.2.9)
 
 ## Current State
 
@@ -19,6 +19,11 @@
   - `cargo clippy --workspace --all-targets -- -A clippy::all -D clippy::correctness -D clippy::suspicious -D warnings`: 0 errors, 0 warnings.
   - `cargo test --workspace`: all unit & integration tests pass.
   - `cargo build --release -p oly-gpui-app --bin overlyrics`: 0 warnings.
+
+## Highlights in v1.2.9
+
+- **Wallpaper Profile, Shadow & UI Polish**: Fixed entering Wallpaper Mode from Mini/Lyrics/Album mode via tray so profile and label match Window/No-Cover mode; added alpha TPDF dithering and higher sample cap in the GPUI shadow shader with refined 2-layer artwork shadows; removed the redundant cover-state submenu header and tightened vertical padding.
+- **Picker Unification, WinHTTP & Stability**: Unified the lyric picker and manual search flow across Desktop Lyrics, Wallpaper Mode, and main window; switched networking to native WinHTTP (shrinking `overlyrics.exe` with fat LTO and `panic = "abort"`) and fixed multiple hidden safety/race bugs.
 
 ## Highlights in v1.2.8
 

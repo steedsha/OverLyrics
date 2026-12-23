@@ -11,7 +11,9 @@ impl DesktopLyricsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (f32, f32) {
-        if self.cfg.orientation.is_taskbar() {
+        let is_tb = self.cfg.orientation.is_taskbar();
+        self.taskbar_mode_active.store(is_tb, Ordering::Relaxed);
+        if is_tb {
             if let Some(hwnd) = win32_window::hwnd_from_window(window) {
                 self.taskbar_hwnd.store(hwnd, Ordering::Relaxed);
                 if now - self.last_taskbar_poll_ms >= 33.0 {

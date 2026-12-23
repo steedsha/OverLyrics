@@ -9,45 +9,18 @@ use std::sync::Arc;
 
 use super::SharedWallpaperBridge;
 
-/// Finds the desktop `WorkerW` host window below desktop icons, supporting both:
-/// - Windows 10 / Windows 11 23H2 (sibling `WorkerW` after `SHELLDLL_DefView`'s parent)
-/// - Windows 11 24H2+ (child `WorkerW` inside `Progman` beneath `SHELLDLL_DefView`)
 #[cfg(target_os = "windows")]
-unsafe fn find_workerw() -> Option<(windows::Win32::Foundation::HWND, Option<windows::Win32::Foundation::HWND>)> {
-    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+unsafe fn locate_existing_workerw(
+    progman: windows::Win32::Foundation::HWND,
+) -> (
+    Option<(windows::Win32::Foundation::HWND, Option<windows::Win32::Foundation::HWND>)>,
+    windows::Win32::Foundation::HWND,
+) {
+    use windows::Win32::Foundation::{HWND, LPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, FindWindowExW, FindWindowW, SMTO_NORMAL, SendMessageTimeoutW,
+        EnumWindows, FindWindowExW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
     };
     use windows::core::{BOOL, w};
-
-    let progman = unsafe { FindWindowW(w!("Progman"), None).ok()? };
-    if progman.0.is_null() {
-        return None;
-    }
-    // Ask Explorer to spawn/ensure the desktop WorkerW layer behind SHELLDLL_DefView.
-    let mut _res: usize = 0;
-    let _ = unsafe {
-        SendMessageTimeoutW(
-            progman,
-            0x052C,
-            WPARAM(0x0D),
-            LPARAM(0x01),
-            SMTO_NORMAL,
-            1000,
-            Some(&mut _res),
-        )
-    };
-    let _ = unsafe {
-        SendMessageTimeoutW(
-            progman,
-            0x052C,
-            WPARAM(0),
-            LPARAM(0),
-            SMTO_NORMAL,
-            1000,
-            Some(&mut _res),
-        )
-    };
 
     // 1. Classic Win10 / Win11 23H2: EnumWindows to find top-level window hosting SHELLDLL_DefView,
     //    then take the next top-level WorkerW sibling.
@@ -78,17 +51,13 @@ unsafe fn find_workerw() -> Option<(windows::Win32::Foundation::HWND, Option<win
     };
     let _ = unsafe { EnumWindows(Some(enum_proc), LPARAM(&mut st as *mut EnumState as isize)) };
     if !st.workerw.0.is_null() {
-        return Some((st.workerw, None));
+        return (Some((st.workerw, None)), st.defview);
     }
 
     // 2. Win11 24H2+: SHELLDLL_DefView is directly under Progman, and WorkerW is a child of Progman.
     if let Ok(child_w) = unsafe { FindWindowExW(Some(progman), None, w!("WorkerW"), None) } {
         if !child_w.0.is_null() {
-            // Ensure this WorkerW sits directly behind SHELLDLL_DefView if present.
             if !st.defview.0.is_null() {
-                use windows::Win32::UI::WindowsAndMessaging::{
-                    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
-                };
                 let _ = unsafe {
                     SetWindowPos(
                         child_w,
@@ -101,13 +70,83 @@ unsafe fn find_workerw() -> Option<(windows::Win32::Foundation::HWND, Option<win
                     )
                 };
             }
-            return Some((child_w, None));
+            return (Some((child_w, None)), st.defview);
         }
     }
-    if !st.defview.0.is_null() {
-        return Some((progman, Some(st.defview)));
+    (None, st.defview)
+}
+
+/// Finds the desktop `WorkerW` host window below desktop icons, supporting both:
+/// - Windows 10 / Windows 11 23H2 (sibling `WorkerW` after `SHELLDLL_DefView`'s parent)
+/// - Windows 11 24H2+ (child `WorkerW` inside `Progman` beneath `SHELLDLL_DefView`)
+///
+/// Checks existing `WorkerW` layers first and only sends `0x052C` to `Progman` when
+/// `spawn_if_missing` is true and no `WorkerW` exists yet, avoiding unnecessary UI-thread
+/// stalls on shells with taskbar/desktop hooks.
+#[cfg(target_os = "windows")]
+unsafe fn find_workerw(
+    spawn_if_missing: bool,
+) -> Option<(windows::Win32::Foundation::HWND, Option<windows::Win32::Foundation::HWND>)> {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
+    };
+    use windows::core::w;
+
+    let progman = unsafe { FindWindowW(w!("Progman"), None).ok()? };
+    if progman.0.is_null() {
+        return None;
+    }
+
+    let (found, mut defview) = unsafe { locate_existing_workerw(progman) };
+    if found.is_some() {
+        return found;
+    }
+
+    if spawn_if_missing {
+        // Ask Explorer to spawn/ensure the desktop WorkerW layer behind SHELLDLL_DefView.
+        let mut _res: usize = 0;
+        let _ = unsafe {
+            SendMessageTimeoutW(
+                progman,
+                0x052C,
+                WPARAM(0x0D),
+                LPARAM(0x01),
+                SMTO_ABORTIFHUNG,
+                300,
+                Some(&mut _res),
+            )
+        };
+        let _ = unsafe {
+            SendMessageTimeoutW(
+                progman,
+                0x052C,
+                WPARAM(0),
+                LPARAM(0),
+                SMTO_ABORTIFHUNG,
+                300,
+                Some(&mut _res),
+            )
+        };
+        let (found_after, dv) = unsafe { locate_existing_workerw(progman) };
+        if found_after.is_some() {
+            return found_after;
+        }
+        if !dv.0.is_null() {
+            defview = dv;
+        }
+    }
+
+    if !defview.0.is_null() {
+        return Some((progman, Some(defview)));
     }
     Some((progman, None))
+}
+
+/// Strips `WS_VISIBLE` (`0x1000_0000`) so restoring `GWL_STYLE` never implicitly
+/// shows a hidden window behind `ShowWindow(SW_SHOW)`'s back.
+const fn strip_visible_style(style: i32) -> i32 {
+    style & !(0x1000_0000u32 as i32)
 }
 
 /// Saved Win32 style and physical screen rect captured before attaching the
@@ -131,7 +170,7 @@ pub fn capture_window_state(hwnd: isize) -> Option<SavedWindowState> {
             return None;
         }
         let h = HWND(hwnd as *mut core::ffi::c_void);
-        let style = GetWindowLongW(h, GWL_STYLE);
+        let style = strip_visible_style(GetWindowLongW(h, GWL_STYLE));
         let ex_style = GetWindowLongW(h, GWL_EXSTYLE);
         let mut r = RECT::default();
         if GetWindowRect(h, &mut r).is_err() {
@@ -166,7 +205,7 @@ pub fn attach_to_workerw(hwnd: isize, x_phys: i32, y_phys: i32, w_phys: i32, h_p
         if hwnd == 0 {
             return false;
         }
-        let Some((parent, defview_above)) = find_workerw() else {
+        let Some((parent, defview_above)) = find_workerw(true) else {
             log::warn!("[wallpaper] find_workerw returned None");
             return false;
         };
@@ -238,7 +277,8 @@ pub fn detach_from_workerw_and_refresh(
         };
         use windows::Win32::UI::WindowsAndMessaging::{
             FindWindowW, GWL_EXSTYLE, GWL_STYLE, HWND_NOTOPMOST, SW_HIDE, SW_SHOW,
-            SWP_FRAMECHANGED, SWP_NOACTIVATE, SetParent, SetWindowLongW, SetWindowPos, ShowWindow,
+            SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SetParent, SetWindowLongW,
+            SetWindowPos, ShowWindow,
         };
         use windows::core::w;
 
@@ -247,9 +287,14 @@ pub fn detach_from_workerw_and_refresh(
             let _ = ShowWindow(h, SW_HIDE);
             let _ = SetParent(h, None);
             if let Some(st) = saved {
-                let _ = SetWindowLongW(h, GWL_STYLE, st.style);
+                let _ = SetWindowLongW(h, GWL_STYLE, strip_visible_style(st.style));
                 let _ = SetWindowLongW(h, GWL_EXSTYLE, st.ex_style);
                 let (x, y, w, h_px) = st.rect;
+                let flags = if show_visible {
+                    SWP_FRAMECHANGED | SWP_NOACTIVATE
+                } else {
+                    SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_HIDEWINDOW
+                };
                 let _ = SetWindowPos(
                     h,
                     Some(HWND_NOTOPMOST),
@@ -257,14 +302,14 @@ pub fn detach_from_workerw_and_refresh(
                     y,
                     w.max(1),
                     h_px.max(1),
-                    SWP_FRAMECHANGED | SWP_NOACTIVATE,
+                    flags,
                 );
             }
             if show_visible {
                 let _ = ShowWindow(h, SW_SHOW);
             }
         }
-        if let Some((workerw, _)) = find_workerw() {
+        if let Some((workerw, _)) = find_workerw(false) {
             let _ = RedrawWindow(
                 Some(workerw),
                 None,
@@ -749,7 +794,7 @@ pub fn is_desktop_occluded_or_locked(
 /// broadcast and bumps `bridge.taskbar_recreated_gen` so wallpaper windows auto-reattach.
 pub struct TaskbarCreatedListener {
     #[cfg(target_os = "windows")]
-    hwnd: isize,
+    hwnd: Arc<std::sync::atomic::AtomicIsize>,
 }
 
 #[cfg(target_os = "windows")]
@@ -795,17 +840,18 @@ impl TaskbarCreatedListener {
     pub fn start(bridge: Arc<SharedWallpaperBridge>) -> Self {
         #[cfg(target_os = "windows")]
         {
-            use std::sync::mpsc;
-            let (tx, rx) = mpsc::channel::<isize>();
+            use std::sync::atomic::{AtomicIsize, Ordering};
+            let hwnd_slot = Arc::new(AtomicIsize::new(0));
+            let hwnd_bg = hwnd_slot.clone();
             let _ = std::thread::Builder::new()
                 .name("wallpaper-taskbar-watch".into())
                 .spawn(move || unsafe {
-                    use windows::Win32::Foundation::{HINSTANCE, HWND};
+                    use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, WPARAM};
                     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
                     use windows::Win32::UI::WindowsAndMessaging::{
                         CreateWindowExW, DispatchMessageW, GWLP_USERDATA, GetMessageW, MSG,
-                        RegisterClassW, RegisterWindowMessageW, SetWindowLongPtrW,
-                        TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WNDCLASSW,
+                        PostMessageW, RegisterClassW, RegisterWindowMessageW, SetWindowLongPtrW,
+                        TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WNDCLASSW,
                     };
                     use windows::core::w;
 
@@ -834,7 +880,6 @@ impl TaskbarCreatedListener {
                     )
                     .unwrap_or(HWND(std::ptr::null_mut()));
                     if hwnd.0.is_null() {
-                        let _ = tx.send(0);
                         return;
                     }
                     let taskbar_msg = RegisterWindowMessageW(w!("TaskbarCreated"));
@@ -844,18 +889,21 @@ impl TaskbarCreatedListener {
                     });
                     let state_ptr = Box::into_raw(state);
                     SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr as isize);
-                    let _ = tx.send(hwnd.0 as isize);
+                    // If Drop ran before creation finished, swap(-1) signals immediate teardown.
+                    if hwnd_bg.swap(hwnd.0 as isize, Ordering::SeqCst) == -1 {
+                        let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+                    }
 
                     let mut msg = MSG::default();
-                    while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                    while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
                         let _ = TranslateMessage(&msg);
                         DispatchMessageW(&msg);
                     }
                     SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
                     drop(Box::from_raw(state_ptr));
+                    hwnd_bg.store(0, Ordering::SeqCst);
                 });
-            let hwnd = rx.recv_timeout(std::time::Duration::from_millis(500)).unwrap_or(0);
-            Self { hwnd }
+            Self { hwnd: hwnd_slot }
         }
         #[cfg(not(target_os = "windows"))]
         {
@@ -869,11 +917,13 @@ impl Drop for TaskbarCreatedListener {
     fn drop(&mut self) {
         #[cfg(target_os = "windows")]
         unsafe {
+            use std::sync::atomic::Ordering;
             use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
             use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
-            if self.hwnd != 0 {
+            let raw = self.hwnd.swap(-1, Ordering::SeqCst);
+            if raw > 0 {
                 let _ = PostMessageW(
-                    Some(HWND(self.hwnd as *mut core::ffi::c_void)),
+                    Some(HWND(raw as *mut core::ffi::c_void)),
                     WM_CLOSE,
                     WPARAM(0),
                     LPARAM(0),
@@ -921,5 +971,13 @@ mod tests {
         assert!(is_ignored_process_name("fancyshell.exe", &extra));
         assert!(!is_ignored_process_name("explorer.exe", &extra));
         assert!(!is_ignored_process_name("chrome.exe", &extra));
+    }
+
+    #[::std::prelude::v1::test]
+    fn strip_visible_style_clears_ws_visible_only() {
+        let with_vis = (0x1000_0000u32 | 0x00C0_0000u32 | 0x0004_0000u32) as i32;
+        let stripped = strip_visible_style(with_vis);
+        assert_eq!(stripped & (0x1000_0000u32 as i32), 0);
+        assert_eq!(stripped, (0x00C0_0000u32 | 0x0004_0000u32) as i32);
     }
 }

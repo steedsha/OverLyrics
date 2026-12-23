@@ -16,7 +16,7 @@ exclude = ["fuzz"]
 
 [workspace.package]
 edition = "2024"
-version = "1.2.8"
+version = "1.2.9"
 license = "AGPL-3.0-only"
 publish = false
 rust-version = "1.90"
@@ -64,8 +64,9 @@ debug = 0
 
 [profile.release]
 opt-level = 3
-lto = "thin"
+lto = "fat"
 codegen-units = 1
+panic = "abort"
 strip = "symbols"
 debug = false
 

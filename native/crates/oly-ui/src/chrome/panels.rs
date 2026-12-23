@@ -64,7 +64,16 @@ pub fn paint_menu_row(
         if style.danger && (f.hover > 0.01 || f.press > 0.01) {
             let hover_bg = Hsla::from(rgb(0xFF3B30))
                 .opacity((0.12 * f.hover + 0.06 * f.press) * opacity);
-            fill_round(window, r.x, r.y, r.w, r.h, style.radius, hover_bg);
+            let hover_rim = Hsla::from(rgb(0xFF3B30))
+                .opacity((0.36 * f.hover + 0.16 * f.press) * opacity);
+            window.paint_quad(quad(
+                bounds(point(px(r.x), px(r.y)), size(px(r.w), px(r.h))),
+                Corners::all(px(style.radius)),
+                hover_bg,
+                Edges::all(px(0.85)),
+                hover_rim,
+                BorderStyle::Solid,
+            ));
         } else if clear {
             let active_a = (if style.selected { 1.0_f32 } else { 0.0_f32 }).max(f.hover).max(f.press);
             if active_a > 0.01 {
@@ -399,24 +408,21 @@ pub fn paint_sidecar_glass_frame(
     if a <= 0.005 {
         return;
     }
-    let (bg, rim, sheen_top, lip_top) = match mode {
+    let (bg, rim, sheen_top) = match mode {
         crate::theme::ThemeMode::Light => (
             Hsla::from(rgb(0xFA_FC_FF)).opacity(0.76 * a),
             Hsla::from(rgb(0x00_00_00)).opacity(0.12 * a),
             Hsla::from(rgb(0xFF_FF_FF)).opacity(0.24 * a),
-            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.50 * a),
         ),
         crate::theme::ThemeMode::Dark => (
             Hsla::from(rgb(0x14_16_1C)).opacity(0.58 * a),
             Hsla::from(rgb(0xFF_FF_FF)).opacity(0.18 * a),
             Hsla::from(rgb(0xFF_FF_FF)).opacity(0.10 * a),
-            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.24 * a),
         ),
         crate::theme::ThemeMode::Clear => (
             Hsla::from(rgb(0x12_14_1A)).opacity(0.32 * a),
             Hsla::from(rgb(0xFF_FF_FF)).opacity(0.22 * a),
             Hsla::from(rgb(0xFF_FF_FF)).opacity(0.12 * a),
-            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.30 * a),
         ),
     };
     window.paint_quad(quad(
@@ -443,20 +449,6 @@ pub fn paint_sidecar_glass_frame(
             Hsla::default(),
             BorderStyle::Solid,
         ));
-        let lip_inset = (radius * 0.7).clamp(6.0, (r.w * 0.4).max(6.0));
-        if r.w > lip_inset * 2.0 + 4.0 {
-            window.paint_quad(quad(
-                bounds(
-                    point(px(r.x + lip_inset), px(r.y + 1.0)),
-                    size(px(r.w - lip_inset * 2.0), px(1.0)),
-                ),
-                Corners::all(px(0.5)),
-                lip_top,
-                Edges::default(),
-                Hsla::default(),
-                BorderStyle::Solid,
-            ));
-        }
     }
 }
 

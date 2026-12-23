@@ -222,9 +222,10 @@ impl<S: MotionStore> MotionCoverResolver<S> {
         };
         if !ak.is_empty() {
             if let Some(memo) = self.album_hit.get(&ak, now) {
-                if !same_artist_album(
+                if !same_artist_album_for_track(
                     &memo.match_info.artist_name,
                     &memo.match_info.collection_name,
+                    title,
                     &artist,
                     &album,
                 ) {
@@ -325,17 +326,18 @@ impl<S: MotionStore> MotionCoverResolver<S> {
             format!("{title} {artist}")
         };
 
-        let allow_single_fallback = is_single_or_self_titled(album, title);
+        let allow_albumless_fallback = album.trim().is_empty();
         let mut all_hits: Vec<(&'static str, SearchHit)> = Vec::new();
         let mut any_search_failed = false;
         let mut all_search_failed = true;
 
         let pick_from = |hits: &[(&'static str, SearchHit)]| -> (
-            Vec<(i32, &'static str, SearchHit, String)>,
-            Vec<(i32, &'static str, SearchHit, String)>,
+            Vec<(bool, i32, &'static str, SearchHit, String)>,
+            Vec<(bool, i32, &'static str, SearchHit, String)>,
         ) {
-            let mut strict: Vec<(i32, &'static str, SearchHit, String)> = Vec::new();
-            let mut fallback: Vec<(i32, &'static str, SearchHit, String)> = Vec::new();
+            let mut strict: Vec<(bool, i32, &'static str, SearchHit, String)> = Vec::new();
+            let mut fallback: Vec<(bool, i32, &'static str, SearchHit, String)> = Vec::new();
+            let want_single = SINGLE_EP_RE.is_match(album);
             for (country, hit) in hits {
                 let Some(cid) = collection_id_string(hit.collection_id.as_ref()) else {
                     continue;
@@ -347,22 +349,23 @@ impl<S: MotionStore> MotionCoverResolver<S> {
                 if s < MIN_SCORE || !title_matches(cand_title, title) {
                     continue;
                 }
-                if same_artist_album(cand_artist, cand_album, artist, album) {
-                    strict.push((s, *country, hit.clone(), cid));
-                } else if allow_single_fallback
+                let exact_edition = SINGLE_EP_RE.is_match(cand_album) == want_single;
+                if same_artist_album_for_track(cand_artist, cand_album, title, artist, album) {
+                    strict.push((exact_edition, s, *country, hit.clone(), cid));
+                } else if allow_albumless_fallback
                     && !is_non_studio_album(cand_album)
                     && same_artist_album(cand_artist, cand_album, artist, "")
                 {
-                    fallback.push((s, *country, hit.clone(), cid));
+                    fallback.push((exact_edition, s, *country, hit.clone(), cid));
                 }
             }
-            strict.sort_by(|a, b| b.0.cmp(&a.0));
-            fallback.sort_by(|a, b| b.0.cmp(&a.0));
-            let dedup = |items: Vec<(i32, &'static str, SearchHit, String)>, limit: usize| {
+            strict.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+            fallback.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+            let dedup = |items: Vec<(bool, i32, &'static str, SearchHit, String)>, limit: usize| {
                 let mut seen = HashSet::new();
                 let mut out = Vec::new();
                 for item in items {
-                    if seen.insert(item.3.clone()) {
+                    if seen.insert(item.4.clone()) {
                         out.push(item);
                         if out.len() >= limit {
                             break;
@@ -409,7 +412,7 @@ impl<S: MotionStore> MotionCoverResolver<S> {
         }
 
         let mut uncertain = any_search_failed;
-        for (score, country, hit, cid) in picks {
+        for (_, score, country, hit, cid) in picks {
             match self.asset_for(&cid, country, max_cache_mb, quality, now, transport) {
                 Ok(Some((file, cached))) => {
                     if cached {
@@ -648,14 +651,15 @@ impl<S: MotionStore> MotionCoverResolver<S> {
             ("Referer", "https://music.apple.com/"),
         ];
 
-        let allow_single_fallback = is_single_or_self_titled(album, title);
-        let has_distinct_album = !album.is_empty() && !allow_single_fallback;
+        let allow_albumless_fallback = album.trim().is_empty();
+        let has_distinct_album =
+            !allow_albumless_fallback && !SINGLE_EP_RE.is_match(album) && !is_bare_self_titled(album, title);
         let mut any_api_ok = false;
         let mut any_api_err = false;
         let mut matched_any = false;
 
-        // Candidate tuple: (has_motion, score, country, collection_id, m3u8, known_no_motion, match_info)
-        type AmpCand = (bool, i32, &'static str, String, Option<String>, bool, MotionMatch);
+        // Candidate tuple: (exact_edition, has_motion, score, country, collection_id, m3u8, known_no_motion, match_info)
+        type AmpCand = (bool, bool, i32, &'static str, String, Option<String>, bool, MotionMatch);
 
         let try_candidates = |cands: Vec<AmpCand>,
                               resolver: &mut Self,
@@ -664,7 +668,7 @@ impl<S: MotionStore> MotionCoverResolver<S> {
          -> Option<MotionResult> {
             let mut seen = HashSet::new();
             let mut tried = 0usize;
-            for (_, _, country, cid, m3u8, known_no_motion, info) in cands {
+            for (_, _, _, country, cid, m3u8, known_no_motion, info) in cands {
                 if !seen.insert(cid.clone()) {
                     continue;
                 }
@@ -727,7 +731,11 @@ impl<S: MotionStore> MotionCoverResolver<S> {
                         let mut cands = collect_amp_album_candidates(
                             &val, country, title, artist, album, false,
                         );
-                        cands.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+                        cands.sort_by(|a, b| {
+                            b.0.cmp(&a.0)
+                                .then_with(|| b.1.cmp(&a.1))
+                                .then_with(|| b.2.cmp(&a.2))
+                        });
                         if let Some(res) =
                             try_candidates(cands, self, &mut matched_any, &mut any_api_err)
                         {
@@ -764,7 +772,7 @@ impl<S: MotionStore> MotionCoverResolver<S> {
                         title,
                         artist,
                         album,
-                        allow_single_fallback,
+                        allow_albumless_fallback,
                     );
                     cands.extend(collect_amp_song_candidates(
                         &val,
@@ -772,9 +780,13 @@ impl<S: MotionStore> MotionCoverResolver<S> {
                         title,
                         artist,
                         album,
-                        allow_single_fallback,
+                        allow_albumless_fallback,
                     ));
-                    cands.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+                    cands.sort_by(|a, b| {
+                        b.0.cmp(&a.0)
+                            .then_with(|| b.1.cmp(&a.1))
+                            .then_with(|| b.2.cmp(&a.2))
+                    });
                     if let Some(res) =
                         try_candidates(cands, self, &mut matched_any, &mut any_api_err)
                     {
@@ -824,14 +836,15 @@ pub(super) fn collect_amp_album_candidates(
     title: &str,
     artist: &str,
     album: &str,
-    allow_single_fallback: bool,
-) -> Vec<(bool, i32, &'static str, String, Option<String>, bool, MotionMatch)> {
+    allow_albumless_fallback: bool,
+) -> Vec<(bool, bool, i32, &'static str, String, Option<String>, bool, MotionMatch)> {
     let Some(items) = val
         .pointer("/results/albums/data")
         .and_then(|v| v.as_array())
     else {
         return Vec::new();
     };
+    let want_single = SINGLE_EP_RE.is_match(album);
     let mut out = Vec::new();
     for item in items {
         let Some(cid) = item.get("id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
@@ -845,8 +858,9 @@ pub(super) fn collect_amp_album_candidates(
             .get("artistName")
             .and_then(|v| v.as_str())
             .unwrap_or("");
-        let exact_album = !album.is_empty() && same_artist_album(cand_artist, cand_album, artist, album);
-        let self_titled_match = allow_single_fallback
+        let exact_album = !album.is_empty()
+            && same_artist_album_for_track(cand_artist, cand_album, title, artist, album);
+        let self_titled_match = allow_albumless_fallback
             && !is_non_studio_album(cand_album)
             && same_artist_album(cand_artist, cand_album, artist, title);
         if !exact_album && !self_titled_match {
@@ -856,8 +870,10 @@ pub(super) fn collect_amp_album_candidates(
             .get("editorialVideo")
             .and_then(extract_editorial_square_video);
         let known_no_motion = m3u8.is_none();
+        let exact_edition = album.is_empty() || SINGLE_EP_RE.is_match(cand_album) == want_single;
         let score = score_of(title, cand_artist, cand_album, title, artist, album);
         out.push((
+            exact_edition,
             m3u8.is_some(),
             score,
             country,
@@ -882,14 +898,15 @@ pub(super) fn collect_amp_song_candidates(
     title: &str,
     artist: &str,
     album: &str,
-    allow_single_fallback: bool,
-) -> Vec<(bool, i32, &'static str, String, Option<String>, bool, MotionMatch)> {
+    allow_albumless_fallback: bool,
+) -> Vec<(bool, bool, i32, &'static str, String, Option<String>, bool, MotionMatch)> {
     let Some(items) = val
         .pointer("/results/songs/data")
         .and_then(|v| v.as_array())
     else {
         return Vec::new();
     };
+    let want_single = SINGLE_EP_RE.is_match(album);
     let mut out = Vec::new();
     for item in items {
         let Some(attrs) = item.get("attributes") else {
@@ -916,14 +933,16 @@ pub(super) fn collect_amp_song_candidates(
         if score < MIN_SCORE || !title_matches(cand_title, title) {
             continue;
         }
-        let strict = same_artist_album(cand_artist, cand_album, artist, album);
-        let fallback = allow_single_fallback
+        let strict = same_artist_album_for_track(cand_artist, cand_album, title, artist, album);
+        let fallback = allow_albumless_fallback
             && !is_non_studio_album(cand_album)
             && same_artist_album(cand_artist, cand_album, artist, "");
         if !strict && !fallback {
             continue;
         }
+        let exact_edition = album.is_empty() || SINGLE_EP_RE.is_match(cand_album) == want_single;
         out.push((
+            exact_edition,
             false,
             score,
             country,

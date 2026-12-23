@@ -63,6 +63,7 @@ fn main() {
         ("shaders/fusion.hlsl", "ps_poster_blend", "ps_4_1", "fusion_ps.dxbc"),
         ("shaders/fusion.hlsl", "ps_copy", "ps_4_1", "fusion_copy_ps.dxbc"),
         ("shaders/fusion.hlsl", "ps_ext_prep", "ps_4_1", "fusion_ext_prep_ps.dxbc"),
+        ("shaders/fusion.hlsl", "ps_v_glass_prep", "ps_4_1", "fusion_v_glass_prep_ps.dxbc"),
         ("shaders/fusion.hlsl", "ps_ext_blur_h", "ps_4_1", "fusion_ext_blur_h_ps.dxbc"),
         ("shaders/fusion.hlsl", "ps_ext_blur_v", "ps_4_1", "fusion_ext_blur_v_ps.dxbc"),
     ];

@@ -24,10 +24,12 @@ type ArtworkJob = (
 
 #[derive(Default)]
 struct HdCoverState {
-    job: Option<(u64, oly_engine::hd_cover::CoverTrackInput, u32, Option<[u8; 8 * 8 * 3]>)>,
+    job: Option<(u64, oly_engine::hd_cover::CoverTrackInput, u32, Option<[u8; 8 * 8 * 3]>, bool)>,
     clear_memory: bool,
     stop: bool,
 }
+
+const STALE_SMTC_FALLBACK_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(2500);
 
 /// Downsamples a cover RGBA image to an 8×8 average RGB fingerprint for fast
 /// anti-wrong-cover validation before swapping SMTC art with an HD lookup.
@@ -70,24 +72,51 @@ fn cover_thumb8(cover: &crate::player::scene::Cover) -> [u8; 8 * 8 * 3] {
 }
 
 fn thumbs_look_similar(a: &[u8; 8 * 8 * 3], b: &[u8; 8 * 8 * 3]) -> bool {
-    let mut diff_sum = 0u64;
+    let n = a.len() as f32;
+    let mut diff_sum = 0.0f32;
+    let mut sum_a = 0.0f32;
+    let mut sum_b = 0.0f32;
     for i in 0..a.len() {
-        diff_sum += (a[i] as i32 - b[i] as i32).unsigned_abs() as u64;
+        let av = a[i] as f32;
+        let bv = b[i] as f32;
+        diff_sum += (av - bv).abs();
+        sum_a += av;
+        sum_b += bv;
     }
-    // Reject obvious mismatches (different album art) while allowing mild color/crop variance.
-    let mean_diff = diff_sum as f32 / a.len() as f32;
-    mean_diff <= 56.0
+    let mean_diff = diff_sum / n;
+    let mean_a = sum_a / n;
+    let mean_b = sum_b / n;
+    let mut cov = 0.0f32;
+    let mut var_a = 0.0f32;
+    let mut var_b = 0.0f32;
+    for i in 0..a.len() {
+        let da = a[i] as f32 - mean_a;
+        let db = b[i] as f32 - mean_b;
+        cov += da * db;
+        var_a += da * da;
+        var_b += db * db;
+    }
+    // Near-flat solid covers have negligible variance; fall back to tight MAE.
+    if var_a < 16.0 * n || var_b < 16.0 * n {
+        return mean_diff <= 22.0;
+    }
+    let corr = cov / (var_a * var_b).sqrt();
+    // Require both close average tone and strong spatial/color correlation so
+    // distinct editions (e.g. REVELATION vs Revelación) and unrelated dark covers fail.
+    mean_diff <= 36.0 && corr >= 0.72
 }
 
 /// Detects Apple Music / SMTC track-change races where a new track arrives with
-/// byte-identical thumbnail art from the previous track on a different album/title.
+/// byte-identical thumbnail art from the previous track on a clearly different album.
+/// Only triggers when BOTH tracks carry non-empty, distinct album names so players
+/// that omit SMTC `AlbumTitle` never false-positive when switching same-album tracks.
 fn is_stale_smtc_cover(
     prev: Option<(u64, (usize, u64), &str, &str)>,
     generation: u64,
     cover_sig: (usize, u64),
     track: Option<&oly_engine::hd_cover::CoverTrackInput>,
 ) -> bool {
-    let Some((prev_gen, prev_sig, prev_album, prev_title)) = prev else {
+    let Some((prev_gen, prev_sig, prev_album, _prev_title)) = prev else {
         return false;
     };
     if prev_gen == generation || prev_sig != cover_sig {
@@ -97,12 +126,7 @@ fn is_stale_smtc_cover(
         return false;
     };
     let cur_album = t.album.trim().to_ascii_lowercase();
-    let cur_title = t.title.trim().to_ascii_lowercase();
-    if !prev_album.is_empty() && !cur_album.is_empty() {
-        prev_album != cur_album
-    } else {
-        !prev_title.is_empty() && !cur_title.is_empty() && prev_title != cur_title
-    }
+    !prev_album.is_empty() && !cur_album.is_empty() && prev_album != cur_album
 }
 
 #[derive(Default)]
@@ -121,22 +145,27 @@ pub struct ArtworkWorker {
 }
 impl ArtworkWorker {
     pub fn start() -> Self {
-        Self::start_inner(None)
+        Self::start_inner(None, STALE_SMTC_FALLBACK_TIMEOUT)
     }
 
     pub fn start_with_hd(cache_dir: std::path::PathBuf) -> Self {
-        Self::start_inner(Some(cache_dir))
+        Self::start_inner(Some(cache_dir), STALE_SMTC_FALLBACK_TIMEOUT)
     }
 
-    fn start_inner(hd_cache_dir: Option<std::path::PathBuf>) -> Self {
+    fn start_inner(
+        hd_cache_dir: Option<std::path::PathBuf>,
+        stale_fallback_timeout: std::time::Duration,
+    ) -> Self {
         let pending = Arc::new((Mutex::new(ArtworkPending::default()), Condvar::new()));
         let output = Arc::new(Mutex::new(None));
         let latest_gen = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let hd_installed_gen = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let hd_pending = hd_cache_dir.map(|cache_dir| {
             let state = Arc::new((Mutex::new(HdCoverState::default()), Condvar::new()));
             let st = state.clone();
             let hd_out = output.clone();
             let hd_gen = latest_gen.clone();
+            let hd_done_gen = hd_installed_gen.clone();
             std::thread::Builder::new()
                 .name("hd-cover-live".into())
                 .spawn(move || {
@@ -159,7 +188,7 @@ impl ArtworkWorker {
                         if clear {
                             resolver.clear_memory();
                         }
-                        let Some((generation, track, smtc_min_dim, smtc_thumb)) = job else {
+                        let Some((generation, track, smtc_min_dim, smtc_thumb, allow_clear_on_miss)) = job else {
                             continue;
                         };
                         if hd_gen.load(std::sync::atomic::Ordering::Acquire) != generation {
@@ -175,36 +204,50 @@ impl ArtworkWorker {
                             let now_ms = std::time::SystemTime::now()
                                 .duration_since(std::time::UNIX_EPOCH)
                                 .map_or(0, |d| d.as_millis() as u64);
-                            let res = resolver.resolve(&track, now_ms, &transport);
+                            let mut accepted_cover: Option<crate::player::scene::Cover> = None;
+                            let res = resolver.resolve_with_validator(&track, now_ms, &transport, |bytes| {
+                                // Fast header-only dimension gate avoids full decode/resize/blur on
+                                // candidates that cannot beat the current SMTC artwork resolution.
+                                if let Ok(reader) = image::ImageReader::new(std::io::Cursor::new(bytes))
+                                    .with_guessed_format()
+                                    && let Ok((w, h)) = reader.into_dimensions()
+                                    && w.min(h) <= smtc_min_dim
+                                {
+                                    return false;
+                                }
+                                let Ok(hd_cover) = crate::player::scene::decode_cover(bytes) else {
+                                    return false;
+                                };
+                                let hd_min = hd_cover.width.min(hd_cover.height);
+                                if hd_min <= smtc_min_dim {
+                                    return false;
+                                }
+                                let similar = smtc_thumb.as_ref().is_none_or(|st| {
+                                    let ht = cover_thumb8(&hd_cover);
+                                    thumbs_look_similar(st, &ht)
+                                });
+                                if !similar {
+                                    return false;
+                                }
+                                accepted_cover = Some(hd_cover);
+                                true
+                            });
                             if hd_gen.load(std::sync::atomic::Ordering::Acquire) != generation {
                                 continue;
                             }
-                            if let Some(bytes) = res.bytes {
-                                if let Ok(hd_cover) = crate::player::scene::decode_cover(&bytes) {
-                                    let hd_min = hd_cover.width.min(hd_cover.height);
-                                    let similar = smtc_thumb.as_ref().is_none_or(|st| {
-                                        let ht = cover_thumb8(&hd_cover);
-                                        thumbs_look_similar(st, &ht)
-                                    });
-                                    if similar
-                                        && hd_min > smtc_min_dim
-                                        && hd_gen.load(std::sync::atomic::Ordering::Acquire) == generation
-                                    {
-                                        log::info!(
-                                            "hd cover upgraded '{}' ({smtc_min_dim} -> {hd_min}, src={:?})",
-                                            track.title,
-                                            res.source
-                                        );
-                                        let mut guard =
-                                            hd_out.lock().unwrap_or_else(|e| e.into_inner());
-                                        *guard = Some((generation, Some(hd_cover), true));
-                                    } else {
-                                        log::info!(
-                                            "hd cover skipped '{}' (similar={similar}, {smtc_min_dim} -> {hd_min}, src={:?})",
-                                            track.title,
-                                            res.source
-                                        );
-                                    }
+                            if let Some(hd_cover) = accepted_cover {
+                                let hd_min = hd_cover.width.min(hd_cover.height);
+                                if hd_gen.load(std::sync::atomic::Ordering::Acquire) == generation {
+                                    log::info!(
+                                        "hd cover upgraded '{}' ({smtc_min_dim} -> {hd_min}, src={:?})",
+                                        track.title,
+                                        res.source
+                                    );
+                                    hd_done_gen
+                                        .store(generation, std::sync::atomic::Ordering::Release);
+                                    let mut guard =
+                                        hd_out.lock().unwrap_or_else(|e| e.into_inner());
+                                    *guard = Some((generation, Some(hd_cover), true));
                                 }
                             } else {
                                 log::info!(
@@ -213,9 +256,10 @@ impl ArtworkWorker {
                                     track.album,
                                     res.reason
                                 );
-                                // Only signal a definitive empty cover when SMTC also lacked valid
-                                // art for this track so we never wipe a real cover on HD miss.
-                                if smtc_thumb.is_none()
+                                // Only signal a definitive empty cover when SMTC had no cover at all
+                                // (never wipe when a held stale-SMTC fallback is pending release).
+                                if allow_clear_on_miss
+                                    && smtc_thumb.is_none()
                                     && hd_gen.load(std::sync::atomic::Ordering::Acquire) == generation
                                 {
                                     let mut guard =
@@ -227,7 +271,15 @@ impl ArtworkWorker {
                             }
                         }
                         #[cfg(not(windows))]
-                        let _ = (&mut resolver, generation, track, smtc_min_dim, smtc_thumb);
+                        let _ = (
+                            &mut resolver,
+                            &hd_done_gen,
+                            generation,
+                            track,
+                            smtc_min_dim,
+                            smtc_thumb,
+                            allow_clear_on_miss,
+                        );
                     }
                 })
                 .expect("start hd cover worker");
@@ -237,25 +289,69 @@ impl ArtworkWorker {
         let out = output.clone();
         let hd_for_worker = hd_pending.clone();
         let worker_gen = latest_gen.clone();
+        let worker_hd_done = hd_installed_gen;
         std::thread::Builder::new()
             .name("artwork-live".into())
             .spawn(move || {
                 let mut prev_smtc: Option<(u64, (usize, u64), String, String)> = None;
+                let mut stale_fallback: Option<(
+                    u64,
+                    std::time::Instant,
+                    crate::player::scene::Cover,
+                    Option<(String, String)>,
+                )> = None;
                 loop {
                     let job = {
                         let (lock, wake) = &*p;
                         let mut s = lock.lock().unwrap_or_else(|e| e.into_inner());
-                        while !s.stop && s.job.is_none() {
-                            s = wake.wait(s).unwrap_or_else(|e| e.into_inner());
+                        loop {
+                            if s.stop {
+                                return;
+                            }
+                            if s.job.is_some() {
+                                break s.job.take();
+                            }
+                            if let Some((fb_gen, deadline, _, _)) = stale_fallback.as_ref() {
+                                let cur_gen =
+                                    worker_gen.load(std::sync::atomic::Ordering::Acquire);
+                                let hd_done =
+                                    worker_hd_done.load(std::sync::atomic::Ordering::Acquire);
+                                if cur_gen != *fb_gen || hd_done == *fb_gen {
+                                    stale_fallback = None;
+                                    continue;
+                                }
+                                let now = std::time::Instant::now();
+                                if now >= *deadline {
+                                    break None;
+                                }
+                                let (guard, _) = wake
+                                    .wait_timeout(s, deadline.saturating_duration_since(now))
+                                    .unwrap_or_else(|e| e.into_inner());
+                                s = guard;
+                            } else {
+                                s = wake.wait(s).unwrap_or_else(|e| e.into_inner());
+                            }
                         }
-                        if s.stop {
-                            return;
-                        }
-                        s.job.take()
                     };
                     let Some((generation, source, track, hd_enabled)) = job else {
+                        if let Some((fb_gen, _, fb_cover, fb_meta)) = stale_fallback.take() {
+                            let cur_gen = worker_gen.load(std::sync::atomic::Ordering::Acquire);
+                            let hd_done =
+                                worker_hd_done.load(std::sync::atomic::Ordering::Acquire);
+                            if cur_gen == fb_gen && hd_done != fb_gen {
+                                if let Some((album, title)) = fb_meta {
+                                    prev_smtc = Some((fb_gen, fb_cover.sig, album, title));
+                                }
+                                log::info!(
+                                    "smtc stale-cover fallback released after timeout (gen={fb_gen})"
+                                );
+                                *out.lock().unwrap_or_else(|e| e.into_inner()) =
+                                    Some((fb_gen, Some(fb_cover), false));
+                            }
+                        }
                         continue;
                     };
+                    stale_fallback = None;
                     let cover = source.and_then(|source| {
                         let result = match source {
                             ArtworkInput::Bytes(bytes) => {
@@ -308,7 +404,7 @@ impl ArtworkWorker {
                     if stale_smtc {
                         if let Some(t) = track.as_ref() {
                             log::info!(
-                                "smtc cover stale for '{}' (album='{}', same sig as prev track); waiting for retry/hd",
+                                "smtc cover stale for '{}' (album='{}', same sig as prev track); holding briefly for retry/hd",
                                 t.title,
                                 t.album
                             );
@@ -322,22 +418,45 @@ impl ArtworkWorker {
                         cover.as_ref().map(cover_thumb8)
                     };
                     let hd_min_dim = if stale_smtc { 0 } else { smtc_min_dim };
+                    let had_smtc_cover = cover.is_some();
                     if worker_gen.load(std::sync::atomic::Ordering::Acquire) == generation {
-                        // Do not install the stale cover or prematurely emit `None` before
-                        // SMTC retry / HD lookup gets a chance to supply the real artwork.
+                        // Do not install the stale cover immediately; hold it briefly so SMTC
+                        // retry / HD lookup can swap in fresh art, then release on timeout if
+                        // both tracks genuinely share the same cover image.
                         if !stale_smtc && cover.is_some() {
                             *out.lock().unwrap_or_else(|e| e.into_inner()) =
                                 Some((generation, cover, false));
-                        } else if !hd_enabled && !stale_smtc {
+                        } else if stale_smtc {
+                            if let Some(held) = cover {
+                                let meta = track.as_ref().map(|t| {
+                                    (
+                                        t.album.trim().to_ascii_lowercase(),
+                                        t.title.trim().to_ascii_lowercase(),
+                                    )
+                                });
+                                stale_fallback = Some((
+                                    generation,
+                                    std::time::Instant::now() + stale_fallback_timeout,
+                                    held,
+                                    meta,
+                                ));
+                            }
+                        } else if !hd_enabled {
                             *out.lock().unwrap_or_else(|e| e.into_inner()) =
                                 Some((generation, None, false));
                         }
                         // Lower threshold (< 1200px) so Fusion backgrounds stay crisp when opted in.
                         if hd_enabled && hd_min_dim < 1200 {
                             if let (Some(hd), Some(track)) = (&hd_for_worker, track) {
+                                let allow_clear_on_miss = !had_smtc_cover;
                                 let (lock, wake) = &**hd;
-                                lock.lock().unwrap_or_else(|e| e.into_inner()).job =
-                                    Some((generation, track, hd_min_dim, smtc_thumb));
+                                lock.lock().unwrap_or_else(|e| e.into_inner()).job = Some((
+                                    generation,
+                                    track,
+                                    hd_min_dim,
+                                    smtc_thumb,
+                                    allow_clear_on_miss,
+                                ));
                                 wake.notify_one();
                             }
                         }
@@ -428,5 +547,84 @@ mod tests {
         assert!(!is_stale_smtc_cover(Some((1, sig, "minor", "21")), 2, sig, Some(&same_album)));
         assert!(!is_stale_smtc_cover(Some((1, sig, "minor", "21")), 1, sig, Some(&gloria)));
         assert!(!is_stale_smtc_cover(Some((1, (10, 20), "minor", "21")), 2, sig, Some(&gloria)));
+        // Missing album metadata (common on NetEase/QQ SMTC) must NOT false-positive on same-album tracks.
+        let no_album_next = oly_engine::hd_cover::CoverTrackInput {
+            title: "Track 2".into(),
+            artist: "Artist".into(),
+            album: String::new(),
+        };
+        assert!(!is_stale_smtc_cover(Some((1, sig, "", "track 1")), 2, sig, Some(&no_album_next)));
+        assert!(!is_stale_smtc_cover(Some((1, sig, "minor", "track 1")), 2, sig, Some(&no_album_next)));
+        assert!(!is_stale_smtc_cover(Some((1, sig, "", "track 1")), 2, sig, Some(&gloria)));
+    }
+
+    #[test]
+    fn stale_smtc_cover_releases_after_timeout_when_albums_share_art() {
+        let mut png = Vec::new();
+        {
+            let img = image::RgbaImage::from_pixel(4, 4, image::Rgba([200, 40, 80, 255]));
+            img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+                .unwrap();
+        }
+        let bytes: Arc<[u8]> = Arc::from(png);
+        let worker = ArtworkWorker::start_inner(None, std::time::Duration::from_millis(40));
+        let t1 = oly_engine::hd_cover::CoverTrackInput {
+            title: "Song A".into(),
+            artist: "Artist".into(),
+            album: "Album Std".into(),
+        };
+        let t2 = oly_engine::hd_cover::CoverTrackInput {
+            title: "Song B".into(),
+            artist: "Artist".into(),
+            album: "Album Deluxe".into(),
+        };
+        worker.submit_input(1, Some(ArtworkInput::Bytes(bytes.clone())), Some(t1), false);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let first = loop {
+            if let Some(v) = worker.take() {
+                break v;
+            }
+            assert!(std::time::Instant::now() < deadline, "timed out waiting for gen 1");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert_eq!(first.0, 1);
+        assert!(first.1.is_some());
+
+        // Gen 2 has a different album name but identical cover bytes: held briefly, then released.
+        worker.submit_input(2, Some(ArtworkInput::Bytes(bytes)), Some(t2), false);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let second = loop {
+            if let Some(v) = worker.take() {
+                break v;
+            }
+            assert!(std::time::Instant::now() < deadline, "timed out waiting for gen 2 fallback");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        assert_eq!(second.0, 2);
+        assert!(second.1.is_some());
+    }
+
+    #[test]
+    fn thumbs_similarity_requires_both_tone_and_spatial_correlation() {
+        let mut base = [0u8; 8 * 8 * 3];
+        let mut shifted = [0u8; 8 * 8 * 3];
+        let mut inverted = [0u8; 8 * 8 * 3];
+        for i in 0..base.len() {
+            let v = ((i * 7) % 160 + 20) as u8;
+            base[i] = v;
+            shifted[i] = v.saturating_add(8);
+            inverted[i] = 200u8.saturating_sub(v);
+        }
+        assert!(thumbs_look_similar(&base, &shifted));
+        assert!(!thumbs_look_similar(&base, &inverted));
+
+        // Two unrelated dark covers with small MAE (~20) but opposite gradients must fail.
+        let mut dark_a = [0u8; 8 * 8 * 3];
+        let mut dark_b = [0u8; 8 * 8 * 3];
+        for i in 0..dark_a.len() {
+            dark_a[i] = if i % 2 == 0 { 10 } else { 40 };
+            dark_b[i] = if i % 2 == 0 { 40 } else { 10 };
+        }
+        assert!(!thumbs_look_similar(&dark_a, &dark_b));
     }
 }

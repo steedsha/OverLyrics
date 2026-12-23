@@ -216,9 +216,7 @@ fn run_login_window_blocking() -> Result<String, String> {
         }
     }
 
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-    }
+    let owns_com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
 
     let state = Rc::new(RefCell::new(LoginState {
         controller: None,
@@ -266,7 +264,9 @@ fn run_login_window_blocking() -> Result<String, String> {
         Ok(h) => h,
         Err(e) => {
             LOGIN_STATE.with(|cell| *cell.borrow_mut() = None);
-            unsafe { CoUninitialize() };
+            if owns_com {
+                unsafe { CoUninitialize() };
+            }
             return Err(format!("创建登录窗口失败: {e}"));
         }
     };
@@ -360,12 +360,14 @@ fn run_login_window_blocking() -> Result<String, String> {
             let _ = DestroyWindow(hwnd);
         }
         LOGIN_STATE.with(|cell| *cell.borrow_mut() = None);
-        unsafe { CoUninitialize() };
+        if owns_com {
+            unsafe { CoUninitialize() };
+        }
         return Err(ERR_WEBVIEW2_UNAVAILABLE.into());
     }
 
     let mut msg = MSG::default();
-    while unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {
+    while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
         unsafe {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
@@ -380,6 +382,8 @@ fn run_login_window_blocking() -> Result<String, String> {
     state.borrow_mut().webview = None;
     state.borrow_mut().controller = None;
     LOGIN_STATE.with(|cell| *cell.borrow_mut() = None);
-    unsafe { CoUninitialize() };
+    if owns_com {
+        unsafe { CoUninitialize() };
+    }
     out
 }

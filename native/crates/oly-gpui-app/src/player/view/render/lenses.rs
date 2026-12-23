@@ -136,17 +136,21 @@ impl PlayerView {
         let chrome_visible = !self.wp.active
             && (!matches!(render_mode, Mode::Lyrics | Mode::Album)
                 || self.compact_chrome_alpha > 0.005);
+        let lyrics_fusion = self.is_lyrics_fusion(render_mode);
+        let hover_bottom = if render_mode == Mode::Lyrics && chrome_visible {
+            if lyrics_fusion {
+                (m.progress.y - 18.0 * m.ui_scale).min(m.lyric_viewport.bottom())
+            } else {
+                (m.lyric_viewport.bottom() - 164.0 * m.ui_scale).max(m.lyric_viewport.y)
+            }
+        } else {
+            m.lyric_viewport.bottom()
+        };
         let hover_viewport = Box4::new(
             m.lyric_viewport.x,
             m.lyric_viewport.y,
             m.lyric_viewport.w,
-            (m.lyric_viewport.h
-                - if render_mode == Mode::Lyrics && chrome_visible {
-                    164.
-                } else {
-                    0.
-                })
-            .max(0.),
+            (hover_bottom - m.lyric_viewport.y).max(0.),
         );
         let hovered_lyric = if amll_out.is_some()
             || lyrics_alpha <= 0.01

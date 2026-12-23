@@ -356,6 +356,7 @@ impl LyricStage {
             .iter()
             .map(|line| {
                 let scale = if line.is_bg { self.style.bg_scale } else { 1.0 };
+                let trans_scale = if line.is_bg { self.style.bg_trans_scale } else { 1.0 };
                 let chars: usize = line.words.iter().map(|w| w.word.chars().count()).sum();
                 let approx_w = chars as f32 * self.style.font_size * scale * 0.56;
                 let max_w = if line.is_duet || self.style.duet_narrow_all {
@@ -366,7 +367,7 @@ impl LyricStage {
                 let visual_lines = (approx_w / max_w.max(120.0)).ceil().clamp(1.0, 5.0);
                 let mut h = visual_lines * base_lh * scale;
                 if self.style.show_translation && !line.translated_lyric.trim().is_empty() {
-                    h += self.style.trans_gap + trans_lh * scale;
+                    h += self.style.trans_gap + trans_lh * trans_scale;
                 }
                 if self.style.show_romanization && !line.roman_lyric.trim().is_empty() {
                     h += self.style.trans_gap * 0.6 + roma_lh * scale;

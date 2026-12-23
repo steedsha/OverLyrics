@@ -543,7 +543,7 @@ impl LockHotkeyListener {
                         return;
                     }
                     let mut msg = MSG::default();
-                    while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                    while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
                         if msg.message == WM_HOTKEY && msg.wParam.0 as i32 == HOTKEY_ID {
                             c.fetch_add(1, Ordering::SeqCst);
                         }
@@ -577,18 +577,45 @@ impl Drop for LockHotkeyListener {
     }
 }
 
-const SQUARE_SUBCLASS_ID: usize = 0x4F4C_5953; // "OLYS"
+const ASPECT_SUBCLASS_ID: usize = 0x4F4C_5953; // "OLYS"
+
+/// Target aspect ratio (`width / height`) and logical width bounds for native `WM_SIZING` lock.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AspectResizeLock {
+    pub aspect: f32,
+    pub min_w_dip: f32,
+    pub max_w_dip: f32,
+}
 
 #[cfg(target_os = "windows")]
-unsafe extern "system" fn square_sizing_proc(
+#[derive(Clone, Copy)]
+struct AspectLockPx {
+    aspect: f32,
+    min_w_px: i32,
+    max_w_px: i32,
+}
+
+#[cfg(target_os = "windows")]
+fn aspect_lock_map() -> &'static std::sync::Mutex<std::collections::HashMap<isize, AspectLockPx>> {
+    static MAP: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<isize, AspectLockPx>>,
+    > = std::sync::OnceLock::new();
+    MAP.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+#[cfg(target_os = "windows")]
+unsafe extern "system" fn aspect_sizing_proc(
     hwnd: HWND,
     msg: u32,
     wparam: windows::Win32::Foundation::WPARAM,
     lparam: windows::Win32::Foundation::LPARAM,
     id_subclass: usize,
-    ref_data: usize,
+    _ref_data: usize,
 ) -> windows::Win32::Foundation::LRESULT {
     use windows::Win32::Foundation::LRESULT;
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+    };
     use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
         WM_NCDESTROY, WM_SIZING, WMSZ_BOTTOM, WMSZ_BOTTOMLEFT, WMSZ_BOTTOMRIGHT, WMSZ_LEFT,
@@ -596,72 +623,99 @@ unsafe extern "system" fn square_sizing_proc(
     };
 
     if msg == WM_NCDESTROY {
+        if let Ok(mut map) = aspect_lock_map().lock() {
+            map.remove(&(hwnd.0 as isize));
+        }
         unsafe {
-            let _ = RemoveWindowSubclass(hwnd, Some(square_sizing_proc), id_subclass);
+            let _ = RemoveWindowSubclass(hwnd, Some(aspect_sizing_proc), id_subclass);
             return DefSubclassProc(hwnd, msg, wparam, lparam);
         }
     }
     if msg == WM_SIZING && lparam.0 != 0 {
-        let min_px = (ref_data as i32).max(120);
-        unsafe {
-            let rect = &mut *(lparam.0 as *mut RECT);
-            let w = rect.right - rect.left;
-            let h = rect.bottom - rect.top;
-            let edge = wparam.0 as u32;
-            match edge {
-                WMSZ_LEFT => {
-                    let side = w.max(min_px);
-                    rect.left = rect.right - side;
-                    rect.bottom = rect.top + side;
+        let lock = aspect_lock_map()
+            .lock()
+            .ok()
+            .and_then(|m| m.get(&(hwnd.0 as isize)).copied());
+        if let Some(lock) = lock {
+            let aspect = lock.aspect.clamp(0.25, 4.0);
+            let min_w = lock.min_w_px.max(120) as f32;
+            let mut max_w = (lock.max_w_px.max(lock.min_w_px)) as f32;
+            unsafe {
+                let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                let mut mi = MONITORINFO {
+                    cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
+                if GetMonitorInfoW(mon, &mut mi).as_bool() {
+                    let work_w = (mi.rcWork.right - mi.rcWork.left).max(200) as f32;
+                    let work_h = (mi.rcWork.bottom - mi.rcWork.top).max(200) as f32;
+                    let screen_cap = (work_w * 0.92).min(work_h * 0.92 * aspect);
+                    max_w = max_w.min(screen_cap).max(min_w);
                 }
-                WMSZ_RIGHT => {
-                    let side = w.max(min_px);
-                    rect.right = rect.left + side;
-                    rect.bottom = rect.top + side;
-                }
-                WMSZ_TOP => {
-                    let side = h.max(min_px);
-                    rect.top = rect.bottom - side;
-                    rect.right = rect.left + side;
-                }
-                WMSZ_BOTTOM => {
-                    let side = h.max(min_px);
-                    rect.bottom = rect.top + side;
-                    rect.right = rect.left + side;
-                }
-                WMSZ_TOPLEFT | WMSZ_TOPRIGHT | WMSZ_BOTTOMLEFT | WMSZ_BOTTOMRIGHT => {
-                    // Use the smooth diagonal average so corner drags never oscillate between w and h.
-                    let side = ((w + h) / 2).max(min_px);
-                    match edge {
-                        WMSZ_TOPLEFT => {
-                            rect.left = rect.right - side;
-                            rect.top = rect.bottom - side;
-                        }
-                        WMSZ_TOPRIGHT => {
-                            rect.right = rect.left + side;
-                            rect.top = rect.bottom - side;
-                        }
-                        WMSZ_BOTTOMLEFT => {
-                            rect.left = rect.right - side;
-                            rect.bottom = rect.top + side;
-                        }
-                        _ => {
-                            rect.right = rect.left + side;
-                            rect.bottom = rect.top + side;
+                let rect = &mut *(lparam.0 as *mut RECT);
+                let w = (rect.right - rect.left) as f32;
+                let h = (rect.bottom - rect.top) as f32;
+                let clamp_wh = |raw_w: f32| -> (i32, i32) {
+                    let nw = raw_w.clamp(min_w, max_w).round() as i32;
+                    let nh = (nw as f32 / aspect).round().max(120.0) as i32;
+                    (nw, nh)
+                };
+                let edge = wparam.0 as u32;
+                match edge {
+                    WMSZ_LEFT => {
+                        let (nw, nh) = clamp_wh(w);
+                        rect.left = rect.right - nw;
+                        rect.bottom = rect.top + nh;
+                    }
+                    WMSZ_RIGHT => {
+                        let (nw, nh) = clamp_wh(w);
+                        rect.right = rect.left + nw;
+                        rect.bottom = rect.top + nh;
+                    }
+                    WMSZ_TOP => {
+                        let (nw, nh) = clamp_wh(h * aspect);
+                        rect.top = rect.bottom - nh;
+                        rect.right = rect.left + nw;
+                    }
+                    WMSZ_BOTTOM => {
+                        let (nw, nh) = clamp_wh(h * aspect);
+                        rect.bottom = rect.top + nh;
+                        rect.right = rect.left + nw;
+                    }
+                    WMSZ_TOPLEFT | WMSZ_TOPRIGHT | WMSZ_BOTTOMLEFT | WMSZ_BOTTOMRIGHT => {
+                        // Project corner drag onto the aspect diagonal so resizing never oscillates.
+                        let (nw, nh) = clamp_wh((w + h * aspect) * 0.5);
+                        match edge {
+                            WMSZ_TOPLEFT => {
+                                rect.left = rect.right - nw;
+                                rect.top = rect.bottom - nh;
+                            }
+                            WMSZ_TOPRIGHT => {
+                                rect.right = rect.left + nw;
+                                rect.top = rect.bottom - nh;
+                            }
+                            WMSZ_BOTTOMLEFT => {
+                                rect.left = rect.right - nw;
+                                rect.bottom = rect.top + nh;
+                            }
+                            _ => {
+                                rect.right = rect.left + nw;
+                                rect.bottom = rect.top + nh;
+                            }
                         }
                     }
+                    _ => {}
                 }
-                _ => {}
+                return LRESULT(1);
             }
-            return LRESULT(1);
         }
     }
     unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
 }
 
-/// Enables or disables native Win32 `WM_SIZING` 1:1 square resizing with a minimum
-/// physical edge length derived from `min_dip * scale`.
-pub fn set_square_resize_lock(hwnd: isize, enabled: bool, min_dip: f32, scale: f32) {
+/// Enables or disables native Win32 `WM_SIZING` aspect-ratio resizing with logical min/max
+/// width bounds scaled by `scale` (and clamped dynamically to the monitor work area).
+pub fn set_aspect_resize_lock(hwnd: isize, lock: Option<AspectResizeLock>, scale: f32) {
     #[cfg(target_os = "windows")]
     unsafe {
         use windows::Win32::UI::Shell::{RemoveWindowSubclass, SetWindowSubclass};
@@ -669,15 +723,30 @@ pub fn set_square_resize_lock(hwnd: isize, enabled: bool, min_dip: f32, scale: f
             return;
         }
         let h = HWND(hwnd as *mut core::ffi::c_void);
-        if enabled {
-            let min_px = (min_dip * scale.max(1.0)).round().max(120.0) as usize;
-            let _ = SetWindowSubclass(h, Some(square_sizing_proc), SQUARE_SUBCLASS_ID, min_px);
+        if let Some(cfg) = lock {
+            let sf = scale.max(1.0);
+            let min_w_px = (cfg.min_w_dip * sf).round().max(120.0) as i32;
+            let max_w_px = (cfg.max_w_dip * sf).round().max(min_w_px as f32) as i32;
+            if let Ok(mut map) = aspect_lock_map().lock() {
+                map.insert(
+                    hwnd,
+                    AspectLockPx {
+                        aspect: cfg.aspect,
+                        min_w_px,
+                        max_w_px,
+                    },
+                );
+            }
+            let _ = SetWindowSubclass(h, Some(aspect_sizing_proc), ASPECT_SUBCLASS_ID, 0);
         } else {
-            let _ = RemoveWindowSubclass(h, Some(square_sizing_proc), SQUARE_SUBCLASS_ID);
+            if let Ok(mut map) = aspect_lock_map().lock() {
+                map.remove(&hwnd);
+            }
+            let _ = RemoveWindowSubclass(h, Some(aspect_sizing_proc), ASPECT_SUBCLASS_ID);
         }
     }
     #[cfg(not(target_os = "windows"))]
-    let _ = (hwnd, enabled, min_dip, scale);
+    let _ = (hwnd, lock, scale);
 }
 
 /// Returns `true` when Windows Apps theme is set to Light (`AppsUseLightTheme == 1`).
@@ -960,6 +1029,39 @@ impl Default for MonitorHdrInfo {
             sdr_white_nits: 80.0,
             max_luminance_nits: 0.0,
         }
+    }
+}
+
+/// Returns the Windows DPI scale factor (`dpi / 96.0`) of the monitor hosting
+/// the physical screen point `(phys_x, phys_y)`.
+pub fn monitor_scale_at_point(phys_x: i32, phys_y: i32) -> Option<f32> {
+    #[cfg(target_os = "windows")]
+    unsafe {
+        use windows::Win32::Foundation::POINT;
+        use windows::Win32::Graphics::Gdi::{HMONITOR, MONITOR_DEFAULTTONEAREST, MonitorFromPoint};
+        #[link(name = "shcore")]
+        unsafe extern "system" {
+            fn GetDpiForMonitor(
+                hmonitor: HMONITOR,
+                dpi_type: i32,
+                dpi_x: *mut u32,
+                dpi_y: *mut u32,
+            ) -> i32;
+        }
+        let hmon = MonitorFromPoint(POINT { x: phys_x, y: phys_y }, MONITOR_DEFAULTTONEAREST);
+        if hmon.0.is_null() {
+            return None;
+        }
+        let (mut dx, mut dy) = (0u32, 0u32);
+        if GetDpiForMonitor(hmon, 0 /* MDT_EFFECTIVE_DPI */, &mut dx, &mut dy) == 0 && dx > 0 {
+            return Some((dx as f32 / 96.0).max(0.5));
+        }
+        None
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (phys_x, phys_y);
+        None
     }
 }
 

@@ -364,7 +364,7 @@ impl PlayerView {
             let target_y = m.lyrics.y + interlude_y + dot_margin + m.font * 0.4;
             let next_idx = ((inter.anchor_line_index + 1).max(0) as usize).min(group_count - 1);
             let next_is_duet = groups[next_idx].is_duet;
-            let center_no_duet = !self.display.show_cover && !has_duet && self.tool.mode() == Some(Mode::Window);
+            let center_no_duet = !self.display.show_cover && !has_duet && self.effective_mode() == Mode::Window;
             let dots_right = self.display.align_right ^ next_is_duet;
             let dots_x = if center_no_duet {
                 m.lyrics.x + (m.lyrics.w - dots_inner_w).max(0.0) * 0.5
@@ -585,7 +585,7 @@ impl PlayerView {
                         bg_row.is_duet,
                         has_duet,
                     );
-                    let align = if !self.display.show_cover && !has_duet && self.tool.mode() == Some(Mode::Window) {
+                    let align = if !self.display.show_cover && !has_duet && self.effective_mode() == Mode::Window {
                         paint::LineAlign::Center
                     } else if align_right {
                         paint::LineAlign::Right
@@ -641,7 +641,7 @@ impl PlayerView {
                     main_row.is_duet,
                     has_duet,
                 );
-                let align = if !self.display.show_cover && !has_duet && self.tool.mode() == Some(Mode::Window) {
+                let align = if !self.display.show_cover && !has_duet && self.effective_mode() == Mode::Window {
                     paint::LineAlign::Center
                 } else if align_right {
                     paint::LineAlign::Right
@@ -701,7 +701,7 @@ impl PlayerView {
                     false,
                     has_duet,
                 );
-                let align = if !self.display.show_cover && !has_duet && self.tool.mode() == Some(Mode::Window) {
+                let align = if !self.display.show_cover && !has_duet && self.effective_mode() == Mode::Window {
                     paint::LineAlign::Center
                 } else if align_right {
                     paint::LineAlign::Right

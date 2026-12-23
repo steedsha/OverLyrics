@@ -234,6 +234,10 @@ fn loopback_inner(
             classify_mix_format(f.wFormatTag, f.wBitsPerSample, sub_format),
         )
     };
+    if matches!(sample_fmt, SampleFormat::Unsupported) {
+        unsafe { CoTaskMemFree(Some(fmt_ptr as *const _)) };
+        return Ok(());
+    }
 
     // 50 ms shared loopback buffer (in 100-ns units).
     let init_res = unsafe {

@@ -218,11 +218,31 @@ impl PlayerView {
                     this.record_cursor_activity(now);
                     this.lyric_note_pointer_activity(now);
                 }
-                if moved
-                    && this.mode_transition.is_none()
-                    && next_pos.1 > f32::from(window.viewport_size().height) - 190.
-                {
-                    this.chrome_wake_ms = now;
+                if moved && this.mode_transition.is_none() {
+                    let vp = window.viewport_size();
+                    let vp_w = f32::from(vp.width);
+                    let vp_h = f32::from(vp.height);
+                    let cur_mode = this.tool.mode();
+                    let wake_band = if matches!(cur_mode, Some(Mode::Lyrics | Mode::Album)) {
+                        let s = if cur_mode == Some(Mode::Lyrics) {
+                            (vp_w / 380.0).clamp(0.84, 1.47)
+                        } else {
+                            1.0
+                        };
+                        // Hysteresis: narrow bottom strip wakes the playbar without accidental
+                        // triggers while browsing lyrics; once open, the full playbar band
+                        // keeps it awake while operating progress & buttons.
+                        if this.compact_chrome_alpha > 0.08 {
+                            166.0 * s
+                        } else {
+                            44.0 * s
+                        }
+                    } else {
+                        190.0
+                    };
+                    if next_pos.1 > vp_h - wake_band {
+                        this.chrome_wake_ms = now;
+                    }
                 }
                 if ev.dragging() {
                     if let Some((rect, secret)) = this.text_drag {
@@ -273,56 +293,30 @@ impl PlayerView {
                     return;
                 }
                 if this.manual_search_input_active() {
-                    if ctrl && key == "a" {
-                        this.manual_search_field.select_all();
-                        cx.stop_propagation();
-                        cx.notify();
-                    } else if ctrl && key == "c" {
-                        if let Some((lo, hi)) = this.manual_search_field.selection() {
-                            let s = &this.manual_search_field.text;
-                            let b0 = oly_ui::text_input::TextFieldState::char_to_utf8_offset(s, lo);
-                            let b1 = oly_ui::text_input::TextFieldState::char_to_utf8_offset(s, hi);
-                            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(s[b0..b1].to_string()));
-                        }
-                        cx.stop_propagation();
-                    } else if ctrl && key == "x" {
-                        if let Some((lo, hi)) = this.manual_search_field.selection() {
-                            let s = &this.manual_search_field.text;
-                            let b0 = oly_ui::text_input::TextFieldState::char_to_utf8_offset(s, lo);
-                            let b1 = oly_ui::text_input::TextFieldState::char_to_utf8_offset(s, hi);
-                            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(s[b0..b1].to_string()));
-                            this.manual_search_field.backspace();
+                    match this.manual_search_field.handle_key_event(key, ctrl, shift, cx) {
+                        oly_ui::text_input::TextKeyOutcome::Submit => {
+                            this.submit_manual_search();
+                            cx.stop_propagation();
                             cx.notify();
                         }
-                        cx.stop_propagation();
-                    } else if ctrl && key == "v" {
-                        if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                        oly_ui::text_input::TextKeyOutcome::Cancel => {
+                            this.close_manual_search_page();
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
+                        oly_ui::text_input::TextKeyOutcome::Edited => {
                             this.manual_search_prefill_untouched = false;
-                            this.manual_search_field.insert_text(&text);
+                            cx.stop_propagation();
                             cx.notify();
                         }
-                        cx.stop_propagation();
-                    } else if matches!(key, "enter" | "return") {
-                        this.submit_manual_search();
-                        cx.stop_propagation();
-                        cx.notify();
-                    } else if key == "escape" {
-                        this.close_manual_search_page();
-                        cx.stop_propagation();
-                        cx.notify();
-                    } else if matches!(key, "backspace" | "delete" | "left" | "right" | "home" | "end") {
-                        this.manual_search_prefill_untouched = false;
-                        match key {
-                            "backspace" => { this.manual_search_field.backspace(); }
-                            "delete" => { this.manual_search_field.delete(); }
-                            "left" => this.manual_search_field.move_left(shift),
-                            "right" => this.manual_search_field.move_right(shift),
-                            "home" => this.manual_search_field.move_home(shift),
-                            "end" => this.manual_search_field.move_end(shift),
-                            _ => {}
+                        oly_ui::text_input::TextKeyOutcome::Handled => {
+                            if matches!(key, "left" | "right" | "home" | "end") {
+                                this.manual_search_prefill_untouched = false;
+                            }
+                            cx.stop_propagation();
+                            cx.notify();
                         }
-                        cx.stop_propagation();
-                        cx.notify();
+                        oly_ui::text_input::TextKeyOutcome::Ignored => {}
                     }
                     return;
                 }

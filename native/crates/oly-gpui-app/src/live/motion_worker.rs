@@ -26,6 +26,7 @@ struct MotionJob {
 struct MotionState {
     job: Option<MotionJob>,
     clear_requested: bool,
+    prune_mb: Option<u64>,
     stop: bool,
 }
 
@@ -77,20 +78,28 @@ impl MotionWorker {
                     oly_engine::motion_cover::MotionCoverResolver::new(cache_dir, store);
                 resolver.prune(initial_max_cache_mb);
                 loop {
-                    let (job, clear_cache) = {
+                    let (job, clear_cache, prune_mb) = {
                         let (lock, wake) = &*p;
                         let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
-                        while !state.stop && state.job.is_none() && !state.clear_requested {
+                        while !state.stop
+                            && state.job.is_none()
+                            && !state.clear_requested
+                            && state.prune_mb.is_none()
+                        {
                             state = wake.wait(state).unwrap_or_else(|e| e.into_inner());
                         }
                         if state.stop {
                             return;
                         }
                         let clear = std::mem::take(&mut state.clear_requested);
-                        (state.job.take(), clear)
+                        let prune = state.prune_mb.take();
+                        (state.job.take(), clear, prune)
                     };
                     if clear_cache {
                         let _ = resolver.clear_cache();
+                    }
+                    if let Some(mb) = prune_mb {
+                        resolver.prune(mb.max(50));
                     }
                     let Some(job) = job else {
                         continue;
@@ -178,6 +187,14 @@ impl MotionWorker {
         lock.lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear_requested = true;
+        wake.notify_one();
+    }
+
+    pub fn prune(&self, max_cache_mb: u64) {
+        let (lock, wake) = &*self.pending;
+        lock.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .prune_mb = Some(max_cache_mb);
         wake.notify_one();
     }
 

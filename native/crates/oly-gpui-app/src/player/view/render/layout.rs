@@ -56,9 +56,13 @@ impl PlayerView {
                 .unwrap_or_default();
         }
         if let Some(action) = self.settings.pending_action.take() {
+            let child_poll_sel = self.settings.poll_selected_option.clone();
             if let Some(host) = self.settings_host.as_mut() {
                 let parent = host.parent.clone();
                 if let Ok((status, reset_cfg)) = parent.update(cx, |p, cx| {
+                    if action == "action.submitPollVote" {
+                        p.settings.poll_selected_option = child_poll_sel;
+                    }
                     let res = p.execute_settings_action(action);
                     cx.notify();
                     res
@@ -154,7 +158,7 @@ impl PlayerView {
         } else {
             1.0
         };
-        let fusion_mix_raw = if render_mode == Mode::Window {
+        let fusion_mix_raw = if render_mode == Mode::Window || self.is_lyrics_fusion(render_mode) {
             self.fusion_mix_spring.position().clamp(0.0, 1.0) as f32
         } else {
             0.0
@@ -348,13 +352,19 @@ impl PlayerView {
                 chrome.lyrics_toggle = Box4::new(0., 0., 0., 0.);
             }
             Mode::Lyrics => {
-                let x = (m.win_w - 296.) / 2.;
-                let y = m.win_h - 106.;
-                chrome.volume = Box4::new(x + 4., y + 8., 36., 36.);
-                chrome.prev = Box4::new(x + 60., y + 4., 44., 44.);
-                chrome.play = Box4::new(x + 120., y, 56., 52.);
-                chrome.next = Box4::new(x + 192., y + 4., 44., 44.);
-                chrome.more = Box4::new(x + 256., y + 8., 36., 36.);
+                let s = m.ui_scale;
+                let tb = m.toolbar;
+                let btn_sm = 36.0 * s;
+                let btn_md = 44.0 * s;
+                let play_w = 56.0 * s;
+                let play_h = 52.0 * s;
+                let cy = tb.y + tb.h * 0.5;
+                let cx_mid = tb.x + tb.w * 0.5;
+                chrome.volume = Box4::new(tb.x + 4.0 * s, cy - btn_sm * 0.5, btn_sm, btn_sm);
+                chrome.prev = Box4::new(cx_mid - 88.0 * s, cy - btn_md * 0.5, btn_md, btn_md);
+                chrome.play = Box4::new(cx_mid - play_w * 0.5, cy - play_h * 0.5, play_w, play_h);
+                chrome.next = Box4::new(cx_mid + 44.0 * s, cy - btn_md * 0.5, btn_md, btn_md);
+                chrome.more = Box4::new(tb.right() - 4.0 * s - btn_sm, cy - btn_sm * 0.5, btn_sm, btn_sm);
                 chrome.translate_toggle = Box4::new(0., 0., 0., 0.);
                 chrome.lyrics_toggle = Box4::new(0., 0., 0., 0.);
             }

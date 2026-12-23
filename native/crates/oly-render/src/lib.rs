@@ -15,8 +15,6 @@ pub mod background;
 pub(crate) mod d3d;
 pub mod emphasis;
 pub mod frame;
-pub mod glow;
-pub mod glyphs;
 pub mod layout;
 pub use oly_core::mask;
 pub mod text;
@@ -28,7 +26,6 @@ pub use emphasis::{
     float_keyframes, glow_keyframes, sample_float, sample_glow, should_emphasize,
 };
 pub use frame::{DeviceAccess, RenderTarget, ResourceStats};
-pub use glyphs::{GlyphAtlas, GlyphAtlasStats, GlyphKey, GlyphMode, GlyphTile};
 pub use layout::{LineBreakMode, Rect, SourceWord};
 pub use mask::{MaskKeyframe, MaskSpec, MaskWord, alpha_at_x, position_at, word_keyframes};
 pub use text::{FontSpec, LineLayout, TextLayoutCache, TextLayoutInput};

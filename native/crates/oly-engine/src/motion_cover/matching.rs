@@ -47,10 +47,10 @@ pub(super) fn title_matches(cand_title: &str, wanted_title: &str) -> bool {
     !wb.is_empty() && base_title_key(cand_title) == wb
 }
 
-pub(super) fn is_single_or_self_titled(album: &str, title: &str) -> bool {
+pub(super) fn is_bare_self_titled(album: &str, title: &str) -> bool {
     let trimmed = album.trim();
     if trimmed.is_empty() || SINGLE_EP_RE.is_match(trimmed) {
-        return true;
+        return false;
     }
     let al = strip_suffix(trimmed);
     let tk = title_key(title);
@@ -110,6 +110,32 @@ pub fn same_artist_album(
     artist: &str,
     album: &str,
 ) -> bool {
+    same_artist_album_impl(cand_artist, cand_album, artist, album, false)
+}
+
+pub(super) fn same_artist_album_for_track(
+    cand_artist: &str,
+    cand_album: &str,
+    title: &str,
+    artist: &str,
+    album: &str,
+) -> bool {
+    same_artist_album_impl(
+        cand_artist,
+        cand_album,
+        artist,
+        album,
+        is_bare_self_titled(album, title),
+    )
+}
+
+fn same_artist_album_impl(
+    cand_artist: &str,
+    cand_album: &str,
+    artist: &str,
+    album: &str,
+    allow_bare_single_match: bool,
+) -> bool {
     if !artist.is_empty() {
         let ca = artist_key(cand_artist);
         let wa = artist_key(artist);
@@ -125,15 +151,24 @@ pub fn same_artist_album(
         }
         let want_single = SINGLE_EP_RE.is_match(album);
         let cand_single = SINGLE_EP_RE.is_match(cand_album);
-        // A Single may fall back to its studio album (tested by Blinding Lights),
-        // but a distinct studio album must not match a Single/EP edition.
-        if !want_single && cand_single {
+        // Explicit `- Single` / `- EP` releases have their own artwork and must never
+        // match a full studio album (even a same-named one), and studio albums must
+        // not match a `- Single` / `- EP` unless the player omitted the suffix on a
+        // self-titled single (e.g. QQ/NetEase reporting `album == title`).
+        if want_single && !cand_single {
             return false;
         }
-        let close = actual == wanted
-            || (actual.chars().count() >= 6
-                && wanted.chars().count() >= 6
-                && (actual.contains(&wanted) || wanted.contains(&actual)));
+        if !want_single && cand_single && !allow_bare_single_match {
+            return false;
+        }
+        let close = if want_single || cand_single {
+            actual == wanted
+        } else {
+            actual == wanted
+                || (actual.chars().count() >= 6
+                    && wanted.chars().count() >= 6
+                    && (actual.contains(&wanted) || wanted.contains(&actual)))
+        };
         if !close {
             return false;
         }

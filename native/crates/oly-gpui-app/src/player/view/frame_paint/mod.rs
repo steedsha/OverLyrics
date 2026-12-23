@@ -142,28 +142,22 @@ pub(super) fn paint_frame(
                 .blur_radius(px(cover.w * 0.009)),
             ]
         } else {
-            // Three-tier physical sleeve elevation: wide ambient aura, directional
-            // key shadow, and crisp contact shadow for tangible 3D depth.
+            // Two-tier soft sleeve elevation: fewer overlapping 8-bit passes reduce banding
+            // and grey haze while keeping a grounded contact edge.
             let s_k = if light_window { 0.50 } else { 1.0 };
             &[
                 BoxShadow::new(
                     px(0.0),
-                    px(cover.w * 0.055),
-                    Hsla::from(rgb(0x000000)).opacity(0.48 * s_k * cover_alpha),
+                    px(cover.w * 0.036),
+                    Hsla::from(rgb(0x000000)).opacity(0.30 * s_k * cover_alpha),
                 )
-                .blur_radius(px(cover.w * 0.110)),
+                .blur_radius(px(cover.w * 0.072)),
                 BoxShadow::new(
                     px(0.0),
-                    px(cover.w * 0.026),
-                    Hsla::from(rgb(0x000000)).opacity(0.38 * s_k * cover_alpha),
+                    px(cover.w * 0.010),
+                    Hsla::from(rgb(0x000000)).opacity(0.24 * s_k * cover_alpha),
                 )
-                .blur_radius(px(cover.w * 0.042)),
-                BoxShadow::new(
-                    px(0.0),
-                    px(cover.w * 0.008),
-                    Hsla::from(rgb(0x000000)).opacity(0.32 * s_k * cover_alpha),
-                )
-                .blur_radius(px(cover.w * 0.012)),
+                .blur_radius(px(cover.w * 0.018)),
             ]
         };
         window.paint_drop_shadows(
@@ -268,7 +262,12 @@ pub(super) fn paint_frame(
 
     // 3. Lyrics, clipped to the lyric column so a row never spills over the
     //    cover or the chrome.
-    let lyric_bottom=m.lyrics.bottom()-if plan.mode==Mode::Lyrics && plan.chrome_visible{164.}else{0.};
+    let lyrics_chrome_inset = if plan.mode == Mode::Lyrics && plan.chrome_visible && !plan.lyrics_fusion {
+        164.0 * m.ui_scale
+    } else {
+        0.0
+    };
+    let lyric_bottom = m.lyrics.bottom() - lyrics_chrome_inset;
     let feather_top = m.lyrics.y + if m.feather_px > 4.0 { 4.0 } else { 0.0 };
     let glow_pad = (m.font * 0.45).min(18.0);
     let mask_left = (m.lyric_viewport.x - glow_pad).max(0.0);
@@ -276,7 +275,7 @@ pub(super) fn paint_frame(
     let mask = ContentMask {
         bounds: gpui_kit::Bounds {
             origin: point(px(mask_left), px(m.lyric_viewport.y)),
-            size: gpui_kit::size(px((mask_right - mask_left).max(1.0)), px((m.lyric_viewport.h-if plan.mode==Mode::Lyrics && plan.chrome_visible{164.}else{0.}).max(1.))),
+            size: gpui_kit::size(px((mask_right - mask_left).max(1.0)), px((m.lyric_viewport.h - lyrics_chrome_inset).max(1.0))),
         },
     };
     if plan.lyrics_alpha > 0.005 {
@@ -428,8 +427,24 @@ pub(super) fn paint_frame(
     //    caption still paints with the artwork hidden; `metrics` carries the
     //    right top edge for both cases.
         let album_scrim_alpha = (plan.compact_chrome_alpha.max(plan.album_meta_alpha) * cg_alpha).clamp(0.0, 1.0);
-        if plan.mode == Mode::Album && album_scrim_alpha > 0.005 {
-            let scrim_h = 196.0_f32.min(m.win_h);
+        let lyrics_fusion_scrim_alpha = if plan.lyrics_fusion && plan.chrome_visible {
+            (plan.compact_chrome_alpha * cg_alpha).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if (plan.mode == Mode::Album && album_scrim_alpha > 0.005)
+            || lyrics_fusion_scrim_alpha > 0.005
+        {
+            let scrim_a = if plan.mode == Mode::Album {
+                album_scrim_alpha
+            } else {
+                lyrics_fusion_scrim_alpha
+            };
+            let scrim_h = if plan.mode == Mode::Album {
+                196.0_f32.min(m.win_h)
+            } else {
+                (176.0 * m.ui_scale).min(m.win_h * 0.44)
+            };
             let scrim_top = m.win_h - scrim_h;
             let bottom_r = win_radius.min(scrim_h * 0.5);
             window.paint_quad(gpui_kit::quad(
@@ -447,7 +462,7 @@ pub(super) fn paint_frame(
                     180.0,
                     gpui_kit::linear_color_stop(Hsla::from(rgb(0x00_00_00)).opacity(0.0), 0.0),
                     gpui_kit::linear_color_stop(
-                        Hsla::from(rgb(0x00_00_00)).opacity((0.78 * album_scrim_alpha).clamp(0.0, 0.85)),
+                        Hsla::from(rgb(0x00_00_00)).opacity((0.78 * scrim_a).clamp(0.0, 0.85)),
                         1.0,
                     ),
                 ),
@@ -482,6 +497,32 @@ pub(super) fn paint_frame(
                 chrome::paint_text_fitted(window, text, x, y, max_w, size, weight, color);
             }
         };
+        if plan.lyrics_fusion && fg_alpha > 0.005 {
+            // Permanent soft top gradient scrim so top-left title/artist stay legible on bright covers.
+            let scrim_h = (84.0 * m.ui_scale).min(m.win_h * 0.26);
+            let top_r = win_radius.min(scrim_h * 0.5);
+            let top_a = ((0.42 + 0.14 * plan.window_controls_alpha) * fg_alpha).clamp(0.0, 0.62);
+            window.paint_quad(gpui_kit::quad(
+                gpui_kit::bounds(
+                    gpui_kit::point(px(0.0), px(0.0)),
+                    gpui_kit::size(px(m.win_w), px(scrim_h)),
+                ),
+                gpui_kit::Corners {
+                    top_left: px(top_r),
+                    top_right: px(top_r),
+                    bottom_left: px(0.0),
+                    bottom_right: px(0.0),
+                },
+                gpui_kit::linear_gradient(
+                    180.0,
+                    gpui_kit::linear_color_stop(Hsla::from(rgb(0x00_00_00)).opacity(top_a), 0.0),
+                    gpui_kit::linear_color_stop(Hsla::from(rgb(0x00_00_00)).opacity(0.0), 1.0),
+                ),
+                gpui_kit::Edges::default(),
+                Hsla::default(),
+                gpui_kit::BorderStyle::Solid,
+            ));
+        }
         let album_meta_a = (plan.album_meta_alpha * cg_alpha).clamp(0.0, 1.0);
         if plan.mode == Mode::Album && m.column > 0.0 && album_meta_a > 0.005 {
             let max_w = (m.win_w - 32.0).max(1.0);
@@ -493,12 +534,49 @@ pub(super) fn paint_frame(
             paint_meta_line(window, &plan.track_artist, artist_x, m.cover_meta_top + 24.0, max_w, 13.0, 500., chrome::text(0.66 * album_meta_a), plan.artist_marquee);
         } else if plan.mode != Mode::Album && m.column > 0.0 && cover_alpha > 0.01 && !(plan.mode == Mode::Window && !plan.display.show_cover && cover_vis <= 0.01) {
         let compact=matches!(plan.mode,Mode::Mini|Mode::Album|Mode::Lyrics);
-        let ws = if plan.mode == Mode::Window { m.ui_scale } else { 1.0 };
-        let x=if compact{m.cover.x+m.art_height+if m.art_height>0.{13.}else{0.}}else{m.cover.x};
-        let title_size=if compact{19.}else{26. * ws};let artist_size=if compact{13.5}else{20. * ws};
-        let width=if compact{m.win_w-x-16.}else{m.column};
+        let cs = if plan.mode == Mode::Lyrics { m.ui_scale } else { 1.0 };
+        let ws = if plan.mode == Mode::Window { m.ui_scale } else { cs };
+        let x = if plan.lyrics_fusion {
+            m.wide_left
+        } else if compact {
+            m.cover.x + m.art_height + if m.art_height > 0.0 { 13.0 * cs } else { 0.0 }
+        } else {
+            m.cover.x
+        };
+        let title_size = if plan.lyrics_fusion {
+            17.5 * cs
+        } else if compact {
+            19.0 * cs
+        } else {
+            26.0 * ws
+        };
+        let artist_size = if plan.lyrics_fusion {
+            12.5 * cs
+        } else if compact {
+            13.5 * cs
+        } else {
+            20.0 * ws
+        };
+        let width = if plan.lyrics_fusion {
+            m.column
+        } else if compact {
+            m.win_w - x - 16.0 * cs
+        } else {
+            m.column
+        };
+        let title_width = if plan.lyrics_fusion {
+            (m.column - 106.0 * plan.window_controls_alpha).max(60.0)
+        } else {
+            width
+        };
         let title_y = if compact { m.cover_meta_top } else { m.cover_meta_top - 4.0 * ws };
-        let artist_y = if compact { m.cover_meta_top + 28.0 } else { m.cover_meta_top + 29.0 * ws };
+        let artist_y = if plan.lyrics_fusion {
+            m.cover_meta_top + 23.0 * cs
+        } else if compact {
+            m.cover_meta_top + 28.0 * cs
+        } else {
+            m.cover_meta_top + 29.0 * ws
+        };
         let meta_a = if plan.mode == Mode::Window { cover_alpha } else { fg_alpha };
         if plan.mode == Mode::Window {
             // Smooth continuous pose interpolation between left-aligned controls pose (0.0)
@@ -528,13 +606,15 @@ pub(super) fn paint_frame(
             paint_meta_line(window, &plan.track_title, tx, title_y + dy, max_w, title_size, 650., chrome::text(0.96 * meta_a), plan.title_marquee);
             paint_meta_line(window, &plan.track_artist, ax, artist_y + dy, max_w, artist_size, 420., chrome::text(0.66 * meta_a), plan.artist_marquee);
         } else {
-            if fusion_mix > 0.01 {
-                let sh = Hsla::from(rgb(0x00_00_00)).opacity(0.42 * fusion_mix * meta_a);
-                paint_meta_line(window, &plan.track_title, x, title_y + 1.2 * ws, width, title_size, 650., sh, plan.title_marquee);
+            let title_weight = if plan.lyrics_fusion { 680.0 } else { 650.0 };
+            if plan.lyrics_fusion || fusion_mix > 0.01 {
+                let sh_k = if plan.lyrics_fusion { 1.0 } else { fusion_mix };
+                let sh = Hsla::from(rgb(0x00_00_00)).opacity(0.45 * sh_k * meta_a);
+                paint_meta_line(window, &plan.track_title, x, title_y + 1.2 * ws, title_width, title_size, title_weight, sh, plan.title_marquee);
                 paint_meta_line(window, &plan.track_artist, x, artist_y + 1.0 * ws, width, artist_size, 500., sh, plan.artist_marquee);
             }
-            paint_meta_line(window, &plan.track_title, x, title_y, width, title_size, 650., chrome::text(0.96 * meta_a), plan.title_marquee);
-            paint_meta_line(window, &plan.track_artist, x, artist_y, width, artist_size, 500., chrome::text(0.60 * meta_a), plan.artist_marquee);
+            paint_meta_line(window, &plan.track_title, x, title_y, title_width, title_size, title_weight, chrome::text(0.96 * meta_a), plan.title_marquee);
+            paint_meta_line(window, &plan.track_artist, x, artist_y, width, artist_size, 500., chrome::text(if plan.lyrics_fusion { 0.78 } else { 0.60 } * meta_a), plan.artist_marquee);
         }
     }
 
@@ -671,10 +751,11 @@ pub(super) fn paint_frame(
     // below the block, and a 13px line lands its ink 5px under that. The
     // measured reference ink is rows 633..642 at a block top of 611.
     let compact=matches!(plan.mode,Mode::Mini|Mode::Album|Mode::Lyrics);
-    let ws = if plan.mode == Mode::Window { m.ui_scale } else { 1.0 };
-    let time_size = if plan.mode == Mode::Album { 12.0 } else if compact { 13.0 } else { 14.0 * ws };
-    let time_top = if plan.mode == Mode::Album { progress.y + 15.0 } else if compact { progress.y - 2.0 } else { progress.y + 9.0 + 7.0 * ws };
-    let time_alpha = if plan.mode == Mode::Album { 0.68 } else { 0.54 } * bar_alpha;
+    let ls = if plan.mode == Mode::Lyrics { m.ui_scale } else { 1.0 };
+    let ws = if plan.mode == Mode::Window { m.ui_scale } else { ls };
+    let time_size = if plan.mode == Mode::Album { 12.0 } else if plan.mode == Mode::Lyrics { 12.5 * ls } else if compact { 13.0 } else { 14.0 * ws };
+    let time_top = if plan.mode == Mode::Album { progress.y + 15.0 } else if plan.mode == Mode::Lyrics { progress.y + 15.0 * ls } else if compact { progress.y - 2.0 } else { progress.y + 9.0 + 7.0 * ws };
+    let time_alpha = if plan.mode == Mode::Album || plan.mode == Mode::Lyrics { 0.68 } else { 0.54 } * bar_alpha;
     let elapsed = chrome::clock_text(plan.position_ms);
     let (elapsed_w, _) = chrome::measure(window, &elapsed, time_size, 400.0);
     chrome::paint_text(
@@ -775,7 +856,7 @@ pub(super) fn paint_frame(
         cx,
         Icon::Play,
         Icon::Pause,
-        {let d=if plan.island.is_some(){22.}else{match plan.mode{Mode::Mini=>28.,Mode::Album=>32.,Mode::Lyrics=>34.,_=>36. * plan.metrics.ui_scale}};Box4::new(pcx-d/2.,pcy-d/2.,d,d)},
+        {let d=if plan.island.is_some(){22.}else{match plan.mode{Mode::Mini=>28.,Mode::Album=>32.,Mode::Lyrics=>34. * plan.metrics.ui_scale,_=>36. * plan.metrics.ui_scale}};Box4::new(pcx-d/2.,pcy-d/2.,d,d)},
         chrome::text(0.98 * btn_alpha),
         play_feedback,
         plan.play_morph,
@@ -789,7 +870,7 @@ pub(super) fn paint_frame(
         window,
         cx,
         Icon::Prev,
-        {let d=if plan.island.is_some(){18.}else{match plan.mode{Mode::Mini=>22.,Mode::Album=>24.,Mode::Lyrics=>26.,_=>28. * plan.metrics.ui_scale}};Box4::new(x-d/2.,y-d/2.,d,d)},
+        {let d=if plan.island.is_some(){18.}else{match plan.mode{Mode::Mini=>22.,Mode::Album=>24.,Mode::Lyrics=>26. * plan.metrics.ui_scale,_=>28. * plan.metrics.ui_scale}};Box4::new(x-d/2.,y-d/2.,d,d)},
         chrome::text(0.90 * btn_alpha),
         prev_feedback,
     );
@@ -803,13 +884,13 @@ pub(super) fn paint_frame(
         window,
         cx,
         Icon::Next,
-        {let d=if plan.island.is_some(){18.}else{match plan.mode{Mode::Mini=>22.,Mode::Album=>24.,Mode::Lyrics=>26.,_=>28. * plan.metrics.ui_scale}};Box4::new(x-d/2.,y-d/2.,d,d)},
+        {let d=if plan.island.is_some(){18.}else{match plan.mode{Mode::Mini=>22.,Mode::Album=>24.,Mode::Lyrics=>26. * plan.metrics.ui_scale,_=>28. * plan.metrics.ui_scale}};Box4::new(x-d/2.,y-d/2.,d,d)},
         chrome::text(0.90 * btn_alpha),
         next_feedback,
     );
 
     let more = plan.chrome.more;
-    let aux_d = if plan.island.is_some() { 18.0 } else if plan.mode == Mode::Mini { 21.0 } else if plan.mode == Mode::Window { 24.0 * plan.metrics.ui_scale } else { 24.0 };
+    let aux_d = if plan.island.is_some() { 18.0 } else if plan.mode == Mode::Mini { 21.0 } else if matches!(plan.mode, Mode::Window | Mode::Lyrics) { 24.0 * plan.metrics.ui_scale } else { 24.0 };
     if more.w > 0.0 && more.h > 0.0 {
         let (mx, my) = more.centre();
         let more_feedback = feedback(Hot::More);
@@ -1153,14 +1234,12 @@ pub(super) fn paint_frame(
                 );
             }
             PanelKind::Picker => {
-                let x=panel.rect.left as f32+14.;let top=panel.rect.top as f32;
                 let picker_title = match plan.picker_kind {
                     PickerKind::Media => "媒体",
                     PickerKind::Cover => "封面状态",
                     PickerKind::Lyrics => "歌词版本",
                 };
                 if plan.picker_kind == PickerKind::Cover {
-                    chrome::paint_text(window,picker_title,x,top+12.,13.5,650.,text(0.95));
                     let cover_rows = [
                         ("显示封面", Icon::CoverArt, plan.display.show_cover, plan.cover_switch_fractions[0]),
                         ("动态封面", Icon::MotionCover, plan.display.motion_cover, plan.cover_switch_fractions[1]),

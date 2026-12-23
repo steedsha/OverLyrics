@@ -145,6 +145,7 @@ pub struct ReusablePopover {
     handle: Option<AnyWindowHandle>,
     hwnd: isize,
     dda: bool,
+    size_px: (f32, f32),
     visible: bool,
 }
 
@@ -214,7 +215,9 @@ impl ReusablePopover {
         cx: &mut App,
         build: impl FnOnce(&mut Window, &mut Context<V>) -> V + 'static,
     ) {
-        if self.handle.is_some() && self.dda != dda_transparent {
+        let size_changed = (self.size_px.0 - size_px.0).abs() > 0.5
+            || (self.size_px.1 - size_px.1).abs() > 0.5;
+        if self.handle.is_some() && (self.dda != dda_transparent || size_changed) {
             self.destroy(cx);
         }
         if let Some(h) = self.handle {
@@ -276,6 +279,7 @@ impl ReusablePopover {
             })
             .unwrap_or(0);
         self.dda = dda_transparent;
+        self.size_px = size_px;
         self.visible = self.handle.is_some();
     }
 

@@ -2125,8 +2125,8 @@ use crate::lyrics::{AmllWord, LyricLine, Word};
 
     #[test]
     fn partial_held_syllable_promotes_entire_latin_word_emphasis() {
-        let mut stage = LyricStage::new(LyricStyle::default(), MotionConfig::default());
-        stage.load_lines(vec![AmllLine {
+        let mut split_stage = LyricStage::new(LyricStyle::default(), MotionConfig::default());
+        split_stage.load_lines(vec![AmllLine {
             words: vec![
                 AmllWord { start_time: 1_000, end_time: 1_120, word: "e".into() },
                 AmllWord { start_time: 1_120, end_time: 2_300, word: "nou".into() },
@@ -2141,23 +2141,49 @@ use crate::lyrics::{AmllWord, LyricLine, Word};
             src_index: 0,
             word_timed: true,
         }]);
-        let frame = stage.step(
-            FrameInput {
-                playhead_ms: 1_750.0,
-                wall_ms: 1_750.0,
-                dt_ms: 16.0,
-                is_playing: true,
-                viewport_w: 800.0,
-                viewport_h: 500.0,
-                force_seek: true,
-            },
-            Some(&[120.0]),
-        );
-        let ws = &frame.rows[0].words;
+
+        let mut single_stage = LyricStage::new(LyricStyle::default(), MotionConfig::default());
+        single_stage.load_lines(vec![AmllLine {
+            words: vec![AmllWord { start_time: 1_000, end_time: 2_480, word: "enough?".into() }],
+            translated_lyric: String::new(),
+            roman_lyric: String::new(),
+            start_time: 1_000.0,
+            end_time: 2_480.0,
+            is_bg: false,
+            is_duet: false,
+            src_index: 0,
+            word_timed: true,
+        }]);
+
+        let input = FrameInput {
+            playhead_ms: 1_750.0,
+            wall_ms: 1_750.0,
+            dt_ms: 16.0,
+            is_playing: true,
+            viewport_w: 800.0,
+            viewport_h: 500.0,
+            force_seek: true,
+        };
+        let split_frame = split_stage.step(input, Some(&[120.0]));
+        let single_frame = single_stage.step(input, Some(&[120.0]));
+
+        let ws = &split_frame.rows[0].words;
         assert_eq!(ws.len(), 3);
-        assert!(ws[0].glow_alpha > 0.1, "expected leading syllable glow, got {}", ws[0].glow_alpha);
-        assert!((ws[0].glow_alpha - ws[1].glow_alpha).abs() < 1e-5);
-        assert!((ws[1].glow_alpha - ws[2].glow_alpha).abs() < 1e-5);
-        assert!((ws[0].lift_em - ws[2].lift_em).abs() < 1e-5);
-        assert!((ws[0].scale - ws[2].scale).abs() < 1e-5);
+        assert_eq!(ws[0].char_emphasis.len(), 1);
+        assert_eq!(ws[1].char_emphasis.len(), 3);
+        assert_eq!(ws[2].char_emphasis.len(), 3);
+
+        // Concatenated per-character emphasis across `e`+`nou`+`gh?` must match
+        // single-token `"enough?"` identically (same wave, spread, lift, scale, glow).
+        let split_chars: Vec<_> = ws.iter().flat_map(|w| w.char_emphasis.iter()).collect();
+        let single_chars = &single_frame.rows[0].words[0].char_emphasis;
+        assert_eq!(split_chars.len(), single_chars.len());
+        for (a, b) in split_chars.iter().zip(single_chars.iter()) {
+            assert!((a.shift_x_em - b.shift_x_em).abs() < 1e-5);
+            assert!((a.lift_em - b.lift_em).abs() < 1e-5);
+            assert!((a.scale - b.scale).abs() < 1e-5);
+            assert!((a.glow_alpha - b.glow_alpha).abs() < 1e-5);
+        }
+        // Trailing `?` stays calm.
+        assert_eq!(split_chars.last().unwrap().glow_alpha, 0.0);
     }

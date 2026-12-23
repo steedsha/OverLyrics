@@ -310,27 +310,24 @@ pub fn paint_embedded_dwm_card(
     ];
     window.paint_drop_shadows(card_bounds, Corners::all(px(radius)), &shadows);
 
-    let (tint, rim, sheen_top, lip_top) = match theme_mode {
+    let (tint, rim, sheen_top) = match theme_mode {
         UiThemeMode::Light => (
             Hsla::from(rgb(0xF8_FA_FD)).opacity((if is_modal { 0.94 } else { 0.90 }) * a),
             Hsla::from(rgb(0x0F_17_2A)).opacity(0.13 * a),
             Hsla::from(rgb(0xFF_FF_FF)).opacity(0.18 * a),
-            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.42 * a),
         ),
         UiThemeMode::Dark => (
             Hsla::from(rgb(0x16_19_20)).opacity((if is_modal { 0.90 } else { 0.86 }) * a),
             Hsla::from(rgb(0xFF_FF_FF)).opacity(0.15 * a),
             Hsla::from(rgb(0xFF_FF_FF)).opacity(0.08 * a),
-            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.24 * a),
         ),
         UiThemeMode::Clear => (
             Hsla::from(rgb(0x14_17_1E)).opacity((if is_modal { 0.82 } else { 0.76 }) * a),
             Hsla::from(rgb(0xFF_FF_FF)).opacity(0.20 * a),
             Hsla::from(rgb(0xFF_FF_FF)).opacity(0.10 * a),
-            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.28 * a),
         ),
     };
-    paint_frosted_shell(window, rect, radius, tint, rim, sheen_top, lip_top);
+    paint_frosted_shell(window, rect, radius, tint, rim, sheen_top);
 }
 
 /// Unified frosted surface for standalone Win32 `WindowBackgroundAppearance::Blurred` windows
@@ -349,27 +346,24 @@ pub fn paint_dwm_surface(
         return;
     }
     let is_modal = role == GlassRole::Modal;
-    let (tint, rim, sheen_top, lip_top) = match theme_mode {
+    let (tint, rim, sheen_top) = match theme_mode {
         UiThemeMode::Light => (
             Hsla::from(rgb(0xF7_F9_FC)).opacity((if is_modal { 0.86 } else { 0.82 }) * a),
             Hsla::from(rgb(0x0F_17_2A)).opacity(0.13 * a),
             Hsla::from(rgb(0xFF_FF_FF)).opacity(0.14 * a),
-            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.38 * a),
         ),
         UiThemeMode::Dark => (
             Hsla::from(rgb(0x14_16_1C)).opacity((if is_modal { 0.66 } else { 0.58 }) * a),
             Hsla::from(rgb(0xFF_FF_FF)).opacity(0.16 * a),
             Hsla::from(rgb(0xFF_FF_FF)).opacity(0.08 * a),
-            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.22 * a),
         ),
         UiThemeMode::Clear => (
             Hsla::from(rgb(0x14_18_20)).opacity((if is_modal { 0.44 } else { 0.36 }) * a),
             Hsla::from(rgb(0xFF_FF_FF)).opacity(0.22 * a),
             Hsla::from(rgb(0xFF_FF_FF)).opacity(0.10 * a),
-            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.28 * a),
         ),
     };
-    paint_frosted_shell(window, rect, radius, tint, rim, sheen_top, lip_top);
+    paint_frosted_shell(window, rect, radius, tint, rim, sheen_top);
 }
 
 fn paint_frosted_shell(
@@ -379,7 +373,6 @@ fn paint_frosted_shell(
     tint: Hsla,
     rim: Hsla,
     sheen_top: Hsla,
-    lip_top: Hsla,
 ) {
     window.paint_quad(quad(
         bounds(point(px(rect.x), px(rect.y)), size(px(rect.w), px(rect.h))),
@@ -405,7 +398,6 @@ fn paint_frosted_shell(
             Hsla::default(),
             BorderStyle::Solid,
         ));
-        let _ = lip_top;
     }
 }
 

@@ -184,6 +184,7 @@ impl Shaper {
         d.trans_weight.to_bits().hash(&mut h);
         d.letter_spacing_em.to_bits().hash(&mut h);
         d.bg_scale.to_bits().hash(&mut h);
+        d.bg_trans_scale.to_bits().hash(&mut h);
         d.show_translation.hash(&mut h);
         d.show_romanization.hash(&mut h);
         d.roman_font_scale.to_bits().hash(&mut h);
@@ -428,8 +429,9 @@ impl Shaper {
         }).collect();
         let (trans_lines, trans_font, trans_line_height) =
             if d.show_translation && !row.translation.is_empty() {
-                let trans_font = (m.trans_font * scale).max(8.0);
-                let trans_line_height = (m.trans_height * scale).max(trans_font);
+                let trans_scale = if row.is_bg { d.bg_trans_scale } else { 1.0 };
+                let trans_font = (m.trans_font * trans_scale).max(8.0);
+                let trans_line_height = (m.trans_height * trans_scale).max(trans_font);
                 let tinput = oly_render::text::TextLayoutInput {
                     text: row.translation.clone(),
                     words: Vec::new(),
@@ -579,6 +581,7 @@ fn hash_row(row: &Row, m: &Metrics, d: &Display, wrap_width: f32, extra: u64) ->
     d.balanced.hash(&mut hasher);
     d.show_translation.hash(&mut hasher);
     d.bg_scale.to_bits().hash(&mut hasher);
+    d.bg_trans_scale.to_bits().hash(&mut hasher);
     extra.hash(&mut hasher);
     hasher.finish()
 }

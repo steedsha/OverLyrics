@@ -319,9 +319,23 @@ impl PlayerView {
         let margin = 8.0;
         let right_x = anchor.left + anchor.width + gap;
         let left_x = anchor.left - size.0 - gap;
-        let left = if right_x + size.0 <= viewport.0 - margin {
+        let fits_right = right_x + size.0 <= viewport.0 - margin;
+        let fits_left = left_x >= margin;
+        if !fits_right && !fits_left && !align_bottom && anchor.top - size.1 - gap >= margin {
+            // Narrow viewports (e.g. Mode::Lyrics): stack Cover submenu cleanly above More.
+            let left = anchor
+                .left
+                .clamp(margin, (viewport.0 - size.0 - margin).max(margin));
+            return GlassRect {
+                left,
+                top: anchor.top - size.1 - gap,
+                width: size.0,
+                height: size.1,
+            };
+        }
+        let left = if fits_right {
             right_x
-        } else if left_x >= margin {
+        } else if fits_left {
             left_x
         } else {
             (viewport.0 - size.0 - margin).max(margin)

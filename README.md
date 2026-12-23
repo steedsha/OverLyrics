@@ -8,7 +8,7 @@
   <p>
     <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D4?style=flat-square" alt="Windows" />
     <img src="https://img.shields.io/badge/Stack-Rust%20%2B%20GPUI%20%2B%20D3D11-orange?style=flat-square" alt="Rust + GPUI + D3D11" />
-    <img src="https://img.shields.io/badge/Version-v1.2.8-brightgreen?style=flat-square" alt="v1.2.8" />
+    <img src="https://img.shields.io/badge/Version-v1.2.9-brightgreen?style=flat-square" alt="v1.2.9" />
     <img src="https://img.shields.io/badge/License-AGPL--3.0-blue?style=flat-square" alt="AGPL-3.0" />
   </p>
 </div>
@@ -30,15 +30,13 @@
   ▶ 效果演示：<a href="https://www.bilibili.com/video/BV1P6UAzWEzJ/" target="_blank" rel="noopener noreferrer"><strong>Blinding Lights - OverLyrics歌词效果演示（哔哩哔哩）</strong></a>
 </p>
 
-## 最新更新（v1.2.8）
+## 最新更新（v1.2.9）
 
-- **任务栏歌词模式**：新增贴合 Windows 任务栏的专属歌词模式，自动跟随任务栏显隐，点击任务栏不再遮挡歌词。
-- **融合 / 延伸背景与画质升级**：融合封面新增「融合 / 延伸」双风格（默认「延伸」）与专属图标；消除暗部与黑白封面渐变波痕，修复 HDR 下经典沉浸背景过曝。
-- **液体玻璃与界面细节**：统一四档玻璃质感选择器，优化浅色主题浮层清晰度与无封面悬浮岛对比度；封面升级为 3 层物理立体阴影，主窗口改用 `2+3+2` 控制栏（含译文开关）并支持自动隐藏控制栏与歌名居中过渡。
-- **设置重组与实验功能**：设置重组为 8 大分类，新增开机自启多模式、忽略浏览器媒体控制、更新代理与选词策略；「实验」页新增 HDR 输出、实时桌面折射（DDA）与独立 NLE 歌词编辑器（支持导出 TTML / LRC）。
-- **歌词与封面稳定性**：修复 AMLL 多行卡拉 OK 弹簧波浪滚动、Apple Music 长音节整词发光及和声翻译；延长 SMTC 异步封面重试并隔离背景状态，减少切歌封面残留与翻译误报。
+- **壁纸模式配置修复**：从迷你态、歌词态或专辑态通过托盘直接进入壁纸模式时，统一按窗口模式 / 无封面模式读取参数并同步显示标签，退出后恢复原形态。
+- **封面阴影与浮层精简**：为 GPUI 阴影着色器加入 alpha TPDF 抖动并放宽大半径采样上限，收紧封面阴影层数以消除深灰背景下的 8-bit 色带与脏雾；移除封面状态子菜单顶部多余标题并收紧留白。
+- **桌面/壁纸选词与稳定性**：统一桌面歌词、壁纸模式与主窗口的选词面板及手动搜词入口；迁移网络栈至原生 WinHTTP，显著缩小可执行文件体积并修复多项隐性安全与竞态问题。
 
-> 完整更新记录见 <a href="https://github.com/steedsha/OverLyrics/releases/tag/v1.2.8" target="_blank" rel="noopener noreferrer"><strong>GitHub Releases (v1.2.8)</strong></a>。
+> 完整更新记录见 <a href="https://github.com/steedsha/OverLyrics/releases/tag/v1.2.9" target="_blank" rel="noopener noreferrer"><strong>GitHub Releases (v1.2.9)</strong></a>。
 
 ## 核心特性
 

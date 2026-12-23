@@ -101,6 +101,12 @@ impl Settings {
             56.0
         } else if matches!(item.control, Control::Segmented(_)) {
             50.0
+        } else if matches!(item.control, Control::PollQuestion) {
+            52.0
+        } else if matches!(item.control, Control::PollOption(_)) {
+            40.0
+        } else if matches!(item.control, Control::PollSubmit) {
+            46.0
         } else {
             44.0
         }
@@ -124,6 +130,7 @@ impl Settings {
             "window.closeAction" => Some("运行与行为"),
             "lyrics.playerSyncOffsets.apple" => Some("存储与重置"),
             "desktopRefraction" => Some("实验性功能"),
+            "poll.question" => Some("社区投票"),
             "about.author" => Some("关于 OverLyrics"),
             "action.privacyPolicy" => Some("法律与隐私"),
             _ => None,
@@ -210,7 +217,7 @@ impl Settings {
             "letterSpacing" => 0.005,
             "unplayedOriginalOpacity" | "translatedLyricsOpacity" => 60.0,
             "transCurrentAlpha" => 85.0,
-            "bgLineScale" => 70.0,
+            "bgLineScale" | "bgTransLineScale" => 70.0,
             "bgLineOpacity" => 40.0,
             "idleLineOpacity" => 20.0,
             _ => 0.0,

@@ -50,6 +50,7 @@ pub struct Display {
     pub trans_current: f32,
     pub bg_opacity: f32,
     pub bg_scale: f32,
+    pub bg_trans_scale: f32,
     pub dot_scale: f32,
     pub edge_feather: f32,
     pub top_offset: f32,
@@ -166,6 +167,17 @@ impl Display {
         if let Some(values) = store.and_then(serde_json::Value::as_object) {
             result.extend(values.clone());
         }
+        // Keep hover highlight corner radius consistent with Window (`cover`) when
+        // `mini`/`nocover` does not explicitly override `lineRadius`.
+        if profile != "cover"
+            && store.and_then(|s| s.get("lineRadius")).is_none()
+            && let Some(cover_r) = base
+                .get("typeProfiles")
+                .and_then(|p| p.get("cover"))
+                .and_then(|c| c.get("lineRadius"))
+        {
+            result.insert("lineRadius".into(), cover_r.clone());
+        }
         // This particular value deliberately ignores the base section, like the drawer.
         let top = store.and_then(|s| s.get("playingLineTopOffset")).and_then(serde_json::Value::as_f64)
             .filter(|n| n.is_finite()).unwrap_or(match profile {
@@ -208,6 +220,15 @@ impl Display {
         if let Some(val) = store.and_then(|s| s.get(field)) {
             return val.clone();
         }
+        if field == "lineRadius" && profile != "cover" {
+            if let Some(cover_r) = base
+                .get("typeProfiles")
+                .and_then(|p| p.get("cover"))
+                .and_then(|c| c.get("lineRadius"))
+            {
+                return cover_r.clone();
+            }
+        }
         base.get(field).cloned().unwrap_or(serde_json::Value::Null)
     }
 
@@ -238,7 +259,7 @@ impl Display {
             spring_feel: match string("springFeel") { "soft" | "calm" => SpringFeel::Soft, "lively" | "strong" => SpringFeel::Lively, _ => SpringFeel::Standard },
             line_width_aspect: num("lineWidthAspect", 1.0).clamp(0.3, 1.0) as f32,
             line_padding_x: v.get("linePaddingX").and_then(serde_json::Value::as_f64).filter(|n| n.is_finite()).map(|n| n.clamp(0.0, 4.0) as f32),
-            line_radius: num("lineRadius", 0.25).clamp(0.0, 64.0) as f32,
+            line_radius: num("lineRadius", 0.5).clamp(0.0, 64.0) as f32,
             hover_bg_alpha: pct("hoverBgAlpha", 7.0),
             font_size: num("fontSize", 100.0).clamp(10.0, 400.0),
             trans_font_size: num("transFontSize", 100.0).clamp(10.0, 400.0),
@@ -259,6 +280,7 @@ impl Display {
             trans_current: pct("transCurrentAlpha", 85.0),
             bg_opacity: pct("bgLineOpacity", 40.0),
             bg_scale: (num("bgLineScale", 70.0).clamp(30.0, 150.0) / 100.0) as f32,
+            bg_trans_scale: (num("bgTransLineScale", num("bgLineScale", 70.0)).clamp(30.0, 150.0) / 100.0) as f32,
             dot_scale: (num("dotScale", 100.0).clamp(30.0, 250.0) / 100.0) as f32,
             edge_feather: num("edgeFeather", 108.0).clamp(0.0, 512.0) as f32,
             top_offset: num("playingLineTopOffset", 42.0).clamp(-200.0, 400.0) as f32,
@@ -289,6 +311,7 @@ impl Display {
                 _ => CoverLayout::Fusion,
             },
             fusion_style: match string("fusionStyle").trim().to_ascii_lowercase().as_str() {
+                "fusion" => FusionStyle::Fusion,
                 "extended" => FusionStyle::Extended,
                 _ if string("coverLayout").trim().eq_ignore_ascii_case("extended") => {
                     FusionStyle::Extended
@@ -356,9 +379,7 @@ impl Display {
     }
 
     pub fn uses_extended_glass(&self) -> bool {
-        self.uses_fusion()
-            && (self.cover_layout == CoverLayout::Extended
-                || self.fusion_style == FusionStyle::Extended)
+        self.uses_fusion() && self.fusion_style == FusionStyle::Extended
     }
 
     pub fn spring_params(&self) -> oly_core::scroll::SpringParams {

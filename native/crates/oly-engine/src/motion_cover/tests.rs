@@ -1,5 +1,5 @@
 use super::*;
-use super::resolver::collect_amp_album_candidates;
+use super::resolver::{collect_amp_album_candidates, collect_amp_song_candidates};
 
     use crate::net::{HttpError, HttpRequest, HttpResponse};
     use std::cell::RefCell;
@@ -208,7 +208,7 @@ use super::resolver::collect_amp_album_candidates;
     }
 
     #[test]
-    fn single_falls_back_to_studio_album_and_short_circuits_second_country() {
+    fn albumless_track_falls_back_to_studio_album_but_named_single_does_not() {
         let mut responses = HashMap::new();
         let search_json = serde_json::json!({
             "results": [
@@ -235,6 +235,13 @@ use super::resolver::collect_amp_album_candidates;
             search_json,
         );
         responses.insert(
+            format!(
+                "https://itunes.apple.com/search?term={}&entity=song&limit=10&country=jp",
+                net::encode_component("Blinding Lights The Weeknd")
+            ),
+            r#"{"results":[]}"#.into(),
+        );
+        responses.insert(
             "https://music.apple.com/cn/album/x/1499378108".into(),
             r#"{"motionDetailSquare":{"previewFrame":{},"video":"https:\/\/example.com\/ah\/master.m3u8"}}"#.into(),
         );
@@ -253,7 +260,10 @@ use super::resolver::collect_amp_album_candidates;
             calls: std::sync::Mutex::new(Vec::new()),
         };
         let mut resolver = MotionCoverResolver::new(PathBuf::from("/cache"), MemStore::new());
-        let res = resolver.resolve(
+
+        // Named `- Single` without its own motion cover must keep its static cover
+        // instead of falling back to the studio LP (`After Hours`).
+        let single = resolver.resolve(
             &MotionTrackInput {
                 title: "Blinding Lights".into(),
                 artist: "The Weeknd — Blinding Lights - Single".into(),
@@ -263,10 +273,133 @@ use super::resolver::collect_amp_album_candidates;
             500,
             &transport,
         );
-        assert!(res.ok);
-        assert_eq!(res.collection_id.as_deref(), Some("1499378108"));
+        assert!(!single.ok);
+
+        // When album metadata is absent, falling back to the studio album still works
+        // and short-circuits the second storefront.
+        transport.calls.lock().unwrap().clear();
+        let albumless = resolver.resolve(
+            &MotionTrackInput {
+                title: "Blinding Lights".into(),
+                artist: "The Weeknd".into(),
+                album: String::new(),
+            },
+            true,
+            500,
+            &transport,
+        );
+        assert!(albumless.ok);
+        assert_eq!(albumless.collection_id.as_deref(), Some("1499378108"));
         let calls = transport.calls.lock().unwrap_or_else(|e| e.into_inner());
         assert!(!calls.iter().any(|u| u.contains("country=jp")));
+    }
+
+    #[test]
+    fn static_single_never_hijacks_animated_studio_album_in_amp_candidates() {
+        let amp_json = serde_json::json!({
+            "results": {
+                "albums": {
+                    "data": [
+                        {
+                            "id": "1640000001",
+                            "attributes": {
+                                "name": "FIND YOU - Single",
+                                "artistName": "G.E.M."
+                            }
+                        },
+                        {
+                            "id": "1640000002",
+                            "attributes": {
+                                "name": "FIND YOU",
+                                "artistName": "G.E.M.",
+                                "editorialVideo": {
+                                    "motionDetailSquare": {
+                                        "video": "https://example.com/same-name-lp/master.m3u8"
+                                    }
+                                }
+                            }
+                        }
+                    ]
+                },
+                "songs": {
+                    "data": [
+                        {
+                            "id": "s1",
+                            "attributes": {
+                                "name": "FIND YOU",
+                                "artistName": "G.E.M.",
+                                "albumName": "FIND YOU - Single",
+                                "url": "https://music.apple.com/us/album/find-you-single/1640000001?i=1"
+                            }
+                        },
+                        {
+                            "id": "s2",
+                            "attributes": {
+                                "name": "FIND YOU",
+                                "artistName": "G.E.M.",
+                                "albumName": "REVELATION",
+                                "url": "https://music.apple.com/us/album/revelation/1649999999?i=2"
+                            }
+                        }
+                    ]
+                }
+            }
+        });
+
+        let album_cands = collect_amp_album_candidates(
+            &amp_json,
+            "us",
+            "FIND YOU",
+            "G.E.M.",
+            "FIND YOU - Single",
+            false,
+        );
+        assert_eq!(album_cands.len(), 1);
+        assert_eq!(album_cands[0].4, "1640000001");
+        assert!(album_cands[0].6, "static single must be marked known_no_motion");
+
+        let song_cands = collect_amp_song_candidates(
+            &amp_json,
+            "us",
+            "FIND YOU",
+            "G.E.M.",
+            "FIND YOU - Single",
+            false,
+        );
+        assert_eq!(song_cands.len(), 1);
+        assert_eq!(song_cands[0].4, "1640000001");
+
+        // Bare self-titled single from QQ/NetEase (`album == title`, no `- Single`)
+        // can still match Apple Music's `- Single` release.
+        let bare_single_json = serde_json::json!({
+            "results": {
+                "albums": {
+                    "data": [{
+                        "id": "1640000010",
+                        "attributes": {
+                            "name": "GLORIA - Single",
+                            "artistName": "G.E.M.",
+                            "editorialVideo": {
+                                "motionDetailSquare": {
+                                    "video": "https://example.com/gloria/master.m3u8"
+                                }
+                            }
+                        }
+                    }]
+                }
+            }
+        });
+        let bare_cands = collect_amp_album_candidates(
+            &bare_single_json,
+            "us",
+            "GLORIA",
+            "G.E.M.",
+            "GLORIA",
+            false,
+        );
+        assert_eq!(bare_cands.len(), 1);
+        assert_eq!(bare_cands[0].4, "1640000010");
+        assert!(bare_cands[0].1);
     }
 
     #[test]
@@ -395,16 +528,20 @@ use super::resolver::collect_amp_album_candidates;
             "THERAPY AT THE CLUB",
             false,
         );
-        cands.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+        cands.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| b.1.cmp(&a.1))
+                .then_with(|| b.2.cmp(&a.2))
+        });
         assert_eq!(cands.len(), 2);
-        assert!(cands[0].0);
-        assert_eq!(cands[0].3, "1895613904");
+        assert!(cands[0].1);
+        assert_eq!(cands[0].4, "1895613904");
         assert_eq!(
-            cands[0].4.as_deref(),
+            cands[0].5.as_deref(),
             Some("https://example.com/flo/master.m3u8")
         );
-        assert!(!cands[0].5);
-        assert!(cands[1].5);
+        assert!(!cands[0].6);
+        assert!(cands[1].6);
 
         // Live album must never match studio album via amp-api album candidates.
         let live_json = serde_json::json!({

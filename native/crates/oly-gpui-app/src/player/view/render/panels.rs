@@ -133,7 +133,7 @@ impl PlayerView {
         let mut mode_lens_rect = Box4::default();
         let mut mode_swell = 0.0;
         let mut mode_content_alpha = 1.0_f32;
-        let show_cover_row = !matches!(render_mode, Mode::Lyrics | Mode::Album);
+        let show_cover_row = render_mode != Mode::Album;
         if !show_cover_row && self.picker_open && self.picker_kind == PickerKind::Cover {
             self.picker_open = false;
         }
@@ -147,30 +147,7 @@ impl PlayerView {
             4 + usize::from(show_cover_row) + usize::from(show_wallpaper) + usize::from(show_media)
         };
         let (more_lyrics_summary, more_cover_summary) = if self.panel_motion[0].visible() {
-            let prov = match self.doc_provider.trim().to_ascii_lowercase().as_str() {
-                "qq" | "qqmusic" => "QQ",
-                "netease" | "ncm" => "网易云",
-                "amll" | "amll-ttml-db" => "AMLL",
-                "apple" | "applemusic" => "Apple",
-                "kugou" => "酷狗",
-                "musixmatch" => "MXM",
-                "lrclib" => "LRCLIB",
-                "custom" => "本地",
-                _ => "",
-            };
-            let timing = if self.rows.iter().any(|r| r.word_timed) {
-                "逐字"
-            } else if !self.rows.is_empty() {
-                "逐行"
-            } else {
-                ""
-            };
-            let lyr = match (prov.is_empty(), timing.is_empty()) {
-                (false, false) => format!("{prov} · {timing}"),
-                (false, true) => prov.to_string(),
-                (true, false) => timing.to_string(),
-                (true, true) => String::new(),
-            };
+            let lyr = self.lyrics_menu_summary();
             let cov = if !self.display.show_cover {
                 "已隐藏".to_string()
             } else {
@@ -219,17 +196,26 @@ impl PlayerView {
                         .last_cover_sub_rect
                         .zip(self.cursor)
                         .is_some_and(|(sub, (mx, my))| sub.contains(mx, my));
-                    // Safe bridge corridor spanning the gap between the trigger row and submenu.
+                    // Safe bridge corridor spanning the gap between the trigger row and submenu
+                    // (both side-by-side and stacked-above on narrow Lyrics viewports).
                     let in_corridor = self
                         .last_cover_sub_rect
                         .zip(self.cursor)
                         .is_some_and(|(sub, (mx, my))| {
-                            let gx0 = r.right().min(sub.right()) - 2.0;
-                            let gx1 = r.x.max(sub.x) + 2.0;
-                            let (cx0, cx1) = (gx0.min(gx1), gx0.max(gx1));
-                            let cy0 = cover_r.y.min(sub.y) - 6.0;
-                            let cy1 = cover_r.bottom().max(sub.bottom()) + 6.0;
-                            mx >= cx0 && mx <= cx1 && my >= cy0 && my <= cy1
+                            if sub.bottom() <= r.y + 2.0 {
+                                let cx0 = r.x.min(sub.x) - 4.0;
+                                let cx1 = r.right().max(sub.right()) + 4.0;
+                                let cy0 = sub.bottom() - 4.0;
+                                let cy1 = cover_r.bottom() + 4.0;
+                                mx >= cx0 && mx <= cx1 && my >= cy0 && my <= cy1
+                            } else {
+                                let gx0 = r.right().min(sub.right()) - 2.0;
+                                let gx1 = r.x.max(sub.x) + 2.0;
+                                let (cx0, cx1) = (gx0.min(gx1), gx0.max(gx1));
+                                let cy0 = cover_r.y.min(sub.y) - 6.0;
+                                let cy1 = cover_r.bottom().max(sub.bottom()) + 6.0;
+                                mx >= cx0 && mx <= cx1 && my >= cy0 && my <= cy1
+                            }
                         });
                     let cover_open = self.picker_open && self.picker_kind == PickerKind::Cover;
                     if over_cover {
@@ -468,20 +454,14 @@ impl PlayerView {
             let size = if is_cover {
                 (
                     268.0_f64.min(viewport.0 - 16.0),
-                    (VERSION_HEADER as f64 + 3.0 * COVER_SWITCH_ROW as f64 + 8.0)
-                        .min(viewport.1 - 16.0),
-                )
-            } else if is_manual_search {
-                (
-                    420.0_f64.min(viewport.0 - 16.0),
-                    (MANUAL_SEARCH_HEADER as f64 + visible_rows as f64 * VERSION_ROW as f64 + 8.0)
+                    (2.0 * COVER_SWITCH_PAD_Y as f64 + 3.0 * COVER_SWITCH_ROW as f64 - 4.0)
                         .min(viewport.1 - 16.0),
                 )
             } else {
+                let (cw, ch) = lyrics_picker_card_size(is_manual_search, visible_rows);
                 (
-                    420.0_f64.min(viewport.0 - 16.0),
-                    (VERSION_HEADER as f64 + visible_rows as f64 * VERSION_ROW as f64 + 8.0)
-                        .min(viewport.1 - 16.0),
+                    (cw as f64).min(viewport.0 - 16.0),
+                    (ch as f64).min(viewport.1 - 16.0),
                 )
             };
             let (mut rect, side) = if let Some(anchor) = more_anchor_rect {
@@ -851,7 +831,15 @@ impl PlayerView {
                                         50.0,
                                         26.0,
                                     )),
+                                    Control::PollOption(_) => Some(row),
+                                    Control::PollSubmit => Some(Box4::new(
+                                        row.right() - 8.0 - 76.0,
+                                        row.y + (row.h - 28.0) * 0.5,
+                                        76.0,
+                                        28.0,
+                                    )),
                                     Control::Info(_)
+                                    | Control::PollQuestion
                                     | Control::Slider { .. }
                                     | Control::PlayerOffset(_) => None,
                                 };

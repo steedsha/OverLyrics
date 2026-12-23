@@ -7,9 +7,19 @@
 
 use std::ops::Range;
 
-use gpui_kit::Window;
+use gpui_kit::{App, ClipboardItem, Window};
 
 use crate::chrome;
+
+/// Result of handling a single-line keyboard shortcut on [`TextFieldState`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextKeyOutcome {
+    Ignored,
+    Handled,
+    Edited,
+    Submit,
+    Cancel,
+}
 
 /// Reusable single-line text editing buffer with character-indexed selection and IME preedit range.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,6 +84,80 @@ impl TextFieldState {
         let a = self.anchor.min(len);
         let b = self.head.min(len);
         (a != b).then(|| (a.min(b), a.max(b)))
+    }
+
+    /// Returns the currently selected substring, if any.
+    pub fn selected_text(&self) -> Option<String> {
+        let (lo, hi) = self.selection()?;
+        let b0 = Self::char_to_utf8_offset(&self.text, lo);
+        let b1 = Self::char_to_utf8_offset(&self.text, hi);
+        Some(self.text[b0..b1].to_string())
+    }
+
+    /// Handles common single-line editing shortcuts (`Ctrl+A/C/X/V`, `Enter`, `Escape`,
+    /// `Backspace`, `Delete`, arrows, `Home`/`End`). Printable characters are intentionally
+    /// left unhandled so GPUI `EntityInputHandler` / OS IME processes them cleanly.
+    pub fn handle_key_event(
+        &mut self,
+        key: &str,
+        ctrl: bool,
+        shift: bool,
+        cx: &mut App,
+    ) -> TextKeyOutcome {
+        if ctrl && key == "a" {
+            self.select_all();
+            return TextKeyOutcome::Handled;
+        }
+        if ctrl && key == "c" {
+            if let Some(sel) = self.selected_text() {
+                cx.write_to_clipboard(ClipboardItem::new_string(sel));
+            }
+            return TextKeyOutcome::Handled;
+        }
+        if ctrl && key == "x" {
+            if let Some(sel) = self.selected_text() {
+                cx.write_to_clipboard(ClipboardItem::new_string(sel));
+                self.backspace();
+                return TextKeyOutcome::Edited;
+            }
+            return TextKeyOutcome::Handled;
+        }
+        if ctrl && key == "v" {
+            if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                self.insert_text(&text);
+                return TextKeyOutcome::Edited;
+            }
+            return TextKeyOutcome::Handled;
+        }
+        match key {
+            "enter" | "return" => TextKeyOutcome::Submit,
+            "escape" => TextKeyOutcome::Cancel,
+            "backspace" => {
+                self.backspace();
+                TextKeyOutcome::Edited
+            }
+            "delete" => {
+                self.delete();
+                TextKeyOutcome::Edited
+            }
+            "left" => {
+                self.move_left(shift);
+                TextKeyOutcome::Handled
+            }
+            "right" => {
+                self.move_right(shift);
+                TextKeyOutcome::Handled
+            }
+            "home" => {
+                self.move_home(shift);
+                TextKeyOutcome::Handled
+            }
+            "end" => {
+                self.move_end(shift);
+                TextKeyOutcome::Handled
+            }
+            _ => TextKeyOutcome::Ignored,
+        }
     }
 
     pub fn set_cursor(&mut self, char_idx: usize) {
@@ -450,6 +534,7 @@ mod tests {
         field.move_left(true);
         field.move_left(true);
         assert_eq!(field.selection(), Some((1, 3)));
+        assert_eq!(field.selected_text().as_deref(), Some("bc"));
         assert!(field.insert_text("XYZ"));
         assert_eq!(field.text, "aXYZ");
         assert_eq!(field.caret(), 4);

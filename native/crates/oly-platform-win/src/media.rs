@@ -28,8 +28,8 @@ use windows::Win32::Media::MediaFoundation::{
     IMFAttributes, IMFMediaBuffer, IMFDXGIBuffer, IMFDXGIDeviceManager, IMFMediaType,
     IMFSample, IMFSourceReader, MFCreateAttributes, MFCreateDXGIDeviceManager,
     MFCreateMediaType, MFCreateSourceReaderFromURL, MFStartup, MFShutdown, MFNominalRange_0_255,
-    MFNominalRange_Unknown, MF_PD_DURATION, MF_SOURCE_READERF_ENDOFSTREAM,
-    MF_SOURCE_READERF_ERROR,
+    MFNominalRange_Unknown, MF_PD_DURATION, MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED,
+    MF_SOURCE_READERF_ENDOFSTREAM, MF_SOURCE_READERF_ERROR,
     MF_SOURCE_READER_D3D_MANAGER, MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_LOW_LATENCY,
     MF_SOURCE_READER_MEDIASOURCE,
     MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE,
@@ -287,8 +287,10 @@ impl VideoDecoder {
         let default_stride = media_type
             .GetUINT32(&MF_MT_DEFAULT_STRIDE)
             .ok()
-            .map(|raw| (raw as i32).unsigned_abs())
-            .filter(|&s| s >= width)
+            .and_then(|raw| {
+                let s = raw as i32;
+                (s > 0 && (s as u32) >= width).then_some(s as u32)
+            })
             .unwrap_or(width);
         let frame_rate =
             media_type.GetUINT64(&MF_MT_FRAME_RATE).context("reading MF_MT_FRAME_RATE")?;
@@ -414,7 +416,7 @@ impl VideoDecoder {
         let Some(reader) = &self.reader else {
             return Err(anyhow!("cannot seek a closed decoder"));
         };
-        let pos = (to.millis().max(0) as u64) * 10_000; // ms -> 100 ns
+        let pos = (to.millis().max(0) as u64).saturating_mul(10_000); // ms -> 100 ns
         unsafe {
             // MF expects a VT_I8 position in 100 ns units; the crate's
             // From<u64> helper only builds VT_UI8, so build the variant
@@ -467,7 +469,7 @@ impl VideoDecoder {
         let Some(reader) = &self.reader else {
             return Err(anyhow!("cannot decode a closed decoder"));
         };
-        let info = self
+        let mut info = self
             .info
             .clone()
             .ok_or_else(|| anyhow!("cannot decode before open"))?;
@@ -494,6 +496,12 @@ impl VideoDecoder {
 
             if (flags & MF_SOURCE_READERF_ERROR.0 as u32) != 0 {
                 return Err(anyhow!("ReadSample reported stream error (flags={flags:#x})"));
+            }
+            if (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32) != 0
+                && let Ok(updated) = unsafe { Self::read_stream_info(reader) }
+            {
+                info = updated.clone();
+                self.info = Some(updated);
             }
             let end_of_stream = (flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0;
             let Some(sample) = sample_opt else {

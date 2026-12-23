@@ -929,8 +929,8 @@ float4 shadow_fragment(ShadowFragmentInput input): SV_TARGET {
         float start = clamp(-3. * shadow.blur_radius, low, high);
         float end = clamp(3. * shadow.blur_radius, low, high);
 
-        // Adaptive vertical Gaussian sampling keeps wide soft cover shadows silky smooth.
-        int steps = clamp((int)ceil(shadow.blur_radius * 0.5), 8, 28);
+        // Adaptive vertical Gaussian sampling keeps wide soft cover shadows smooth.
+        int steps = clamp((int)ceil(shadow.blur_radius * 0.75), 8, 64);
         float step = (end - start) / (float)steps;
         float y = start + step * 0.5;
         alpha = 0.;
@@ -951,7 +951,18 @@ float4 shadow_fragment(ShadowFragmentInput input): SV_TARGET {
         alpha *= saturate(0.5 - element_distance);
     }
 
-    return input.color * float4(1., 1., 1., alpha);
+    float out_alpha = input.color.a * alpha;
+    // TPDF dither on alpha breaks 8-bit banding for dark shadows on grey backdrops;
+    // smoothstep suppresses noise in fully transparent outer regions.
+    float dither_weight = smoothstep(0.0, 4.0 / 255.0, out_alpha);
+    if (dither_weight > 0.0) {
+        float2 seed = input.position.xy * 0.6180339887;
+        float r1 = frac(sin(dot(seed, float2(12.9898, 78.233))) * 43758.5453);
+        float r2 = frac(sin(dot(seed, float2(39.3460, 11.135))) * 24634.6345);
+        float tri = r1 + r2 - 1.0;
+        out_alpha = saturate(out_alpha + tri * (3.0 / 255.0) * dither_weight);
+    }
+    return float4(input.color.rgb, out_alpha);
 }
 
 /*

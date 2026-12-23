@@ -33,9 +33,11 @@ use super::model::{Box4, Display, Row, ThemeMode};
 use super::paint::{self, LineAlign, WrapperTransform};
 use super::rows::{RowLines, Shaper};
 use super::view::{
-    PickerEntry, VERSION_HEADER, VERSION_ROW, paint_lyrics_picker_contents,
+    MANUAL_SEARCH_HEADER, PickerEntry, VERSION_HEADER, VERSION_ROW, lyrics_picker_card_size,
+    manual_search_back_rect, manual_search_input_rect, manual_search_submit_rect,
+    paint_lyrics_picker_contents, paint_manual_search_panel_contents,
     paint_volume_pill_panel_contents, picker_import_rect, picker_offline_folder_btn_rect,
-    picker_refresh_rect, picker_smart_btn_rect,
+    picker_refresh_rect, picker_search_rect, picker_smart_btn_rect,
 };
 use oly_ui::win32_window::{self, LockHotkeyListener};
 
@@ -101,8 +103,8 @@ pub use config::*;
 pub use vertical::*;
 pub use view::*;
 pub(crate) use popovers::{
-    DesktopLyricsPickerPopover, DesktopVolumePopover, PICKER_PAD, VOLUME_POPOVER_H,
-    VOLUME_POPOVER_W,
+    DesktopVolumePopover, PickerHostTarget, VOLUME_POPOVER_H, VOLUME_POPOVER_W,
+    open_or_resize_lyrics_picker,
 };
 use popovers::*;
 

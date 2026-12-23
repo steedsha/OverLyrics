@@ -7,7 +7,7 @@ enum MoreHit {
     SyncPlus,
     OpenDisplay,
     LyricsPicker,
-    ReturnMain,
+    CloseDesktop,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,7 +151,7 @@ impl Render for DesktopMorePopover {
             (MoreHit::SyncPlus, sync_plus),
             (MoreHit::OpenDisplay, display_row),
             (MoreHit::LyricsPicker, picker_row),
-            (MoreHit::ReturnMain, ret_row),
+            (MoreHit::CloseDesktop, ret_row),
         ];
         self.hits = hits.clone();
 
@@ -239,12 +239,7 @@ impl Render for DesktopMorePopover {
         let light_panel = theme_mode == ThemeMode::Light;
         let accent_hex = snap.display.accent_hex;
         let sync_label = crate::player::view::offset_label(snap.sync_offset_ms);
-        let picker_summary = snap
-            .candidates
-            .iter()
-            .find(|c| c.selected)
-            .and_then(|c| c.timing_badge)
-            .unwrap_or("");
+        let picker_summary = snap.lyrics_summary.clone();
         let dda_enabled = self.host.dda_window && snap.display.desktop_refraction;
         let animating = just_configured
             || self.host.motion.pending()
@@ -389,8 +384,8 @@ impl Render for DesktopMorePopover {
                                 cx,
                             );
                         }
-                        MoreHit::ReturnMain => {
-                            this.bridge.dispatch_popover(PopoverAction::ReturnToMain, window, cx);
+                        MoreHit::CloseDesktop => {
+                            this.bridge.dispatch_popover(PopoverAction::CloseDesktop, window, cx);
                             this.host.hide_window(window);
                         }
                     }
@@ -544,10 +539,10 @@ impl Render for DesktopMorePopover {
                             },
                         );
                         if !picker_summary.is_empty() {
-                            let sw = chrome::measure(window, picker_summary, 11.0, 500.0).0;
+                            let sw = chrome::measure(window, &picker_summary, 11.0, 500.0).0;
                             chrome::paint_text_vcentred(
                                 window,
-                                picker_summary,
+                                &picker_summary,
                                 picker_row.right() - 22.0 - sw,
                                 picker_row.centre().1,
                                 11.0,
@@ -564,12 +559,12 @@ impl Render for DesktopMorePopover {
                             cont_a,
                         );
 
-                        // Row 4: 返回主窗
-                        let rf = fb(MoreHit::ReturnMain);
+                        // Row 4: 退出桌面歌词
+                        let rf = fb(MoreHit::CloseDesktop);
                         chrome::paint_menu_row(
                             window,
                             ret_row,
-                            "返回主窗",
+                            "退出桌面歌词",
                             rf,
                             accent_hex,
                             cont_a,
@@ -578,11 +573,11 @@ impl Render for DesktopMorePopover {
                                 icon_size: 16.0,
                                 icon_inset: cx0 + 16.0 - ret_row.x,
                                 label_inset: cx0 + 40.0 - ret_row.x,
-                                trailing: chrome::MenuRowTrailing::Chevron,
+                                trailing: chrome::MenuRowTrailing::None,
                                 ..Default::default()
                             },
                             |window, icon_r, icon_col| {
-                                icons::paint(window, cx, Icon::CoverExpand, icon_r, icon_col);
+                                icons::paint(window, cx, Icon::Close, icon_r, icon_col);
                             },
                         );
                         });

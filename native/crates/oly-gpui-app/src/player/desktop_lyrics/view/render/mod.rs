@@ -579,9 +579,10 @@ impl Render for DesktopLyricsView {
             window.request_animation_frame();
         } else if !self.idle_poll_pending {
             self.idle_poll_pending = true;
+            let delay_ms = if window.is_visible() { 120 } else { 500 };
             let timer = cx
                 .background_executor()
-                .timer(std::time::Duration::from_millis(120));
+                .timer(std::time::Duration::from_millis(delay_ms));
             cx.spawn(async move |view, cx| {
                 timer.await;
                 let _ = view.update(cx, |v, cx| {

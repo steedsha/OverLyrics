@@ -430,7 +430,7 @@ impl PlayerView {
                 self.close_manual_search_page();
             }
             Some(Hot::MoreRow(i)) => {
-                let show_cover = !matches!(self.tool.mode(), Some(Mode::Lyrics | Mode::Album));
+                let show_cover = self.tool.mode() != Some(Mode::Album);
                 let show_wallpaper = self.settings_host.is_none()
                     && (self.tool.mode() == Some(Mode::Window) || self.last_fullscreen);
                 let has_tiles = show_wallpaper

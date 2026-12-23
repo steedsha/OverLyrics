@@ -12,7 +12,6 @@ pub enum Icon {
     List,
     Sync,
     Settings,
-    Drawer,
     Close,
     Lyrics,
     Refresh,
@@ -31,8 +30,6 @@ pub enum Icon {
     DesktopLyrics,
     Lock,
     Unlock,
-    OrientH,
-    OrientV,
     TranslateOn,
     TranslateOff,
     FontSize,
@@ -84,10 +81,6 @@ fn paint_transformed(
         Icon::Settings => (
             "legacy/settings.svg",
             include_bytes!("../../assets/icons/settings.svg"),
-        ),
-        Icon::Drawer => (
-            "legacy/drawer.svg",
-            include_bytes!("../../assets/icons/drawer.svg"),
         ),
         Icon::More => (
             "legacy/more.svg",
@@ -164,14 +157,6 @@ fn paint_transformed(
         Icon::Unlock => (
             "legacy/unlock.svg",
             include_bytes!("../../assets/icons/unlock.svg"),
-        ),
-        Icon::OrientH => (
-            "legacy/orient_h.svg",
-            include_bytes!("../../assets/icons/orient_h.svg"),
-        ),
-        Icon::OrientV => (
-            "legacy/orient_v.svg",
-            include_bytes!("../../assets/icons/orient_v.svg"),
         ),
         Icon::TranslateOn => (
             "legacy/translate_on.svg",

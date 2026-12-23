@@ -98,7 +98,6 @@ pub fn save_lyric_file(default_stem: &str) -> Option<(PathBuf, u32)> {
     .encode_utf16()
     .collect();
     let title: Vec<u16> = "导出歌词文件\0".encode_utf16().collect();
-    let def_ext: Vec<u16> = "ttml\0".encode_utf16().collect();
 
     let clean_stem: String = default_stem
         .chars()
@@ -116,7 +115,7 @@ pub fn save_lyric_file(default_stem: &str) -> Option<(PathBuf, u32)> {
         format!("{}.ttml", clean_stem.trim())
     };
     let mut file_buf = vec![0u16; 4096];
-    for (dst, src) in file_buf.iter_mut().zip(initial.encode_utf16()) {
+    for (dst, src) in file_buf[..4095].iter_mut().zip(initial.encode_utf16()) {
         *dst = src;
     }
 
@@ -127,7 +126,9 @@ pub fn save_lyric_file(default_stem: &str) -> Option<(PathBuf, u32)> {
         lpstrFile: PWSTR(file_buf.as_mut_ptr()),
         nMaxFile: file_buf.len() as u32,
         lpstrTitle: windows::core::PCWSTR(title.as_ptr()),
-        lpstrDefExt: windows::core::PCWSTR(def_ext.as_ptr()),
+        // Leave lpstrDefExt null so our post-dialog branch appends `.lrc` vs `.ttml`
+        // matching the selected filter instead of forcing `.ttml` onto LRC exports.
+        lpstrDefExt: windows::core::PCWSTR::null(),
         Flags: OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
         ..Default::default()
     };

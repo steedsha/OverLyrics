@@ -217,6 +217,7 @@ fn worker_loop(sink: Arc<dyn EventSink>, queue: Arc<Queue<Cmd>>, shutdown: Arc<A
     let mut previous_cover_hash: Option<u64> = None;
     let mut cover_retry_until_ms: i64 = 0;
     let mut cover_retries_left: u8 = 0;
+    let mut last_cover_retry_ms: i64 = 0;
     let mut amsmtc_cache: (i64, bool) = (0, false);
     let cover_dirty = Arc::new(AtomicBool::new(false));
     let mut subscribed: Option<(String, GlobalSystemMediaTransportControlsSession, i64, Option<i64>)> = None;
@@ -343,6 +344,7 @@ fn worker_loop(sink: Arc<dyn EventSink>, queue: Arc<Queue<Cmd>>, shutdown: Arc<A
                 &mut previous_cover_hash,
                 &mut cover_retry_until_ms,
                 &mut cover_retries_left,
+                &mut last_cover_retry_ms,
                 &mut amsmtc_cache,
                 &cover_dirty,
                 &mut subscribed,
@@ -367,6 +369,7 @@ fn worker_loop(sink: Arc<dyn EventSink>, queue: Arc<Queue<Cmd>>, shutdown: Arc<A
                     previous_cover_hash = None;
                     cover_retry_until_ms = 0;
                     cover_retries_left = 0;
+                    last_cover_retry_ms = 0;
                     dedup.clear();
                     if let Some((_, old_session, token, pb_token)) = subscribed.take() {
                         let _ = old_session.RemoveMediaPropertiesChanged(token);
@@ -423,6 +426,7 @@ fn poll_once(
     previous_cover_hash: &mut Option<u64>,
     cover_retry_until_ms: &mut i64,
     cover_retries_left: &mut u8,
+    last_cover_retry_ms: &mut i64,
     amsmtc_cache: &mut (i64, bool),
     cover_dirty: &Arc<AtomicBool>,
     subscribed: &mut Option<(String, GlobalSystemMediaTransportControlsSession, i64, Option<i64>)>,
@@ -690,6 +694,7 @@ fn poll_once(
         *previous_cover_hash = cover.as_ref().map(|(h, _)| *h);
         *cover_retry_until_ms = now + 8000;
         *cover_retries_left = 20;
+        *last_cover_retry_ms = now;
         *cover = read_hashed(&props);
         *cover_key = key.clone();
         if cover.as_ref().map(|(h, _)| *h).is_some_and(|h| Some(h) != *previous_cover_hash) {
@@ -700,18 +705,24 @@ fn poll_once(
     } else if dirty
         || (*cover_retries_left > 0
             && now < *cover_retry_until_ms
+            && now - *last_cover_retry_ms >= 350
             && (cover.is_none() || cover.as_ref().map(|(h, _)| *h) == *previous_cover_hash))
     {
         if !dirty {
             *cover_retries_left = cover_retries_left.saturating_sub(1);
+            *last_cover_retry_ms = now;
         }
         let fresh = read_hashed(&props);
         let fresh_hash = fresh.as_ref().map(|(h, _)| *h);
         let cur_hash = cover.as_ref().map(|(h, _)| *h);
-        if (fresh.is_some() && (cover.is_none() || fresh_hash != cur_hash))
-            || (dirty && *cover_retries_left == 0)
-        {
+        if fresh.is_some() && (cover.is_none() || fresh_hash != cur_hash) {
             *cover = fresh;
+        } else if dirty && fresh.is_none() && cover.is_some() && *cover_retries_left == 0 {
+            // Transient empty thumbnail on MediaPropertiesChanged: re-arm a short retry
+            // window instead of immediately wiping a valid cover.
+            *cover_retry_until_ms = now + 3000;
+            *cover_retries_left = 8;
+            *last_cover_retry_ms = now;
         }
         if cover.as_ref().map(|(h, _)| *h).is_some_and(|h| Some(h) != *previous_cover_hash) {
             *cover_retry_until_ms = 0;

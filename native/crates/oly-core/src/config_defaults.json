@@ -4,6 +4,8 @@
     "y": null,
     "width": 1280,
     "height": 840,
+    "lyricsWidth": 380,
+    "lyricsHeight": 650,
     "userSized": false,
     "miniPos": {
       "x": null,
@@ -64,7 +66,7 @@
     "scrollBottomDuration": 500,
     "scrollTopDelay": 0,
     "scrollBottomDelay": 0,
-    "lineRadius": 0.25,
+    "lineRadius": 0.5,
     "lineWidthAspect": null,
     "linePaddingX": null,
     "romanFontScale": 50,
@@ -73,6 +75,7 @@
     "maskFadeMs": 450,
     "enableScale": true,
     "bgLineScale": 70,
+    "bgTransLineScale": 70,
     "bgLineOpacity": 40,
     "transCurrentAlpha": 85,
     "hidePassedLines": false,
@@ -96,7 +99,7 @@
     "backdropStyle": "neutral",
     "glassRenderer": "css",
     "windowBackground": "immersion",
-    "immersionCompact": false,
+    "immersionCompact": true,
     "beatFollow": true,
     "beatFlashThreshold": 1.08,
     "beatFlashStrength": 1.15,
@@ -164,6 +167,7 @@
         "showRomanization": true,
         "transCurrentAlpha": 72,
         "bgLineScale": 80,
+        "bgTransLineScale": 80,
         "bgLineOpacity": 40,
         "romanFontScale": 50,
         "hoverBgAlpha": 7,
@@ -211,14 +215,15 @@
         "advCleanOverlaps": true,
         "advSyncBg": true,
         "showRomanization": false,
-        "lineBreakMode": "natural"
+        "lineBreakMode": "natural",
+        "lineRadius": 0.5
       },
       "mini": {
-        "transFontSize": 110,
-        "fontSize": 80,
-        "playingLineTopOffset": 15,
+        "transFontSize": 80,
+        "fontSize": 75,
+        "playingLineTopOffset": 10,
         "transFontFamily": "檎风黑体 CHS",
-        "lineGap": 0.1,
+        "lineGap": 0.02,
         "innerGap": 0.4,
         "distanceDim": false,
         "showTranslation": true,
@@ -228,7 +233,7 @@
         "lineWidthAspect": 1,
         "linePaddingX": 0.8,
         "hidePassedLines": false,
-        "enableScale": false,
+        "enableScale": true,
         "blurMax": false,
         "idleLineOpacity": 30,
         "transCurrentAlpha": 70,
@@ -239,7 +244,8 @@
         "align": "left",
         "lineBreakMode": "balanced",
         "letterSpacing": -0.005,
-        "springFeel": "standard"
+        "springFeel": "standard",
+        "lineRadius": 0.5
       }
     }
   },
@@ -285,5 +291,14 @@
     "aiCustomModels": {
       "deepseek": []
     }
+  },
+  "desktopLyrics": {
+    "orientation": "horizontal",
+    "locked": false,
+    "fontSize": 36,
+    "textColor": "#F4F6F8",
+    "showTranslation": true,
+    "autoScroll": true,
+    "displayLines": 1
   }
 }

@@ -686,28 +686,24 @@ impl PlayerView {
         }
     }
 
-    pub(super) fn open_desktop_lyrics_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_desktop_lyrics_window_cx(
+        &mut self,
+        scale_factor: f32,
+        cx: &mut Context<Self>,
+    ) {
         if self.children.desktop_child.is_some() {
-            if !self.wp.active {
-                self.release_hidden_main_window_resources(window);
-                if let Some(h) = self.main_hwnd {
-                    oly_ui::win32_window::set_window_visible(h, false);
-                }
-            }
             return;
-        }
-        if let Some(child) = self.children.settings_child.take() {
-            let _ = child.update(cx, |_, w, _| w.remove_window());
         }
         let mut cfg = crate::player::desktop_lyrics::DesktopLyricsConfig::from_config(&self.settings.config);
         cfg.locked = false;
         let (w, h) = cfg.window_size();
-        let ((x, y), display_id) = crate::player::desktop_lyrics::resolve_restored_origin(
+        let ((x, y), display_id) = crate::player::desktop_lyrics::resolve_restored_origin_cx(
             cfg.saved_pos(),
             w,
             h,
             cfg.orientation,
-            window,
+            scale_factor,
+            self.main_hwnd.unwrap_or(0),
             cx,
         );
         let options = WindowOptions {
@@ -746,14 +742,6 @@ impl PlayerView {
                 }
                 self.children.desktop_child = Some(child);
                 self.children.desktop_child_view = Some(view.downgrade());
-                if !self.wp.active {
-                    self.release_hidden_main_window_resources(window);
-                    if let Some(hwnd) = self.main_hwnd {
-                        cx.defer(move |_| {
-                            oly_ui::win32_window::set_window_visible(hwnd, false);
-                        });
-                    }
-                }
             }
             Err(error) => log::warn!("desktop lyrics window: {error}"),
         }

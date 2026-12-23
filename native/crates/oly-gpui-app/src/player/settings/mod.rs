@@ -58,6 +58,7 @@ pub struct Settings {
     pub pending_apple_token: Option<String>,
     pub current_track_artist: String,
     pub alias_changed_artist: Option<String>,
+    pub poll_selected_option: Option<(String, String)>,
     pub status_alpha: f32,
     status_at_ms: Option<f64>,
     last_status: String,
@@ -122,6 +123,7 @@ impl Default for Settings {
             pending_apple_token: None,
             current_track_artist: String::new(),
             alias_changed_artist: None,
+            poll_selected_option: None,
             status_alpha: 0.0,
             status_at_ms: None,
             last_status: String::new(),
@@ -382,7 +384,35 @@ impl Settings {
                 rows.retain(|item| item.key != "hdrPeakBoost");
             }
         }
+        if self.kind == SettingsKind::Application && page == 6 {
+            if let Some(poll) = crate::poll::global().active_poll() {
+                rows.push(Item {
+                    key: "poll.question",
+                    label: "",
+                    control: Control::PollQuestion,
+                });
+                for idx in 0..poll.options.len() {
+                    rows.push(Item {
+                        key: "poll.option",
+                        label: "",
+                        control: Control::PollOption(idx),
+                    });
+                }
+                rows.push(Item {
+                    key: "poll.submit",
+                    label: "",
+                    control: Control::PollSubmit,
+                });
+            }
+        }
         rows
+    }
+    pub fn voted_poll_option(&self, poll_id: &str) -> Option<&str> {
+        self.config
+            .pointer("/poll/votedPolls")
+            .and_then(Value::as_object)
+            .and_then(|m| m.get(poll_id))
+            .and_then(Value::as_str)
     }
     pub fn source_order(&self) -> Vec<String> {
         oly_engine::picker::SortPolicy::from_config(&self.config)
@@ -612,6 +642,9 @@ impl Settings {
             }
         };
         if raw.is_null() {
+            if resolved == "bgTransLineScale" {
+                return self.value("bgLineScale");
+            }
             match resolved.as_ref() {
                 "beatFollow" => return json!(true),
                 "beatFlashThreshold" => return json!(1.08),

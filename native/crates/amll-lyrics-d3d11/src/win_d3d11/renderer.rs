@@ -77,6 +77,9 @@ pub struct LyricSurfaceRenderer {
     pub(super) pending_jobs: Vec<RasterJob>,
     pub(super) quad_scratch: Vec<TaggedQuad>,
     upload_scratch: Vec<QuadInstance>,
+    /// Keeps in-memory DirectWrite font buffers alive for the lifetime of the renderer.
+    /// Declared last so `layout_cache` and `in_memory_font_loader` drop first.
+    _owned_font_blobs: Vec<Vec<u8>>,
 }
 
 impl Drop for LyricSurfaceRenderer {
@@ -118,7 +121,7 @@ impl LyricSurfaceRenderer {
 
     /// Share an existing D3D11 device & immediate context (e.g. OverLyrics GPUI's device).
     pub fn from_device(device: ID3D11Device, context: ID3D11DeviceContext) -> Result<Self> {
-        Self::build_with_fonts(device, context, None, None)
+        Self::build_with_fonts(device, context, None, None, Vec::new())
     }
 
     /// Share an existing D3D11 device & immediate context and register font files on disk
@@ -128,7 +131,7 @@ impl LyricSurfaceRenderer {
         context: ID3D11DeviceContext,
         font_files: &[PathBuf],
     ) -> Result<Self> {
-        Self::build_with_fonts(device, context, None, Some(font_files))
+        Self::build_with_fonts(device, context, None, Some(font_files), Vec::new())
     }
 
     /// Share an existing D3D11 device & immediate context and register embedded
@@ -138,7 +141,17 @@ impl LyricSurfaceRenderer {
         context: ID3D11DeviceContext,
         font_blobs: &[&[u8]],
     ) -> Result<Self> {
-        Self::build_with_fonts(device, context, Some(font_blobs), None)
+        Self::build_with_fonts(device, context, Some(font_blobs), None, Vec::new())
+    }
+
+    /// Same as [`Self::from_device_with_fonts`], taking ownership of `font_blobs` so
+    /// DirectWrite's zero-copy in-memory font references remain valid until drop.
+    pub fn from_device_with_owned_fonts(
+        device: ID3D11Device,
+        context: ID3D11DeviceContext,
+        font_blobs: Vec<Vec<u8>>,
+    ) -> Result<Self> {
+        Self::build_with_fonts(device, context, None, None, font_blobs)
     }
 
     fn build_with_fonts(
@@ -146,6 +159,7 @@ impl LyricSurfaceRenderer {
         context: ID3D11DeviceContext,
         font_blobs: Option<&[&[u8]]>,
         font_files: Option<&[PathBuf]>,
+        owned_font_blobs: Vec<Vec<u8>>,
     ) -> Result<Self> {
         let d2d_factory: ID2D1Factory =
             unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None) }
@@ -160,6 +174,15 @@ impl LyricSurfaceRenderer {
             let (col, fb) = load_dwrite_font_files(&dwrite_factory, paths);
             if col.is_some() {
                 (col, fb, None)
+            } else {
+                let (c2, f2) = load_bundled_dwrite_fonts(&dwrite_factory);
+                (c2, f2, None)
+            }
+        } else if !owned_font_blobs.is_empty() {
+            let refs: Vec<&[u8]> = owned_font_blobs.iter().map(Vec::as_slice).collect();
+            let (col, fb, loader) = load_dwrite_fonts_from_memory(&dwrite_factory, &refs);
+            if col.is_some() {
+                (col, fb, loader)
             } else {
                 let (c2, f2) = load_bundled_dwrite_fonts(&dwrite_factory);
                 (c2, f2, None)
@@ -202,6 +225,7 @@ impl LyricSurfaceRenderer {
             pending_jobs: Vec::with_capacity(32),
             quad_scratch: Vec::with_capacity(128),
             upload_scratch: Vec::with_capacity(128),
+            _owned_font_blobs: owned_font_blobs,
         })
     }
 

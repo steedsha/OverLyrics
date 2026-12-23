@@ -6,6 +6,7 @@
 use super::artwork::RgbaImage;
 
 /// HLSL source for `vs_main`, `ps_poster_blend`, and `ps_copy` (`shaders/fusion.hlsl`).
+#[cfg(any(test, not(oly_precompiled_shaders)))]
 pub const FUSION_SHADER_SOURCE: &str = include_str!("../../shaders/fusion.hlsl");
 
 /// Dimension of the tiny GPU-downsampled RGBA8 frame fed into [`VideoColorSync`].
@@ -504,6 +505,7 @@ mod tests {
             (c"ps_poster_blend", c"ps_4_1"),
             (c"ps_copy", c"ps_4_1"),
             (c"ps_ext_prep", c"ps_4_1"),
+            (c"ps_v_glass_prep", c"ps_4_1"),
             (c"ps_ext_blur_h", c"ps_4_1"),
             (c"ps_ext_blur_v", c"ps_4_1"),
         ] {

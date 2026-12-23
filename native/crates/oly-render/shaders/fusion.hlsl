@@ -35,6 +35,7 @@ Texture2D t_poster   : register(t0);
 Texture2D t_bg       : register(t1);
 Texture2D t_poster_b : register(t2);
 Texture2D t_ext_blur : register(t3);
+Texture2D t_ext_mid  : register(t4);
 SamplerState s_linear : register(s0);
 
 struct VsOut {
@@ -87,6 +88,52 @@ float2 extend_edge_uv(float2 puv) {
     return float2(lerp(0.035, 0.965, saturate(x)), lerp(0.035, 0.965, saturate(y)));
 }
 
+// Vertical atmospheric bottom-edge extension for portrait Lyrics Fusion mode:
+// extends from the cover's lower interior band (`y in [0.72, 0.94]`, skipping
+// outer Polaroid/frame borders via a 6% inset) and converges horizontally toward
+// center so left/right subject splits dissolve into a unified color horizon.
+float2 extend_edge_uv_v(float2 puv) {
+    float x = puv.x;
+    float y = puv.y;
+    float over = 0.0;
+    if (y > 1.0) {
+        over = y - 1.0;
+        y = 1.0 - 0.24 * (1.0 - exp(-over * 1.50));
+    } else if (y < 0.0) {
+        over = -y;
+        y = 0.24 * (1.0 - exp(-over * 1.50));
+    }
+    if (over > 0.0) {
+        x = lerp(x, 0.5, 0.58 * (1.0 - exp(-over * 1.60)));
+    }
+    return float2(lerp(0.06, 0.94, saturate(x)), lerp(0.04, 0.94, saturate(y)));
+}
+
+// C2-smooth 4-tap cubic B-spline upscale eliminating bilinear Mach bands on
+// soft frosted gradients.
+float3 sample_bicubic_bspline(Texture2D tex, float2 uv) {
+    float ew, eh;
+    tex.GetDimensions(ew, eh);
+    float2 ext_sz = max(float2(ew, eh), float2(1.0, 1.0));
+    float2 tc = uv * ext_sz - 0.5;
+    float2 f = frac(tc);
+    float2 f2 = f * f;
+    float2 f3 = f2 * f;
+    float2 w0 = (1.0 - 3.0 * f + 3.0 * f2 - f3) / 6.0;
+    float2 w1 = (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0;
+    float2 w2 = (1.0 + 3.0 * f + 3.0 * f2 - 3.0 * f3) / 6.0;
+    float2 w3 = f3 / 6.0;
+    float2 s0 = w0 + w1;
+    float2 s1 = w2 + w3;
+    float2 uv0 = (floor(tc) - 0.5 + w1 / max(s0, 1e-4)) / ext_sz;
+    float2 uv1 = (floor(tc) + 1.5 + w3 / max(s1, 1e-4)) / ext_sz;
+    float3 c00 = max(tex.SampleLevel(s_linear, saturate(float2(uv0.x, uv0.y)), 0.0).rgb, 0.0);
+    float3 c10 = max(tex.SampleLevel(s_linear, saturate(float2(uv1.x, uv0.y)), 0.0).rgb, 0.0);
+    float3 c01 = max(tex.SampleLevel(s_linear, saturate(float2(uv0.x, uv1.y)), 0.0).rgb, 0.0);
+    float3 c11 = max(tex.SampleLevel(s_linear, saturate(float2(uv1.x, uv1.y)), 0.0).rgb, 0.0);
+    return (c00 * s0.x + c10 * s1.x) * s0.y + (c01 * s0.x + c11 * s1.x) * s1.y;
+}
+
 // 5-tap pre-filter so fine stickers/text/stripes never alias into the 192x108 prep buffer.
 float3 sample_ext_prefilter(Texture2D tex, float2 uv) {
     float2 d = float2(0.018, 0.018);
@@ -111,28 +158,6 @@ float4 ps_ext_prep(VsOut i) : SV_Target {
     float center_t = saturate(g_layout.y);
     float toggle_t = saturate(g_blend.x);
     float poster_t = smoothstep(0.14, 1.0, toggle_t);
-
-    float side_stage_frac = clamp(min(poster_aspect, 1.18) / max(win_aspect, 0.5) * 0.98, 0.49, 0.565);
-    float center_stage_frac = clamp(poster_aspect / max(win_aspect, 0.5), 0.34, 1.0);
-    float stage_frac = lerp(side_stage_frac, center_stage_frac, center_t);
-    float stage_aspect = max(g_dims.x * stage_frac, 1.0) / max(g_dims.y, 1.0);
-    float poster_cx = lerp(stage_frac * 0.5, 0.5, center_t);
-
-    float2 suv = float2((i.uv.x - poster_cx) / stage_frac + 0.5, i.uv.y);
-    float2 anchor = float2(0.50, 0.50);
-    float2 rel_a = suv - anchor;
-    if (poster_a_aspect > stage_aspect) {
-        rel_a.x *= stage_aspect / poster_a_aspect;
-    } else {
-        rel_a.y *= poster_a_aspect / stage_aspect;
-    }
-    float2 rel_b = suv - anchor;
-    if (poster_b_aspect > stage_aspect) {
-        rel_b.x *= stage_aspect / poster_b_aspect;
-    } else {
-        rel_b.y *= poster_b_aspect / stage_aspect;
-    }
-
     float wobble_c   = clamp(g_motion.z, -0.35, 1.35);
     float flash_c    = saturate(g_motion.y);
     float poster_wob = max(g_motion.w, 0.0);
@@ -142,11 +167,76 @@ float4 ps_ext_prep(VsOut i) : SV_Target {
     float enter_zoom = 1.0 + (1.0 - poster_t) * 0.055;
     float zoom = max((1.004 + beat_zoom + idle_ken) * enter_zoom, 0.996);
 
-    float2 puv_a = extend_edge_uv(anchor + rel_a / zoom);
+    float2 anchor = float2(0.50, 0.50);
+    float2 puv_a;
+    float2 puv_b;
+    if (g_layout.x < 0.0) {
+        float v_stage_h_frac = clamp(win_aspect / max(min(poster_aspect, 1.08), 0.72), 0.52, 0.64);
+        float v_stage_aspect = max(g_dims.x, 1.0) / max(g_dims.y * v_stage_h_frac, 1.0);
+        float2 suv = float2(i.uv.x, i.uv.y / v_stage_h_frac);
+        float2 rel_a = suv - anchor;
+        if (poster_a_aspect > v_stage_aspect) {
+            rel_a.x *= v_stage_aspect / poster_a_aspect;
+        } else {
+            rel_a.y *= poster_a_aspect / v_stage_aspect;
+        }
+        float2 rel_b = suv - anchor;
+        if (poster_b_aspect > v_stage_aspect) {
+            rel_b.x *= v_stage_aspect / poster_b_aspect;
+        } else {
+            rel_b.y *= poster_b_aspect / v_stage_aspect;
+        }
+        puv_a = extend_edge_uv_v(anchor + rel_a / zoom);
+        puv_b = extend_edge_uv_v(anchor + rel_b / zoom);
+    } else {
+        float side_stage_frac = clamp(min(poster_aspect, 1.18) / max(win_aspect, 0.5) * 0.98, 0.49, 0.565);
+        float center_stage_frac = clamp(poster_aspect / max(win_aspect, 0.5), 0.34, 1.0);
+        float stage_frac = lerp(side_stage_frac, center_stage_frac, center_t);
+        float stage_aspect = max(g_dims.x * stage_frac, 1.0) / max(g_dims.y, 1.0);
+        float poster_cx = lerp(stage_frac * 0.5, 0.5, center_t);
+
+        float2 suv = float2((i.uv.x - poster_cx) / stage_frac + 0.5, i.uv.y);
+        float2 rel_a = suv - anchor;
+        if (poster_a_aspect > stage_aspect) {
+            rel_a.x *= stage_aspect / poster_a_aspect;
+        } else {
+            rel_a.y *= poster_a_aspect / stage_aspect;
+        }
+        float2 rel_b = suv - anchor;
+        if (poster_b_aspect > stage_aspect) {
+            rel_b.x *= stage_aspect / poster_b_aspect;
+        } else {
+            rel_b.y *= poster_b_aspect / stage_aspect;
+        }
+        puv_a = extend_edge_uv(anchor + rel_a / zoom);
+        puv_b = extend_edge_uv(anchor + rel_b / zoom);
+    }
+
     float3 col = sample_ext_prefilter(t_poster, puv_a);
     if (poster_b_alpha > 0.001) {
-        float2 puv_b = extend_edge_uv(anchor + rel_b / zoom);
         float3 col_b = sample_ext_prefilter(t_poster_b, puv_b);
+        col = lerp(col, col_b, poster_b_alpha);
+    }
+    return float4(col, 1.0);
+}
+
+// Portrait frosted-glass underlying canvas (36x60): reflects the cover interior
+// across the lower half starting continuously from the cover's lower band
+// (`y = 0.85` at the seam -> `y = 0.22` toward the bottom) while cropping outer
+// Polaroid/frame borders (`[0.08, 0.92]`) and avoiding harsh top-edge sky glare.
+float4 ps_v_glass_prep(VsOut i) : SV_Target {
+    float poster_b_alpha = saturate(g_layout.z);
+    float seam = 0.48;
+    float gy = (i.uv.y >= seam)
+        ? lerp(0.85, 0.22, saturate((i.uv.y - seam) / max(1.0 - seam, 0.01)))
+        : lerp(0.22, 0.85, saturate(i.uv.y / max(seam, 0.01)));
+    // Slight inward crop removes outer Polaroid borders while keeping natural
+    // left-to-right color alignment with the cover above.
+    float gx = lerp(0.08, 0.92, saturate(0.5 + (i.uv.x - 0.5) * 0.86));
+    float2 uv = float2(gx, gy);
+    float3 col = sample_ext_prefilter(t_poster, uv);
+    if (poster_b_alpha > 0.001) {
+        float3 col_b = sample_ext_prefilter(t_poster_b, uv);
         col = lerp(col, col_b, poster_b_alpha);
     }
     return float4(col, 1.0);
@@ -225,40 +315,8 @@ float4 ps_poster_blend(VsOut i) : SV_Target {
     float poster_t = smoothstep(0.14, 1.0, toggle_t);
     float poster_vis_t = poster_t * enter_t;
 
-    float side_stage_frac = clamp(min(poster_aspect, 1.18) / max(win_aspect, 0.5) * 0.98, 0.49, 0.565);
-    float center_stage_frac = clamp(poster_aspect / max(win_aspect, 0.5), 0.34, 1.0);
-    float stage_frac = lerp(side_stage_frac, center_stage_frac, center_t);
-    float stage_w = max(g_dims.x * stage_frac, 1.0);
-    float stage_h = max(g_dims.y, 1.0);
-    float stage_aspect = stage_w / stage_h;
-
-    float poster_cx = lerp(stage_frac * 0.5, 0.5, center_t);
-
-    // 2. Preserve 100% of the live animated fluid immersion background (velvet
-    //    depth and bright-blob protection now live in `background.hlsl` so Classic
-    //    and Fusion share identical colour-blob rendering).
     float bright_cover = smoothstep(0.46, 0.68, g_blend.y);
     float3 bg_velvet = pow(max(t_bg.Sample(s_linear, i.uv).rgb, 0.0), 2.2);
-
-    float2 suv = float2((i.uv.x - poster_cx) / stage_frac + 0.5, i.uv.y);
-    float2 anchor = float2(0.50, 0.50);
-    float2 rel_a = suv - anchor;
-    float x_scale_a = 1.0;
-    if (poster_a_aspect > stage_aspect) {
-        x_scale_a = stage_aspect / poster_a_aspect;
-        rel_a.x *= x_scale_a;
-    } else {
-        rel_a.y *= poster_a_aspect / stage_aspect;
-    }
-    float2 rel_b = suv - anchor;
-    float x_scale_b = 1.0;
-    if (poster_b_aspect > stage_aspect) {
-        x_scale_b = stage_aspect / poster_b_aspect;
-        rel_b.x *= x_scale_b;
-    } else {
-        rel_b.y *= poster_b_aspect / stage_aspect;
-    }
-    float x_scale = lerp(x_scale_a, x_scale_b, poster_b_alpha);
 
     float wobble_c   = clamp(g_motion.z, -0.35, 1.35);
     float flash_c    = saturate(g_motion.y);
@@ -268,151 +326,193 @@ float4 ps_poster_blend(VsOut i) : SV_Target {
     float beat_zoom  = (wobble_c * 0.014 + flash_c * 0.004) * poster_wob;
     float enter_zoom = 1.0 + (1.0 - poster_t) * 0.055;
     float zoom = max((1.004 + beat_zoom + idle_ken) * enter_zoom, 0.996);
-    float2 puv_a = anchor + rel_a / zoom;
-    float2 puv_b = anchor + rel_b / zoom;
 
-    // 3. Natural wide-mist dissolve:
-    //    - Side mode (center_t == 0): wide creamy cosine ramp (~35% of stage width)
-    //      finishing smoothly just past `lyrics_x` (where residual opacity is <4%),
-    //      eliminating hard vertical seams on high-contrast covers. During toggle
-    //      transitions (`poster_t < 1`), the mist edge unfurls smoothly left->right.
-    //    - Centered mode (center_t -> 1): only feathers the outer boundary when
-    //      real side wings exist (`side_gap > 0`), leaving 16:9 full-bleed motion
-    //      covers 100% edge-to-edge without artificial fog borders.
-    float half_suv = 0.50 * zoom / max(x_scale, 0.001);
-    float x_tex_max = poster_cx + half_suv * stage_frac;
-    float x_tex_min = poster_cx - half_suv * stage_frac;
-
-    float ext_t_layout = saturate(g_poster_b_dims.z);
-    float lyrics_x = (g_layout.x > 0.1) ? g_layout.x : 0.520;
-    float x_end_side_std = min(min(side_stage_frac - 0.012, lyrics_x + 0.022), x_tex_max);
-    // In Extended mode, anchor the dissolve around the lyrics left-edge axis (`lyrics_x`):
-    // keep the poster crisp up close to the axis and push the soft extension transition to its right.
-    float x_end_side_ext = min(max(lyrics_x + side_stage_frac * 0.16, side_stage_frac - 0.008), x_tex_max);
-    float x_end_side_full = lerp(x_end_side_std, x_end_side_ext, ext_t_layout);
-    float x_end_side = lerp(max(x_end_side_full * 0.62, 0.24), x_end_side_full, poster_t);
-    float side_feather_std = side_stage_frac * lerp(0.35, 0.37, bright_cover);
-    float side_feather_ext = side_stage_frac * lerp(0.28, 0.30, bright_cover);
-    float side_feather_w = lerp(side_feather_std, side_feather_ext, ext_t_layout);
-    float x_start_side = max(x_end_side - side_feather_w, lerp(0.16, max(lyrics_x - side_stage_frac * 0.15, 0.24), ext_t_layout));
-    float t_edge_side = saturate((i.uv.x - x_start_side) / max(x_end_side - x_start_side, 0.08));
-    float t_cos_side = 0.5 - 0.5 * cos(t_edge_side * 3.14159265);
-    float t_right_side = pow(max(t_cos_side, 0.0), 1.18);
-
-    float side_gap = max(0.5 - center_stage_frac * 0.5, 0.0);
-    float center_edge_w = smoothstep(0.012, 0.060, side_gap);
-    // Softly bloom centered (lyrics-hidden) covers outward into the matching
-    // blurred side backdrop instead of slicing abruptly along a 2% border;
-    // 16:9 full-bleed motion covers (`side_gap == 0`) keep zero side mist.
-    float center_feather_w = clamp(side_gap * 0.58, 0.045, 0.13);
-
-    float x_end_center_r = min(poster_cx + stage_frac * 0.5, x_tex_max);
-    float x_start_center_r = max(x_end_center_r - center_feather_w, poster_cx);
-    float t_edge_cr = saturate((i.uv.x - x_start_center_r) / max(x_end_center_r - x_start_center_r, 0.01));
-    float t_cos_cr = 0.5 - 0.5 * cos(t_edge_cr * 3.14159265);
-    float right_oob = smoothstep(x_tex_max - 0.008, x_tex_max, i.uv.x) * center_edge_w;
-    float t_right_center = max(pow(max(t_cos_cr, 0.0), 1.15) * center_edge_w, right_oob);
-
-    float t_right = lerp(t_right_side, t_right_center, center_t);
-    float x_start_r = lerp(x_start_side, x_start_center_r, center_t);
-    float x_end_r = lerp(x_end_side, x_end_center_r, center_t);
-
-    float x_end_l = max(poster_cx - stage_frac * 0.5, x_tex_min);
-    float x_start_l = min(x_end_l + center_feather_w, poster_cx);
-    float t_edge_l = saturate((x_start_l - i.uv.x) / max(x_start_l - x_end_l, 0.01));
-    float t_cos_l = 0.5 - 0.5 * cos(t_edge_l * 3.14159265);
-    float left_mist = pow(max(t_cos_l, 0.0), 1.15) * center_edge_w * smoothstep(0.0, 0.18, center_t);
-    float left_oob = (1.0 - smoothstep(x_tex_min, x_tex_min + 0.008, i.uv.x)) * center_edge_w;
-    float t_left = max(left_mist, left_oob * step(0.001, center_t));
-
-    // 3b. Live Ambilight edge spill from motion covers: washes smoothly from
-    //     the seam(s) outward into the mist with liquid damping, then passes
-    //     through the lyrics luminance cap so lyrics never glare.
-    float spill_strength = saturate(g_spill.w) * mix_s;
-    if (spill_strength > 0.001) {
-        float y_c = (i.uv.y - 0.50) * 2.0;
-        float spill_y = 1.0 - 0.26 * y_c * y_c;
-        float right_spill_w = lerp(1.0, center_edge_w, center_t);
-        float spill_in_r = smoothstep(x_start_r - 0.04, x_end_r - 0.02, i.uv.x);
-        float spill_out_r = exp(-max(i.uv.x - (x_end_r - 0.06), 0.0) * 3.0);
-        float spill_env = spill_in_r * spill_out_r * right_spill_w;
-        if (center_t > 0.01 && center_edge_w > 0.001) {
-            float spill_in_l = smoothstep(x_start_l + 0.04, x_end_l + 0.02, i.uv.x);
-            float spill_out_l = exp(-max((x_end_l + 0.06) - i.uv.x, 0.0) * 3.0);
-            spill_env = max(spill_env, spill_in_l * spill_out_l * center_t * center_edge_w);
-        }
-        spill_env *= spill_y * spill_strength;
-        float3 spill_col = max(g_spill.rgb, 0.0);
-        float3 tint_mul = lerp(float3(1.0, 1.0, 1.0), spill_col * 1.75 + 0.35, 0.52);
-        bg_velvet = lerp(bg_velvet, bg_velvet * tint_mul, spill_env * 0.60)
-                  + spill_col * (spill_env * 0.18);
-    }
-
-    // 3c. Extended frosted cover layout (C2): sample the multi-scale 16x9 defocused
-    //     cover light field (`t_ext_blur`) with saturation preservation and highlight-only
-    //     soft-knee compression (no additive gray floor so pure-black covers stay pure
-    //     black across the seam while dark saturated hues remain vivid).
+    bool is_vertical = (g_layout.x < 0.0);
+    float2 anchor = float2(0.50, 0.50);
+    float2 puv_a;
+    float2 puv_b;
+    float stage_h = max(g_dims.y, 1.0);
+    float poster_mask = 0.0;
+    float center_edge_w = 0.0;
     float ext_t = saturate(g_poster_b_dims.z);
-    float ext_wing_mix = max(ext_t, center_t * center_edge_w * 0.92);
-    if (ext_wing_mix > 0.001) {
-        // C2-smooth 4-tap cubic B-spline upscale of `t_ext_blur` (192x108 -> full screen)
-        // eliminates hardware bilinear Mach bands on dark extended gradients.
-        float ew, eh;
-        t_ext_blur.GetDimensions(ew, eh);
-        float2 ext_sz = max(float2(ew, eh), float2(1.0, 1.0));
-        float2 tc = i.uv * ext_sz - 0.5;
-        float2 f = frac(tc);
-        float2 f2 = f * f;
-        float2 f3 = f2 * f;
-        float2 w0 = (1.0 - 3.0 * f + 3.0 * f2 - f3) / 6.0;
-        float2 w1 = (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0;
-        float2 w2 = (1.0 + 3.0 * f + 3.0 * f2 - 3.0 * f3) / 6.0;
-        float2 w3 = f3 / 6.0;
-        float2 s0 = w0 + w1;
-        float2 s1 = w2 + w3;
-        float2 uv0 = (floor(tc) - 0.5 + w1 / max(s0, 1e-4)) / ext_sz;
-        float2 uv1 = (floor(tc) + 1.5 + w3 / max(s1, 1e-4)) / ext_sz;
-        float3 c00 = max(t_ext_blur.SampleLevel(s_linear, saturate(float2(uv0.x, uv0.y)), 0.0).rgb, 0.0);
-        float3 c10 = max(t_ext_blur.SampleLevel(s_linear, saturate(float2(uv1.x, uv0.y)), 0.0).rgb, 0.0);
-        float3 c01 = max(t_ext_blur.SampleLevel(s_linear, saturate(float2(uv0.x, uv1.y)), 0.0).rgb, 0.0);
-        float3 c11 = max(t_ext_blur.SampleLevel(s_linear, saturate(float2(uv1.x, uv1.y)), 0.0).rgb, 0.0);
-        float3 ext_srgb = (c00 * s0.x + c10 * s1.x) * s0.y + (c01 * s0.x + c11 * s1.x) * s1.y;
-        float ext_srgb_luma = dot(ext_srgb, float3(0.2126, 0.7152, 0.0722));
-        ext_srgb = saturate(lerp(ext_srgb_luma.xxx, ext_srgb, lerp(1.08, 1.14, ext_t)));
-        float3 ext_lin = pow(ext_srgb, 2.2);
-        float ext_luma = dot(ext_lin, float3(0.2126, 0.7152, 0.0722));
-        // On centered wings keep tones close to the cover edge so the feather dissolves seamlessly.
-        float wing_keep = center_t * center_edge_w * (1.0 - ext_t);
-        float knee = lerp(lerp(0.16, 0.11, bright_cover), 0.36, wing_keep);
-        float target_luma = soft_compress_luma(ext_luma, knee, lerp(0.28, 0.55, wing_keep));
-        if (target_luma < ext_luma) {
-            ext_lin *= target_luma / max(ext_luma, 1e-4);
+    float spill_strength = saturate(g_spill.w) * mix_s;
+    float lyrics_zone = 0.0;
+    float v_t_mid = 0.0;
+    float v_t_glass = 0.0;
+    float v_glass_start = 0.48;
+
+    if (is_vertical) {
+        // Portrait Lyrics Fusion (Option A: seamless progressive frosted glass):
+        // 0%..46% crisp cover -> 46%..56% aligned 14px optical soft-focus ->
+        // 51%..64% translucent 44px frosted glass revealing full-cover bokeh light.
+        float v_stage_h_frac = clamp(win_aspect / max(min(poster_aspect, 1.08), 0.72), 0.52, 0.64);
+        stage_h = max(g_dims.y * v_stage_h_frac, 1.0);
+        float v_stage_aspect = max(g_dims.x, 1.0) / stage_h;
+        float2 suv = float2(i.uv.x, i.uv.y / v_stage_h_frac);
+        float2 rel_a = suv - anchor;
+        float y_scale_a = 1.0;
+        if (poster_a_aspect > v_stage_aspect) {
+            rel_a.x *= v_stage_aspect / poster_a_aspect;
+        } else {
+            y_scale_a = poster_a_aspect / v_stage_aspect;
+            rel_a.y *= y_scale_a;
         }
-        bg_velvet = lerp(bg_velvet, ext_lin, ext_wing_mix);
+        float2 rel_b = suv - anchor;
+        float y_scale_b = 1.0;
+        if (poster_b_aspect > v_stage_aspect) {
+            rel_b.x *= v_stage_aspect / poster_b_aspect;
+        } else {
+            y_scale_b = poster_b_aspect / v_stage_aspect;
+            rel_b.y *= y_scale_b;
+        }
+        float y_scale = lerp(y_scale_a, y_scale_b, poster_b_alpha);
+        puv_a = anchor + rel_a / zoom;
+        puv_b = anchor + rel_b / zoom;
+
+        float half_suv_y = 0.50 * zoom / max(y_scale, 0.001);
+        float y_tex_max = (0.50 + half_suv_y) * v_stage_h_frac;
+        float y_mid_start = clamp(v_stage_h_frac - 0.125, 0.41, 0.48);
+        float y_mid_end = min(v_stage_h_frac - 0.012, y_tex_max - 0.010);
+        float t_mid_raw = saturate((i.uv.y - y_mid_start) / max(y_mid_end - y_mid_start, 0.08));
+        float t_mid_cos = 0.5 - 0.5 * cos(t_mid_raw * 3.14159265);
+        v_t_mid = pow(max(t_mid_cos, 0.0), 1.30);
+
+        v_glass_start = y_mid_start + 0.025;
+        float y_glass_end = min(v_stage_h_frac + 0.065, 0.66);
+        float t_glass_raw = saturate((i.uv.y - v_glass_start) / max(y_glass_end - v_glass_start, 0.09));
+        v_t_glass = 0.5 - 0.5 * cos(t_glass_raw * 3.14159265);
+
+        spill_strength = 0.0;
+        center_t = 0.0;
+    } else {
+        float side_stage_frac = clamp(min(poster_aspect, 1.18) / max(win_aspect, 0.5) * 0.98, 0.49, 0.565);
+        float center_stage_frac = clamp(poster_aspect / max(win_aspect, 0.5), 0.34, 1.0);
+        float stage_frac = lerp(side_stage_frac, center_stage_frac, center_t);
+        float stage_w = max(g_dims.x * stage_frac, 1.0);
+        float stage_aspect = stage_w / stage_h;
+        float poster_cx = lerp(stage_frac * 0.5, 0.5, center_t);
+
+        float2 suv = float2((i.uv.x - poster_cx) / stage_frac + 0.5, i.uv.y);
+        float2 rel_a = suv - anchor;
+        float x_scale_a = 1.0;
+        if (poster_a_aspect > stage_aspect) {
+            x_scale_a = stage_aspect / poster_a_aspect;
+            rel_a.x *= x_scale_a;
+        } else {
+            rel_a.y *= poster_a_aspect / stage_aspect;
+        }
+        float2 rel_b = suv - anchor;
+        float x_scale_b = 1.0;
+        if (poster_b_aspect > stage_aspect) {
+            x_scale_b = stage_aspect / poster_b_aspect;
+            rel_b.x *= x_scale_b;
+        } else {
+            rel_b.y *= poster_b_aspect / stage_aspect;
+        }
+        float x_scale = lerp(x_scale_a, x_scale_b, poster_b_alpha);
+        puv_a = anchor + rel_a / zoom;
+        puv_b = anchor + rel_b / zoom;
+
+        float half_suv = 0.50 * zoom / max(x_scale, 0.001);
+        float x_tex_max = poster_cx + half_suv * stage_frac;
+        float x_tex_min = poster_cx - half_suv * stage_frac;
+
+        float ext_t_layout = ext_t;
+        float lyrics_x = (g_layout.x > 0.1) ? g_layout.x : 0.520;
+        float x_end_side_std = min(min(side_stage_frac - 0.012, lyrics_x + 0.022), x_tex_max);
+        float x_end_side_ext = min(max(lyrics_x + side_stage_frac * 0.16, side_stage_frac - 0.008), x_tex_max);
+        float x_end_side_full = lerp(x_end_side_std, x_end_side_ext, ext_t_layout);
+        float x_end_side = lerp(max(x_end_side_full * 0.62, 0.24), x_end_side_full, poster_t);
+        float side_feather_std = side_stage_frac * lerp(0.35, 0.37, bright_cover);
+        float side_feather_ext = side_stage_frac * lerp(0.28, 0.30, bright_cover);
+        float side_feather_w = lerp(side_feather_std, side_feather_ext, ext_t_layout);
+        float x_start_side = max(x_end_side - side_feather_w, lerp(0.16, max(lyrics_x - side_stage_frac * 0.15, 0.24), ext_t_layout));
+        float t_edge_side = saturate((i.uv.x - x_start_side) / max(x_end_side - x_start_side, 0.08));
+        float t_cos_side = 0.5 - 0.5 * cos(t_edge_side * 3.14159265);
+        float t_right_side = pow(max(t_cos_side, 0.0), 1.18);
+
+        float side_gap = max(0.5 - center_stage_frac * 0.5, 0.0);
+        center_edge_w = smoothstep(0.012, 0.060, side_gap);
+        float center_feather_w = clamp(side_gap * 0.58, 0.045, 0.13);
+
+        float x_end_center_r = min(poster_cx + stage_frac * 0.5, x_tex_max);
+        float x_start_center_r = max(x_end_center_r - center_feather_w, poster_cx);
+        float t_edge_cr = saturate((i.uv.x - x_start_center_r) / max(x_end_center_r - x_start_center_r, 0.01));
+        float t_cos_cr = 0.5 - 0.5 * cos(t_edge_cr * 3.14159265);
+        float right_oob = smoothstep(x_tex_max - 0.008, x_tex_max, i.uv.x) * center_edge_w;
+        float t_right_center = max(pow(max(t_cos_cr, 0.0), 1.15) * center_edge_w, right_oob);
+
+        float t_right = lerp(t_right_side, t_right_center, center_t);
+        float x_start_r = lerp(x_start_side, x_start_center_r, center_t);
+        float x_end_r = lerp(x_end_side, x_end_center_r, center_t);
+
+        float x_end_l = max(poster_cx - stage_frac * 0.5, x_tex_min);
+        float x_start_l = min(x_end_l + center_feather_w, poster_cx);
+        float t_edge_l = saturate((x_start_l - i.uv.x) / max(x_start_l - x_end_l, 0.01));
+        float t_cos_l = 0.5 - 0.5 * cos(t_edge_l * 3.14159265);
+        float left_mist = pow(max(t_cos_l, 0.0), 1.15) * center_edge_w * smoothstep(0.0, 0.18, center_t);
+        float left_oob = (1.0 - smoothstep(x_tex_min, x_tex_min + 0.008, i.uv.x)) * center_edge_w;
+        float t_left = max(left_mist, left_oob * step(0.001, center_t));
+
+        if (spill_strength > 0.001) {
+            float y_c = (i.uv.y - 0.50) * 2.0;
+            float spill_y = 1.0 - 0.26 * y_c * y_c;
+            float right_spill_w = lerp(1.0, center_edge_w, center_t);
+            float spill_in_r = smoothstep(x_start_r - 0.04, x_end_r - 0.02, i.uv.x);
+            float spill_out_r = exp(-max(i.uv.x - (x_end_r - 0.06), 0.0) * 3.0);
+            float spill_env = spill_in_r * spill_out_r * right_spill_w;
+            if (center_t > 0.01 && center_edge_w > 0.001) {
+                float spill_in_l = smoothstep(x_start_l + 0.04, x_end_l + 0.02, i.uv.x);
+                float spill_out_l = exp(-max((x_end_l + 0.06) - i.uv.x, 0.0) * 3.0);
+                spill_env = max(spill_env, spill_in_l * spill_out_l * center_t * center_edge_w);
+            }
+            spill_env *= spill_y * spill_strength;
+            float3 spill_col = max(g_spill.rgb, 0.0);
+            float3 tint_mul = lerp(float3(1.0, 1.0, 1.0), spill_col * 1.75 + 0.35, 0.52);
+            bg_velvet = lerp(bg_velvet, bg_velvet * tint_mul, spill_env * 0.60)
+                      + spill_col * (spill_env * 0.18);
+        }
+
+        lyrics_zone = smoothstep(x_end_r - 0.10, x_end_r + 0.02, i.uv.x) * (1.0 - center_t);
+
+        float bot_need     = smoothstep(0.46, 0.70, g_blend.w);
+        float t_bot_raw    = saturate((i.uv.y - 0.66) / 0.28);
+        float t_bot_cos    = 0.5 - 0.5 * cos(t_bot_raw * 3.14159265);
+        float t_bot        = pow(max(t_bot_cos, 0.0), 0.86);
+        float bot_dissolve = t_bot * bot_need * 0.92;
+        poster_mask = (1.0 - t_right) * (1.0 - t_left) * (1.0 - bot_dissolve) * poster_vis_t;
     }
 
-    float cap_need = max(ext_t, spill_strength) * mix_s;
-    if (cap_need > 0.001) {
-        float bg_v_luma = dot(bg_velvet, float3(0.2126, 0.7152, 0.0722));
-        float lyrics_zone = smoothstep(x_end_r - 0.10, x_end_r + 0.02, i.uv.x) * (1.0 - center_t);
-        float max_luma = lerp(0.30, 0.22, lyrics_zone) + bright_cover * 0.035;
-        float compressed = soft_compress_luma(bg_v_luma, max_luma, 0.25);
-        if (compressed < bg_v_luma) {
-            float cap_scale = compressed / max(bg_v_luma, 1e-4);
-            bg_velvet *= lerp(1.0, cap_scale, cap_need);
+    // 3c. Landscape extended frosted cover layout (C2) — skipped in portrait mode,
+    //     which runs its own 3-stage progressive optical frosted-glass composer below.
+    if (!is_vertical) {
+        float ext_wing_mix = max(ext_t, center_t * center_edge_w * 0.92);
+        if (ext_wing_mix > 0.001) {
+            float3 ext_srgb = sample_bicubic_bspline(t_ext_blur, i.uv);
+            float ext_srgb_luma = dot(ext_srgb, float3(0.2126, 0.7152, 0.0722));
+            ext_srgb = saturate(lerp(ext_srgb_luma.xxx, ext_srgb, lerp(1.08, 1.14, ext_t)));
+            float3 ext_lin = pow(ext_srgb, 2.2);
+            float ext_luma = dot(ext_lin, float3(0.2126, 0.7152, 0.0722));
+            float wing_keep = center_t * center_edge_w * (1.0 - ext_t);
+            float knee = lerp(lerp(0.16, 0.11, bright_cover), 0.36, wing_keep);
+            float target_luma = soft_compress_luma(ext_luma, knee, lerp(0.28, 0.55, wing_keep));
+            if (target_luma < ext_luma) {
+                ext_lin *= target_luma / max(ext_luma, 1e-4);
+            }
+            bg_velvet = lerp(bg_velvet, ext_lin, ext_wing_mix);
+        }
+
+        float cap_need = max(ext_t, spill_strength) * mix_s;
+        if (cap_need > 0.001) {
+            float bg_v_luma = dot(bg_velvet, float3(0.2126, 0.7152, 0.0722));
+            float max_luma = lerp(0.30, 0.22, lyrics_zone) + bright_cover * 0.035;
+            float compressed = soft_compress_luma(bg_v_luma, max_luma, 0.25);
+            if (compressed < bg_v_luma) {
+                float cap_scale = compressed / max(bg_v_luma, 1e-4);
+                bg_velvet *= lerp(1.0, cap_scale, cap_need);
+            }
         }
     }
-
-    // 4. On-demand bottom dissolve aligned to Fusion's lowered control strip
-    //    (y = 78%..96%): activates only when the lower cover area is bright
-    //    enough to hurt white-control contrast; dark bottoms stay untouched.
-    float bot_need     = smoothstep(0.46, 0.70, g_blend.w);
-    float t_bot_raw    = saturate((i.uv.y - 0.66) / 0.28);
-    float t_bot_cos    = 0.5 - 0.5 * cos(t_bot_raw * 3.14159265);
-    float t_bot        = pow(max(t_bot_cos, 0.0), 0.86);
-    float bot_dissolve = t_bot * bot_need * 0.92;
-
-    float poster_mask = (1.0 - t_right) * (1.0 - t_left) * (1.0 - bot_dissolve) * poster_vis_t;
 
     // 5. Perceptual sRGB blend (with per-poster aspect sampling for seamless
     //    static<->motion and track crossfades), upscale-gated CAS-lite sharpening
@@ -421,7 +521,8 @@ float4 ps_poster_blend(VsOut i) : SV_Target {
     float3 poster_raw = max(t_poster.SampleLevel(s_linear, clamped_puv_a, 0.0).rgb, 0.0);
     float upscale = stage_h / max(g_dims.w, 1.0);
     float sharp_amt = smoothstep(1.15, 2.40, upscale) * 0.42 * lerp(1.0, 0.45, motion_b);
-    if (sharp_amt > 0.005 && poster_mask > 0.005) {
+    float sharp_vis = is_vertical ? ((1.0 - v_t_mid) * poster_vis_t) : poster_mask;
+    if (sharp_amt > 0.005 && sharp_vis > 0.005) {
         float2 px_step = 1.0 / max(g_dims.zw, float2(1.0, 1.0));
         float3 n_col = max(t_poster.SampleLevel(s_linear, saturate(clamped_puv_a + float2(0.0, -px_step.y)), 0.0).rgb, 0.0);
         float3 s_col = max(t_poster.SampleLevel(s_linear, saturate(clamped_puv_a + float2(0.0,  px_step.y)), 0.0).rgb, 0.0);
@@ -441,7 +542,66 @@ float4 ps_poster_blend(VsOut i) : SV_Target {
     }
     float3 poster_srgb = pow(max(poster_lin, 0.0), 1.0 / 2.2);
     float3 bg_srgb     = pow(max(bg_velvet, 0.0), 1.0 / 2.2);
-    float3 srgb        = lerp(bg_srgb, poster_srgb, poster_mask);
+    float3 srgb;
+    if (is_vertical) {
+        // Stage 1: pixel-aligned ~14px optical soft-focus bridges the cover seam.
+        float3 mid_srgb = sample_bicubic_bspline(t_ext_mid, i.uv);
+        float3 mid_lin = pow(max(mid_srgb, 0.0), 2.2);
+
+        // Stage 2: soft luminous frosted-glass bokeh of the reflected cover interior,
+        // progressively harmonized with 12%..30% live `t_bg` so bright isolated
+        // center patches blend cleanly while preserving rich multi-color light pools.
+        float3 deep_srgb = sample_bicubic_bspline(t_ext_blur, i.uv);
+        float fluid_w = lerp(0.12, 0.30, smoothstep(v_glass_start, 0.96, i.uv.y)) * v_t_glass;
+        float3 deep_lin = lerp(pow(max(deep_srgb, 0.0), 2.2), bg_velvet, fluid_w);
+        float3 glass_lin = lerp(mid_lin, deep_lin, v_t_glass);
+
+        // Clean Apple-style vibrancy (1.20 avoids oversaturating warm skin/peach).
+        float frost_amt = max(v_t_mid * 0.55, v_t_glass);
+        float3 glass_srgb_v = pow(max(glass_lin, 0.0), 1.0 / 2.2);
+        float g_srgb_luma = dot(glass_srgb_v, float3(0.2126, 0.7152, 0.0722));
+        glass_srgb_v = saturate(lerp(g_srgb_luma.xxx, glass_srgb_v, 1.0 + 0.20 * frost_amt));
+        glass_lin = pow(max(glass_srgb_v, 0.0), 2.2);
+
+        // Bright-region-only legibility guard (C1 continuous, zero dark-cover impact):
+        // leaves dark/rich covers (g_luma < 0.16) 100% untouched while smoothly
+        // grounding bright sky/white covers into crisp translucent sRGB ~0.42..0.52.
+        float scrim_t = smoothstep(0.42, 0.90, i.uv.y);
+        float g_luma = dot(glass_lin, float3(0.2126, 0.7152, 0.0722));
+        float bright_local = smoothstep(0.16, 0.46, g_luma);
+        float target_knee = lerp(0.36, 0.21, bright_local);
+        float compressed_luma = soft_compress_luma(g_luma, target_knee, lerp(0.36, 0.26, bright_local));
+        if (compressed_luma < g_luma) {
+            float scale = compressed_luma / max(g_luma, 1e-4);
+            glass_lin *= lerp(1.0, scale, scrim_t * frost_amt);
+        }
+        float3 glass_srgb = pow(max(glass_lin, 0.0), 1.0 / 2.2);
+        glass_srgb = pow(max(glass_srgb, 0.0), 1.0 + 0.26 * bright_local * scrim_t * frost_amt);
+
+        // Subtle frosted-glass surface scatter on dark/mid regions gives airy
+        // smoked-glass depth while keeping jet-black night covers clean.
+        float glass_luma_srgb = dot(glass_srgb, float3(0.2126, 0.7152, 0.0722));
+        float frost_scatter = 0.018 * (1.0 - smoothstep(0.20, 0.62, glass_luma_srgb)) * v_t_glass;
+        glass_srgb = saturate(glass_srgb + frost_scatter);
+
+        float3 v_srgb = lerp(poster_srgb, glass_srgb, v_t_mid);
+
+        // Pixel-adaptive top luminance protection: leaves dark-top covers pure
+        // while gently grounding bright misty/sky tops so title & artist pop.
+        float top_band = 1.0 - smoothstep(0.0, 0.165, i.uv.y);
+        if (top_band > 0.001) {
+            float top_luma = dot(poster_lin, float3(0.2126, 0.7152, 0.0722));
+            float top_bright = smoothstep(0.16, 0.52, top_luma);
+            v_srgb *= (1.0 - top_band * top_band * top_bright * 0.34);
+        }
+
+        // Tactile etched-glass micro-grain strictly on the frosted glass surface.
+        float frost_grain = tpdf_ign(i.pos.xy + float2(17.3, 41.7)) * (1.6 / 255.0) * v_t_mid;
+        v_srgb = saturate(v_srgb + frost_grain);
+        srgb = lerp(bg_srgb, v_srgb, poster_vis_t);
+    } else {
+        srgb = lerp(bg_srgb, poster_srgb, poster_mask);
+    }
 
     // Exact 1-LSB TPDF IGN dither on 8-bit SDR targets (native 1:1 pixels).
     // Skipped on RGBA16F HDR targets where GPUI's HDR blit applies final 10-bit TPDF.

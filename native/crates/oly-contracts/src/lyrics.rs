@@ -552,11 +552,15 @@ fn split_credit_parts(raw: &str, from_artist: bool) -> Vec<String> {
     }
     let mut expanded = Vec::new();
     for item in out {
-        let lower = item.to_lowercase();
+        let bytes = item.as_bytes();
         let mut split_idx = None;
         for marker in [" feat. ", " feat ", " ft. ", " ft ", " featuring "] {
-            if let Some(pos) = lower.find(marker) {
-                split_idx = Some((pos, marker.len()));
+            let mb = marker.as_bytes();
+            if let Some(pos) = bytes
+                .windows(mb.len())
+                .position(|w| w.eq_ignore_ascii_case(mb))
+            {
+                split_idx = Some((pos, mb.len()));
                 break;
             }
         }

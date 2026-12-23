@@ -126,6 +126,8 @@ pub(super) struct MotionSurfaceState {
     pub(super) dispatched: Option<(u64, String, String, bool)>,
     pub(super) needs_clear: bool,
     pub(super) frozen_for_switch: bool,
+    pub(super) frozen_since_ms: Option<f64>,
+    pub(super) video_gen: Option<u64>,
     pub(super) last_enabled: bool,
     pub(super) last_ultra_hevc: bool,
     pub(super) fade: f32,
@@ -142,6 +144,8 @@ impl Default for MotionSurfaceState {
             dispatched: None,
             needs_clear: false,
             frozen_for_switch: false,
+            frozen_since_ms: None,
+            video_gen: None,
             last_enabled: true,
             last_ultra_hevc: false,
             fade: 0.0,
@@ -152,9 +156,40 @@ impl Default for MotionSurfaceState {
     }
 }
 
+pub(super) fn should_retire_motion(
+    update_background: bool,
+    frozen_for_switch: bool,
+    video_gen: Option<u64>,
+    track_gen: Option<u64>,
+) -> bool {
+    let stale_motion = video_gen.is_some_and(|g| track_gen.is_some() && Some(g) != track_gen);
+    (update_background && frozen_for_switch) || stale_motion
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retire_motion_catches_frozen_switch_and_stale_video_gen() {
+        // Same-tick switch: frozen_for_switch already set -> retire immediately.
+        assert!(should_retire_motion(true, true, Some(1), Some(2)));
+        // Even if frozen_for_switch was missed or update_background is false, stale gen retires.
+        assert!(should_retire_motion(false, false, Some(1), Some(2)));
+        assert!(should_retire_motion(true, false, Some(1), Some(2)));
+        // Same-track HD upgrade keeps the active motion cover alive.
+        assert!(!should_retire_motion(false, false, Some(2), Some(2)));
+        assert!(!should_retire_motion(true, false, Some(2), Some(2)));
+        assert!(!should_retire_motion(false, false, None, Some(2)));
+    }
+
+    #[test]
+    fn cover_overlap_invariants_prevent_cross_track_and_mid_fade_freeze() {
+        // Never blend Track A's static cover underneath Track B's motion cover.
+        assert!(!crate::player::scene::can_blend_static_under_motion(Some(10), Some(11)));
+        assert!(!crate::player::scene::can_blend_static_under_motion(None, Some(11)));
+        assert!(crate::player::scene::can_blend_static_under_motion(Some(11), Some(11)));
+    }
 
     #[test]
     fn wallpaper_sleep_waits_30s_after_pause_and_wakes_on_play() {
