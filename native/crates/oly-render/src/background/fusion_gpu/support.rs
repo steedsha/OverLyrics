@@ -1,0 +1,569 @@
+//! GPU resource helpers shared by `FusionCompositor`: static cover texture upload,
+//! async 64x64 motion-cover palette sampler, D3D11 state save/restore, and RT factories.
+
+use std::ffi::c_void;
+
+use anyhow::{Context, Result};
+use windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP;
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_READ, D3D11_CULL_NONE,
+    D3D11_FILL_SOLID, D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_MAP_FLAG_DO_NOT_WAIT, D3D11_MAP_READ,
+    D3D11_MAPPED_SUBRESOURCE, D3D11_RASTERIZER_DESC, D3D11_SAMPLER_DESC, D3D11_SUBRESOURCE_DATA,
+    D3D11_TEXTURE2D_DESC, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_USAGE_DEFAULT, D3D11_USAGE_IMMUTABLE,
+    D3D11_USAGE_STAGING, D3D11_VIEWPORT, ID3D11BlendState, ID3D11DepthStencilView, ID3D11Device,
+    ID3D11DeviceContext, ID3D11InputLayout, ID3D11PixelShader, ID3D11RasterizerState,
+    ID3D11RenderTargetView, ID3D11SamplerState, ID3D11ShaderResourceView, ID3D11Texture2D,
+    ID3D11VertexShader,
+};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R8G8B8A8_UNORM,
+    DXGI_SAMPLE_DESC,
+};
+
+use super::super::artwork::RgbaImage;
+use super::super::fusion::{VIDEO_SAMPLE_DIM, analyze_cover_luma};
+
+/// GPU-resident static cover uploaded once per track change.
+pub struct StaticCoverTexture {
+    texture: ID3D11Texture2D,
+    srv: ID3D11ShaderResourceView,
+    pub size: (u32, u32),
+    pub avg_luma: f32,
+    pub bottom_luma: f32,
+}
+
+impl StaticCoverTexture {
+    pub fn from_rgba(device: &ID3D11Device, img: &RgbaImage) -> Result<Self> {
+        let width = img.width.max(1);
+        let height = img.height.max(1);
+        let (avg_luma, bottom_luma) = analyze_cover_luma(&img.pixels, width, height);
+        // Upload in BGRA8 so both HLSL sampling (hardware swizzled to RGB) and
+        // GPUI's `register_gpu_surface` share this single GPU texture zero-copy,
+        // cutting static cover VRAM and upload cost in half.
+        let mut bgra = vec![0u8; img.pixels.len()];
+        for (src, dst) in img.pixels.chunks_exact(4).zip(bgra.chunks_exact_mut(4)) {
+            dst[0] = src[2];
+            dst[1] = src[1];
+            dst[2] = src[0];
+            dst[3] = src[3];
+        }
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: width,
+            Height: height,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_IMMUTABLE,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let init = D3D11_SUBRESOURCE_DATA {
+            pSysMem: bgra.as_ptr() as *const c_void,
+            SysMemPitch: width * 4,
+            SysMemSlicePitch: 0,
+        };
+        let mut tex = None;
+        unsafe {
+            device
+                .CreateTexture2D(&desc, Some(&init), Some(&mut tex))
+                .context("creating fusion static cover texture")?;
+        }
+        let tex = tex.context("CreateTexture2D returned no static cover texture")?;
+        let mut srv = None;
+        unsafe {
+            device
+                .CreateShaderResourceView(&tex, None, Some(&mut srv))
+                .context("creating fusion static cover SRV")?;
+        }
+        let srv = srv.context("CreateShaderResourceView returned no static cover SRV")?;
+        Ok(Self {
+            texture: tex,
+            srv,
+            size: (width, height),
+            avg_luma,
+            bottom_luma,
+        })
+    }
+
+    /// Snapshots an existing GPU texture (e.g. the last motion cover frame) via a
+    /// zero-CPU `CopyResource` so track changes crossfade out of the live motion
+    /// frame instead of flashing back to the previous track's static cover.
+    pub fn from_texture_copy(
+        device: &ID3D11Device,
+        context: &ID3D11DeviceContext,
+        src: &ID3D11Texture2D,
+        avg_luma: f32,
+        bottom_luma: f32,
+    ) -> Result<Self> {
+        let mut src_desc = D3D11_TEXTURE2D_DESC::default();
+        unsafe {
+            src.GetDesc(&mut src_desc);
+        }
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: src_desc.Width.max(1),
+            Height: src_desc.Height.max(1),
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: src_desc.Format,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let mut tex = None;
+        unsafe {
+            device
+                .CreateTexture2D(&desc, None, Some(&mut tex))
+                .context("creating fusion snapshot cover texture")?;
+        }
+        let tex = tex.context("CreateTexture2D returned no snapshot cover texture")?;
+        unsafe {
+            context.CopyResource(&tex, src);
+        }
+        let mut srv = None;
+        unsafe {
+            device
+                .CreateShaderResourceView(&tex, None, Some(&mut srv))
+                .context("creating fusion snapshot cover SRV")?;
+        }
+        let srv = srv.context("CreateShaderResourceView returned no snapshot cover SRV")?;
+        Ok(Self {
+            texture: tex,
+            srv,
+            size: (desc.Width, desc.Height),
+            avg_luma,
+            bottom_luma,
+        })
+    }
+
+    pub fn texture(&self) -> &ID3D11Texture2D {
+        &self.texture
+    }
+
+    pub fn srv(&self) -> &ID3D11ShaderResourceView {
+        &self.srv
+    }
+}
+
+/// Lightweight 64x64 non-blocking GPU frame sampler shared by Classic and Fusion
+/// modes so live motion covers continuously drive the immersion background palette.
+pub struct VideoFrameSampler {
+    context: ID3D11DeviceContext,
+    vs: ID3D11VertexShader,
+    ps_copy: ID3D11PixelShader,
+    sampler: ID3D11SamplerState,
+    raster: ID3D11RasterizerState,
+    sample_tex: ID3D11Texture2D,
+    sample_rtv: ID3D11RenderTargetView,
+    sample_staging: [ID3D11Texture2D; 2],
+    sample_write_idx: usize,
+    sample_pending: [bool; 2],
+}
+
+impl VideoFrameSampler {
+    pub fn new(device: &ID3D11Device, context: ID3D11DeviceContext) -> Result<Self> {
+        #[cfg(not(oly_precompiled_shaders))]
+        let (vs_blob, copy_blob) = (
+            crate::d3d::compile_hlsl(
+                super::super::fusion::FUSION_SHADER_SOURCE,
+                c"fusion.hlsl",
+                "vs_main",
+                "vs_4_1",
+            )?,
+            crate::d3d::compile_hlsl(
+                super::super::fusion::FUSION_SHADER_SOURCE,
+                c"fusion.hlsl",
+                "ps_copy",
+                "ps_4_1",
+            )?,
+        );
+        #[cfg(not(oly_precompiled_shaders))]
+        let (vs_bc, copy_bc) = (
+            crate::d3d::blob_bytes(&vs_blob),
+            crate::d3d::blob_bytes(&copy_blob),
+        );
+        #[cfg(oly_precompiled_shaders)]
+        let (vs_bc, copy_bc) = (super::FusionBytecode::VS, super::FusionBytecode::COPY_PS);
+
+        let vs = {
+            let mut s = None;
+            unsafe {
+                device
+                    .CreateVertexShader(vs_bc, None, Some(&mut s))
+                    .context("creating video sampler vertex shader")?;
+            }
+            s.context("no video sampler vertex shader")?
+        };
+        let ps_copy = {
+            let mut s = None;
+            unsafe {
+                device
+                    .CreatePixelShader(copy_bc, None, Some(&mut s))
+                    .context("creating video sampler copy shader")?;
+            }
+            s.context("no video sampler copy shader")?
+        };
+        let sampler = create_linear_clamp_sampler(device)?;
+        let raster = create_solid_nocull_rasterizer(device)?;
+
+        let sample_desc = D3D11_TEXTURE2D_DESC {
+            Width: VIDEO_SAMPLE_DIM,
+            Height: VIDEO_SAMPLE_DIM,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: (D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE).0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let sample_tex = {
+            let mut t = None;
+            unsafe {
+                device
+                    .CreateTexture2D(&sample_desc, None, Some(&mut t))
+                    .context("creating 64x64 video sample RT")?;
+            }
+            t.context("no video sample RT")?
+        };
+        let sample_rtv = {
+            let mut rtv = None;
+            unsafe {
+                device
+                    .CreateRenderTargetView(&sample_tex, None, Some(&mut rtv))
+                    .context("creating 64x64 video sample RTV")?;
+            }
+            rtv.context("no video sample RTV")?
+        };
+        let staging_desc = D3D11_TEXTURE2D_DESC {
+            Usage: D3D11_USAGE_STAGING,
+            BindFlags: 0,
+            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+            ..sample_desc
+        };
+        let make_staging = || -> Result<ID3D11Texture2D> {
+            let mut t = None;
+            unsafe {
+                device
+                    .CreateTexture2D(&staging_desc, None, Some(&mut t))
+                    .context("creating 64x64 video sample staging")?;
+            }
+            t.context("no video sample staging")
+        };
+        let sample_staging = [make_staging()?, make_staging()?];
+
+        Ok(Self {
+            context,
+            vs,
+            ps_copy,
+            sampler,
+            raster,
+            sample_tex,
+            sample_rtv,
+            sample_staging,
+            sample_write_idx: 0,
+            sample_pending: [false, false],
+        })
+    }
+
+    /// Resets ping-pong async readback state when switching to a new motion clip.
+    pub fn reset(&mut self) {
+        self.sample_pending = [false, false];
+    }
+
+    /// Asynchronously downsamples a live GPU texture into a 64x64 RGBA8 `RgbaImage`
+    /// + `(avg_luma, bottom_luma)` via double-buffered non-blocking `Map`.
+    pub fn sample_srv_64x64(
+        &mut self,
+        srv: &ID3D11ShaderResourceView,
+    ) -> Result<Option<(RgbaImage, f32, f32)>> {
+        let ctx = &self.context;
+        let write_idx = self.sample_write_idx;
+        let read_idx = write_idx ^ 1;
+
+        let mut ready_sample = None;
+        if self.sample_pending[read_idx] {
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            let map_res = unsafe {
+                ctx.Map(
+                    &self.sample_staging[read_idx],
+                    0,
+                    D3D11_MAP_READ,
+                    D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32,
+                    Some(&mut mapped),
+                )
+            };
+            if map_res.is_ok() {
+                self.sample_pending[read_idx] = false;
+                let dim = VIDEO_SAMPLE_DIM as usize;
+                let mut pixels = vec![0u8; dim * dim * 4];
+                let src_ptr = mapped.pData as *const u8;
+                let pitch = mapped.RowPitch as usize;
+                unsafe {
+                    for y in 0..dim {
+                        let src_row = std::slice::from_raw_parts(src_ptr.add(y * pitch), dim * 4);
+                        let dst_row = &mut pixels[y * dim * 4..(y + 1) * dim * 4];
+                        dst_row.copy_from_slice(src_row);
+                    }
+                    ctx.Unmap(&self.sample_staging[read_idx], 0);
+                }
+                let (avg_luma, bottom_luma) =
+                    analyze_cover_luma(&pixels, VIDEO_SAMPLE_DIM, VIDEO_SAMPLE_DIM);
+                ready_sample = Some((
+                    RgbaImage {
+                        width: VIDEO_SAMPLE_DIM,
+                        height: VIDEO_SAMPLE_DIM,
+                        pixels,
+                    },
+                    avg_luma,
+                    bottom_luma,
+                ));
+            }
+        }
+
+        let state = SavedState::capture(ctx);
+        let vp = D3D11_VIEWPORT {
+            TopLeftX: 0.0,
+            TopLeftY: 0.0,
+            Width: VIDEO_SAMPLE_DIM as f32,
+            Height: VIDEO_SAMPLE_DIM as f32,
+            MinDepth: 0.0,
+            MaxDepth: 1.0,
+        };
+        unsafe {
+            ctx.OMSetRenderTargets(Some(&[Some(self.sample_rtv.clone())]), None);
+            ctx.OMSetBlendState(None, None, u32::MAX);
+            ctx.RSSetState(&self.raster);
+            ctx.RSSetViewports(Some(&[vp]));
+            ctx.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+            ctx.IASetInputLayout(None);
+            ctx.VSSetShader(&self.vs, None);
+            ctx.PSSetShader(&self.ps_copy, None);
+            ctx.PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
+            ctx.PSSetShaderResources(0, Some(&[Some(srv.clone())]));
+            ctx.Draw(4, 0);
+            ctx.PSSetShaderResources(0, Some(&[None]));
+            ctx.OMSetRenderTargets(None, None);
+            ctx.CopyResource(&self.sample_staging[write_idx], &self.sample_tex);
+        }
+        state.restore(ctx);
+        self.sample_pending[write_idx] = true;
+        self.sample_write_idx = read_idx;
+        Ok(ready_sample)
+    }
+}
+
+pub(super) fn create_linear_clamp_sampler(device: &ID3D11Device) -> Result<ID3D11SamplerState> {
+    let sampler_desc = D3D11_SAMPLER_DESC {
+        Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+        AddressU: D3D11_TEXTURE_ADDRESS_CLAMP,
+        AddressV: D3D11_TEXTURE_ADDRESS_CLAMP,
+        AddressW: D3D11_TEXTURE_ADDRESS_CLAMP,
+        MipLODBias: 0.0,
+        MaxAnisotropy: 1,
+        ComparisonFunc: windows::Win32::Graphics::Direct3D11::D3D11_COMPARISON_ALWAYS,
+        BorderColor: [0.0; 4],
+        MinLOD: 0.0,
+        MaxLOD: f32::MAX,
+    };
+    let mut s = None;
+    unsafe {
+        device
+            .CreateSamplerState(&sampler_desc, Some(&mut s))
+            .context("creating linear clamp sampler")?;
+    }
+    s.context("no linear clamp sampler")
+}
+
+pub(super) fn create_solid_nocull_rasterizer(device: &ID3D11Device) -> Result<ID3D11RasterizerState> {
+    let raster_desc = D3D11_RASTERIZER_DESC {
+        FillMode: D3D11_FILL_SOLID,
+        CullMode: D3D11_CULL_NONE,
+        FrontCounterClockwise: false.into(),
+        DepthBias: 0,
+        DepthBiasClamp: 0.0,
+        SlopeScaledDepthBias: 0.0,
+        DepthClipEnable: true.into(),
+        ScissorEnable: false.into(),
+        MultisampleEnable: false.into(),
+        AntialiasedLineEnable: false.into(),
+    };
+    let mut r = None;
+    unsafe {
+        device
+            .CreateRasterizerState(&raster_desc, Some(&mut r))
+            .context("creating solid nocull rasterizer")?;
+    }
+    r.context("no solid nocull rasterizer")
+}
+
+pub(super) fn create_output_target(
+    device: &ID3D11Device,
+    width: u32,
+    height: u32,
+    hdr_16f: bool,
+) -> Result<(ID3D11Texture2D, ID3D11RenderTargetView)> {
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: width,
+        Height: height,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: if hdr_16f {
+            DXGI_FORMAT_R16G16B16A16_FLOAT
+        } else {
+            DXGI_FORMAT_B8G8R8A8_UNORM
+        },
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: (D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE).0 as u32,
+        CPUAccessFlags: 0,
+        MiscFlags: 0,
+    };
+    let mut tex = None;
+    unsafe {
+        device
+            .CreateTexture2D(&desc, None, Some(&mut tex))
+            .context("creating fusion output texture")?;
+    }
+    let tex = tex.context("no fusion output texture")?;
+    let mut rtv = None;
+    unsafe {
+        device
+            .CreateRenderTargetView(&tex, None, Some(&mut rtv))
+            .context("creating fusion output RTV")?;
+    }
+    Ok((tex, rtv.context("no fusion output RTV")?))
+}
+
+pub(super) fn create_rt_srv_rgba16f(
+    device: &ID3D11Device,
+    width: u32,
+    height: u32,
+) -> Result<(
+    ID3D11Texture2D,
+    ID3D11RenderTargetView,
+    ID3D11ShaderResourceView,
+)> {
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: width,
+        Height: height,
+        MipLevels: 1,
+        ArraySize: 1,
+        // 16-bit float keeps the 6-pass defocus pyramid free of 8-bit dark-gradient banding.
+        Format: DXGI_FORMAT_R16G16B16A16_FLOAT,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: (D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE).0 as u32,
+        CPUAccessFlags: 0,
+        MiscFlags: 0,
+    };
+    let mut tex = None;
+    unsafe {
+        device
+            .CreateTexture2D(&desc, None, Some(&mut tex))
+            .context("creating fusion blur texture")?;
+    }
+    let tex = tex.context("no fusion blur texture")?;
+    let mut rtv = None;
+    unsafe {
+        device
+            .CreateRenderTargetView(&tex, None, Some(&mut rtv))
+            .context("creating fusion blur RTV")?;
+    }
+    let mut srv = None;
+    unsafe {
+        device
+            .CreateShaderResourceView(&tex, None, Some(&mut srv))
+            .context("creating fusion blur SRV")?;
+    }
+    Ok((
+        tex,
+        rtv.context("no fusion blur RTV")?,
+        srv.context("no fusion blur SRV")?,
+    ))
+}
+
+pub(super) struct SavedState {
+    rtv: [Option<ID3D11RenderTargetView>; 1],
+    depth: Option<ID3D11DepthStencilView>,
+    viewports: [D3D11_VIEWPORT; 16],
+    vp_count: u32,
+    srvs: [Option<ID3D11ShaderResourceView>; 4],
+    blend: Option<ID3D11BlendState>,
+    blend_factor: [f32; 4],
+    sample_mask: u32,
+    raster: Option<ID3D11RasterizerState>,
+    input_layout: Option<ID3D11InputLayout>,
+}
+
+impl SavedState {
+    pub(super) fn capture(ctx: &ID3D11DeviceContext) -> Self {
+        let mut rtv: [Option<ID3D11RenderTargetView>; 1] = [None];
+        let mut depth: Option<ID3D11DepthStencilView> = None;
+        let mut viewports = [D3D11_VIEWPORT::default(); 16];
+        let mut vp_count: u32 = 16;
+        let mut srvs: [Option<ID3D11ShaderResourceView>; 4] = [None, None, None, None];
+        let mut blend: Option<ID3D11BlendState> = None;
+        let mut blend_factor = [0.0f32; 4];
+        let mut sample_mask = 0u32;
+        let (raster, input_layout) = unsafe {
+            ctx.OMGetRenderTargets(Some(&mut rtv), Some(&mut depth));
+            ctx.OMGetBlendState(
+                Some(&mut blend),
+                Some(&mut blend_factor),
+                Some(&mut sample_mask),
+            );
+            let raster = ctx.RSGetState().ok();
+            let input_layout = ctx.IAGetInputLayout().ok();
+            ctx.RSGetViewports(&mut vp_count, Some(viewports.as_mut_ptr()));
+            ctx.PSGetShaderResources(0, Some(&mut srvs));
+            (raster, input_layout)
+        };
+        Self {
+            rtv,
+            depth,
+            viewports,
+            vp_count,
+            srvs,
+            blend,
+            blend_factor,
+            sample_mask,
+            raster,
+            input_layout,
+        }
+    }
+
+    pub(super) fn restore(self, ctx: &ID3D11DeviceContext) {
+        unsafe {
+            ctx.PSSetShaderResources(0, Some(&self.srvs));
+            ctx.IASetInputLayout(self.input_layout.as_ref());
+            ctx.RSSetState(self.raster.as_ref());
+            ctx.OMSetBlendState(
+                self.blend.as_ref(),
+                Some(&self.blend_factor),
+                self.sample_mask,
+            );
+            ctx.RSSetViewports(Some(&self.viewports[..self.vp_count as usize]));
+            ctx.OMSetRenderTargets(Some(&self.rtv), self.depth.as_ref());
+        }
+    }
+}

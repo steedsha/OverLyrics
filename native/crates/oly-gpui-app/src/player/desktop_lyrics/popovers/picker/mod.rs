@@ -1,6 +1,8 @@
 use super::*;
 
-const PICKER_PAD: f32 = 0.0;
+mod input;
+
+pub(super) const PICKER_PAD: f32 = 0.0;
 
 /// Host callback target shared by Desktop Lyrics and Wallpaper Mode so the standalone
 /// lyrics picker cleanly notifies its own parent cascade on blur, resize, and close.
@@ -129,7 +131,7 @@ pub(crate) fn open_or_resize_lyrics_picker(
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum PickerDown {
+pub(super) enum PickerDown {
     Search,
     Import,
     Refresh,
@@ -145,7 +147,7 @@ enum PickerDown {
 /// Independent Liquid Glass Lyrics Version Picker & Manual Search popover — reuses
 /// `paint_lyrics_picker_contents` and `paint_manual_search_panel_contents` across
 /// Desktop Lyrics and Wallpaper Mode.
-struct DesktopLyricsPickerPopover {
+pub(super) struct DesktopLyricsPickerPopover {
     bridge: Arc<SharedDesktopBridge>,
     target: PickerHostTarget,
     host: crate::player::ui_v2::SidecarPopoverHost,
@@ -235,6 +237,16 @@ impl DesktopLyricsPickerPopover {
             keep_open_for_dialog: false,
             resize_requested: false,
         }
+    }
+
+    fn clear_press_state(&mut self) {
+        self.press_gesture.cancel();
+        self.panel_dragging = false;
+        self.text_drag = false;
+        self.pressed_down = None;
+        self.pressed_candidate = None;
+        self.pressed_smart_key = None;
+        self.pressed_ms_candidate = None;
     }
 
     fn panel_rect(&self) -> GlassRect {
@@ -384,123 +396,6 @@ impl DesktopLyricsPickerPopover {
     }
 }
 
-impl gpui_kit::EntityInputHandler for DesktopLyricsPickerPopover {
-    fn accepts_text_input(&self, _window: &mut Window, _cx: &mut Context<Self>) -> bool {
-        self.manual_search_input_active()
-    }
-
-    fn text_for_range(
-        &mut self,
-        range: std::ops::Range<usize>,
-        adjusted_range: &mut Option<std::ops::Range<usize>>,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<String> {
-        if !self.manual_search_input_active() {
-            return None;
-        }
-        let (text, adj) = self
-            .bridge
-            .with_manual_search(|ms| ms.field.text_for_utf16_range(range));
-        *adjusted_range = Some(adj);
-        Some(text)
-    }
-
-    fn selected_text_range(
-        &mut self,
-        _ignore_disabled_input: bool,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<gpui_kit::UTF16Selection> {
-        if !self.manual_search_input_active() {
-            return None;
-        }
-        Some(self.bridge.with_manual_search(|ms| gpui_kit::UTF16Selection {
-            range: ms.field.selected_utf16_range(),
-            reversed: ms.field.head < ms.field.anchor,
-        }))
-    }
-
-    fn marked_text_range(
-        &self,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<std::ops::Range<usize>> {
-        if !self.manual_search_input_active() {
-            return None;
-        }
-        self.bridge
-            .with_manual_search(|ms| ms.field.marked_utf16_range())
-    }
-
-    fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.manual_search_input_active() {
-            self.bridge.with_manual_search_mut(|ms| ms.field.unmark());
-            cx.notify();
-        }
-    }
-
-    fn replace_text_in_range(
-        &mut self,
-        range: Option<std::ops::Range<usize>>,
-        text: &str,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.manual_search_input_active() {
-            self.bridge.with_manual_search_mut(|ms| {
-                ms.prefill_untouched = false;
-                ms.field.replace_text_in_utf16_range(range, text);
-            });
-            cx.notify();
-        }
-    }
-
-    fn replace_and_mark_text_in_range(
-        &mut self,
-        range: Option<std::ops::Range<usize>>,
-        new_text: &str,
-        new_selected_range: Option<std::ops::Range<usize>>,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.manual_search_input_active() {
-            self.bridge.with_manual_search_mut(|ms| {
-                ms.prefill_untouched = false;
-                ms.field
-                    .replace_and_mark_text_in_utf16_range(range, new_text, new_selected_range);
-            });
-            cx.notify();
-        }
-    }
-
-    fn bounds_for_range(
-        &mut self,
-        _range_utf16: std::ops::Range<usize>,
-        element_bounds: gpui_kit::Bounds<gpui_kit::Pixels>,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<gpui_kit::Bounds<gpui_kit::Pixels>> {
-        if self.manual_search_input_active() {
-            let r = manual_search_input_rect(self.panel_rect());
-            return Some(gpui_kit::Bounds {
-                origin: point(px(r.x + 12.0), px(r.y + 4.0)),
-                size: gpui_kit::size(px(2.0), px((r.h - 8.0).max(4.0))),
-            });
-        }
-        Some(element_bounds)
-    }
-
-    fn character_index_for_point(
-        &mut self,
-        _point: gpui_kit::Point<gpui_kit::Pixels>,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<usize> {
-        None
-    }
-}
-
 impl Render for DesktopLyricsPickerPopover {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if window.is_window_active() {
@@ -527,13 +422,7 @@ impl Render for DesktopLyricsPickerPopover {
         }
         if !win32_window::is_left_mouse_down() {
             if self.panel_dragging || self.pressed_down.is_some() || self.text_drag {
-                self.panel_dragging = false;
-                self.text_drag = false;
-                self.pressed_down = None;
-                self.pressed_candidate = None;
-                self.pressed_smart_key = None;
-                self.pressed_ms_candidate = None;
-                self.press_gesture.cancel();
+                self.clear_press_state();
             }
         } else if self.panel_dragging || self.pressed_down.is_some() || self.text_drag {
             if let Some((lx, ly)) = win32_window::cursor_in_window_logical(window) {
@@ -790,9 +679,12 @@ impl Render for DesktopLyricsPickerPopover {
         let refresh_fb = self.refresh_fb;
         let back_fb = self.back_fb;
         let submit_fb = self.submit_fb;
-        let cand_fb = self.cand_fb.clone();
-        let smart_fb = self.smart_fb.clone();
-        let ms_cand_fb = self.ms_cand_fb.clone();
+        // Only clone the feedback maps used by the active page.
+        let (cand_fb, smart_fb, ms_cand_fb) = if ms_open {
+            (HashMap::new(), HashMap::new(), self.ms_cand_fb.clone())
+        } else {
+            (self.cand_fb.clone(), self.smart_fb.clone(), HashMap::new())
+        };
         let input_entity = cx.entity();
         let input_focus = self.host.focus.clone();
         let input_active = ms_open && ms_focused;
@@ -815,296 +707,36 @@ impl Render for DesktopLyricsPickerPopover {
                 }
             }))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                let key = ev.keystroke.key.as_str();
-                let ctrl = ev.keystroke.modifiers.control;
-                let shift = ev.keystroke.modifiers.shift;
-                if this.bridge.is_manual_search_open() {
-                    if this.manual_search_input_active() {
-                        let outcome = this.bridge.with_manual_search_mut(|ms| {
-                            let res = ms.field.handle_key_event(key, ctrl, shift, cx);
-                            if matches!(res, oly_ui::text_input::TextKeyOutcome::Edited)
-                                || (matches!(res, oly_ui::text_input::TextKeyOutcome::Handled)
-                                    && matches!(key, "left" | "right" | "home" | "end"))
-                            {
-                                ms.prefill_untouched = false;
-                            }
-                            res
-                        });
-                        match outcome {
-                            oly_ui::text_input::TextKeyOutcome::Submit => {
-                                this.submit_manual_search();
-                                cx.stop_propagation();
-                                cx.notify();
-                            }
-                            oly_ui::text_input::TextKeyOutcome::Cancel => {
-                                this.close_manual_search_page(window, cx);
-                                cx.stop_propagation();
-                                cx.notify();
-                            }
-                            oly_ui::text_input::TextKeyOutcome::Edited
-                            | oly_ui::text_input::TextKeyOutcome::Handled => {
-                                cx.stop_propagation();
-                                cx.notify();
-                            }
-                            oly_ui::text_input::TextKeyOutcome::Ignored => {}
-                        }
-                        return;
-                    }
-                    if key == "escape" {
-                        this.close_manual_search_page(window, cx);
-                        cx.stop_propagation();
-                        cx.notify();
-                        return;
-                    }
-                    if matches!(key, "enter" | "return") {
-                        this.submit_manual_search();
-                        cx.stop_propagation();
-                        cx.notify();
-                        return;
-                    }
-                    return;
-                }
-                if key == "escape" {
-                    this.bridge.picker_popover_open.store(false, Ordering::SeqCst);
-                    this.host.hide_window(window);
-                    cx.stop_propagation();
-                }
+                this.handle_key_down(ev, window, cx);
             }))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                    if this.bridge.is_manual_search_open() {
-                        return;
-                    }
-                    let snap = this.bridge.read_snapshot();
-                    let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
-                    if let Some(PickerDown::Candidate(i)) = this.hit_at(x, y, &snap, false) {
-                        if let Some(entry) = snap
-                            .candidates
-                            .get(i)
-                            .filter(|e| e.source == "custom" && e.path.as_os_str().is_empty())
-                        {
-                            this.bridge
-                                .push(DesktopCommand::DeleteCustomLyric(entry.id.clone()));
-                            cx.notify();
-                        }
-                    }
+                    this.handle_right_mouse_down(ev, cx);
                 }),
             )
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
-                let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
-                this.cursor = Some((x, y));
-                if this.panel_dragging || this.pressed_down.is_some() {
-                    this.press_gesture.update(x, y);
-                }
-                if this.text_drag && ev.dragging() {
-                    let input_r = manual_search_input_rect(this.panel_rect());
-                    this.bridge.with_manual_search_mut(|ms| {
-                        let idx = ms
-                            .field
-                            .hit_char_index(window, input_r.x, input_r.w, 10.0, 12.0, 12.0, false, x);
-                        ms.field.extend_selection(idx);
-                    });
-                }
-                cx.notify();
+                this.handle_mouse_move(ev, window, cx);
             }))
             .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
-                let dy = match ev.delta {
-                    ScrollDelta::Lines(p) => p.y * VERSION_ROW * 0.85,
-                    ScrollDelta::Pixels(p) => f32::from(p.y),
-                };
-                if this.bridge.is_manual_search_open() {
-                    let next = ((this.ms_scroll_spring.target() as f32) - dy)
-                        .clamp(0.0, max_ms_scroll_px);
-                    this.ms_scroll_spring.set_target_position(next as f64);
-                } else {
-                    let next =
-                        ((this.scroll_spring.target() as f32) - dy).clamp(0.0, max_scroll_px);
-                    this.scroll_spring.set_target_position(next as f64);
-                }
-                cx.notify();
+                this.handle_scroll(ev, max_scroll_px, max_ms_scroll_px, cx);
             }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                    let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
-                    this.cursor = Some((x, y));
-                    let snap = this.bridge.read_snapshot();
-                    let cur_ms_open = this.bridge.is_manual_search_open();
-                    let hit = this.hit_at(x, y, &snap, cur_ms_open);
-                    if cur_ms_open {
-                        if hit == Some(PickerDown::ManualInput) {
-                            window.focus(&this.host.focus, cx);
-                            let input_r = manual_search_input_rect(this.panel_rect());
-                            let shift = ev.modifiers.shift;
-                            let mut started_drag = false;
-                            this.bridge.with_manual_search_mut(|ms| {
-                                ms.focused = true;
-                                if ms.prefill_untouched {
-                                    ms.field.clear();
-                                    ms.prefill_untouched = false;
-                                } else {
-                                    let idx = ms.field.hit_char_index(
-                                        window, input_r.x, input_r.w, 10.0, 12.0, 12.0, false, x,
-                                    );
-                                    if shift {
-                                        ms.field.extend_selection(idx);
-                                    } else {
-                                        ms.field.set_cursor(idx);
-                                    }
-                                    started_drag = true;
-                                }
-                            });
-                            this.text_drag = started_drag;
-                            this.pressed_down = Some(PickerDown::ManualInput);
-                            this.press_gesture.begin(x, y);
-                            cx.notify();
-                            return;
-                        }
-                        if !matches!(hit, Some(PickerDown::ManualSubmit)) {
-                            this.bridge.with_manual_search_mut(|ms| ms.focused = false);
-                        }
-                    }
-                    if let Some(h) = hit {
-                        this.pressed_candidate = if let PickerDown::Candidate(i) = h {
-                            snap.candidates
-                                .get(i)
-                                .map(|r| (r.source.clone(), r.id.clone(), r.candidate_index))
-                        } else {
-                            None
-                        };
-                        this.pressed_smart_key = if let PickerDown::Smart(i) = h {
-                            snap.candidates
-                                .get(i)
-                                .map(|r| r.smart_translation_key.clone())
-                                .filter(|k| !k.is_empty())
-                        } else {
-                            None
-                        };
-                        this.pressed_ms_candidate = if let PickerDown::ManualCandidate(i) = h {
-                            snap.manual_search_entries
-                                .get(i)
-                                .map(|r| (r.source.clone(), r.id.clone()))
-                        } else {
-                            None
-                        };
-                        this.pressed_down = Some(h);
-                        this.press_gesture.begin(x, y);
-                        cx.notify();
-                        return;
-                    }
-                    if this.card_rect.contains(x, y) {
-                        this.panel_dragging = true;
-                        this.press_gesture.begin(x, y);
-                    }
-                    cx.notify();
+                    this.handle_left_mouse_down(ev, window, cx);
                 }),
             )
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseUpEvent, window, cx| {
-                    let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
-                    let dragged = this.press_gesture.dragged();
-                    this.press_gesture.cancel();
-                    this.panel_dragging = false;
-                    this.text_drag = false;
-                    let down = this.pressed_down.take();
-                    let pressed_cand = this.pressed_candidate.take();
-                    let pressed_smart = this.pressed_smart_key.take();
-                    let pressed_ms = this.pressed_ms_candidate.take();
-                    if dragged || down == Some(PickerDown::ManualInput) {
-                        cx.notify();
-                        return;
-                    }
-                    let snap = this.bridge.read_snapshot();
-                    let cur_ms_open = this.bridge.is_manual_search_open();
-                    let cur_hit = this.hit_at(x, y, &snap, cur_ms_open);
-                    if down.is_none() || cur_hit != down {
-                        cx.notify();
-                        return;
-                    }
-                    match down {
-                        Some(PickerDown::Search) => {
-                            this.open_manual_search_page(window, cx);
-                        }
-                        Some(PickerDown::Import) => {
-                            this.keep_open_for_dialog = true;
-                            this.bridge.push(DesktopCommand::ImportLyrics);
-                        }
-                        Some(PickerDown::Refresh) => {
-                            this.refresh_fb.trigger_hop(1.8);
-                            this.refresh_spinning = true;
-                            this.bridge.push(DesktopCommand::RefreshLyrics);
-                        }
-                        Some(PickerDown::PickFolder) => {
-                            this.keep_open_for_dialog = true;
-                            this.bridge.push(DesktopCommand::PickLyricsFolder);
-                        }
-                        Some(PickerDown::Smart(i)) => {
-                            let key = pressed_smart.unwrap_or_else(|| {
-                                snap.candidates
-                                    .get(i)
-                                    .map(|r| r.smart_translation_key.clone())
-                                    .unwrap_or_default()
-                            });
-                            this.bridge.push(DesktopCommand::ToggleSmartTranslation {
-                                key,
-                                fallback_index: i,
-                            });
-                        }
-                        Some(PickerDown::Candidate(i)) => {
-                            if let Some((source, id, candidate_index)) = pressed_cand.or_else(|| {
-                                snap.candidates
-                                    .get(i)
-                                    .map(|r| (r.source.clone(), r.id.clone(), r.candidate_index))
-                            }) {
-                                this.bridge.push(DesktopCommand::PickCandidate {
-                                    source,
-                                    id,
-                                    candidate_index,
-                                    fallback_index: i,
-                                });
-                            }
-                        }
-                        Some(PickerDown::ManualBack) => {
-                            this.close_manual_search_page(window, cx);
-                        }
-                        Some(PickerDown::ManualSubmit) => {
-                            this.submit_manual_search();
-                        }
-                        Some(PickerDown::ManualCandidate(i)) => {
-                            let (source, id) = pressed_ms.unwrap_or_else(|| {
-                                snap.manual_search_entries
-                                    .get(i)
-                                    .map(|r| (r.source.clone(), r.id.clone()))
-                                    .unwrap_or_default()
-                            });
-                            this.bridge.push(DesktopCommand::PickManualSearchCandidate {
-                                source,
-                                id,
-                                fallback_index: i,
-                            });
-                            this.bridge.reset_manual_search_ui_if_owned(this.target.owner());
-                            if this.target.owner() == PickerOwner::Desktop {
-                                this.bridge.picker_popover_open.store(false, Ordering::SeqCst);
-                            }
-                            this.target.dispatch_close(&this.bridge, window, cx);
-                        }
-                        Some(PickerDown::ManualInput) | None => {}
-                    }
-                    cx.notify();
+                    this.handle_left_mouse_up(ev, window, cx);
                 }),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
-                    this.press_gesture.cancel();
-                    this.panel_dragging = false;
-                    this.text_drag = false;
-                    this.pressed_down = None;
-                    this.pressed_candidate = None;
-                    this.pressed_smart_key = None;
-                    this.pressed_ms_candidate = None;
+                    this.clear_press_state();
                     cx.notify();
                 }),
             )
