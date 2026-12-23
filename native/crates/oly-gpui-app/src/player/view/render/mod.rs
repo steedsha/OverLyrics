@@ -374,11 +374,11 @@ impl Render for PlayerView {
         }
         self.step_offscreen_capture(window, cx);
 
-        if !self.reported {
+        if !self.qa.reported {
             if let Some(limit) = self.cfg.seconds {
                 let elapsed = self.scenario.as_ref().map(|s| s.elapsed(now)).unwrap_or(now);
                 if elapsed >= limit as f64 * 1000.0 {
-                    self.reported = true;
+                    self.qa.reported = true;
                     self.write_reports();
                     cx.quit();
                 }
@@ -1000,7 +1000,6 @@ impl Render for PlayerView {
             mode_swell: pf.mode_swell,
             mode_lens_glass: lf.mode_lens_glass,
             active_mode: pf.active_mode_u8,
-            drag_thumb: self.drag_thumb.map(|(x, y)| (x, y as f32)),
         };
 
         let picked = self.picked;

@@ -421,8 +421,10 @@ impl DdaBackdrop {
                             || opened.is_none()
                         {
                             // Owner window's D3D11 device may have been destroyed (e.g. closed popover);
-                            // drop stale shared outputs so the next frame recreates on a live device.
+                            // drop stale shared outputs and force a fresh copy on the next frame.
                             self.opened_shared = None;
+                            self.last_origin = (i32::MIN, i32::MIN);
+                            self.last_seen_seq = 0;
                             if let Ok(mut h) = hub().lock() {
                                 h.outputs.clear();
                                 h.retry_after = None;
@@ -573,10 +575,11 @@ fn create_duplicator_for_point(
 
 #[cfg(target_os = "windows")]
 fn acquire_latest_frame(out: &mut SharedOutput) -> bool {
-    let timeout_ms = if out.has_frame { 0 } else { 16 };
+    // Non-blocking poll so the process-wide HUB mutex is never held across a 16ms OS wait;
+    // `DdaIdlePacer` keeps polling immediately while awaiting the first frame.
     let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
     let mut resource = None;
-    match unsafe { out.dupl.AcquireNextFrame(timeout_ms, &mut info, &mut resource) } {
+    match unsafe { out.dupl.AcquireNextFrame(0, &mut info, &mut resource) } {
         Ok(()) => {
             let mut ok = true;
             // DXGI can return S_OK with LastPresentTime == 0 && AccumulatedFrames == 0

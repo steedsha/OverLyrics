@@ -137,7 +137,7 @@ impl PlayerView {
         let volume_probe = self.glass.volume.as_mut().map(|g| g.probe());
         let picker_probe = self.glass.picker.as_mut().map(|g| g.probe());
         let panels = serde_json::json!({
-            "panelsPainted": self.panels_painted,
+            "panelsPainted": self.qa.panels_painted,
             "moreOpen": self.tool.panels().more_open,
             "volumeOpen": self.tool.panels().volume_open,
             "pickerOpen": self.picker_open,
@@ -150,7 +150,7 @@ impl PlayerView {
             "pickerProbe": picker_probe,
             "scenarioNext": self.scenario.as_ref().map(|s| s.next).unwrap_or(0),
             "scenarioTotal": self.scenario.as_ref().map(|s| s.steps.len()).unwrap_or(0),
-            "acts": self.acts,
+            "acts": self.qa.acts,
         });
         let path = dir.join("panel-report.json");
         if let Err(error) = std::fs::write(&path, panels.to_string()) {
@@ -175,7 +175,7 @@ impl PlayerView {
             return;
         };
         let due:Vec<Act>=scenario.take_due(now).into_iter().collect();
-        self.acts += due.len() as u64;
+        self.qa.acts += due.len() as u64;
         for act in due {
             log::info!("[scenario] act={act:?} now={now:.1} frames={} mode={:?} settings={} more={} hot={}",self.frames,self.tool.mode(),self.settings.open,self.tool.panels().more_open,self.hot.len());
             match act {
@@ -240,9 +240,9 @@ impl PlayerView {
                     {let _=gpui_kit::open_window(WindowOptions{window_bounds:Some(WindowBounds::Windowed(gpui_kit::bounds(point(px(0.),px(0.)),size(px(100.),px(100.))))),titlebar:Some(TitlebarOptions{title:Some("Focus QA".into()),..Default::default()}),..Default::default()},cx,|_,cx|cx.new(|_|CornerBackdrop));}
                     log::info!("[focus-qa] auxiliary window opened at {now:.1}ms");
                 }
-                Act::FrameSample=>{assert!(!window.is_window_active());self.qa_frame_sample=Some((self.frames,now));}
+                Act::FrameSample=>{assert!(!window.is_window_active());self.qa.frame_sample=Some((self.frames,now));}
                 Act::FrameRate=>{
-                    assert!(!window.is_window_active());let (frames,start)=self.qa_frame_sample.take().unwrap();let fps=(self.frames-frames) as f64*1000./(now-start);
+                    assert!(!window.is_window_active());let (frames,start)=self.qa.frame_sample.take().unwrap();let fps=(self.frames-frames) as f64*1000./(now-start);
                     log::info!("[focus-qa] inactive_fps={fps:.2}");assert!(fps>45.,"inactive cadence unexpectedly low: {fps}");
                     if let Some(dir)=&self.cfg.evidence_dir{let _=std::fs::write(dir.join("inactive-fps.txt"),format!("fps={fps:.2}\nactive=false\n"));}
                 }

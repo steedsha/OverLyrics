@@ -94,6 +94,17 @@ impl TranslationSyncState {
     }
 }
 
+/// QA harness / offscreen capture / evidence reporting counters.
+#[derive(Default)]
+pub(super) struct QaState {
+    pub(super) frame_sample: Option<(u64, f64)>,
+    pub(super) reported: bool,
+    pub(super) panels_painted: u64,
+    pub(super) acts: u64,
+    pub(super) captured: bool,
+    pub(super) capture_ready: bool,
+}
+
 /// Live volume IPC request tracking and per-player cached reading.
 #[derive(Default)]
 pub(super) struct VolumeSyncState {

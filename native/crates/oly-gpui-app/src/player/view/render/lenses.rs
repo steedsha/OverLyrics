@@ -224,7 +224,7 @@ impl PlayerView {
         }
         self.hot = hot;
         if !pf.panels.is_empty() {
-            self.panels_painted += 1;
+            self.qa.panels_painted += 1;
         }
 
         let fb_of = |key: Hot| {

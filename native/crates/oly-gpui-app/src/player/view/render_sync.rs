@@ -583,9 +583,9 @@ impl PlayerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.cfg.capture_rgba.is_some() && !self.captured {
-            if self.capture_ready {
-                self.captured = true;
+        if self.cfg.capture_rgba.is_some() && !self.qa.captured {
+            if self.qa.capture_ready {
+                self.qa.captured = true;
                 self.take_offscreen_capture(window);
                 cx.quit();
             } else {
@@ -599,7 +599,7 @@ impl PlayerView {
                 // present texture has content, and the glyph atlas fills on
                 // first use. Capturing frame 1 would copy a cleared target.
                 if self.frames >= 30 {
-                    self.capture_ready = true;
+                    self.qa.capture_ready = true;
                 }
                 window.request_animation_frame();
                 cx.notify();

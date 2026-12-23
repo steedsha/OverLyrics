@@ -497,7 +497,6 @@ pub(super) struct Plan {
     pub(super) title_marquee: (f32, f32),
     pub(super) artist_marquee: (f32, f32),
     pub(super) cursor: Option<(f32, f32)>,
-    pub(super) drag_thumb: Option<(f32, f32)>,
     pub(super) scroll_glass: Option<PlanPanel>,
     pub(super) scroll_line: Option<(Box4, f32)>,
     pub(super) slider_lens: Option<PlanPanel>,

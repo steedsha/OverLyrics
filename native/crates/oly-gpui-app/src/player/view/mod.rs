@@ -50,6 +50,9 @@ fn lyric_source_rank(config: &serde_json::Value, provider: &str) -> usize {
 }
 
 
+mod bridge_desktop;
+mod bridge_tray;
+mod bridge_wallpaper;
 mod bridges;
 mod classic_rows;
 mod events;
@@ -68,7 +71,7 @@ mod types;
 mod windows;
 
 pub(super) use frame_paint::*;
-use state::{MotionSurfaceState, TranslationSyncState, VolumeSyncState, WallpaperRuntimeState};
+use state::{MotionSurfaceState, QaState, TranslationSyncState, VolumeSyncState, WallpaperRuntimeState};
 pub use types::*;
 
 pub(super) fn effective_mode_for(wp_active: bool, tool_mode: Option<Mode>) -> Mode {
@@ -138,7 +141,6 @@ pub struct PlayerView {
     native_background: Option<bool>,
     doc_auto_picked: bool,
     auto_pick_persisted: bool,
-    qa_frame_sample: Option<(u64,f64)>,
     trans: TranslationSyncState,
     pending_desktop_cfg_save: Option<(super::desktop_lyrics::DesktopLyricsConfig, f64)>,
     pressed_candidate: Option<(String,String,usize)>,
@@ -319,21 +321,7 @@ pub struct PlayerView {
     last_ms: f64,
     cadence: PresentCadence,
     cursor: Option<(f32, f32)>,
-    reported: bool,
-    /// Frames that had at least one glass panel in the paint plan. A zero here
-    /// with a non-zero `acts` says the panels never reached the window even
-    /// though the script opened them.
-    panels_painted: u64,
-    /// Script steps that actually ran, so a report can separate "the view
-    /// never painted" from "the script never fired".
-    acts: u64,
-    /// Whether the offscreen capture has been written. Setting it is what ends
-    /// a capture run, so a failed write still stops instead of looping.
-    captured: bool,
-    /// Set on the pass that pins the clock to the capture time. The next pass
-    /// then captures the scene that pass painted, so the PNG is the frame at
-    /// the requested media time rather than one frame later.
-    capture_ready: bool,
+    qa: QaState,
     hdr_last_poll_ms: f64,
     hdr_applied: (bool, u32, u32),
 }
@@ -423,7 +411,7 @@ impl PlayerView {
         } else {
             oly_ui::win32_window::hwnd_from_window(window)
         };
-        let mut this = Self {settings_host:None,children,main_hwnd,aspect_resize_lock:None,pending_lyrics_size_save:None,pending_lyrics_size_reset:false,window_shadow:oly_ui::window_shadow::WindowShadow::new(),wp:WallpaperRuntimeState::default(),last_local_scan_version:0,pending_import_rx:None,pending_folder_rx:None,pending_apple_login_rx:None,native_background:None,doc_auto_picked:false,auto_pick_persisted:false,qa_frame_sample:None,trans:TranslationSyncState::default(),pending_desktop_cfg_save:None,pressed_candidate:None,
+        let mut this = Self {settings_host:None,children,main_hwnd,aspect_resize_lock:None,pending_lyrics_size_save:None,pending_lyrics_size_reset:false,window_shadow:oly_ui::window_shadow::WindowShadow::new(),wp:WallpaperRuntimeState::default(),last_local_scan_version:0,pending_import_rx:None,pending_folder_rx:None,pending_apple_login_rx:None,native_background:None,doc_auto_picked:false,auto_pick_persisted:false,trans:TranslationSyncState::default(),pending_desktop_cfg_save:None,pressed_candidate:None,
             cfg,
             focus: cx.focus_handle(),
             scene: None,
@@ -542,11 +530,7 @@ impl PlayerView {
             last_ms: 0.0,
             cadence: PresentCadence::new(),
             cursor: None,
-            reported: false,
-            panels_painted: 0,
-            acts: 0,
-            captured: false,
-            capture_ready: false,
+            qa: QaState::default(),
             hdr_last_poll_ms: -2000.0,
             hdr_applied: (false, 800, 100),
         };
