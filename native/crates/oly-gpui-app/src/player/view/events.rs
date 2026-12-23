@@ -61,7 +61,7 @@ impl PlayerView {
                     }
                 }
                 if this.picker_open && this.panel_bounds.iter().any(|r|r.contains(p.x.into(),p.y.into())) {
-                    if this.manual_search_open && this.picker_kind == PickerKind::Lyrics {
+                    if this.manual_search.open && this.picker_kind == PickerKind::Lyrics {
                         let px_f: f32 = p.x.into();
                         let py_f: f32 = p.y.into();
                         if this.panel_bounds.get(1).is_some_and(|r| r.contains(px_f, py_f))
@@ -69,9 +69,9 @@ impl PlayerView {
                         {
                             let delta=match ev.delta{ScrollDelta::Pixels(d)=>f32::from(d.y),ScrollDelta::Lines(d)=>d.y*VERSION_ROW*0.85};
                             let cap = 4usize;
-                            let max_px=this.manual_search_candidates.len().saturating_sub(cap) as f32 * VERSION_ROW;
-                            let next=((this.manual_search_scroll_spring.target() as f32) - delta).clamp(0.0, max_px);
-                            this.manual_search_scroll_spring.set_target_position(next as f64);
+                            let max_px=this.manual_search.candidates.len().saturating_sub(cap) as f32 * VERSION_ROW;
+                            let next=((this.manual_search.scroll_spring.target() as f32) - delta).clamp(0.0, max_px);
+                            this.manual_search.scroll_spring.set_target_position(next as f64);
                             cx.notify();return;
                         }
                     }
@@ -132,21 +132,21 @@ impl PlayerView {
                     let mx: f32 = ev.position.x.into();
                     let my: f32 = ev.position.y.into();
                     this.on_down(mx, my, window.is_window_active());
-                    if this.manual_search_open && this.picker_open && this.picker_kind == PickerKind::Lyrics {
+                    if this.manual_search.open && this.picker_open && this.picker_kind == PickerKind::Lyrics {
                         if let Some((_, rect)) = this.hot.iter().find(|(h, _)| *h == Hot::ManualSearchInput).copied() {
                             if rect.contains(mx, my) {
-                                this.manual_search_focused = true;
-                                if this.manual_search_prefill_untouched {
-                                    this.manual_search_field.clear();
-                                    this.manual_search_prefill_untouched = false;
+                                this.manual_search.focused = true;
+                                if this.manual_search.prefill_untouched {
+                                    this.manual_search.field.clear();
+                                    this.manual_search.prefill_untouched = false;
                                 } else {
-                                    let idx = this.manual_search_field.hit_char_index(
+                                    let idx = this.manual_search.field.hit_char_index(
                                         window, rect.x, rect.w, 10.0, 12.0, 12.0, false, mx,
                                     );
                                     if ev.modifiers.shift {
-                                        this.manual_search_field.extend_selection(idx);
+                                        this.manual_search.field.extend_selection(idx);
                                     } else {
-                                        this.manual_search_field.set_cursor(idx);
+                                        this.manual_search.field.set_cursor(idx);
                                     }
                                     this.text_drag = Some((rect, false));
                                 }
@@ -247,10 +247,10 @@ impl PlayerView {
                 if ev.dragging() {
                     if let Some((rect, secret)) = this.text_drag {
                         if this.manual_search_input_active() {
-                            let idx = this.manual_search_field.hit_char_index(
+                            let idx = this.manual_search.field.hit_char_index(
                                 window, rect.x, rect.w, 10.0, 12.0, 12.0, secret, next_pos.0,
                             );
-                            this.manual_search_field.extend_selection(idx);
+                            this.manual_search.field.extend_selection(idx);
                         } else if let Some(field) = this.settings.active_text_field_mut() {
                             let idx = field.hit_char_index(
                                 window, rect.x, rect.w, 10.0, 12.0, 12.0, secret, next_pos.0,
@@ -293,7 +293,7 @@ impl PlayerView {
                     return;
                 }
                 if this.manual_search_input_active() {
-                    match this.manual_search_field.handle_key_event(key, ctrl, shift, cx) {
+                    match this.manual_search.field.handle_key_event(key, ctrl, shift, cx) {
                         oly_ui::text_input::TextKeyOutcome::Submit => {
                             this.submit_manual_search();
                             cx.stop_propagation();
@@ -305,13 +305,13 @@ impl PlayerView {
                             cx.notify();
                         }
                         oly_ui::text_input::TextKeyOutcome::Edited => {
-                            this.manual_search_prefill_untouched = false;
+                            this.manual_search.prefill_untouched = false;
                             cx.stop_propagation();
                             cx.notify();
                         }
                         oly_ui::text_input::TextKeyOutcome::Handled => {
                             if matches!(key, "left" | "right" | "home" | "end") {
-                                this.manual_search_prefill_untouched = false;
+                                this.manual_search.prefill_untouched = false;
                             }
                             cx.stop_propagation();
                             cx.notify();

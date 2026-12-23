@@ -38,8 +38,8 @@ impl PlayerView {
             }
         }
         self.pressed_candidate=if let Some(Hot::Candidate(i))=hit{self.candidates().get(i).map(|r|(r.source.clone(),r.id.clone(),r.candidate_index))}else{None};
-        if self.manual_search_focused && !matches!(hit, Some(Hot::ManualSearchInput | Hot::ManualSearchSubmit)) {
-            self.manual_search_focused = false;
+        if self.manual_search.focused && !matches!(hit, Some(Hot::ManualSearchInput | Hot::ManualSearchSubmit)) {
+            self.manual_search.focused = false;
         }
         self.pressed = hit;
         self.press_gesture.begin(x,y);
@@ -637,7 +637,7 @@ impl PlayerView {
                 self.close_manual_search_page();
             }
             Some(Hot::ManualSearchInput) => {
-                self.manual_search_focused = true;
+                self.manual_search.focused = true;
             }
             Some(Hot::ManualSearchSubmit) => {
                 self.submit_manual_search();

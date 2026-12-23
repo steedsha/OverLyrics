@@ -5,8 +5,8 @@ impl gpui_kit::EntityInputHandler for PlayerView {
         (self.settings.open && self.settings.active_text_field().is_some())
             || (self.picker_open
                 && self.picker_kind == PickerKind::Lyrics
-                && self.manual_search_open
-                && self.manual_search_focused)
+                && self.manual_search.open
+                && self.manual_search.focused)
     }
 
     fn text_for_range(
@@ -17,7 +17,7 @@ impl gpui_kit::EntityInputHandler for PlayerView {
         _cx: &mut Context<Self>,
     ) -> Option<String> {
         let field = if self.manual_search_input_active() {
-            &self.manual_search_field
+            &self.manual_search.field
         } else {
             self.settings.active_text_field()?
         };
@@ -33,7 +33,7 @@ impl gpui_kit::EntityInputHandler for PlayerView {
         _cx: &mut Context<Self>,
     ) -> Option<gpui_kit::UTF16Selection> {
         let field = if self.manual_search_input_active() {
-            &self.manual_search_field
+            &self.manual_search.field
         } else {
             self.settings.active_text_field()?
         };
@@ -49,7 +49,7 @@ impl gpui_kit::EntityInputHandler for PlayerView {
         _cx: &mut Context<Self>,
     ) -> Option<std::ops::Range<usize>> {
         if self.manual_search_input_active() {
-            self.manual_search_field.marked_utf16_range()
+            self.manual_search.field.marked_utf16_range()
         } else {
             self.settings.active_text_field()?.marked_utf16_range()
         }
@@ -57,7 +57,7 @@ impl gpui_kit::EntityInputHandler for PlayerView {
 
     fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         if self.manual_search_input_active() {
-            self.manual_search_field.unmark();
+            self.manual_search.field.unmark();
             cx.notify();
         } else if let Some(field) = self.settings.active_text_field_mut() {
             field.unmark();
@@ -73,8 +73,8 @@ impl gpui_kit::EntityInputHandler for PlayerView {
         cx: &mut Context<Self>,
     ) {
         if self.manual_search_input_active() {
-            self.manual_search_prefill_untouched = false;
-            self.manual_search_field.replace_text_in_utf16_range(range, text);
+            self.manual_search.prefill_untouched = false;
+            self.manual_search.field.replace_text_in_utf16_range(range, text);
             cx.notify();
         } else if let Some(field) = self.settings.active_text_field_mut() {
             field.replace_text_in_utf16_range(range, text);
@@ -91,8 +91,8 @@ impl gpui_kit::EntityInputHandler for PlayerView {
         cx: &mut Context<Self>,
     ) {
         if self.manual_search_input_active() {
-            self.manual_search_prefill_untouched = false;
-            self.manual_search_field
+            self.manual_search.prefill_untouched = false;
+            self.manual_search.field
                 .replace_and_mark_text_in_utf16_range(range, new_text, new_selected_range);
             cx.notify();
         } else if let Some(field) = self.settings.active_text_field_mut() {

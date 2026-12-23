@@ -70,7 +70,7 @@ impl PlayerView {
                 // Escape unwinds one level at a time: the version list is a
                 // child of the more panel, so it goes first and the panel stays
                 // up. A second Escape closes the panel itself.
-                if self.manual_search_open && self.picker_open && self.tool.panels().more_open {
+                if self.manual_search.open && self.picker_open && self.tool.panels().more_open {
                     self.close_manual_search_page();
                 } else if self.picker_open && self.tool.panels().more_open {
                     self.picker_open = false;

@@ -779,7 +779,7 @@ impl Render for PlayerView {
             && self.settings_host.is_none()
             && !self.settings.open
             && !self.picker_open
-            && !self.manual_search_open
+            && !self.manual_search.open
             && !self.tool.panels().any_open();
         let (title_marquee, artist_marquee, marquee_animating) = if m.column > 0.0 {
             let (tx, ty, tw, ts, t_wt, ax, ay, aw, asz, a_wt, gap, spd) =
@@ -945,14 +945,14 @@ impl Render for PlayerView {
             cover_vis,
             picker_scroll_px: self.picker_scroll_spring.position().max(0.0) as f32,
             picker_kind: self.picker_kind,
-            manual_search_open: self.manual_search_open,
-            manual_search_text: self.manual_search_field.text.clone(),
-            manual_search_caret: self.manual_search_field.caret(),
-            manual_search_selection: self.manual_search_field.selection(),
-            manual_search_focused: self.manual_search_focused,
-            manual_search_searching: self.manual_search_searching,
-            manual_search_submitted: self.manual_search_submitted,
-            manual_search_scroll_px: self.manual_search_scroll_spring.position().max(0.0) as f32,
+            manual_search_open: self.manual_search.open,
+            manual_search_text: self.manual_search.field.text.clone(),
+            manual_search_caret: self.manual_search.field.caret(),
+            manual_search_selection: self.manual_search.field.selection(),
+            manual_search_focused: self.manual_search.focused,
+            manual_search_searching: self.manual_search.searching,
+            manual_search_submitted: self.manual_search.submitted,
+            manual_search_scroll_px: self.manual_search.scroll_spring.position().max(0.0) as f32,
             manual_search_candidates: pf.manual_search_entries,
             more_has_tiles: pf.more_has_tiles,
             desktop_lyrics_active: self.children.desktop_child.is_some(),

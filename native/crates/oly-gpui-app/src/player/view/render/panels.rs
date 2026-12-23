@@ -425,7 +425,7 @@ impl PlayerView {
         }
         let picker_candidates = if self.panel_motion[2].visible()
             && self.picker_kind != PickerKind::Cover
-            && !(self.picker_kind == PickerKind::Lyrics && self.manual_search_open)
+            && !(self.picker_kind == PickerKind::Lyrics && self.manual_search.open)
         {
             self.candidates()
         } else {
@@ -433,7 +433,7 @@ impl PlayerView {
         };
         let manual_search_entries = if self.panel_motion[2].visible()
             && self.picker_kind == PickerKind::Lyrics
-            && self.manual_search_open
+            && self.manual_search.open
         {
             self.manual_search_entries()
         } else {
@@ -442,7 +442,7 @@ impl PlayerView {
         if self.panel_motion[2].visible() {
             let is_cover = self.picker_kind == PickerKind::Cover;
             let is_manual_search =
-                self.picker_kind == PickerKind::Lyrics && self.manual_search_open;
+                self.picker_kind == PickerKind::Lyrics && self.manual_search.open;
             let list = &picker_candidates;
             let visible_rows = if is_manual_search {
                 manual_search_entries.len().clamp(1, 4)
@@ -521,10 +521,11 @@ impl PlayerView {
                     let max_ms =
                         manual_search_entries.len().saturating_sub(ms_cap) as f32 * VERSION_ROW;
                     let clamped_t =
-                        (self.manual_search_scroll_spring.target() as f32).clamp(0.0, max_ms);
-                    self.manual_search_scroll_spring
+                        (self.manual_search.scroll_spring.target() as f32).clamp(0.0, max_ms);
+                    self.manual_search
+                        .scroll_spring
                         .set_target_position(clamped_t as f64);
-                    self.manual_search_scroll_spring.update(dt / 1000.0);
+                    self.manual_search.scroll_spring.update(dt / 1000.0);
                 } else if !is_cover {
                     self.picker_capacity = (((rect.height as f32 - VERSION_HEADER) / VERSION_ROW)
                         .floor() as usize)
@@ -541,7 +542,7 @@ impl PlayerView {
                     0.0,
                     list.len().saturating_sub(self.picker_capacity) as f32 * VERSION_ROW,
                 );
-                let ms_scroll_px = (self.manual_search_scroll_spring.position() as f32).clamp(
+                let ms_scroll_px = (self.manual_search.scroll_spring.position() as f32).clamp(
                     0.0,
                     manual_search_entries.len().saturating_sub(ms_cap) as f32 * VERSION_ROW,
                 );

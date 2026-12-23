@@ -71,7 +71,7 @@ mod types;
 mod windows;
 
 pub(super) use frame_paint::*;
-use state::{MotionSurfaceState, QaState, TranslationSyncState, VolumeSyncState, WallpaperRuntimeState};
+use state::{ManualSearchState, MotionSurfaceState, QaState, TranslationSyncState, VolumeSyncState, WallpaperRuntimeState};
 pub use types::*;
 
 pub(super) fn effective_mode_for(wp_active: bool, tool_mode: Option<Mode>) -> Mode {
@@ -187,14 +187,7 @@ pub struct PlayerView {
     fps_window_start_ms: f64,
     fps_window_frames: u32,
     fps_display: u32,
-    manual_search_open: bool,
-    manual_search_field: oly_ui::text_input::TextFieldState,
-    manual_search_prefill_untouched: bool,
-    manual_search_focused: bool,
-    manual_search_searching: bool,
-    manual_search_submitted: bool,
-    manual_search_candidates: Vec<oly_engine::types::Candidate>,
-    manual_search_scroll_spring: oly_core::scroll::Spring,
+    manual_search: ManualSearchState,
     chrome_wake_ms:f64,
     cursor_idle_ms: f64,
     cursor_hide_pending: bool,
@@ -429,7 +422,7 @@ impl PlayerView {
             shaper,
             display: Display::default(),
             settings:Settings::default(),
-            sync,pending_mode:None,active_switch_rubber:None,switch_rubbers:Vec::new(),segmented_drag:None,source_reorder_drag:None,pre_fullscreen_mode:2,last_fullscreen:false,always_on_top:false,applied_always_on_top:None,window_controls_alpha:0.0,pending_minimize:false,pending_quit:false,quitting:false,picker_scroll_spring:{let mut s=oly_core::scroll::Spring::new(0.0);s.update_params(oly_core::scroll::SpringParams::new(220.0,26.0));s},picker_capacity:4,picker_kind:PickerKind::Lyrics,picker_locked:false,cover_hover_enter_ms:None,cover_hover_leave_ms:None,last_cover_sub_rect:None,hover_seek_enter_ms:None,hover_seek_preview_ms:None,fps_window_start_ms:0.0,fps_window_frames:0,fps_display:0,manual_search_open:false,manual_search_field:oly_ui::text_input::TextFieldState::default(),manual_search_prefill_untouched:false,manual_search_focused:false,manual_search_searching:false,manual_search_submitted:false,manual_search_candidates:Vec::new(),manual_search_scroll_spring:{let mut s=oly_core::scroll::Spring::new(0.0);s.update_params(oly_core::scroll::SpringParams::new(220.0,26.0));s},chrome_wake_ms:0.,cursor_idle_ms:0.,cursor_hide_pending:false,slider_last_click:None,slider_fine_anchor:None,toast:None,toast_alpha:0.0,tooltip_hover:None,tooltip_alpha:0.0,tooltip_wake_pending:false,browse_idle_ms:0.,lyrics_user_hidden:false,lyrics_auto_hidden:start_idle,lyrics_user_force_shown:false,lyrics_center:{let mut s=oly_core::scroll::Spring::new(if start_idle {1.0} else {0.0});s.update_params(oly_core::scroll::SpringParams::new(140.0,22.0));s},lyrics_reveal_alpha:if start_idle {0.0} else {1.0},staged_mode:None,wide_size:None,last_window_bounds:None,
+            sync,pending_mode:None,active_switch_rubber:None,switch_rubbers:Vec::new(),segmented_drag:None,source_reorder_drag:None,pre_fullscreen_mode:2,last_fullscreen:false,always_on_top:false,applied_always_on_top:None,window_controls_alpha:0.0,pending_minimize:false,pending_quit:false,quitting:false,picker_scroll_spring:{let mut s=oly_core::scroll::Spring::new(0.0);s.update_params(oly_core::scroll::SpringParams::new(220.0,26.0));s},picker_capacity:4,picker_kind:PickerKind::Lyrics,picker_locked:false,cover_hover_enter_ms:None,cover_hover_leave_ms:None,last_cover_sub_rect:None,hover_seek_enter_ms:None,hover_seek_preview_ms:None,fps_window_start_ms:0.0,fps_window_frames:0,fps_display:0,manual_search:ManualSearchState::default(),chrome_wake_ms:0.,cursor_idle_ms:0.,cursor_hide_pending:false,slider_last_click:None,slider_fine_anchor:None,toast:None,toast_alpha:0.0,tooltip_hover:None,tooltip_alpha:0.0,tooltip_wake_pending:false,browse_idle_ms:0.,lyrics_user_hidden:false,lyrics_auto_hidden:start_idle,lyrics_user_force_shown:false,lyrics_center:{let mut s=oly_core::scroll::Spring::new(if start_idle {1.0} else {0.0});s.update_params(oly_core::scroll::SpringParams::new(140.0,22.0));s},lyrics_reveal_alpha:if start_idle {0.0} else {1.0},staged_mode:None,wide_size:None,last_window_bounds:None,
             mode_transition:None,geometry_memory:Default::default(),
             vol_sync:VolumeSyncState::default(),
             motion_art:MotionSurfaceState::default(),cover_accent_hex:None,island_wake_ms:-10_000.0,island_drop:0.0,cover_gone_at_ms:None,compact_chrome_alpha:1.0,window_chrome_alpha:1.0,window_chrome_hide_pending:false,window_meta_glide:0.0,window_meta_hide_since:None,window_meta_wake_since:None,album_meta_alpha:1.0,

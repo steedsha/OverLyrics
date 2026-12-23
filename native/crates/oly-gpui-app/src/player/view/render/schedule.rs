@@ -60,7 +60,7 @@ impl PlayerView {
             || inp.marquee_animating
             || self.sync_repeat.is_active()
             || !self.picker_scroll_spring.arrived()
-            || !self.manual_search_scroll_spring.arrived()
+            || !self.manual_search.scroll_spring.arrived()
             || inp.hover_wait_cover
             || self.settings.status_alpha > 0.001
             || !self.lyrics_center.arrived()

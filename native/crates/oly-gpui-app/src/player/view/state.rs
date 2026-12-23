@@ -94,6 +94,60 @@ impl TranslationSyncState {
     }
 }
 
+/// Main window inline manual lyric search input, results, and scroll spring.
+pub(super) struct ManualSearchState {
+    pub(super) open: bool,
+    pub(super) field: oly_ui::text_input::TextFieldState,
+    pub(super) prefill_untouched: bool,
+    pub(super) focused: bool,
+    pub(super) searching: bool,
+    pub(super) submitted: bool,
+    pub(super) candidates: Vec<oly_engine::types::Candidate>,
+    pub(super) scroll_spring: oly_core::scroll::Spring,
+}
+
+impl Default for ManualSearchState {
+    fn default() -> Self {
+        let mut scroll_spring = oly_core::scroll::Spring::new(0.0);
+        scroll_spring.update_params(oly_core::scroll::SpringParams::new(220.0, 26.0));
+        Self {
+            open: false,
+            field: oly_ui::text_input::TextFieldState::default(),
+            prefill_untouched: false,
+            focused: false,
+            searching: false,
+            submitted: false,
+            candidates: Vec::new(),
+            scroll_spring,
+        }
+    }
+}
+
+impl ManualSearchState {
+    pub(super) fn reset_scroll(&mut self) {
+        self.scroll_spring.set_position(0.0);
+        self.scroll_spring.set_target_position(0.0);
+    }
+
+    pub(super) fn open_with_prefill(&mut self, prefill: String) {
+        self.open = true;
+        self.field = oly_ui::text_input::TextFieldState::new(prefill);
+        self.prefill_untouched = !self.field.is_empty();
+        self.focused = false;
+        self.searching = false;
+        self.submitted = false;
+        self.candidates.clear();
+        self.reset_scroll();
+    }
+
+    pub(super) fn close(&mut self) {
+        self.open = false;
+        self.focused = false;
+        self.searching = false;
+        self.prefill_untouched = false;
+    }
+}
+
 /// QA harness / offscreen capture / evidence reporting counters.
 #[derive(Default)]
 pub(super) struct QaState {

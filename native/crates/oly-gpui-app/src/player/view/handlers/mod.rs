@@ -495,8 +495,8 @@ impl PlayerView {
     pub(super) fn manual_search_input_active(&self) -> bool {
         self.picker_open
             && self.picker_kind == PickerKind::Lyrics
-            && self.manual_search_open
-            && self.manual_search_focused
+            && self.manual_search.open
+            && self.manual_search.focused
     }
 
     pub(super) fn manual_search_entries(&self) -> Vec<PickerEntry> {
@@ -504,7 +504,7 @@ impl PlayerView {
             .doc_identity
             .as_ref()
             .map(|(s, i)| (s.as_str(), i.as_str()));
-        crate::player::versions::raw_search_rows(&self.manual_search_candidates, identity)
+        crate::player::versions::raw_search_rows(&self.manual_search.candidates, identity)
             .into_iter()
             .map(|r| PickerEntry {
                 title: r.title,
@@ -562,22 +562,11 @@ impl PlayerView {
 
     pub(super) fn open_manual_search_page(&mut self) {
         let prefill = self.manual_search_prefill_query();
-        self.manual_search_open = true;
-        self.manual_search_field = oly_ui::text_input::TextFieldState::new(prefill);
-        self.manual_search_prefill_untouched = !self.manual_search_field.is_empty();
-        self.manual_search_focused = false;
-        self.manual_search_searching = false;
-        self.manual_search_submitted = false;
-        self.manual_search_candidates.clear();
-        self.manual_search_scroll_spring.set_position(0.0);
-        self.manual_search_scroll_spring.set_target_position(0.0);
+        self.manual_search.open_with_prefill(prefill);
     }
 
     pub(super) fn close_manual_search_page(&mut self) {
-        self.manual_search_open = false;
-        self.manual_search_focused = false;
-        self.manual_search_searching = false;
-        self.manual_search_prefill_untouched = false;
+        self.manual_search.close();
     }
 
     pub(super) fn submit_manual_search_query(&mut self, raw_query: String) {
@@ -594,23 +583,22 @@ impl PlayerView {
             self.show_toast("当前未在播放");
             return;
         };
-        self.manual_search_submitted = true;
-        self.manual_search_searching = true;
-        self.manual_search_candidates.clear();
-        self.manual_search_scroll_spring.set_position(0.0);
-        self.manual_search_scroll_spring.set_target_position(0.0);
+        self.manual_search.submitted = true;
+        self.manual_search.searching = true;
+        self.manual_search.candidates.clear();
+        self.manual_search.reset_scroll();
         self.children.desktop_candidates_next_ms = 0.0;
         live.search
             .request_raw_search(live.model.generation(), real_track, query);
     }
 
     pub(super) fn submit_manual_search(&mut self) {
-        let query = self.manual_search_field.text.clone();
+        let query = self.manual_search.field.text.clone();
         self.submit_manual_search_query(query);
     }
 
     pub(super) fn pick_manual_search_candidate_at(&mut self, i: usize) {
-        let Some(candidate) = self.manual_search_candidates.get(i).cloned() else {
+        let Some(candidate) = self.manual_search.candidates.get(i).cloned() else {
             return;
         };
         let Some(live) = self.live.as_mut() else {

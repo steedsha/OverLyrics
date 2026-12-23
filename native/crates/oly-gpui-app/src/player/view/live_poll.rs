@@ -235,8 +235,8 @@ impl PlayerView {
             self.picker_refresh_active = false;
             self.picker_locked_rows = None;
             self.close_manual_search_page();
-            self.manual_search_candidates.clear();
-            self.manual_search_submitted = false;
+            self.manual_search.candidates.clear();
+            self.manual_search.submitted = false;
             self.children.desktop_candidates_next_ms = 0.0;
             self.doc = None; self.doc_provider.clear();self.doc_identity=None; self.doc_auto_picked=false; self.auto_pick_persisted=false; self.lines.clear(); self.rows.clear(); self.trans.rows_rev = self.trans.rows_rev.wrapping_add(1); self.amll_doc_rev = self.amll_doc_rev.wrapping_add(1); self.children.desktop_rows_cache = Arc::new(Vec::new());
             self.lyrics_auto_hidden = idle_reset;
@@ -290,8 +290,8 @@ impl PlayerView {
         if let Some(answer) = answer {
             self.children.desktop_candidates_next_ms = 0.0;
             if answer.is_raw_search {
-                self.manual_search_candidates = answer.candidates;
-                self.manual_search_searching = answer.searching;
+                self.manual_search.candidates = answer.candidates;
+                self.manual_search.searching = answer.searching;
             } else {
             let defer_refresh_update = self.picker_refresh_active && answer.searching;
             if !answer.searching {

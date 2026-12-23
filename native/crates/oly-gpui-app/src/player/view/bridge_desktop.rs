@@ -180,7 +180,8 @@ impl PlayerView {
                     fallback_index,
                 } => {
                     let idx = if !source.is_empty() || !id.is_empty() {
-                        self.manual_search_candidates
+                        self.manual_search
+                            .candidates
                             .iter()
                             .position(|c| c.source == source && c.id == id)
                             .unwrap_or(fallback_index)
@@ -192,8 +193,8 @@ impl PlayerView {
                 }
                 crate::player::desktop_lyrics::DesktopCommand::ClearManualSearch => {
                     self.close_manual_search_page();
-                    self.manual_search_candidates.clear();
-                    self.manual_search_submitted = false;
+                    self.manual_search.candidates.clear();
+                    self.manual_search.submitted = false;
                     candidates_dirty = true;
                 }
                 crate::player::desktop_lyrics::DesktopCommand::Close => {
@@ -293,7 +294,7 @@ impl PlayerView {
         if candidates_dirty || now_ms >= self.children.desktop_candidates_next_ms {
             self.children.desktop_candidates_cache =
                 Arc::new(self.candidates_for(PickerKind::Lyrics));
-            self.children.desktop_manual_search_cache = if self.manual_search_candidates.is_empty() {
+            self.children.desktop_manual_search_cache = if self.manual_search.candidates.is_empty() {
                 Arc::new(Vec::new())
             } else {
                 Arc::new(self.manual_search_entries())
@@ -332,8 +333,8 @@ impl PlayerView {
                 refresh_searching,
                 manual_search_prefill,
                 manual_search_entries,
-                manual_search_searching: self.manual_search_searching,
-                manual_search_submitted: self.manual_search_submitted,
+                manual_search_searching: self.manual_search.searching,
+                manual_search_submitted: self.manual_search.submitted,
             });
     }
 }
