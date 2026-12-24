@@ -89,32 +89,24 @@ pub fn normalize(s: &str) -> String {
     out
 }
 
-fn strip_feat(s: &str) -> String {
-    let mut t = s;
-    if let Some(i) = t.find("(feat.") {
-        t = &t[..i];
-    }
-    if let Some(i) = t.find(" - feat.") {
-        t = &t[..i];
-    }
-    t.trim().to_string()
-}
-
-fn bigrams(s: &str) -> std::collections::HashSet<(char, Option<char>)> {
-    let mut out = std::collections::HashSet::new();
+fn bigrams(s: &str) -> Vec<u64> {
+    let mut out = Vec::with_capacity(s.len());
     let mut iter = s.chars();
     let Some(mut prev) = iter.next() else {
         return out;
     };
     let mut had_pair = false;
     for ch in iter {
-        out.insert((prev, Some(ch)));
+        out.push(((prev as u64) << 32) | (ch as u64));
         prev = ch;
         had_pair = true;
     }
     if !had_pair {
-        out.insert((prev, None));
+        // Unicode scalar values are <= 0x10_FFFF, so u32::MAX unambiguously marks None.
+        out.push(((prev as u64) << 32) | u64::from(u32::MAX));
     }
+    out.sort_unstable();
+    out.dedup();
     out
 }
 
@@ -127,7 +119,18 @@ fn dice(a: &str, b: &str) -> f64 {
     }
     let aa = bigrams(a);
     let bb = bigrams(b);
-    let inter = aa.intersection(&bb).count();
+    let (mut i, mut j, mut inter) = (0usize, 0usize, 0usize);
+    while i < aa.len() && j < bb.len() {
+        match aa[i].cmp(&bb[j]) {
+            std::cmp::Ordering::Less => i += 1,
+            std::cmp::Ordering::Greater => j += 1,
+            std::cmp::Ordering::Equal => {
+                inter += 1;
+                i += 1;
+                j += 1;
+            }
+        }
+    }
     (2 * inter) as f64 / (aa.len() + bb.len()) as f64
 }
 
@@ -285,7 +288,6 @@ pub fn compare_name(a: Option<&str>, b: Option<&str>) -> Option<String> {
     if sim > 55.0 {
         return Some(LOW.into());
     }
-    let _ = strip_feat(&n1);
     Some(NO_MATCH.into())
 }
 

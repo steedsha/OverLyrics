@@ -165,7 +165,7 @@ fn cached_vertical_shape(
 ) -> Arc<gpui_kit::LineLayout> {
     use std::hash::{Hash, Hasher};
     thread_local! {
-        static CACHE: std::cell::RefCell<HashMap<(u64, u32, u32), Vec<(String, Arc<gpui_kit::LineLayout>)>>> =
+        static CACHE: std::cell::RefCell<HashMap<(u64, u32, u32), Vec<(SharedString, Arc<gpui_kit::LineLayout>)>>> =
             std::cell::RefCell::new(HashMap::with_capacity(256));
     }
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -174,24 +174,28 @@ fn cached_vertical_shape(
     CACHE.with(|cell| {
         let mut map = cell.borrow_mut();
         if let Some(bucket) = map.get(&bucket_key) {
-            if let Some((_, hit)) = bucket.iter().find(|(s, _)| s == text) {
+            if let Some((_, hit)) = bucket.iter().find(|(s, _)| s.as_ref() == text) {
                 return Arc::clone(hit);
             }
         }
-        let owned = text.to_string();
+        let owned = SharedString::from(text.to_string());
         let run = chrome::text_run(owned.len(), weight, Hsla::white());
         let shaped = window.text_system().layout_line(
-            &SharedString::from(owned.clone()),
+            &owned,
             px(font_size),
             &[run],
             None,
         );
-        if map.len() >= 512 {
-            map.clear();
+        if map.len() >= 512 && !map.contains_key(&bucket_key) {
+            if let Some(&victim) = map.keys().next() {
+                map.remove(&victim);
+            }
         }
-        map.entry(bucket_key)
-            .or_default()
-            .push((owned, Arc::clone(&shaped)));
+        let bucket = map.entry(bucket_key).or_default();
+        if bucket.len() >= 8 {
+            bucket.remove(0);
+        }
+        bucket.push((owned, Arc::clone(&shaped)));
         shaped
     })
 }
