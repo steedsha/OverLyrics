@@ -3,6 +3,7 @@
 
 use oly_engine::data::pinyin;
 use oly_engine::decrypt::decrypt_krc;
+use oly_engine::identity::censored_title_match;
 use oly_engine::matching::to_simplified;
 use oly_engine::parsers::{
     decode_lyric_bytes, parse_krc, parse_lrc, parse_lrc_time, parse_lyrics, parse_qrc, parse_ttml,
@@ -71,6 +72,19 @@ proptest! {
         prop_assert_eq!(once, twice);
         for ch in s.chars() {
             let _ = pinyin::lookup(ch);
+        }
+    }
+
+    #[test]
+    fn censored_title_match_is_symmetric_and_panic_free(
+        a in "[A-Za-z0-9 *()\\-]{0,36}",
+        b in "[A-Za-z0-9 *()\\-]{0,36}",
+    ) {
+        let ab = censored_title_match(&a, &b);
+        let ba = censored_title_match(&b, &a);
+        prop_assert_eq!(ab, ba);
+        if !a.contains('*') && !b.contains('*') {
+            prop_assert_eq!(ab, None);
         }
     }
 }
