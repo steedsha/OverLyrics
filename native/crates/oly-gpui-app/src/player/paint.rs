@@ -243,7 +243,6 @@ pub fn paint_row_with_shadow(
     let g_c = ((text_rgb >> 8) & 0xFF) as f32 / 255.0;
     let b_c = (text_rgb & 0xFF) as f32 / 255.0;
     let dark_text = (0.2126 * r_c + 0.7152 * g_c + 0.0722 * b_c) < 0.35;
-    let is_light_theme = super::chrome::is_light_theme();
     let quantized_row_blur = quantize_scroll_blur(row_blur * scale_factor * 1.5);
     // Shadows first so their coverage never washes out the sharp glyph cores.
     for shadow in [true, false] {
@@ -359,14 +358,7 @@ pub fn paint_row_with_shadow(
                         rotation_scale: [[total_scale, 0.0], [0.0, total_scale]],
                         translation: [tx*scale_factor, ty*scale_factor],
                     };
-                    let (dark_out, bright_out) = if is_light_theme {
-                        (
-                            if dark > 0.01 { (dark * 1.45).clamp(0.32, 1.0) } else { dark },
-                            if bright > 0.01 { (bright * 1.45).clamp(0.32, 1.0) } else { bright },
-                        )
-                    } else {
-                        (dark, bright)
-                    };
+                    let (dark_out, bright_out) = (dark, bright);
                     let mask = [1.0, (band*total_scale+tx)*scale_factor, fade_width*total_scale*scale_factor, dark_out];
                     let feather = [bright_out, feather_top*scale_factor, feather_bottom*scale_factor, feather_px*scale_factor];
                     #[cfg(target_os = "windows")]
@@ -523,11 +515,7 @@ pub fn paint_translation(window: &mut Window, layout: &gpui_kit::LineLayout, x: 
     let tx = (1.0 - wrapper.scale) * wrapper.pivot_x + wrapper.scale * (1.0 - line_scale) * pivot_x;
     let ty = (1.0 - wrapper.scale) * wrapper.pivot_y + wrapper.scale * (1.0 - line_scale) * pivot_y;
     let text_rgb = super::chrome::lyric_text_rgb();
-    let alpha_out = if super::chrome::is_light_theme() && alpha > 0.01 {
-        (alpha * 1.40).clamp(0.30, 1.0)
-    } else {
-        alpha
-    };
+    let alpha_out = alpha;
     let quantized_blur = quantize_scroll_blur(blur * sf * 1.5).min(32);
     for run in &layout.runs {
         for glyph in &run.glyphs {

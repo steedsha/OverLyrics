@@ -2,7 +2,7 @@
 
 use super::super::*;
 
-pub(super) fn paint_backdrop(window: &mut Window, plan: &Plan, win_radius: f32, light_window: bool) {
+pub(super) fn paint_backdrop(window: &mut Window, plan: &Plan, win_radius: f32) {
     let m = &plan.metrics;
     if let Some(bg) = plan.bg {
         window.paint_custom_surface_rounded(
@@ -26,11 +26,7 @@ pub(super) fn paint_backdrop(window: &mut Window, plan: &Plan, win_radius: f32, 
             crate::player::ui_v2::paint_window_glass(window, bw, bh, wg);
         }
     } else {
-        let bg_color = if light_window {
-            Hsla::from(rgb(0xF6_F8_FC)).opacity(0.62)
-        } else {
-            Hsla::from(rgb(0x16_18_1D)).opacity(if plan.immersion { 1.0 } else { 0.40 })
-        };
+        let bg_color = Hsla::from(rgb(0x16_18_1D)).opacity(if plan.immersion { 1.0 } else { 0.40 });
         chrome::fill_round(window, 0.0, 0.0, m.win_w, m.win_h, win_radius, bg_color);
     }
 }
@@ -40,7 +36,6 @@ pub(super) fn paint_cover_stage(
     cx: &mut App,
     plan: &Plan,
     win_radius: f32,
-    light_window: bool,
     fg_alpha: f32,
     cover_alpha: f32,
     cover_vis: f32,
@@ -82,44 +77,48 @@ pub(super) fn paint_cover_stage(
     let shadows: &[BoxShadow] = if plan.mode == Mode::Album || !plan.display.cover_shadow {
         &[]
     } else if matches!(plan.mode, Mode::Mini | Mode::Lyrics) {
-        let s_k = if light_window { 0.55 } else { 1.0 };
         &[
             BoxShadow::new(
                 px(0.0),
                 px(cover.w * 0.032),
-                Hsla::from(rgb(0x000000)).opacity(0.32 * s_k * cover_alpha),
+                Hsla::from(rgb(0x000000)).opacity(0.32 * cover_alpha),
             )
             .blur_radius(px(cover.w * 0.072)),
             BoxShadow::new(
                 px(0.0),
                 px(cover.w * 0.014),
-                Hsla::from(rgb(0x000000)).opacity(0.24 * s_k * cover_alpha),
+                Hsla::from(rgb(0x000000)).opacity(0.24 * cover_alpha),
             )
             .blur_radius(px(cover.w * 0.028)),
             BoxShadow::new(
                 px(0.0),
                 px(cover.w * 0.005),
-                Hsla::from(rgb(0x000000)).opacity(0.20 * s_k * cover_alpha),
+                Hsla::from(rgb(0x000000)).opacity(0.20 * cover_alpha),
             )
             .blur_radius(px(cover.w * 0.009)),
         ]
     } else {
-        // Two-tier soft sleeve elevation: fewer overlapping 8-bit passes reduce banding
-        // and grey haze while keeping a grounded contact edge.
-        let s_k = if light_window { 0.50 } else { 1.0 };
+        // Three-tier physical sleeve elevation: wide ambient aura, directional
+        // key shadow, and crisp contact shadow for tangible 3D depth.
         &[
             BoxShadow::new(
                 px(0.0),
-                px(cover.w * 0.036),
-                Hsla::from(rgb(0x000000)).opacity(0.30 * s_k * cover_alpha),
+                px(cover.w * 0.055),
+                Hsla::from(rgb(0x000000)).opacity(0.48 * cover_alpha),
             )
-            .blur_radius(px(cover.w * 0.072)),
+            .blur_radius(px(cover.w * 0.110)),
             BoxShadow::new(
                 px(0.0),
-                px(cover.w * 0.010),
-                Hsla::from(rgb(0x000000)).opacity(0.24 * s_k * cover_alpha),
+                px(cover.w * 0.026),
+                Hsla::from(rgb(0x000000)).opacity(0.38 * cover_alpha),
             )
-            .blur_radius(px(cover.w * 0.018)),
+            .blur_radius(px(cover.w * 0.042)),
+            BoxShadow::new(
+                px(0.0),
+                px(cover.w * 0.008),
+                Hsla::from(rgb(0x000000)).opacity(0.32 * cover_alpha),
+            )
+            .blur_radius(px(cover.w * 0.012)),
         ]
     };
     window.paint_drop_shadows(
@@ -213,11 +212,7 @@ pub(super) fn paint_cover_stage(
             cover.h,
             radius,
             0.85,
-            if light_window {
-                Hsla::from(rgb(0x0F_17_2A)).opacity(0.14 * cover_alpha)
-            } else {
-                Hsla::from(rgb(0xFF_FF_FF)).opacity(0.18 * cover_alpha)
-            },
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.18 * cover_alpha),
         );
     }
 }

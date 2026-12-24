@@ -403,24 +403,12 @@ impl PlayerView {
                         .clamp(0.0, 0.96);
                         panel.set_lens_liquid(scale, lens_alpha, swell_c, false);
                     } else {
-                        let light_lens = self.display.theme_mode == model::ThemeMode::Light
-                            && !self.display.immersion_background
-                            && render_mode == Mode::Window;
-                        if light_lens {
-                            panel.set_tint(
-                                [0.96, 0.975, 1.0],
-                                0.09,
-                                [1.0, 1.0, 1.0, 0.90],
-                                [0.12, 0.17, 0.26, 0.50],
-                            );
-                        } else {
-                            panel.set_tint(
-                                [0.97, 0.985, 1.0],
-                                0.04,
-                                [1.0, 1.0, 1.0, 0.42],
-                                [0.60, 0.68, 0.82, 0.16],
-                            );
-                        }
+                        panel.set_tint(
+                            [0.97, 0.985, 1.0],
+                            0.04,
+                            [1.0, 1.0, 1.0, 0.42],
+                            [0.60, 0.68, 0.82, 0.16],
+                        );
                         let swell_b = (press * 0.85).clamp(0.0, 1.0);
                         let lens_alpha = (press * 1.15).clamp(0.0, 0.96);
                         panel.set_lens_liquid(scale, lens_alpha, swell_b, false);

@@ -33,15 +33,8 @@ pub(super) fn paint_frame(
     _picked: usize,
     volume_value: f64,
 ) {
-    let light_window = plan.display.theme_mode == model::ThemeMode::Light
-        && !plan.immersion
-        && plan.mode == Mode::Window;
     let light_panel = plan.display.theme_mode == model::ThemeMode::Light;
-    chrome::set_light_theme(if plan.settings_only {
-        light_panel
-    } else {
-        light_window
-    });
+    chrome::set_light_theme(plan.settings_only && light_panel);
     let feedback = |key: Hot| {
         plan.feedback
             .iter()
@@ -63,7 +56,7 @@ pub(super) fn paint_frame(
     };
 
     if !plan.settings_only {
-        stage::paint_backdrop(window, plan, win_radius, light_window);
+        stage::paint_backdrop(window, plan, win_radius);
         let fg_alpha = plan.content_alpha.clamp(0.0, 1.0);
         let cg_alpha = plan.chrome_alpha.clamp(0.0, 1.0);
         if fg_alpha > 0.005 {
@@ -84,7 +77,6 @@ pub(super) fn paint_frame(
                 cx,
                 plan,
                 win_radius,
-                light_window,
                 fg_alpha,
                 cover_alpha,
                 cover_vis,
@@ -105,7 +97,6 @@ pub(super) fn paint_frame(
             chrome_stage::paint_playbar_and_scrollbar(
                 window,
                 plan,
-                light_window,
                 light_panel,
                 cg_alpha,
                 cover_alpha,
@@ -117,7 +108,6 @@ pub(super) fn paint_frame(
                 window,
                 cx,
                 plan,
-                light_window,
                 light_panel,
                 cg_alpha,
                 cover_alpha,

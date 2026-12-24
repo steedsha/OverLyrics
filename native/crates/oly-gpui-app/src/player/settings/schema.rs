@@ -159,7 +159,7 @@ pub(super) fn ai_models_for(provider: &str) -> &'static [(&'static str, &'static
 /// Delayed explanatory tooltip copy for technical/non-obvious settings.
 pub fn item_tooltip(key: &str) -> Option<&'static str> {
     match key {
-        "themeMode" => Some("控制主窗与浮层面板的明暗配色；未开启实时桌面折射时自动跟随系统深浅色，开启折射后可选择液态玻璃。"),
+        "themeMode" => Some("控制浮层面板与设置窗口的明暗配色（不影响主窗口）；未开启实时桌面折射时自动跟随系统深浅色，开启折射后可选择液态玻璃。"),
         "ddaGlassStyle" => Some("开启实时桌面折射后，切换主窗口玻璃的光学质感（清透、柔雾、透镜、棱镜）。"),
         "autoHideWindowControls" => Some("开启后，主窗口与全屏模式下鼠标静止 3 秒时自动淡出底部进度条与控制图标，移动鼠标或打开面板时立即唤醒。"),
         "hdCoverUpgrade" => Some("原封面分辨率较低或缺失时自动检索高清静态封面。"),

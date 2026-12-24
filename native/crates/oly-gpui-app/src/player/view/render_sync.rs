@@ -610,7 +610,7 @@ impl PlayerView {
     pub(super) fn step_dda_refraction(
         &mut self,
         m: &Metrics,
-        render_mode: Mode,
+        _render_mode: Mode,
         scale: f32,
         immersion: bool,
         render_fullscreen: bool,
@@ -713,11 +713,6 @@ impl PlayerView {
                 } else {
                     8.0
                 };
-                let dda_window_mode = if matches!(render_mode, Mode::Mini | Mode::Lyrics | Mode::Album) {
-                    oly_ui::theme::ThemeMode::Clear
-                } else {
-                    self.display.theme_mode.to_ui()
-                };
                 crate::player::ui_v2::ensure_window_glass_spec(
                     &mut self.glass.dda_window,
                     window,
@@ -725,10 +720,7 @@ impl PlayerView {
                     m.win_h,
                     win_r,
                     scale,
-                    oly_ui::glass::FigmaGlassSpec::for_window_dda(
-                        self.display.dda_glass_style,
-                        dda_window_mode,
-                    ),
+                    oly_ui::glass::FigmaGlassSpec::for_window_dda(self.display.dda_glass_style),
                     self.mode_transition.is_some(),
                     1.0,
                 )

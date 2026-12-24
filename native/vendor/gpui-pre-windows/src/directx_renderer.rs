@@ -62,6 +62,9 @@ pub(crate) struct DirectXRenderer {
     /// meaning we lost all the allocated gpu textures and scene resources.
     skip_draws: bool,
 
+    /// Cached offscreen textures for blurred shadow batches.
+    shadow_cache: ShadowCache,
+
     // Optional scRGB 16-bit floating-point HDR presentation state (opt-in per window).
     hdr_enabled: bool,
     hdr_sdr_white_scale: f32,
@@ -229,6 +232,7 @@ impl DirectXRenderer {
             width: 1,
             height: 1,
             surfaces: SurfaceTextureRegistry::new(),
+            shadow_cache: ShadowCache::new(),
             skip_draws: false,
             hdr_enabled: false,
             hdr_sdr_white_scale: 2.5,
@@ -305,6 +309,17 @@ impl DirectXRenderer {
         self.direct_composition.is_none()
     }
 
+    fn current_global_params(&self, width: f32, height: f32) -> GlobalParams {
+        GlobalParams {
+            gamma_ratios: self.font_info.gamma_ratios,
+            viewport_size: [width, height],
+            grayscale_enhanced_contrast: self.font_info.grayscale_enhanced_contrast,
+            subpixel_enhanced_contrast: self.font_info.subpixel_enhanced_contrast,
+            is_bgr: self.font_info.is_bgr as u32,
+            _pad: [0; 3],
+        }
+    }
+
     fn pre_draw(&self, clear_color: &[f32; 4]) -> Result<()> {
         let resources = self.resources.as_ref().expect("resources missing");
         let device_context = &self
@@ -315,14 +330,7 @@ impl DirectXRenderer {
         update_buffer(
             device_context,
             self.globals.global_params_buffer.as_ref().unwrap(),
-            &[GlobalParams {
-                gamma_ratios: self.font_info.gamma_ratios,
-                viewport_size: [resources.viewport.Width, resources.viewport.Height],
-                grayscale_enhanced_contrast: self.font_info.grayscale_enhanced_contrast,
-                subpixel_enhanced_contrast: self.font_info.subpixel_enhanced_contrast,
-                is_bgr: self.font_info.is_bgr as u32,
-                _pad: [0; 3],
-            }],
+            &[self.current_global_params(resources.viewport.Width, resources.viewport.Height)],
         )?;
         unsafe {
             device_context.ClearRenderTargetView(
@@ -427,6 +435,7 @@ impl DirectXRenderer {
             self.direct_composition.take();
             // Every uploaded texture lived on the lost device.
             self.surfaces.clear();
+            self.shadow_cache.clear();
             self.devices.take();
         }
 
@@ -513,7 +522,10 @@ impl DirectXRenderer {
                 .as_ref()
                 .map(|annotation| Annotation::new(annotation, HSTRING::from(batch.label())));
             match batch {
-                PrimitiveBatch::Shadows(range) => self.draw_shadows(range.start, range.len()),
+                PrimitiveBatch::Shadows(range) => {
+                    let (start, len) = (range.start, range.len());
+                    self.draw_shadows_cached(&scene.shadows[range], start, len)
+                }
                 PrimitiveBatch::Quads(range) => self.draw_quads(range.start, range.len()),
                 PrimitiveBatch::Paths(range) => {
                     let paths = &scene.paths[range];
@@ -747,6 +759,159 @@ impl DirectXRenderer {
             start as u32,
             len as u32,
         )
+    }
+
+    fn draw_shadows_cached(
+        &mut self,
+        shadows: &[Shadow],
+        start: usize,
+        len: usize,
+    ) -> Result<()> {
+        if len == 0 {
+            return Ok(());
+        }
+        let (vp_w, vp_h, format) = {
+            let resources = self.resources.as_ref().context("resources missing")?;
+            let format = if resources.hdr_active {
+                HDR_RENDER_TARGET_FORMAT
+            } else {
+                RENDER_TARGET_FORMAT
+            };
+            (resources.viewport.Width, resources.viewport.Height, format)
+        };
+        let Some(plan) = build_shadow_cache_plan(shadows, vp_w, vp_h, format) else {
+            return self.draw_shadows(start, len);
+        };
+        let main_global_params = self.current_global_params(vp_w, vp_h);
+        let devices = self.devices.as_ref().context("devices missing")?;
+        let resources = self.resources.as_ref().context("resources missing")?;
+        let ctx = &devices.device_context;
+        let batch_params = self
+            .globals
+            .batch_params_buffer
+            .as_ref()
+            .context("batch params buffer missing")?;
+        let global_params = self
+            .globals
+            .global_params_buffer
+            .as_ref()
+            .context("global params buffer missing")?;
+
+        let srv = if let Some(pos) = self
+            .shadow_cache
+            .entries
+            .iter()
+            .position(|entry| entry.key == plan.key)
+        {
+            let entry = self.shadow_cache.entries.remove(pos);
+            let srv = entry.srv.clone();
+            self.shadow_cache.entries.push(entry);
+            srv
+        } else {
+            // Reuse an evicted texture when dimensions/format match.
+            let reuse = if self.shadow_cache.entries.len() >= MAX_SHADOW_CACHE_ENTRIES {
+                let evicted = self.shadow_cache.entries.remove(0);
+                (evicted.key.width == plan.width
+                    && evicted.key.height == plan.height
+                    && evicted.key.format == plan.format)
+                    .then_some((evicted.tex, evicted.rtv, evicted.srv))
+            } else {
+                None
+            };
+            let (tex, rtv, srv) = if let Some(existing) = reuse {
+                existing
+            } else {
+                create_shadow_cache_target(&devices.device, plan.width, plan.height, format)?
+            };
+            let buf_srv = self.shadow_cache.upload_shadows(&devices.device, ctx, &plan.shifted)?;
+            let offscreen_vp = D3D11_VIEWPORT {
+                TopLeftX: 0.0,
+                TopLeftY: 0.0,
+                Width: plan.width as f32,
+                Height: plan.height as f32,
+                MinDepth: 0.0,
+                MaxDepth: 1.0,
+            };
+            let cache_global_params =
+                GlobalParams {
+                    gamma_ratios: main_global_params.gamma_ratios,
+                    viewport_size: [plan.width as f32, plan.height as f32],
+                    grayscale_enhanced_contrast: main_global_params.grayscale_enhanced_contrast,
+                    subpixel_enhanced_contrast: main_global_params.subpixel_enhanced_contrast,
+                    is_bgr: main_global_params.is_bgr,
+                    _pad: [0; 3],
+                };
+            unsafe {
+                ctx.ClearRenderTargetView(&rtv, &[0.0; 4]);
+                ctx.OMSetRenderTargets(Some(&[Some(rtv.clone())]), None);
+                ctx.RSSetViewports(Some(slice::from_ref(&offscreen_vp)));
+            }
+            update_buffer(ctx, global_params, &[cache_global_params])?;
+            update_batch_start(ctx, batch_params, 0)?;
+            set_pipeline_state(
+                ctx,
+                &[Some(buf_srv)],
+                D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP,
+                &self.pipelines.shadow_pipeline.vertex,
+                &self.pipelines.shadow_pipeline.fragment,
+                &self.pipelines.shadow_pipeline.blend_state,
+            );
+            unsafe {
+                ctx.DrawInstanced(4, plan.shifted.len() as u32, 0, 0);
+                // Restore main render target, viewport, and global params.
+                ctx.OMSetRenderTargets(Some(slice::from_ref(&resources.render_target_view)), None);
+                ctx.RSSetViewports(Some(slice::from_ref(&resources.viewport)));
+            }
+            update_buffer(ctx, global_params, &[main_global_params])?;
+            let out_srv = srv.clone();
+            self.shadow_cache.entries.push(ShadowCacheEntry {
+                key: plan.key,
+                tex,
+                rtv,
+                srv,
+            });
+            out_srv
+        };
+
+        let instance = SurfaceInstance {
+            order: 0,
+            corner_radius: 0.0,
+            bounds: Bounds {
+                origin: point(ScaledPixels(plan.ox as f32), ScaledPixels(plan.oy as f32)),
+                size: size(ScaledPixels(plan.width as f32), ScaledPixels(plan.height as f32)),
+            },
+            content_mask: ContentMask {
+                bounds: Bounds {
+                    origin: point(ScaledPixels(0.0), ScaledPixels(0.0)),
+                    size: size(ScaledPixels(vp_w), ScaledPixels(vp_h)),
+                },
+            },
+            opacity: 1.0,
+            _pad: 0.0,
+        };
+        self.pipelines
+            .surface_pipeline
+            .update_buffer(&devices.device, ctx, slice::from_ref(&instance))?;
+        update_batch_start(ctx, batch_params, 0)?;
+        // Cached shadow texture holds premultiplied RGBA from shadow_pipeline's blend state.
+        set_pipeline_state(
+            ctx,
+            slice::from_ref(&self.pipelines.surface_pipeline.view),
+            D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP,
+            &self.pipelines.surface_pipeline.vertex,
+            &self.pipelines.surface_pipeline.fragment,
+            &self.pipelines.path_sprite_pipeline.blend_state,
+        );
+        unsafe {
+            let srvs = [Some(srv)];
+            let samplers = slice::from_ref(&self.globals.sampler);
+            ctx.PSSetSamplers(0, Some(samplers));
+            ctx.VSSetShaderResources(0, Some(&srvs));
+            ctx.PSSetShaderResources(0, Some(&srvs));
+            ctx.DrawInstanced(4, 1, 0, 0);
+            ctx.PSSetShaderResources(0, Some(&[None]));
+        }
+        Ok(())
     }
 
     fn draw_quads(&mut self, start: usize, len: usize) -> Result<()> {
@@ -1697,6 +1862,315 @@ struct SurfaceInstance {
     content_mask: ContentMask<ScaledPixels>,
     opacity: f32,
     _pad: f32,
+}
+
+const MAX_SHADOW_CACHE_ENTRIES: usize = 4;
+const MAX_SHADOW_CACHE_BATCH: usize = 8;
+const MAX_SHADOW_CACHE_DIM: u32 = 4096;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ShadowCacheKey {
+    width: u32,
+    height: u32,
+    format: u32,
+    data: Vec<u8>,
+}
+
+struct ShadowCacheEntry {
+    key: ShadowCacheKey,
+    tex: ID3D11Texture2D,
+    rtv: ID3D11RenderTargetView,
+    srv: ID3D11ShaderResourceView,
+}
+
+struct ShadowCache {
+    entries: Vec<ShadowCacheEntry>,
+    buffer: Option<(ID3D11Buffer, ID3D11ShaderResourceView, usize)>,
+}
+
+impl ShadowCache {
+    fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+            buffer: None,
+        }
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.buffer = None;
+    }
+
+    fn upload_shadows(
+        &mut self,
+        device: &ID3D11Device,
+        ctx: &ID3D11DeviceContext,
+        shadows: &[Shadow],
+    ) -> Result<ID3D11ShaderResourceView> {
+        let need = shadows.len();
+        let realloc = self
+            .buffer
+            .as_ref()
+            .is_none_or(|(_, _, cap)| *cap < need);
+        if realloc {
+            let cap = need.next_power_of_two().max(MAX_SHADOW_CACHE_BATCH);
+            let buf = create_buffer(device, std::mem::size_of::<Shadow>(), cap)?;
+            let srv = create_buffer_view(device, &buf)?
+                .context("shadow cache buffer SRV missing")?;
+            self.buffer = Some((buf, srv, cap));
+        }
+        let (buf, srv, _) = self.buffer.as_ref().unwrap();
+        update_buffer(ctx, buf, shadows)?;
+        Ok(srv.clone())
+    }
+}
+
+struct ShadowCachePlan {
+    key: ShadowCacheKey,
+    ox: i32,
+    oy: i32,
+    width: u32,
+    height: u32,
+    format: u32,
+    shifted: Vec<Shadow>,
+}
+
+fn push_f32_key(out: &mut Vec<u8>, v: f32) {
+    let bits = if v == 0.0 { 0.0f32.to_bits() } else { v.to_bits() };
+    out.extend_from_slice(&bits.to_le_bytes());
+}
+
+fn push_bounds_key(out: &mut Vec<u8>, b: Bounds<ScaledPixels>) {
+    push_f32_key(out, b.origin.x.0);
+    push_f32_key(out, b.origin.y.0);
+    push_f32_key(out, b.size.width.0);
+    push_f32_key(out, b.size.height.0);
+}
+
+fn push_corners_key(out: &mut Vec<u8>, c: Corners<ScaledPixels>) {
+    push_f32_key(out, c.top_left.0);
+    push_f32_key(out, c.top_right.0);
+    push_f32_key(out, c.bottom_right.0);
+    push_f32_key(out, c.bottom_left.0);
+}
+
+fn build_shadow_cache_plan(
+    shadows: &[Shadow],
+    vp_w: f32,
+    vp_h: f32,
+    format: DXGI_FORMAT,
+) -> Option<ShadowCachePlan> {
+    if shadows.is_empty() || shadows.len() > MAX_SHADOW_CACHE_BATCH {
+        return None;
+    }
+    if !shadows.iter().any(|s| s.blur_radius.0 > 0.0) {
+        return None;
+    }
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for s in shadows {
+        let (x0, y0, x1, y1) = if s.inset != 0 {
+            (
+                s.element_bounds.origin.x.0,
+                s.element_bounds.origin.y.0,
+                s.element_bounds.origin.x.0 + s.element_bounds.size.width.0,
+                s.element_bounds.origin.y.0 + s.element_bounds.size.height.0,
+            )
+        } else {
+            let margin = 3.0 * s.blur_radius.0.max(0.0);
+            (
+                s.bounds.origin.x.0 - margin,
+                s.bounds.origin.y.0 - margin,
+                s.bounds.origin.x.0 + s.bounds.size.width.0 + margin,
+                s.bounds.origin.y.0 + s.bounds.size.height.0 + margin,
+            )
+        };
+        let cx0 = s.content_mask.bounds.origin.x.0;
+        let cy0 = s.content_mask.bounds.origin.y.0;
+        let cx1 = cx0 + s.content_mask.bounds.size.width.0;
+        let cy1 = cy0 + s.content_mask.bounds.size.height.0;
+        let lx = x0.max(cx0);
+        let ly = y0.max(cy0);
+        let rx = x1.min(cx1);
+        let ry = y1.min(cy1);
+        if lx < rx && ly < ry {
+            min_x = min_x.min(lx);
+            min_y = min_y.min(ly);
+            max_x = max_x.max(rx);
+            max_y = max_y.max(ry);
+        }
+    }
+    if !min_x.is_finite() || !min_y.is_finite() || !max_x.is_finite() || !max_y.is_finite() {
+        return None;
+    }
+    let min_x = min_x.max(0.0);
+    let min_y = min_y.max(0.0);
+    let max_x = max_x.min(vp_w);
+    let max_y = max_y.min(vp_h);
+    if min_x >= max_x || min_y >= max_y {
+        return None;
+    }
+    let ox = min_x.floor() as i32;
+    let oy = min_y.floor() as i32;
+    let width = (max_x.ceil() as i32 - ox).max(0) as u32;
+    let height = (max_y.ceil() as i32 - oy).max(0) as u32;
+    if width == 0 || height == 0 || width > MAX_SHADOW_CACHE_DIM || height > MAX_SHADOW_CACHE_DIM {
+        return None;
+    }
+    let dx = ox as f32;
+    let dy = oy as f32;
+    let mut shifted = Vec::with_capacity(shadows.len());
+    let mut data = Vec::with_capacity(shadows.len() * 96);
+    for s in shadows {
+        let mut t = *s;
+        t.order = 0;
+        t.pad = 0;
+        t.bounds.origin.x.0 -= dx;
+        t.bounds.origin.y.0 -= dy;
+        t.content_mask.bounds.origin.x.0 -= dx;
+        t.content_mask.bounds.origin.y.0 -= dy;
+        push_f32_key(&mut data, t.blur_radius.0);
+        push_bounds_key(&mut data, t.bounds);
+        push_corners_key(&mut data, t.corner_radii);
+        push_bounds_key(&mut data, t.content_mask.bounds);
+        push_f32_key(&mut data, t.color.h);
+        push_f32_key(&mut data, t.color.s);
+        push_f32_key(&mut data, t.color.l);
+        push_f32_key(&mut data, t.color.a);
+        if t.inset != 0 {
+            t.element_bounds.origin.x.0 -= dx;
+            t.element_bounds.origin.y.0 -= dy;
+            push_bounds_key(&mut data, t.element_bounds);
+            push_corners_key(&mut data, t.element_corner_radii);
+        }
+        data.extend_from_slice(&t.inset.to_le_bytes());
+        shifted.push(t);
+    }
+    let fmt = format.0 as u32;
+    Some(ShadowCachePlan {
+        key: ShadowCacheKey {
+            width,
+            height,
+            format: fmt,
+            data,
+        },
+        ox,
+        oy,
+        width,
+        height,
+        format: fmt,
+        shifted,
+    })
+}
+
+fn create_shadow_cache_target(
+    device: &ID3D11Device,
+    width: u32,
+    height: u32,
+    format: DXGI_FORMAT,
+) -> Result<(ID3D11Texture2D, ID3D11RenderTargetView, ID3D11ShaderResourceView)> {
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: width.max(1),
+        Height: height.max(1),
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: format,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: (D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE).0 as u32,
+        CPUAccessFlags: 0,
+        MiscFlags: 0,
+    };
+    let mut tex = None;
+    unsafe {
+        device
+            .CreateTexture2D(&desc, None, Some(&mut tex))
+            .context("creating shadow cache texture")?;
+    }
+    let tex = tex.context("shadow cache texture missing")?;
+    let mut rtv = None;
+    let mut srv = None;
+    unsafe {
+        device
+            .CreateRenderTargetView(&tex, None, Some(&mut rtv))
+            .context("creating shadow cache RTV")?;
+        device
+            .CreateShaderResourceView(&tex, None, Some(&mut srv))
+            .context("creating shadow cache SRV")?;
+    }
+    Ok((
+        tex,
+        rtv.context("shadow cache RTV missing")?,
+        srv.context("shadow cache SRV missing")?,
+    ))
+}
+
+#[cfg(test)]
+mod shadow_cache_tests {
+    use super::*;
+
+    fn sample_shadow(x: f32, y: f32, blur: f32) -> Shadow {
+        Shadow {
+            order: 0,
+            blur_radius: ScaledPixels(blur),
+            bounds: Bounds {
+                origin: point(ScaledPixels(x), ScaledPixels(y)),
+                size: size(ScaledPixels(200.0), ScaledPixels(200.0)),
+            },
+            corner_radii: Corners::all(ScaledPixels(12.0)),
+            content_mask: ContentMask {
+                bounds: Bounds {
+                    origin: point(ScaledPixels(0.0), ScaledPixels(0.0)),
+                    size: size(ScaledPixels(1920.0), ScaledPixels(1080.0)),
+                },
+            },
+            color: Hsla {
+                h: 0.0,
+                s: 0.0,
+                l: 0.0,
+                a: 0.4,
+            },
+            element_bounds: Bounds::default(),
+            element_corner_radii: Corners::default(),
+            inset: 0,
+            pad: 0,
+        }
+    }
+
+    #[core::prelude::v1::test]
+    fn skips_zero_blur_and_empty_batches() {
+        assert!(build_shadow_cache_plan(&[], 1920.0, 1080.0, RENDER_TARGET_FORMAT).is_none());
+        let s = sample_shadow(100.0, 100.0, 0.0);
+        assert!(build_shadow_cache_plan(&[s], 1920.0, 1080.0, RENDER_TARGET_FORMAT).is_none());
+    }
+
+    #[core::prelude::v1::test]
+    fn integer_translation_reuses_cache_key_when_unclipped() {
+        let mut s1 = sample_shadow(100.0, 100.0, 20.0);
+        s1.content_mask.bounds.origin = point(ScaledPixels(10.0), ScaledPixels(20.0));
+        let mut s2 = sample_shadow(140.0, 125.0, 20.0);
+        s2.content_mask.bounds.origin = point(ScaledPixels(50.0), ScaledPixels(45.0));
+        let p1 = build_shadow_cache_plan(&[s1], 1920.0, 1080.0, RENDER_TARGET_FORMAT).unwrap();
+        let p2 = build_shadow_cache_plan(&[s2], 1920.0, 1080.0, RENDER_TARGET_FORMAT).unwrap();
+        assert_eq!(p1.key, p2.key);
+        assert_eq!(p2.ox - p1.ox, 40);
+        assert_eq!(p2.oy - p1.oy, 25);
+    }
+
+    #[core::prelude::v1::test]
+    fn subpixel_offset_changes_key_and_clamps_to_viewport() {
+        let s1 = sample_shadow(-10.0, 100.0, 20.0);
+        let s2 = sample_shadow(-9.5, 100.0, 20.0);
+        let p1 = build_shadow_cache_plan(&[s1], 1920.0, 1080.0, RENDER_TARGET_FORMAT).unwrap();
+        let p2 = build_shadow_cache_plan(&[s2], 1920.0, 1080.0, RENDER_TARGET_FORMAT).unwrap();
+        assert_eq!(p1.ox, 0);
+        assert_ne!(p1.key, p2.key);
+    }
 }
 
 /// GPU textures uploaded by the application for compositing as surfaces.

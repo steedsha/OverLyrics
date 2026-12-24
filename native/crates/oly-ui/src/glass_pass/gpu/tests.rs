@@ -94,18 +94,18 @@ fn the_params_block_serialises_in_declaration_order() {
 
 #[test]
 fn glass_roles_and_lens_preserve_optical_hierarchy() {
+    let clear = FigmaGlassSpec::for_window_dda(WindowGlassStyle::Clear);
+    let frost = FigmaGlassSpec::for_window_dda(WindowGlassStyle::Frost);
+    let lens = FigmaGlassSpec::for_window_dda(WindowGlassStyle::Lens);
+    let prism = FigmaGlassSpec::for_window_dda(WindowGlassStyle::Prism);
+    assert_eq!(clear.frost_radius, 0.0);
+    assert!(frost.frost_radius > clear.frost_radius && frost.refraction == 0.0);
+    assert!(lens.frost_radius > frost.frost_radius && lens.refraction >= 0.99);
+    assert!(prism.dispersion > clear.dispersion && prism.splay >= 0.99);
     for mode in [ThemeMode::Light, ThemeMode::Dark, ThemeMode::Clear] {
         let win = FigmaGlassSpec::for_role(GlassRole::Window, mode);
         let pop = FigmaGlassSpec::for_role(GlassRole::Popover, mode);
         let modal = FigmaGlassSpec::for_role(GlassRole::Modal, mode);
-        let clear = FigmaGlassSpec::for_window_dda(WindowGlassStyle::Clear, mode);
-        let frost = FigmaGlassSpec::for_window_dda(WindowGlassStyle::Frost, mode);
-        let lens = FigmaGlassSpec::for_window_dda(WindowGlassStyle::Lens, mode);
-        let prism = FigmaGlassSpec::for_window_dda(WindowGlassStyle::Prism, mode);
-        assert_eq!(clear.frost_radius, 0.0);
-        assert!(frost.frost_radius > clear.frost_radius && frost.refraction == 0.0);
-        assert!(lens.frost_radius > frost.frost_radius && lens.refraction >= 0.99);
-        assert!(prism.dispersion > clear.dispersion && prism.splay >= 0.99);
         assert!(modal.frost_radius > pop.frost_radius);
         assert!(pop.frost_radius > win.frost_radius);
         assert_eq!(win.drop1_alpha, 0.0);
@@ -190,7 +190,7 @@ fn frosted_blur_keeps_full_resolution_and_clear_releases_scratch() {
 
     // ClearCrystal skips blur and releases scratch targets immediately.
     renderer.set_figma_glass(
-        Some(FigmaGlassSpec::for_window_dda(WindowGlassStyle::Clear, ThemeMode::Clear)),
+        Some(FigmaGlassSpec::for_window_dda(WindowGlassStyle::Clear)),
         1.0,
     );
     let mut clear_mat = frosted_mat;

@@ -157,6 +157,21 @@ impl Default for FusionFrame {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct FusionCacheKey {
+    bg_epoch: u64,
+    motion_active: bool,
+    motion_pts_ms: Option<i64>,
+    motion_track_gen: Option<u64>,
+    static_cover_gen: Option<u64>,
+    has_poster_b: bool,
+    hdr_16f: bool,
+    /// `PosterBlendParams` with `motion[0]` (`sim_sec`) zeroed so idle zoom steps at 60 Hz
+    /// alongside `bg_epoch`, and smoothed luma/spill fields quantized to 1/1000 to prevent
+    /// asymptotic f32 creep from forcing 239 Hz full-res redraws.
+    params_key: [u8; 96],
+}
+
 /// Everything that draws into the window through a registered surface.
 pub struct PlayerScene {
     device: VideoDevice,
@@ -173,6 +188,7 @@ pub struct PlayerScene {
     fusion_smoother: FusionSmoother,
     video_sync: VideoColorSync,
     fusion_active_output: bool,
+    last_fusion_key: Option<FusionCacheKey>,
     hdr_16f: bool,
     bg_texture_gen: u64,
     audio: Option<AudioMonitor>,
@@ -222,6 +238,7 @@ impl PlayerScene {
             fusion_smoother: FusionSmoother::default(),
             video_sync: VideoColorSync::default(),
             fusion_active_output: false,
+            last_fusion_key: None,
             hdr_16f: false,
             bg_texture_gen: 1,
             audio: None,
@@ -343,6 +360,7 @@ impl PlayerScene {
     /// Reclaims the full-resolution Fusion output texture (up to ~33 MB at 4K)
     /// while the window is hidden or wallpaper-sleeping.
     pub fn reclaim_fusion_output(&mut self) {
+        self.last_fusion_key = None;
         if self.fusion.take().is_some() || self.fusion_active_output {
             self.fusion_active_output = false;
             self.bg_texture_gen = self.bg_texture_gen.wrapping_add(1);
@@ -563,6 +581,7 @@ impl PlayerScene {
 
     /// Drop the motion cover's decoder when the track changes.
     pub fn clear_motion(&mut self) {
+        self.last_fusion_key = None;
         if let Some(video) = self.video.as_mut() {
             video.decoder.release();
         }

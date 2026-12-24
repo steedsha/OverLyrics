@@ -19,7 +19,7 @@ use oly_contracts::MediaMs;
 use oly_contracts::video::video_nv12_bytes;
 use windows::core::Interface;
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_BIND_SHADER_RESOURCE, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, ID3D11Device,
+    D3D11_BIND_SHADER_RESOURCE, D3D11_BOX, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, ID3D11Device,
     ID3D11DeviceContext, ID3D11Texture2D,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_NV12, DXGI_SAMPLE_DESC};
@@ -32,10 +32,10 @@ use windows::Win32::Media::MediaFoundation::{
     MF_SOURCE_READERF_ENDOFSTREAM, MF_SOURCE_READERF_ERROR,
     MF_SOURCE_READER_D3D_MANAGER, MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_LOW_LATENCY,
     MF_SOURCE_READER_MEDIASOURCE,
-    MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE,
-    MF_MT_TRANSFER_FUNCTION,
+    MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_GEOMETRIC_APERTURE,
+    MF_MT_MAJOR_TYPE, MF_MT_MINIMUM_DISPLAY_APERTURE, MF_MT_SUBTYPE, MF_MT_TRANSFER_FUNCTION,
     MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_YUV_MATRIX, MFSTARTUP_LITE, MF_VERSION, MFMediaType_Video,
-    MFVideoFormat_NV12, MFVideoTransFunc_709, MFVideoTransFunc_Unknown,
+    MFVideoArea, MFVideoFormat_NV12, MFVideoTransFunc_709, MFVideoTransFunc_Unknown,
     MFVideoTransferMatrix_BT601, MFVideoTransferMatrix_BT709, MFVideoTransferMatrix_Unknown,
 };
 use windows::Win32::System::Com::StructuredStorage::{
@@ -84,8 +84,14 @@ pub struct VideoColourInfo {
 /// The stream facts the decoder publishes on open.
 #[derive(Clone, Debug)]
 pub struct StreamInfo {
+    /// Visible display width after cropping any macroblock padding aperture.
     pub width: u32,
+    /// Visible display height after cropping any macroblock padding aperture.
     pub height: u32,
+    pub coded_width: u32,
+    pub coded_height: u32,
+    pub crop_x: u32,
+    pub crop_y: u32,
     pub default_stride: u32,
     pub fps_num: u32,
     pub fps_den: u32,
@@ -282,16 +288,27 @@ impl VideoDecoder {
 
         let frame_size =
             media_type.GetUINT64(&MF_MT_FRAME_SIZE).context("reading MF_MT_FRAME_SIZE")?;
-        let width = (frame_size >> 32) as u32;
-        let height = frame_size as u32;
+        let coded_width = (frame_size >> 32) as u32;
+        let coded_height = frame_size as u32;
+        let aperture = read_video_aperture(&media_type, &MF_MT_MINIMUM_DISPLAY_APERTURE)
+            .or_else(|| read_video_aperture(&media_type, &MF_MT_GEOMETRIC_APERTURE));
+        let (crop_x, crop_y, width, height) =
+            resolve_display_crop(coded_width, coded_height, aperture);
+        log::debug!(
+            "[media] stream frame={}x{} aperture={aperture:?} -> visible={}x{} @ ({crop_x},{crop_y})",
+            coded_width,
+            coded_height,
+            width,
+            height
+        );
         let default_stride = media_type
             .GetUINT32(&MF_MT_DEFAULT_STRIDE)
             .ok()
             .and_then(|raw| {
                 let s = raw as i32;
-                (s > 0 && (s as u32) >= width).then_some(s as u32)
+                (s > 0 && (s as u32) >= coded_width).then_some(s as u32)
             })
-            .unwrap_or(width);
+            .unwrap_or(coded_width);
         let frame_rate =
             media_type.GetUINT64(&MF_MT_FRAME_RATE).context("reading MF_MT_FRAME_RATE")?;
         let fps_num = (frame_rate >> 32) as u32;
@@ -341,6 +358,10 @@ impl VideoDecoder {
         Ok(StreamInfo {
             width,
             height,
+            coded_width,
+            coded_height,
+            crop_x,
+            crop_y,
             default_stride,
             fps_num,
             fps_den,
@@ -630,7 +651,36 @@ impl VideoDecoder {
                 own.context("no own-device texture")?
             }
         };
-        context.CopySubresourceRegion(&own, 0, 0, 0, 0, source, subresource, None);
+        let mut src_desc = D3D11_TEXTURE2D_DESC::default();
+        source.GetDesc(&mut src_desc);
+        let (left, top, copy_w, copy_h) = clamp_nv12_box(
+            info.crop_x,
+            info.crop_y,
+            info.width,
+            info.height,
+            src_desc.Width,
+            src_desc.Height,
+        );
+        let needs_crop =
+            left > 0 || top > 0 || copy_w < src_desc.Width || copy_h < src_desc.Height;
+        let src_box = D3D11_BOX {
+            left,
+            top,
+            front: 0,
+            right: left + copy_w,
+            bottom: top + copy_h,
+            back: 1,
+        };
+        context.CopySubresourceRegion(
+            &own,
+            0,
+            0,
+            0,
+            0,
+            source,
+            subresource,
+            needs_crop.then_some(&src_box),
+        );
         Ok(own)
     }
 
@@ -677,17 +727,47 @@ impl VideoDecoder {
         contiguous
             .Lock(&mut ptr, Some(&mut max_len), Some(&mut cur_len))
             .context("locking the NV12 buffer")?;
-        let row_pitch = if (cur_len as u64) >= video_nv12_bytes(info.default_stride, info.height) {
-            info.default_stride
+        let coded_h = info.coded_height.max(info.height);
+        let (row_pitch, plane_h) = if (cur_len as u64) >= video_nv12_bytes(info.default_stride, coded_h) {
+            (info.default_stride, coded_h)
+        } else if (cur_len as u64) >= video_nv12_bytes(info.default_stride, info.height) {
+            (info.default_stride, info.height)
         } else {
-            info.width
+            (info.width, info.height)
         };
-        let needed = video_nv12_bytes(row_pitch, info.height) as usize;
+        let needed = video_nv12_bytes(row_pitch, plane_h) as usize;
         if (cur_len as usize) < needed {
             let _ = contiguous.Unlock();
             anyhow::bail!("the NV12 buffer holds {cur_len} bytes, expected at least {needed}");
         }
-        context.UpdateSubresource(&own, 0, None, ptr as _, row_pitch, 0);
+        let needs_crop = info.crop_x > 0
+            || info.crop_y > 0
+            || info.width < row_pitch
+            || info.height < plane_h;
+        if needs_crop {
+            let (cx, cy, cw, ch) =
+                clamp_nv12_box(info.crop_x, info.crop_y, info.width, info.height, row_pitch, plane_h);
+            let w = cw as usize;
+            let h = ch as usize;
+            let stride = row_pitch as usize;
+            let mut packed = vec![0u8; video_nv12_bytes(cw, ch) as usize];
+            let src = std::slice::from_raw_parts(ptr, cur_len as usize);
+            for row in 0..h {
+                let s = (cy as usize + row) * stride + cx as usize;
+                let d = row * w;
+                packed[d..d + w].copy_from_slice(&src[s..s + w]);
+            }
+            let src_uv_base = plane_h as usize * stride;
+            let dst_uv_base = h * w;
+            for row in 0..(h / 2) {
+                let s = src_uv_base + (cy as usize / 2 + row) * stride + cx as usize;
+                let d = dst_uv_base + row * w;
+                packed[d..d + w].copy_from_slice(&src[s..s + w]);
+            }
+            context.UpdateSubresource(&own, 0, None, packed.as_ptr() as _, cw, 0);
+        } else {
+            context.UpdateSubresource(&own, 0, None, ptr as _, row_pitch, 0);
+        }
         let _ = contiguous.Unlock();
         Ok(own)
     }
@@ -833,4 +913,90 @@ pub fn readback_nv12(
     let luma = bytes[..luma_len].to_vec();
     let chroma = bytes[luma_len..luma_len + pitch * (height as usize / 2)].to_vec();
     Ok((luma, chroma, luma_pitch, chroma_pitch))
+}
+
+unsafe fn read_video_aperture(
+    media_type: &IMFMediaType,
+    key: &windows::core::GUID,
+) -> Option<(i32, i32, i32, i32)> {
+    let mut buf = [0u8; std::mem::size_of::<MFVideoArea>()];
+    let mut size = 0u32;
+    media_type.GetBlob(key, &mut buf, Some(&mut size)).ok()?;
+    if (size as usize) < std::mem::size_of::<MFVideoArea>() {
+        return None;
+    }
+    let area: MFVideoArea = std::ptr::read_unaligned(buf.as_ptr() as *const MFVideoArea);
+    Some((area.OffsetX.value as i32, area.OffsetY.value as i32, area.Area.cx, area.Area.cy))
+}
+
+/// Resolves an even-aligned NV12 visible display crop `(x, y, w, h)` from the
+/// coded frame size and optional MF display aperture (e.g. `1088x1088` -> `1080x1080`).
+fn resolve_display_crop(
+    coded_w: u32,
+    coded_h: u32,
+    aperture: Option<(i32, i32, i32, i32)>,
+) -> (u32, u32, u32, u32) {
+    let Some((ox, oy, aw, ah)) = aperture else {
+        return (0, 0, coded_w, coded_h);
+    };
+    if ox < 0 || oy < 0 || aw <= 0 || ah <= 0 {
+        return (0, 0, coded_w, coded_h);
+    }
+    let (x, y, w, h) = (ox as u32, oy as u32, aw as u32, ah as u32);
+    if x >= coded_w || y >= coded_h {
+        return (0, 0, coded_w, coded_h);
+    }
+    clamp_nv12_box(x, y, w, h, coded_w, coded_h)
+}
+
+/// Clamps an NV12 sub-rectangle onto `bounds_w x bounds_h` with even alignment
+/// so luma and half-resolution chroma planes stay strictly aligned.
+fn clamp_nv12_box(
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+    bounds_w: u32,
+    bounds_h: u32,
+) -> (u32, u32, u32, u32) {
+    let x = (x & !1).min(bounds_w.saturating_sub(2) & !1);
+    let y = (y & !1).min(bounds_h.saturating_sub(2) & !1);
+    let max_w = bounds_w.saturating_sub(x) & !1;
+    let max_h = bounds_h.saturating_sub(y) & !1;
+    let w = (w & !1).min(max_w).max(max_w.min(2));
+    let h = (h & !1).min(max_h).max(max_h.min(2));
+    (x, y, w, h)
+}
+
+#[cfg(test)]
+mod aperture_tests {
+    use super::{clamp_nv12_box, resolve_display_crop};
+
+    #[test]
+    fn crops_1088_macroblock_padding_to_1080() {
+        assert_eq!(
+            resolve_display_crop(1088, 1088, Some((0, 0, 1080, 1080))),
+            (0, 0, 1080, 1080)
+        );
+        assert_eq!(
+            resolve_display_crop(1080, 1080, None),
+            (0, 0, 1080, 1080)
+        );
+    }
+
+    #[test]
+    fn aligns_and_clamps_invalid_or_odd_apertures() {
+        assert_eq!(
+            resolve_display_crop(1088, 1088, Some((1, 3, 1081, 1085))),
+            (0, 2, 1080, 1084)
+        );
+        assert_eq!(
+            resolve_display_crop(1088, 1088, Some((-1, 0, 1080, 1080))),
+            (0, 0, 1088, 1088)
+        );
+        assert_eq!(
+            clamp_nv12_box(10, 10, 2000, 2000, 1088, 1088),
+            (10, 10, 1078, 1078)
+        );
+    }
 }

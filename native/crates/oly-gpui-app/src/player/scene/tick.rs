@@ -32,7 +32,7 @@ impl PlayerScene {
         } else {
             (0.0, 0.0)
         };
-        self.tick_motion(now_ms, lyric_ms, playing, fusion_cfg.pump_motion);
+        let motion_updated = self.tick_motion(now_ms, lyric_ms, playing, fusion_cfg.pump_motion);
 
         if fusion_cfg.cover_fade >= 0.999 {
             self.fusion_prev_cover = None;
@@ -49,6 +49,7 @@ impl PlayerScene {
             playing,
             render_background,
             bg_ready,
+            motion_updated,
             frame_beat_flash,
             frame_beat_wobble,
             fusion_cfg,
@@ -98,7 +99,9 @@ impl PlayerScene {
             self.sim_speed = 0.0;
         }
         self.breath_smooth += (target_breath - self.breath_smooth) * (ease as f32);
-        if is_paused && (self.breath_smooth - target_breath).abs() < 0.004 {
+        if (is_paused && (self.breath_smooth - target_breath).abs() < 0.004)
+            || (!is_paused && (self.breath_smooth - target_breath).abs() < 0.001)
+        {
             self.breath_smooth = target_breath;
         }
         *sim_clock += dt_ms * self.sim_speed;
@@ -126,15 +129,21 @@ impl PlayerScene {
         Ok((beat_flash, beat_wobble))
     }
 
-    fn tick_motion(&mut self, now_ms: f64, lyric_ms: f64, playing: bool, pump_motion: bool) {
+    fn tick_motion(
+        &mut self,
+        now_ms: f64,
+        lyric_ms: f64,
+        playing: bool,
+        pump_motion: bool,
+    ) -> bool {
         let Some(video) = self.video.as_mut() else {
-            return;
+            return false;
         };
         if !pump_motion {
             // Keep playhead paused while decoding is suspended (e.g. Mode::Lyrics)
             // so returning to fullscreen never jumps far past the loop duration.
             video.last_now_ms = None;
-            return;
+            return false;
         }
         let dt = video
             .last_now_ms
@@ -157,10 +166,11 @@ impl PlayerScene {
             (video.playhead_ms - target).abs() >= 0.5 || playing
         };
         if !need_pump {
-            return;
+            return false;
         }
         let device = &self.device;
         let context = &self.context;
+        let mut rendered = false;
         let video_res: Result<()> = (|| {
             video
                 .decoder
@@ -210,6 +220,7 @@ impl PlayerScene {
                         .render_nv12_texture(context, &sample.texture)?;
                     video.last_rendered_pts_ms = Some(pts);
                     video.frame_rendered = true;
+                    rendered = true;
                 }
             }
             if !video.looped {
@@ -225,7 +236,9 @@ impl PlayerScene {
                 video.path.display()
             );
             self.clear_motion();
+            return false;
         }
+        rendered
     }
 
     fn tick_video_color_sync(
@@ -276,11 +289,13 @@ impl PlayerScene {
         playing: bool,
         render_background: bool,
         bg_ready: bool,
+        motion_updated: bool,
         frame_beat_flash: f32,
         frame_beat_wobble: f32,
         fusion_cfg: FusionFrame,
     ) -> Result<()> {
         if !fusion_cfg.enabled {
+            self.last_fusion_key = None;
             // Keep the compiled FusionCompositor alive while immersion background
             // stays active so Classic <-> Fusion toggles never hitch rebuilding
             // D3D11 pipelines or full-res render targets; reclaim only when
@@ -298,6 +313,7 @@ impl PlayerScene {
         let live_motion_ready = self.video.as_ref().is_some_and(|v| v.frame_rendered);
         let has_poster = live_motion_ready || self.fusion_static_cover.is_some();
         if !(render_background && bg_ready && has_poster) {
+            self.last_fusion_key = None;
             if self.fusion_active_output {
                 self.fusion_active_output = false;
                 self.bg_texture_gen = self.bg_texture_gen.wrapping_add(1);
@@ -489,7 +505,27 @@ impl PlayerScene {
             ],
         };
         if let Some(bg) = self.background.as_ref() {
-            comp.render(poster_a_srv, bg.present_srv(), poster_b_srv, params)?;
+            let mut key_params = params;
+            key_params.motion[0] = 0.0;
+            key_params.blend[1] = (key_params.blend[1] * 1000.0).round() * 0.001;
+            key_params.blend[3] = (key_params.blend[3] * 1000.0).round() * 0.001;
+            for c in &mut key_params.spill {
+                *c = (*c * 1000.0).round() * 0.001;
+            }
+            let key = super::FusionCacheKey {
+                bg_epoch: bg.present_epoch(),
+                motion_active: is_motion,
+                motion_pts_ms: self.video.as_ref().and_then(|v| v.last_rendered_pts_ms),
+                motion_track_gen: self.video.as_ref().and_then(|v| v.track_gen),
+                static_cover_gen: self.fusion_static_cover_gen,
+                has_poster_b: poster_b_srv.is_some(),
+                hdr_16f: self.hdr_16f,
+                params_key: key_params.to_bytes(),
+            };
+            if resized_or_new || motion_updated || self.last_fusion_key != Some(key) {
+                comp.render(poster_a_srv, bg.present_srv(), poster_b_srv, params)?;
+                self.last_fusion_key = Some(key);
+            }
             if !self.fusion_active_output || resized_or_new {
                 self.fusion_active_output = true;
                 self.bg_texture_gen = self.bg_texture_gen.wrapping_add(1);

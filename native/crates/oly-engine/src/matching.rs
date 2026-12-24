@@ -196,6 +196,11 @@ pub fn compare_name(a: Option<&str>, b: Option<&str>) -> Option<String> {
     if n1 == n2 {
         return Some(PERFECT.into());
     }
+    if crate::identity::censored_title_match(a, b)
+        == Some(crate::identity::CensorMatch::Partial)
+    {
+        return Some(VERY_HIGH.into());
+    }
     if dash_form(&n1) == dash_form(&n2) {
         return Some(VERY_HIGH.into());
     }
@@ -609,6 +614,23 @@ pub fn score_candidate(track: &Track, cand: &Candidate) -> TrackScore {
         normalized.duration_ms = cand_ms;
     }
     let mut result = compare_track(track, &normalized);
+    let censor_hit = crate::identity::censored_title_match(&track.title, &normalized.title);
+    if censor_hit == Some(crate::identity::CensorMatch::AllWildcard)
+        && result.parts.title.as_deref() == Some(NO_MATCH)
+    {
+        let want = crate::strings::primary_artist(track);
+        let cand_artists = normalized.artist_list().unwrap_or_default();
+        if crate::identity::artist_ok(&cand_artists, &want)
+            && crate::identity::duration_ok(&normalized, track)
+        {
+            let mut patched = normalized.clone();
+            patched.title = track.title.clone();
+            result = compare_track(track, &patched);
+            result.parts.title = Some(VERY_HIGH.into());
+            result.score = ((result.score - 1.0).max(0.0) * 100.0).round() / 100.0;
+            result.percent = result.percent.min(percent_of(VERY_HIGH));
+        }
+    }
     if let (Some(song_ms), Some(dur_ms)) = (
         track.duration_ms.filter(|d| d.is_finite() && *d > 0.0),
         cand_ms,
@@ -677,7 +699,12 @@ pub fn score_candidate(track: &Track, cand: &Candidate) -> TrackScore {
     let nt2 = normalize(&normalized.title);
     if nt1 != nt2 && nt1.chars().count() == nt2.chars().count() && nt1.chars().count() >= 6 {
         let diffs = nt1.chars().zip(nt2.chars()).filter(|(a, b)| a != b).count();
-        if diffs >= 2 && result.score > 14.0 && !nt1.contains('(') && !nt2.contains('(') {
+        if diffs >= 2
+            && result.score > 14.0
+            && !nt1.contains('(')
+            && !nt2.contains('(')
+            && censor_hit.is_none()
+        {
             result.score = result.score.min(14.0);
             result.percent = result.percent.min(75.0);
         }
@@ -870,5 +897,67 @@ mod candidate_scoring_tests {
             ..Default::default()
         };
         assert!(score_candidate(&rev_song, &reval_cand).percent <= 75.0);
+    }
+
+    #[test]
+    fn censored_titles_keep_high_studio_score_below_exact_match() {
+        let song = Track {
+            title: "Fucked My Way Up to the Top".into(),
+            artist: Some("Lana Del Rey".into()),
+            duration_ms: Some(212_000.0),
+            ..Default::default()
+        };
+        let exact = Candidate {
+            title: "Fucked My Way Up To The Top".into(),
+            artists: Some(vec!["Lana Del Rey".into()]),
+            duration_ms: Some(212_000.0),
+            ..Default::default()
+        };
+        let censored_full = Candidate {
+            title: "****ed My Way Up To The Top (Explicit)".into(),
+            artists: Some(vec!["Lana Del Rey".into()]),
+            duration_ms: Some(212_000.0),
+            ..Default::default()
+        };
+        let censored_partial = Candidate {
+            title: "F**ked My Way Up To The Top".into(),
+            artists: Some(vec!["Lana Del Rey".into()]),
+            duration_ms: Some(212_000.0),
+            ..Default::default()
+        };
+        let snippet_30s = Candidate {
+            title: "Fucked My Way Up To the Top".into(),
+            artists: Some(vec!["Lana Del Rey".into()]),
+            duration_ms: Some(30_000.0),
+            ..Default::default()
+        };
+        let s_exact = score_candidate(&song, &exact);
+        let s_full = score_candidate(&song, &censored_full);
+        let s_part = score_candidate(&song, &censored_partial);
+        let s_snip = score_candidate(&song, &snippet_30s);
+        assert!(s_full.percent >= 95.0, "expected >=95%, got {}", s_full.percent);
+        assert!(s_part.percent >= 95.0, "expected >=95%, got {}", s_part.percent);
+        assert!(s_exact.score > s_part.score);
+        assert!(s_snip.percent < 70.0);
+
+        // All-wildcard single word only scores high with matching artist + duration.
+        let bitch_song = Track {
+            title: "Bitch".into(),
+            artist: Some("Meredith Brooks".into()),
+            duration_ms: Some(252_000.0),
+            ..Default::default()
+        };
+        let bitch_masked = Candidate {
+            title: "*****".into(),
+            artists: Some(vec!["Meredith Brooks".into()]),
+            duration_ms: Some(252_500.0),
+            ..Default::default()
+        };
+        let bitch_wrong_dur = Candidate {
+            duration_ms: Some(180_000.0),
+            ..bitch_masked.clone()
+        };
+        assert!(score_candidate(&bitch_song, &bitch_masked).percent >= 95.0);
+        assert!(score_candidate(&bitch_song, &bitch_wrong_dur).percent < 70.0);
     }
 }

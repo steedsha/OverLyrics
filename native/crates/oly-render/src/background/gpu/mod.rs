@@ -274,6 +274,8 @@ pub struct BackgroundRenderer {
     present_size: (u32, u32),
     hdr_16f: bool,
     needs_present: bool,
+    last_present: Option<(PresentPlan, Sampling)>,
+    present_epoch: u64,
     field_staging: Option<ID3D11Texture2D>,
     present_staging: Option<(ID3D11Texture2D, (u32, u32))>,
 }
@@ -340,6 +342,8 @@ impl BackgroundRenderer {
             present_size: (1272, 843),
             hdr_16f: false,
             needs_present: false,
+            last_present: None,
+            present_epoch: 0,
             field_staging: None,
             present_staging: None,
         })
@@ -425,6 +429,11 @@ impl BackgroundRenderer {
         Ok(())
     }
 
+    /// Monotonically incremented each time `present` actually redraws `present_texture`.
+    pub fn present_epoch(&self) -> u64 {
+        self.present_epoch
+    }
+
     /// Drops every scene, as `renderer.clear()` does.
     pub fn clear(&mut self) {
         self.scene.clear();
@@ -432,6 +441,7 @@ impl BackgroundRenderer {
         self.previous = None;
         self.pending = None;
         self.needs_present = false;
+        self.last_present = None;
     }
 
     /// How many scene textures are alive right now.
@@ -522,14 +532,26 @@ impl BackgroundRenderer {
         }
 
         if let Some(present) = plan.present {
-            self.present(present, sampling)?;
-            self.needs_present = false;
+            // Skip redundant full-res final passes on high-refresh displays (e.g. 239 Hz)
+            // when neither the 60 Hz simulation field, cross-fade plan, nor sampling changed.
+            let dirty = !plan.steps.is_empty()
+                || plan.swapped
+                || self.needs_present
+                || self.last_present != Some((present, sampling));
+            if dirty {
+                self.present(present, sampling)?;
+                self.last_present = Some((present, sampling));
+                self.present_epoch = self.present_epoch.wrapping_add(1);
+                self.needs_present = false;
+            }
         } else if self.needs_present && self.current.is_some() {
             let present = self.scene.present_plan(now).unwrap_or(PresentPlan {
                 previous: None,
                 current: 1.0,
             });
             self.present(present, sampling)?;
+            self.last_present = Some((present, sampling));
+            self.present_epoch = self.present_epoch.wrapping_add(1);
             self.needs_present = false;
         }
 

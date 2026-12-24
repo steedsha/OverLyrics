@@ -285,7 +285,7 @@ impl PlayerView {
         self.wp.paused_since_ms = None;
         self.sync_profile_display();
         let saved_win = self.wp.saved_win.take();
-        let show = restore_main && self.children.desktop_child.is_none();
+        let show = restore_main;
         if let Some(h) = self.main_hwnd {
             self.children.wallpaper_bridge.unregister_hwnd(h);
             self.prepare_main_window_dda_reset();

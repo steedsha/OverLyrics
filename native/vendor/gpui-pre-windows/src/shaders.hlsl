@@ -960,7 +960,7 @@ float4 shadow_fragment(ShadowFragmentInput input): SV_TARGET {
         float r1 = frac(sin(dot(seed, float2(12.9898, 78.233))) * 43758.5453);
         float r2 = frac(sin(dot(seed, float2(39.3460, 11.135))) * 24634.6345);
         float tri = r1 + r2 - 1.0;
-        out_alpha = saturate(out_alpha + tri * (3.0 / 255.0) * dither_weight);
+        out_alpha = saturate(out_alpha + tri * (1.0 / 255.0) * dither_weight);
     }
     return float4(input.color.rgb, out_alpha);
 }

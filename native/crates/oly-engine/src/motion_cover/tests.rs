@@ -572,3 +572,48 @@ use super::resolver::{collect_amp_album_candidates, collect_amp_song_candidates}
         );
         assert!(live_cands.is_empty());
     }
+
+    #[test]
+    fn score_of_prefers_exact_album_edition_symmetrically() {
+        let deluxe_for_deluxe = score_of(
+            "Options (feat. JID)",
+            "Doja Cat",
+            "Planet Her (Deluxe)",
+            "Options (feat. JID)",
+            "Doja Cat",
+            "Planet Her (Deluxe)",
+        );
+        let std_for_deluxe = score_of(
+            "Options (feat. JID)",
+            "Doja Cat",
+            "Planet Her",
+            "Options (feat. JID)",
+            "Doja Cat",
+            "Planet Her (Deluxe)",
+        );
+        assert!(
+            deluxe_for_deluxe > std_for_deluxe,
+            "expected deluxe ({deluxe_for_deluxe}) > standard ({std_for_deluxe}) for Deluxe track"
+        );
+
+        let std_for_std = score_of(
+            "Options (feat. JID)",
+            "Doja Cat",
+            "Planet Her",
+            "Options (feat. JID)",
+            "Doja Cat",
+            "Planet Her",
+        );
+        let deluxe_for_std = score_of(
+            "Options (feat. JID)",
+            "Doja Cat",
+            "Planet Her (Deluxe)",
+            "Options (feat. JID)",
+            "Doja Cat",
+            "Planet Her",
+        );
+        assert!(
+            std_for_std > deluxe_for_std,
+            "expected standard ({std_for_std}) > deluxe ({deluxe_for_std}) for standard track"
+        );
+    }

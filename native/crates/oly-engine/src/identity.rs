@@ -53,6 +53,95 @@ static FEAT_IN_PARENS: LazyLock<Regex> = LazyLock::new(|| {
 static CJK_RUN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[\u{4e00}-\u{9fff}]+").expect("cjk run"));
 
+/// Result of matching two titles where at least one side uses `*` masking
+/// (e.g. `"****ed My Way Up To The Top (Explicit)"` vs `"Fucked My Way Up to the Top"`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CensorMatch {
+    /// Matched with at least one literal alphanumeric character confirmed.
+    Partial,
+    /// Matched, but every character of every word was `*` (e.g. `"*****"` vs `"Bitch"`).
+    AllWildcard,
+}
+
+fn strip_explicit_brackets(s: &str) -> String {
+    static RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)\s*[\(\[（【]\s*(?:explicit|clean)\s*[\)\]）】]").expect("explicit bracket"));
+    RE.replace_all(s, "").trim().to_string()
+}
+
+fn strip_paren_tail(s: &str) -> &str {
+    s.find(['(', '[', '\u{FF08}', '\u{3010}'])
+        .map(|i| s[..i].trim())
+        .filter(|head| !head.is_empty())
+        .unwrap_or(s)
+}
+
+fn censor_tokens(s: &str) -> Vec<String> {
+    let mut out = String::with_capacity(s.len());
+    for c in s.to_lowercase().chars() {
+        if c.is_alphanumeric() || c == '*' || c.is_whitespace() {
+            out.push(c);
+        }
+    }
+    to_simplified(&out)
+        .split_whitespace()
+        .map(str::to_string)
+        .collect()
+}
+
+fn censor_tokens_match(ta: &[String], tb: &[String]) -> Option<CensorMatch> {
+    if ta.is_empty() || ta.len() != tb.len() {
+        return None;
+    }
+    let has_star = ta.iter().chain(tb.iter()).any(|t| t.contains('*'));
+    if !has_star {
+        return None;
+    }
+    let mut literal = 0usize;
+    for (wa, wb) in ta.iter().zip(tb.iter()) {
+        if wa.chars().count() != wb.chars().count() {
+            return None;
+        }
+        for (ca, cb) in wa.chars().zip(wb.chars()) {
+            if ca == '*' || cb == '*' {
+                continue;
+            }
+            if ca != cb {
+                return None;
+            }
+            literal += 1;
+        }
+    }
+    Some(if literal > 0 {
+        CensorMatch::Partial
+    } else {
+        CensorMatch::AllWildcard
+    })
+}
+
+/// Wildcard matcher for `*`-censored titles (Kugou/NetEase return forms like
+/// `"****ed My Way Up To The Top (Explicit)"` or `"Norman  F*cking Rockwell (Explicit)"`).
+/// Returns `None` whenever neither title contains `*` so ordinary titles are untouched.
+pub fn censored_title_match(a: &str, b: &str) -> Option<CensorMatch> {
+    if !a.contains('*') && !b.contains('*') {
+        return None;
+    }
+    let ea = strip_explicit_brackets(a);
+    let eb = strip_explicit_brackets(b);
+    if let Some(m) = censor_tokens_match(&censor_tokens(&ea), &censor_tokens(&eb)) {
+        return Some(m);
+    }
+    // Allow a trailing version bracket on one side (e.g. `F**k You (SingleVersion)` vs `Fuck You`).
+    let a_has_paren = ea.contains(['(', '[', '\u{FF08}', '\u{3010}']);
+    let b_has_paren = eb.contains(['(', '[', '\u{FF08}', '\u{3010}']);
+    if a_has_paren != b_has_paren {
+        let ha = if a_has_paren { strip_paren_tail(&ea) } else { ea.as_str() };
+        let hb = if b_has_paren { strip_paren_tail(&eb) } else { eb.as_str() };
+        return censor_tokens_match(&censor_tokens(ha), &censor_tokens(hb));
+    }
+    None
+}
+
 /// Are these two titles plausibly the same song?
 ///
 /// The mixed-title split (`綠光 - Green Light`) is why the function looks at
@@ -86,6 +175,9 @@ pub fn title_ok(cand: &str, want: &str, artist_hint: Option<&str>) -> bool {
         return true;
     }
     if title_bridge::bridged(&a, &b) {
+        return true;
+    }
+    if censored_title_match(cand, want) == Some(CensorMatch::Partial) {
         return true;
     }
 
@@ -357,6 +449,13 @@ pub fn identity_gate(c: &Candidate, song: &Track) -> bool {
     if t_ok && (a_ok || (is_cross_script(&want, &artists) && duration_ok(c, song))) {
         return true;
     }
+    if !t_ok
+        && censored_title_match(&c.title, &song.title) == Some(CensorMatch::AllWildcard)
+        && a_ok
+        && duration_ok(c, song)
+    {
+        return true;
+    }
     if !t_ok {
         let cross_script_title = is_cross_script(&song.title, &[c.title.clone()]);
         let similar_title = !cross_script_title
@@ -515,5 +614,63 @@ mod tests {
             ..Default::default()
         };
         assert!(identity_gate(&kr_native, &kr_en));
+    }
+
+    #[test]
+    fn censored_titles_match_with_safe_all_wildcard_guard() {
+        let partial_cases = [
+            ("Fucked My Way Up to the Top", "****ed My Way Up To The Top (Explicit)"),
+            ("Fucked My Way Up to the Top", "F**ked My Way Up To The Top"),
+            ("Norman fucking Rockwell", "Norman  F*cking Rockwell (Explicit)"),
+            ("Norman fucking Rockwell", "Norman ******* Rockwell (Explicit)"),
+            ("Venice Bitch", "Venice ***** (Explicit)"),
+            ("Bitch Better Have My Money", "B**ch Better Have My Money (Explicit)"),
+            ("Fuck You", "F**k You (SingleVersion)"),
+            ("Fuck You", "**** You (Explicit)"),
+            ("Fuck Love", "**** Love (Explicit)"),
+            ("I Don't Fuck With You", "I Don't F**k With You (Explicit)"),
+            ("Fuck it I love you", "F*ck it I love you (Explicit)"),
+            ("Dick", "D**k"),
+        ];
+        for (want, cand) in partial_cases {
+            assert_eq!(
+                censored_title_match(cand, want),
+                Some(CensorMatch::Partial),
+                "expected Partial for {cand:?} vs {want:?}"
+            );
+            assert!(title_ok(cand, want, None), "title_ok failed for {cand:?} vs {want:?}");
+        }
+
+        // All-wildcard single word needs artist + tight duration proof.
+        assert_eq!(censored_title_match("*****", "Bitch"), Some(CensorMatch::AllWildcard));
+        assert!(!title_ok("*****", "Bitch", None));
+        let song = Track {
+            title: "Bitch".into(),
+            artist: Some("Meredith Brooks".into()),
+            duration_ms: Some(252_000.0),
+            ..Default::default()
+        };
+        let good = Candidate {
+            title: "*****".into(),
+            artists: Some(vec!["Meredith Brooks".into()]),
+            duration_ms: Some(253_000.0),
+            ..Default::default()
+        };
+        let wrong_dur = Candidate {
+            duration_ms: Some(200_000.0),
+            ..good.clone()
+        };
+        let wrong_artist = Candidate {
+            artists: Some(vec!["Other Artist".into()]),
+            ..good.clone()
+        };
+        assert!(identity_gate(&good, &song));
+        assert!(!identity_gate(&wrong_dur, &song));
+        assert!(!identity_gate(&wrong_artist, &song));
+
+        // Non-censored typos and mismatched lengths must not match.
+        assert_eq!(censored_title_match("revalacion", "revelation"), None);
+        assert_eq!(censored_title_match("F***", "Fucking"), None);
+        assert_eq!(censored_title_match("F**k tha Police", "Fuck the Police"), None);
     }
 }

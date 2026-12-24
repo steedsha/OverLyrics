@@ -296,12 +296,12 @@ impl FigmaGlassSpec {
 
     /// Calibrates the DDA main-window Liquid Glass optical finish (`Clear`/`Frost`/`Lens`/`Prism`)
     /// aligned to `oly-ui-lab`'s 4 native Figma presets (`clear_crystal`, `frost_veil`, `lens_bulge`,
-    /// `prism_warp`), while preserving `mode`'s rim and legibility tint.
-    pub const fn for_window_dda(style: WindowGlassStyle, mode: ThemeMode) -> Self {
-        let mut spec = Self::for_role(GlassRole::Window, mode);
-        match (style, mode) {
+    /// `prism_warp`), decoupled from floating-panel `ThemeMode` so Light/Dark never tint the main window.
+    pub const fn for_window_dda(style: WindowGlassStyle) -> Self {
+        let mut spec = Self::for_role(GlassRole::Window, ThemeMode::Clear);
+        match style {
             // ClearCrystal: zero blur (`use_clear = true`), full optical bevel refraction.
-            (WindowGlassStyle::Clear, ThemeMode::Clear) => {
+            WindowGlassStyle::Clear => {
                 spec.frost_radius = 0.0;
                 spec.refraction = 1.0;
                 spec.depth = 60.0;
@@ -309,24 +309,8 @@ impl FigmaGlassSpec {
                 spec.splay = 0.0;
                 spec.fill_alpha = -0.10;
             }
-            (WindowGlassStyle::Clear, ThemeMode::Dark) => {
-                spec.frost_radius = 0.0;
-                spec.refraction = 1.0;
-                spec.depth = 60.0;
-                spec.dispersion = 0.08;
-                spec.splay = 0.0;
-                spec.fill_alpha = -0.32;
-            }
-            (WindowGlassStyle::Clear, ThemeMode::Light) => {
-                spec.frost_radius = 0.0;
-                spec.refraction = 1.0;
-                spec.depth = 60.0;
-                spec.dispersion = 0.08;
-                spec.splay = 0.0;
-                spec.fill_alpha = 0.22;
-            }
             // FrostVeil: smooth 31px frost with zero edge warp (`refraction = 0.0`).
-            (WindowGlassStyle::Frost, ThemeMode::Clear) => {
+            WindowGlassStyle::Frost => {
                 spec.frost_radius = 31.0;
                 spec.refraction = 0.0;
                 spec.depth = 100.0;
@@ -334,24 +318,8 @@ impl FigmaGlassSpec {
                 spec.splay = 0.0;
                 spec.fill_alpha = -0.18;
             }
-            (WindowGlassStyle::Frost, ThemeMode::Dark) => {
-                spec.frost_radius = 31.0;
-                spec.refraction = 0.0;
-                spec.depth = 100.0;
-                spec.dispersion = 0.0;
-                spec.splay = 0.0;
-                spec.fill_alpha = -0.46;
-            }
-            (WindowGlassStyle::Frost, ThemeMode::Light) => {
-                spec.frost_radius = 31.0;
-                spec.refraction = 0.0;
-                spec.depth = 100.0;
-                spec.dispersion = 0.0;
-                spec.splay = 0.0;
-                spec.fill_alpha = 0.34;
-            }
             // LensBulge: velvety large-radius frost (64px) + full convex bevel refraction.
-            (WindowGlassStyle::Lens, ThemeMode::Clear) => {
+            WindowGlassStyle::Lens => {
                 spec.frost_radius = 64.0;
                 spec.refraction = 1.0;
                 spec.depth = 60.0;
@@ -359,24 +327,8 @@ impl FigmaGlassSpec {
                 spec.splay = 0.0;
                 spec.fill_alpha = -0.14;
             }
-            (WindowGlassStyle::Lens, ThemeMode::Dark) => {
-                spec.frost_radius = 64.0;
-                spec.refraction = 1.0;
-                spec.depth = 60.0;
-                spec.dispersion = 0.08;
-                spec.splay = 0.0;
-                spec.fill_alpha = -0.38;
-            }
-            (WindowGlassStyle::Lens, ThemeMode::Light) => {
-                spec.frost_radius = 64.0;
-                spec.refraction = 1.0;
-                spec.depth = 60.0;
-                spec.dispersion = 0.08;
-                spec.splay = 0.0;
-                spec.fill_alpha = 0.28;
-            }
             // PrismWarp: 6px frost + full refraction + full chromatic dispersion & splay.
-            (WindowGlassStyle::Prism, ThemeMode::Clear) => {
+            WindowGlassStyle::Prism => {
                 spec.corner_smoothing = 0.0;
                 spec.frost_radius = 6.0;
                 spec.refraction = 1.0;
@@ -386,28 +338,6 @@ impl FigmaGlassSpec {
                 spec.light_angle_deg = 213.0;
                 spec.light_intensity = 0.35;
                 spec.fill_alpha = -0.08;
-            }
-            (WindowGlassStyle::Prism, ThemeMode::Dark) => {
-                spec.corner_smoothing = 0.0;
-                spec.frost_radius = 6.0;
-                spec.refraction = 1.0;
-                spec.depth = 100.0;
-                spec.dispersion = 1.0;
-                spec.splay = 1.0;
-                spec.light_angle_deg = 213.0;
-                spec.light_intensity = 0.35;
-                spec.fill_alpha = -0.32;
-            }
-            (WindowGlassStyle::Prism, ThemeMode::Light) => {
-                spec.corner_smoothing = 0.0;
-                spec.frost_radius = 6.0;
-                spec.refraction = 1.0;
-                spec.depth = 100.0;
-                spec.dispersion = 1.0;
-                spec.splay = 1.0;
-                spec.light_angle_deg = 213.0;
-                spec.light_intensity = 0.35;
-                spec.fill_alpha = 0.22;
             }
         }
         spec

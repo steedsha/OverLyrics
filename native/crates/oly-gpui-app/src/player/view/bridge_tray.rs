@@ -114,7 +114,11 @@ impl PlayerView {
                     self.open_tray_menu(sx, sy, scale_factor, cx);
                 }
                 crate::player::tray::TrayEvent::BalloonClicked => {
-                    self.open_settings_at_page(6, cx);
+                    let about_page = settings::APPLICATION_PAGES
+                        .iter()
+                        .position(|&p| p == "关于")
+                        .unwrap_or(settings::APPLICATION_PAGES.len().saturating_sub(1));
+                    self.open_settings_at_page(about_page, cx);
                 }
             }
         }

@@ -188,7 +188,9 @@ pub fn score_of(
     let wanted_t = title_key(title);
     let a = norm(cand_artist);
     let wanted_a = norm(artist);
-    let al = norm(cand_album);
+    let raw_al = norm(cand_album);
+    let raw_wanted_al = norm(album);
+    let al = strip_suffix(cand_album);
     let wanted_al = strip_suffix(album);
 
     let mut score = 0;
@@ -206,6 +208,9 @@ pub fn score_of(
 
     if !wanted_al.is_empty() && al == wanted_al {
         score += 6;
+        if raw_al == raw_wanted_al {
+            score += 2;
+        }
     } else if !wanted_al.is_empty() && !al.is_empty() && (al.contains(&wanted_al) || wanted_al.contains(&al)) {
         score += 1;
     } else if !wanted_al.is_empty() && !al.is_empty() && !SINGLE_EP_RE.is_match(album) {

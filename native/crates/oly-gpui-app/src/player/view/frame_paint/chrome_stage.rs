@@ -31,7 +31,6 @@ fn paint_btn_lens_alpha(window: &mut Window, plan: &Plan, target: Hot, alpha: f3
 pub(super) fn paint_playbar_and_scrollbar(
     window: &mut Window,
     plan: &Plan,
-    light_window: bool,
     light_panel: bool,
     cg_alpha: f32,
     cover_alpha: f32,
@@ -81,14 +80,14 @@ pub(super) fn paint_playbar_and_scrollbar(
             chrome::paint_text_fitted(window, &plan.track_title, text_x, ir.y + 8.0, meta_w, 13.0, 600.0, chrome::text(0.95 * ia));
             chrome::paint_text_fitted(window, &plan.track_artist, text_x, ir.y + 25.0, meta_w, 11.0, 450.0, chrome::text(0.62 * ia));
         }
-        chrome::set_light_theme(light_window);
+        chrome::set_light_theme(false);
     }
 
     let show_bottom_progress = plan.display.show_progress
         && plan.chrome_visible
         && compact_cg_alpha > 0.005
         && (plan.mode != Mode::Window || cover_vis > 0.01 || plan.island.is_some());
-    let island_light = if plan.island.is_some() { light_panel } else { light_window };
+    let island_light = plan.island.is_some() && light_panel;
     if show_bottom_progress {
         chrome::set_light_theme(island_light);
         let progress = plan.chrome.progress;
@@ -174,7 +173,7 @@ pub(super) fn paint_playbar_and_scrollbar(
                 }
             }
         }
-        chrome::set_light_theme(light_window);
+        chrome::set_light_theme(false);
     }
 
     // The scrollbar stays a thin hairline at rest and thickens into a liquid capsule while held.
@@ -203,7 +202,6 @@ pub(super) fn paint_transport(
     window: &mut Window,
     cx: &mut App,
     plan: &Plan,
-    light_window: bool,
     light_panel: bool,
     cg_alpha: f32,
     cover_alpha: f32,
@@ -222,7 +220,7 @@ pub(super) fn paint_transport(
     if !plan.chrome_visible || btn_alpha <= 0.005 {
         return;
     }
-    let island_light = if plan.island.is_some() { light_panel } else { light_window };
+    let island_light = plan.island.is_some() && light_panel;
     chrome::set_light_theme(island_light);
 
     let play = plan.chrome.play;
@@ -361,7 +359,7 @@ pub(super) fn paint_transport(
             );
         }
     }
-    chrome::set_light_theme(light_window);
+    chrome::set_light_theme(false);
 }
 
 pub(super) fn paint_window_chrome(
