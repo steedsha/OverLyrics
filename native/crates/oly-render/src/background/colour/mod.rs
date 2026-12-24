@@ -400,23 +400,6 @@ fn apply_top_left_light(pixels: &mut [u8], light: f64) {
     }
 }
 
-/// The reference's `hd`: circular distance on the hue circle.
-fn hue_distance(x: f64, a: f64) -> f64 {
-    let t = (x - a).abs();
-    if t > 0.5 { 1.0 - t } else { t }
-}
-
-/// The reference's `win`: a smooth window of radius `r` around `a`.
-fn window(x: f64, a: f64, r: f64) -> f64 {
-    let t = 1.0 - hue_distance(x, a) / r;
-    t.clamp(0.0, 1.0)
-}
-
-/// The reference's `lin`: a clamped linear ramp.
-fn line(x: f64, a: f64, b: f64) -> f64 {
-    ((x - a) / (b - a)).clamp(0.0, 1.0)
-}
-
 /// RGB (0..1) to HSV. `%` keeps the dividend's sign, matching JavaScript.
 pub fn rgb_to_hsv(r: f64, g: f64, b: f64) -> [f64; 3] {
     let mx = r.max(g).max(b);
