@@ -116,6 +116,21 @@ fn glass_roles_and_lens_preserve_optical_hierarchy() {
     assert!(FigmaGlassSpec::for_role(GlassRole::Popover, ThemeMode::Dark).fill_alpha < -0.5);
     assert!(FigmaGlassSpec::for_role(GlassRole::Popover, ThemeMode::Light).fill_alpha >= 0.34);
     assert!(FigmaGlassSpec::for_role(GlassRole::Window, ThemeMode::Clear).refraction >= 0.9);
+    // Stage 1 guardrail: main-window DDA glass must stay on the neutral Clear base (negative fill).
+    for (style, expected) in [
+        (WindowGlassStyle::Clear, -0.10),
+        (WindowGlassStyle::Frost, -0.18),
+        (WindowGlassStyle::Lens, -0.14),
+        (WindowGlassStyle::Prism, -0.08),
+    ] {
+        let spec = FigmaGlassSpec::for_window_dda(style);
+        assert!(
+            (spec.fill_alpha - expected).abs() < 0.001,
+            "{style:?} fill_alpha drifted to {}",
+            spec.fill_alpha
+        );
+        assert!(spec.fill_alpha < 0.0, "{style:?} must stay neutral/dark-clear");
+    }
 
     let dark_lens = FigmaGlassSpec::for_lens(ThemeMode::Dark, 36.0, 0.75);
     assert_eq!(dark_lens.corner_smoothing, 0.0);

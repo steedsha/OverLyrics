@@ -147,4 +147,17 @@ mod window_lyrics_toggle_tests {
         assert_eq!(profile_for_mode(effective_mode_for(false, Some(Mode::Lyrics)), true), "mini");
         assert_eq!(profile_for_mode(effective_mode_for(false, Some(Mode::Album)), true), "cover");
     }
+
+    #[::std::prelude::v1::test]
+    fn application_pages_resolves_about_dynamically() {
+        let idx = settings::APPLICATION_PAGES
+            .iter()
+            .position(|&p| p == "关于")
+            .expect("APPLICATION_PAGES must contain 关于");
+        assert_eq!(settings::APPLICATION_PAGES[idx], "关于");
+        assert_ne!(
+            settings::APPLICATION_PAGES[6], "关于",
+            "index 6 is 实验; update notification must resolve 关于 dynamically"
+        );
+    }
 }
