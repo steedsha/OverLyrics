@@ -297,7 +297,7 @@ impl LyricsService {
             let track_cloned = track.clone();
             let variants_cloned = Arc::clone(&variants);
             let sender = sender.clone();
-            let _ = std::thread::Builder::new()
+            if let Err(err) = std::thread::Builder::new()
                 .name(format!("lyric-src-{id}"))
                 .spawn(move || {
                     if !svc.current(epoch) {
@@ -312,7 +312,10 @@ impl LyricsService {
                         epoch,
                     );
                     let _ = sender.send(res);
-                });
+                })
+            {
+                log::warn!("failed to spawn lyric search thread for {id}: {err}");
+            }
         }
         drop(sender);
 
@@ -378,7 +381,7 @@ impl LyricsService {
             let http = Arc::clone(transport);
             let track_cloned = raw_track.clone();
             let sender = sender.clone();
-            let _ = std::thread::Builder::new()
+            if let Err(err) = std::thread::Builder::new()
                 .name(format!("lyric-raw-{id}"))
                 .spawn(move || {
                     if !svc.current(epoch) {
@@ -392,7 +395,13 @@ impl LyricsService {
                         &svc.cache_epoch,
                     );
                     let opts = SourceSearchOptions { keep_plain: true };
-                    let mut rows = source.search(&budget, &track_cloned, &opts).unwrap_or_default();
+                    let mut rows = match source.search(&budget, &track_cloned, &opts) {
+                        Ok(rows) => rows,
+                        Err(err) => {
+                            log::debug!("manual search failed on {id}: {err}");
+                            Vec::new()
+                        }
+                    };
                     for row in &mut rows {
                         row.source = id.to_string();
                         row.source_name = Some(source.name().to_string());
@@ -400,7 +409,10 @@ impl LyricsService {
                         row.cap_trans = Some(source.supports().trans);
                     }
                     let _ = sender.send((id, rows));
-                });
+                })
+            {
+                log::warn!("failed to spawn manual lyric search thread for {id}: {err}");
+            }
         }
         drop(sender);
         loop {

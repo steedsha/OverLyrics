@@ -56,12 +56,15 @@ impl LyricsSource for AmlldbSource {
         }
         let reply = net::post_json(
             transport,
-            "https://amlldb.bikonoo.com/api/search-lyrics",
+            "https://api.amllhub.bikonoo.com/api/v1/search-lyrics",
             &json!({ "query": query, "type": "all" }).to_string(),
             &[("Content-Type", "application/json")],
             8000,
         )?;
-        let rows = reply.as_array().cloned().unwrap_or_default();
+        let Some(rows) = reply.as_array() else {
+            log::warn!("amlldb search returned unexpected non-array JSON");
+            return Ok(Vec::new());
+        };
         Ok(rows
             .iter()
             .filter(|row| !text(row, "file").is_empty())

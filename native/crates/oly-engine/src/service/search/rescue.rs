@@ -45,7 +45,7 @@ impl LyricsService {
         let track_cloned = track.clone();
         let raw_artist_owned = raw_artist.map(str::to_string);
         let existing_cloned = existing.to_vec();
-        let _ = std::thread::Builder::new()
+        if let Err(err) = std::thread::Builder::new()
             .name("lyric-rescue".into())
             .spawn(move || {
                 if !svc.current(epoch) {
@@ -59,7 +59,10 @@ impl LyricsService {
                     epoch,
                 );
                 let _ = tx.send(res);
-            });
+            })
+        {
+            log::warn!("failed to spawn lyric rescue thread: {err}");
+        }
         loop {
             if !self.current(epoch) {
                 return RescueResult { cancelled: true, ..Default::default() };

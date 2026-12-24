@@ -263,10 +263,11 @@ impl LyricsService {
         };
         if sync {
             run();
-        } else {
-            let _ = std::thread::Builder::new()
-                .name("lyric-cache-write".into())
-                .spawn(run);
+        } else if let Err(err) = std::thread::Builder::new()
+            .name("lyric-cache-write".into())
+            .spawn(run)
+        {
+            log::warn!("failed to spawn lyric cache writer thread: {err}");
         }
     }
 
