@@ -513,6 +513,15 @@ fn font_family(value: &str) -> &'static str {
     super::fonts::resolve_font_family(value)
 }
 
+/// Formats a signed lyric sync offset in milliseconds (`+200ms`, `-200ms`, `0ms`).
+pub(in crate::player) fn offset_label(ms: i64) -> String {
+    if ms > 0 {
+        format!("+{ms}ms")
+    } else {
+        format!("{ms}ms")
+    }
+}
+
 mod layout;
 mod rows;
 #[cfg(test)]

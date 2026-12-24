@@ -238,7 +238,7 @@ impl Render for DesktopMorePopover {
         let theme_mode = snap.display.theme_mode;
         let light_panel = theme_mode == ThemeMode::Light;
         let accent_hex = snap.display.accent_hex;
-        let sync_label = crate::player::view::offset_label(snap.sync_offset_ms);
+        let sync_label = crate::player::model::offset_label(snap.sync_offset_ms);
         let picker_summary = snap.lyrics_summary.clone();
         let dda_enabled = self.host.dda_window && snap.display.desktop_refraction;
         let animating = just_configured

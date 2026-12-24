@@ -653,14 +653,6 @@ pub(in crate::player) fn paint_manual_search_panel_contents(
     }
 }
 
-pub(in crate::player) fn offset_label(ms: i64) -> String {
-    if ms > 0 {
-        format!("+{ms}ms")
-    } else {
-        format!("{ms}ms")
-    }
-}
-
 pub(in crate::player::view) fn any_lyric_source_enabled(config: &serde_json::Value) -> bool {
     config
         .pointer("/lyrics/enabledSources")

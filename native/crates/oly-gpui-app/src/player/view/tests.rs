@@ -38,7 +38,7 @@ mod liquid_hit_tests {
 #[cfg(test)]mod input_timeline_tests {
  use super::*;
  #[::std::prelude::v1::test]fn fixture_source_survives_the_render_document_projection(){let path=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/lyrics/hard-times.json");if !path.is_file(){return;}let(doc,provider)=load_fixture(&path).unwrap();assert_eq!(provider,"kugou");assert!(!doc.lines.is_empty());}
- #[::std::prelude::v1::test]fn sync_labels_follow_the_original_direction(){assert_eq!(offset_label(0),"0ms");assert_eq!(offset_label(200),"+200ms");assert_eq!(offset_label(-200),"-200ms");}
+ #[::std::prelude::v1::test]fn sync_labels_follow_the_original_direction(){assert_eq!(crate::player::model::offset_label(0),"0ms");assert_eq!(crate::player::model::offset_label(200),"+200ms");assert_eq!(crate::player::model::offset_label(-200),"-200ms");}
 }
 
 #[cfg(test)] mod compact_regression_tests {

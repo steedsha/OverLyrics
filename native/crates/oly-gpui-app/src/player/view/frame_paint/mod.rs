@@ -6,7 +6,7 @@ mod panels;
 mod stage;
 
 pub(in crate::player) use panels::{
-    offset_label, paint_lyrics_picker_contents, paint_manual_search_panel_contents,
+    paint_lyrics_picker_contents, paint_manual_search_panel_contents,
     paint_volume_pill_panel_contents,
 };
 pub(in crate::player::view) use panels::any_lyric_source_enabled;

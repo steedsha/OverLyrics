@@ -15,9 +15,8 @@ use oly_ui::win32_window;
 use super::{SharedWallpaperBridge, WallpaperCommand};
 use crate::player::desktop_lyrics::{DesktopCommand, SharedDesktopBridge};
 use crate::player::icons::{self, Icon};
-use crate::player::model::Box4;
+use crate::player::model::{Box4, offset_label};
 use crate::player::ui_v2;
-use crate::player::view::offset_label;
 
 
 const MORE_CARD_W: f32 = 268.0;

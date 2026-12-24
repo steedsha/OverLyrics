@@ -930,7 +930,7 @@ impl Render for PlayerView {
             volume_enabled: self.volume.status().is_editable(),
             lyric_position_ms: self.lyric_time(),
             sync_enabled: self.sync.enabled(),
-            sync_label: offset_label(self.sync.offset_ms()),
+            sync_label: crate::player::model::offset_label(self.sync.offset_ms()),
             volume_label,
             volume_available,
             always_on_top: self.always_on_top,
