@@ -194,6 +194,8 @@ pub(crate) struct WindowsWindowInner {
     hwnd: HWND,
     platform: Weak<WindowsPlatformInner>,
     pub(crate) destroyed: Cell<bool>,
+    // [UPSTREAM-CHERRY-PICK: #858/#969] Set when the GPUI window is dropped before DestroyWindow runs.
+    pub(crate) closed: Cell<bool>,
     pub(crate) dialog_owner: Rc<crate::dialog::DialogOwner>,
     drop_target_helper: IDropTargetHelper,
     pub(crate) state: WindowsWindowState,
@@ -404,6 +406,7 @@ impl WindowsWindowInner {
             hwnd,
             platform: context.platform.clone(),
             destroyed: Cell::new(false),
+            closed: Cell::new(false),
             dialog_owner: crate::dialog::DialogOwner::new(hwnd),
             drop_target_helper: context.drop_target_helper.clone(),
             state,
@@ -735,6 +738,8 @@ impl Drop for WindowsWindow {
         if self.inner.destroyed.get() {
             return;
         }
+        // [UPSTREAM-CHERRY-PICK: #858/#969]
+        self.inner.closed.set(true);
         self.inner.unregister();
         // Hiding the HWND can report deactivation and visibility changes after
         // the GPUI window is gone.
