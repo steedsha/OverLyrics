@@ -1,3 +1,5 @@
+use std::collections::VecDeque;
+
 use etagere::AtlasAllocator;
 use parking_lot::Mutex;
 use windows::Win32::Graphics::{
@@ -33,8 +35,11 @@ fn is_dedicated_size(size: Size<DevicePixels>) -> bool {
     size.width.0 > DEDICATED_TEXTURE_THRESHOLD || size.height.0 > DEDICATED_TEXTURE_THRESHOLD
 }
 
+// [OLY-PATCH: OLY-03]
+const MAX_BLURRED_GLYPH_TILES: usize = 2048;
+
 pub(crate) struct DirectXAtlas {
-    state: Mutex<AtlasState<DirectXAtlasTextures>>,
+    state: Mutex<(AtlasState<DirectXAtlasTextures>, VecDeque<AtlasKey>)>,
     glyphs_invalidated: AtlasInvalidationFlag,
 }
 
@@ -69,7 +74,7 @@ impl DirectXAtlas {
         });
         let glyphs_invalidated = state.glyphs_invalidated_flag();
         DirectXAtlas {
-            state: Mutex::new(state),
+            state: Mutex::new((state, VecDeque::new())),
             glyphs_invalidated,
         }
     }
@@ -83,7 +88,7 @@ impl DirectXAtlas {
         id: AtlasTextureId,
     ) -> Option<[Option<ID3D11ShaderResourceView>; 1]> {
         let lock = self.state.lock();
-        let texture = lock.backend.texture(id)?;
+        let texture = lock.0.backend.texture(id)?;
         Some(texture.view.clone())
     }
 
@@ -92,7 +97,9 @@ impl DirectXAtlas {
         device: &ID3D11Device,
         device_context: &ID3D11DeviceContext,
     ) {
-        self.state.lock().clear(|textures| {
+        let mut lock = self.state.lock();
+        lock.1.clear();
+        lock.0.clear(|textures| {
             textures.device = device.clone();
             textures.device_context = device_context.clone();
             textures.monochrome_textures = AtlasTextureList::default();
@@ -110,19 +117,37 @@ impl PlatformAtlas for DirectXAtlas {
             Option<(Size<DevicePixels>, std::borrow::Cow<'a, [u8]>)>,
         >,
     ) -> anyhow::Result<Option<AtlasTile>> {
-        self.state.lock().get_or_insert_with(key, build)
+        // [OLY-PATCH: OLY-03]
+        let is_blurred = matches!(key, AtlasKey::BlurredGlyph(..));
+        let mut lock = self.state.lock();
+        let mut built = false;
+        let result = lock.0.get_or_insert_with(key.clone(), &mut || {
+            built = true;
+            build()
+        });
+        if is_blurred && built && result.as_ref().is_ok_and(Option::is_some) {
+            lock.1.push_back(key);
+            while lock.1.len() > MAX_BLURRED_GLYPH_TILES {
+                if let Some(oldest) = lock.1.pop_front() {
+                    lock.0.remove(&oldest);
+                }
+            }
+        }
+        result
     }
 
     fn remove(&self, key: &AtlasKey) {
-        self.state.lock().remove(key);
+        self.state.lock().0.remove(key);
     }
 
     fn remove_where(&self, predicate: &mut dyn FnMut(&AtlasKey) -> bool) {
-        self.state.lock().remove_where(predicate);
+        let mut lock = self.state.lock();
+        lock.0.remove_where(&mut *predicate);
+        lock.1.retain(|key| !predicate(key));
     }
 
     fn texture_bytes(&self, texture_id: AtlasTextureId) -> usize {
-        self.state.lock().texture_bytes(texture_id)
+        self.state.lock().0.texture_bytes(texture_id)
     }
 
     fn take_glyphs_invalidated(&self) -> bool {

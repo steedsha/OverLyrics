@@ -999,7 +999,19 @@ float4 shadow_fragment(ShadowFragmentInput input): SV_TARGET {
         alpha *= saturate(0.5 - element_distance);
     }
 
-    return input.color * float4(1., 1., 1., alpha);
+    // [OLY-PATCH: OLY-07]
+    float out_alpha = input.color.a * alpha;
+    // TPDF dither on alpha breaks 8-bit banding for dark shadows on grey backdrops;
+    // smoothstep suppresses noise in fully transparent outer regions.
+    float dither_weight = smoothstep(0.0, 4.0 / 255.0, out_alpha);
+    if (dither_weight > 0.0) {
+        float2 seed = input.position.xy * 0.6180339887;
+        float r1 = frac(sin(dot(seed, float2(12.9898, 78.233))) * 43758.5453);
+        float r2 = frac(sin(dot(seed, float2(39.3460, 11.135))) * 24634.6345);
+        float tri = r1 + r2 - 1.0;
+        out_alpha = saturate(out_alpha + tri * (1.0 / 255.0) * dither_weight);
+    }
+    return float4(input.color.rgb, out_alpha);
 }
 
 /*
@@ -1259,6 +1271,9 @@ struct MonochromeSprite {
     Bounds content_mask;
     Hsla color;
     TransformationMatrix transformation;
+    // [OLY-PATCH: OLY-03]
+    float4 lyric_mask;
+    float4 lyric_feather;
 };
 
 struct MonochromeSpriteFragmentInput {
@@ -1266,6 +1281,10 @@ struct MonochromeSpriteFragmentInput {
     float2 tile_position: POSITION;
     nointerpolation float4 color: COLOR;
     float4 clip_distance: SV_ClipDistance;
+    // [OLY-PATCH: OLY-03]
+    nointerpolation float4 lyric_mask: TEXCOORD1;
+    nointerpolation float4 lyric_feather: TEXCOORD2;
+    nointerpolation float4 lyric_sample_bounds: TEXCOORD3;
 };
 
 StructuredBuffer<MonochromeSprite> mono_sprites: register(t1);
@@ -1285,6 +1304,10 @@ MonochromeSpriteFragmentInput monochrome_sprite_vertex(uint vertex_id: SV_Vertex
     output.tile_position = tile_position;
     output.color = color;
     output.clip_distance = clip_distance;
+    output.lyric_mask = sprite.lyric_mask;
+    output.lyric_feather = sprite.lyric_feather;
+    output.lyric_sample_bounds = float4(to_tile_position(float2(0.0, 0.0), sprite.tile),
+                                       to_tile_position(float2(1.0, 1.0), sprite.tile));
     return output;
 }
 
@@ -1338,10 +1361,42 @@ float3 apply_contrast_and_gamma_correction3(float3 sample, float3 color, float e
     return apply_alpha_correction3(contrasted, color, gamma_ratios);
 }
 
+// [OLY-PATCH: OLY-03]
 float4 monochrome_sprite_fragment(MonochromeSpriteFragmentInput input): SV_Target {
-    float sample = t_sprite.Sample(s_sprite, input.tile_position).r;
+    // Half-texel clamp prevents bilinear bleed from neighboring atlas tiles when icons bounce/transform.
+    float2 texture_size;
+    t_sprite.GetDimensions(texture_size.x, texture_size.y);
+    float2 guard = 0.5 / max(texture_size, float2(1.0, 1.0));
+    float2 lo = input.lyric_sample_bounds.xy + guard;
+    float2 hi = max(input.lyric_sample_bounds.zw - guard, lo);
+    float2 clamped_uv = clamp(input.tile_position, lo, hi);
+    float sample = t_sprite.Sample(s_sprite, clamped_uv).r;
+    if (input.lyric_mask.x > 0.5) {
+        float2 dx = ddx(input.tile_position);
+        float2 dy = ddy(input.tile_position);
+        float footprint = max(length(dx * texture_size), length(dy * texture_size));
+        float filter_weight = saturate((footprint - 1.0) * 2.0);
+        if (filter_weight > 0.0) {
+            float2 ox = dx * 0.25;
+            float2 oy = dy * 0.25;
+            float coverage = (
+                t_sprite.Sample(s_sprite, clamp(input.tile_position - ox - oy, lo, hi)).r +
+                t_sprite.Sample(s_sprite, clamp(input.tile_position + ox - oy, lo, hi)).r +
+                t_sprite.Sample(s_sprite, clamp(input.tile_position - ox + oy, lo, hi)).r +
+                t_sprite.Sample(s_sprite, clamp(input.tile_position + ox + oy, lo, hi)).r
+            ) * 0.25;
+            sample = lerp(sample, coverage, filter_weight);
+        }
+    }
     float alpha_corrected = apply_contrast_and_gamma_correction(sample, input.color.rgb, grayscale_enhanced_contrast, gamma_ratios);
-    return float4(input.color.rgb, input.color.a * alpha_corrected);
+    float opacity = 1.0;
+    if (input.lyric_mask.x > 0.5) {
+        float wipe = saturate((input.position.x - input.lyric_mask.y) / max(input.lyric_mask.z, 0.001));
+        opacity = lerp(input.lyric_feather.x, input.lyric_mask.w, wipe);
+        float edge = max(input.lyric_feather.w, 1.0);
+        opacity *= saturate(min(input.position.y - input.lyric_feather.y, input.lyric_feather.z - input.position.y) / edge);
+    }
+    return float4(input.color.rgb, input.color.a * alpha_corrected * opacity);
 }
 
 MonochromeSpriteFragmentInput subpixel_sprite_vertex(uint vertex_id: SV_VertexID, uint instance_id: SV_InstanceID) {
@@ -1416,5 +1471,63 @@ float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Targe
     }
     float distance = quad_sdf(input.position.xy, sprite.bounds, sprite.corner_radii);
     color.a *= input.opacity * saturate(0.5 - distance);
+    return color;
+}
+
+/*
+**
+**              Custom surfaces [OLY-PATCH: OLY-01]
+**
+*/
+
+struct SurfaceInstance {
+    uint order;
+    float corner_radius;
+    Bounds bounds;
+    Bounds content_mask;
+    float opacity;
+    float _pad;
+};
+
+struct SurfaceFragmentInput {
+    float4 position: SV_Position;
+    float2 uv: TEXCOORD0;
+    nointerpolation float4 size_and_radius: TEXCOORD1;
+};
+
+StructuredBuffer<SurfaceInstance> surface_items: register(t1);
+Texture2D<float4> t_surface: register(t0);
+SamplerState s_surface: register(s0);
+
+SurfaceFragmentInput surface_vertex(uint vertex_id: SV_VertexID, uint instance_id: SV_InstanceID) {
+    float2 unit_vertex = float2(float(vertex_id & 1u), 0.5 * float(vertex_id & 2u));
+    uint surface_id = batch_start_index + instance_id;
+    SurfaceInstance item = surface_items[surface_id];
+    ClippedVertex vertex = clip_to_mask(unit_vertex, item.bounds, item.content_mask);
+    float4 device_position = to_device_position_impl(vertex.position);
+
+    SurfaceFragmentInput output;
+    output.position = device_position;
+    output.uv = vertex.unit_vertex;
+    output.size_and_radius = float4(item.bounds.size, item.corner_radius, item.opacity);
+    return output;
+}
+
+float4 surface_fragment(SurfaceFragmentInput input): SV_Target {
+    float2 tex_size;
+    t_surface.GetDimensions(tex_size.x, tex_size.y);
+    float2 half_texel = 0.5 / max(tex_size, float2(1.0, 1.0));
+    float2 uv = clamp(input.uv, half_texel, 1.0 - half_texel);
+    float4 color = t_surface.Sample(s_surface, uv);
+    float radius = input.size_and_radius.z;
+    if (radius > 0.0) {
+        float2 size_px = input.size_and_radius.xy;
+        float r = min(radius, min(size_px.x, size_px.y) * 0.5);
+        float2 p = input.uv * size_px - size_px * 0.5;
+        float2 q = abs(p) - (size_px * 0.5 - r);
+        float sdf = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+        color.a *= saturate(0.5 - sdf);
+    }
+    color.a = saturate(color.a) * saturate(input.size_and_radius.w);
     return color;
 }

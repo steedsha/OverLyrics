@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     ops::Range,
     slice,
     sync::{
@@ -9,9 +10,10 @@ use std::{
 
 use anyhow::{Context, Result};
 use gpui::{
-    AtlasTextureId, DevicePixels, GpuSpecs, MonochromeSprite, PaintSurface, PaintedPath, PathCurve,
-    PathPaint, PathTile, PlatformAtlas, PolychromeSprite, PrimitiveBatch, Quad, Scene, Shadow,
-    Size, SubpixelSprite, Underline, WindowBackgroundAppearance, quad_depth, quad_depth_scale,
+    AtlasTextureId, Bounds, ContentMask, CustomSurfaceHandle, DevicePixels, GpuSpecs, HookContext,
+    MonochromeSprite, PaintSurface, PaintedPath, PathCurve, PathPaint, PathTile, PlatformAtlas,
+    PolychromeSprite, PresentStatistics, PrimitiveBatch, Quad, ScaledPixels, Scene, Shadow, Size,
+    SubpixelSprite, Underline, WindowBackgroundAppearance, quad_depth, quad_depth_scale,
 };
 use gpui_util::ResultExt;
 #[cfg(feature = "test-support")]
@@ -24,25 +26,30 @@ use windows::{
     Win32::{
         Foundation::HWND,
         Graphics::{
-            Direct3D::{D3D_PRIMITIVE_TOPOLOGY, D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP},
+            Direct3D::{
+                D3D_PRIMITIVE_TOPOLOGY, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
+                D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP,
+            },
             Direct3D11::{
-                D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_DEPTH_STENCIL, D3D11_BIND_SHADER_RESOURCE,
-                D3D11_BLEND_DESC, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_INV_SRC1_COLOR,
-                D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_SRC1_COLOR,
-                D3D11_BLEND_ZERO, D3D11_BUFFER_DESC, D3D11_CLEAR_DEPTH,
-                D3D11_COLOR_WRITE_ENABLE_ALL, D3D11_COLOR_WRITE_ENABLE_ALPHA,
+                D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_DEPTH_STENCIL, D3D11_BIND_RENDER_TARGET,
+                D3D11_BIND_SHADER_RESOURCE, D3D11_BLEND_DESC, D3D11_BLEND_INV_SRC_ALPHA,
+                D3D11_BLEND_INV_SRC1_COLOR, D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD,
+                D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_SRC1_COLOR, D3D11_BLEND_ZERO, D3D11_BUFFER_DESC,
+                D3D11_CLEAR_DEPTH, D3D11_COLOR_WRITE_ENABLE_ALL, D3D11_COLOR_WRITE_ENABLE_ALPHA,
                 D3D11_COMPARISON_ALWAYS, D3D11_COMPARISON_GREATER, D3D11_CPU_ACCESS_WRITE,
                 D3D11_CULL_NONE, D3D11_DEFAULT_STENCIL_READ_MASK, D3D11_DEFAULT_STENCIL_WRITE_MASK,
                 D3D11_DEPTH_STENCIL_DESC, D3D11_DEPTH_STENCILOP_DESC, D3D11_DEPTH_WRITE_MASK,
                 D3D11_DEPTH_WRITE_MASK_ALL, D3D11_DEPTH_WRITE_MASK_ZERO, D3D11_FILL_SOLID,
-                D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_FLOAT32_MAX, D3D11_MAP_WRITE_DISCARD,
-                D3D11_RASTERIZER_DESC, D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, D3D11_SAMPLER_DESC,
-                D3D11_STENCIL_OP_KEEP, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE2D_DESC,
-                D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC, D3D11_VIEWPORT, ID3D11BlendState,
-                ID3D11Buffer, ID3D11DepthStencilState, ID3D11DepthStencilView, ID3D11Device,
+                D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_FILTER_MIN_MAG_MIP_POINT,
+                D3D11_FLOAT32_MAX, D3D11_MAP_WRITE_DISCARD, D3D11_RASTERIZER_DESC,
+                D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, D3D11_SAMPLER_DESC, D3D11_STENCIL_OP_KEEP,
+                D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
+                D3D11_USAGE_DYNAMIC, D3D11_VIEWPORT, ID3D11BlendState, ID3D11Buffer,
+                ID3D11DepthStencilState, ID3D11DepthStencilView, ID3D11Device,
                 ID3D11DeviceContext, ID3D11DeviceContext1, ID3D11PixelShader,
-                ID3D11RenderTargetView, ID3D11SamplerState, ID3D11ShaderResourceView,
-                ID3D11Texture2D, ID3D11VertexShader, ID3DUserDefinedAnnotation,
+                ID3D11RasterizerState, ID3D11RenderTargetView, ID3D11SamplerState,
+                ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader,
+                ID3DUserDefinedAnnotation,
             },
             DirectComposition::{
                 DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget,
@@ -50,13 +57,15 @@ use windows::{
             },
             Dxgi::{
                 Common::{
-                    DXGI_ALPHA_MODE_IGNORE, DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT,
-                    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_D32_FLOAT, DXGI_SAMPLE_DESC,
+                    DXGI_ALPHA_MODE_IGNORE, DXGI_ALPHA_MODE_PREMULTIPLIED,
+                    DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709, DXGI_FORMAT,
+                    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_D32_FLOAT,
+                    DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_SAMPLE_DESC,
                 },
-                DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_PRESENT, DXGI_SCALING_NONE, DXGI_SCALING_STRETCH,
-                DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
-                DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIAdapter1, IDXGIDevice, IDXGIFactory6,
-                IDXGISwapChain1,
+                DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_FRAME_STATISTICS, DXGI_PRESENT, DXGI_SCALING_NONE,
+                DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG,
+                DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIAdapter1,
+                IDXGIDevice, IDXGIFactory6, IDXGISwapChain1, IDXGISwapChain3,
             },
         },
     },
@@ -69,6 +78,8 @@ use crate::directx_devices::{DirectXDevices, try_to_recover_from_device_lost};
 use crate::directx_renderer::shader_resources::{ShaderModule, ShaderStage, shader_bytes};
 
 const RENDER_TARGET_FORMAT: DXGI_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
+// [OLY-PATCH: OLY-02]
+const HDR_RENDER_TARGET_FORMAT: DXGI_FORMAT = DXGI_FORMAT_R16G16B16A16_FLOAT;
 const MAX_INSTANCE_BUFFER_SIZE: usize = 256 * 1024 * 1024;
 
 /// Renders GPUI scenes into a window using Direct3D 11.
@@ -86,11 +97,28 @@ pub struct D3D11Renderer {
     width: u32,
     height: u32,
 
+    // [OLY-PATCH: OLY-01]
+    surfaces: SurfaceTextureRegistry,
+
     /// Whether we want to skip drwaing due to device lost events.
     ///
     /// In that case we want to discard the first frame that we draw as we got reset in the middle of a frame
     /// meaning we lost all the allocated gpu textures and scene resources.
     skip_draws: bool,
+
+    // [OLY-PATCH: OLY-02]
+    hdr_enabled: bool,
+    hdr_sdr_white_scale: f32,
+    hdr_peak_boost: f32,
+    hdr_blit: Option<HdrBlitPipeline>,
+}
+
+// [OLY-PATCH: OLY-02]
+struct HdrBlitPipeline {
+    vs: ID3D11VertexShader,
+    ps: ID3D11PixelShader,
+    cb: ID3D11Buffer,
+    sampler: ID3D11SamplerState,
 }
 
 /// Direct3D objects
@@ -108,8 +136,14 @@ pub(crate) struct DirectXRendererDevices {
 struct DirectXResources {
     // Direct3D rendering objects
     swap_chain: IDXGISwapChain1,
+    // [OLY-PATCH: OLY-02]
+    hdr_active: bool,
     render_target: Option<ID3D11Texture2D>,
     render_target_view: Option<ID3D11RenderTargetView>,
+    // When `hdr_active` is true, GPUI renders into `render_target` (RGBA16F sRGB-encoded)
+    // and `present()` converts it via `hdr_scene_srv` -> `hdr_backbuffer_rtv` (scRGB linear).
+    hdr_scene_srv: Option<ID3D11ShaderResourceView>,
+    hdr_backbuffer_rtv: Option<ID3D11RenderTargetView>,
     depth_stencil_texture: ID3D11Texture2D,
     depth_stencil_view: Option<ID3D11DepthStencilView>,
 
@@ -128,12 +162,16 @@ struct DirectXRenderPipelines {
     mono_sprites: PipelineState<MonochromeSprite>,
     subpixel_sprites: PipelineState<SubpixelSprite>,
     poly_sprites: PipelineState<PolychromeSprite>,
+    // [OLY-PATCH: OLY-01]
+    surface_pipeline: PipelineState<SurfaceInstance>,
 }
 
 struct DirectXGlobalElements {
     global_params_buffer: Option<ID3D11Buffer>,
     batch_params_buffer: Option<ID3D11Buffer>,
     sampler: Option<ID3D11SamplerState>,
+    // [OLY-PATCH: OLY-01] Kept so pre-draw surface hooks can restore the frame rasterizer state.
+    rasterizer_state: Option<ID3D11RasterizerState>,
 }
 
 struct Annotation<'a>(&'a ID3DUserDefinedAnnotation);
@@ -204,8 +242,9 @@ impl D3D11Renderer {
             .context("Creating DirectX devices")?;
         let atlas = Arc::new(DirectXAtlas::new(&devices.device, &devices.device_context));
 
-        let resources = DirectXResources::new(&devices, 1, 1, hwnd, disable_direct_composition)
-            .context("Creating DirectX resources")?;
+        let resources =
+            DirectXResources::new(&devices, 1, 1, hwnd, disable_direct_composition, false)
+                .context("Creating DirectX resources")?;
         let globals = DirectXGlobalElements::new(&devices.device)
             .context("Creating DirectX global elements")?;
         let pipelines = DirectXRenderPipelines::new(&devices.device)
@@ -234,8 +273,79 @@ impl D3D11Renderer {
             invalidate_devices,
             width: 1,
             height: 1,
+            surfaces: SurfaceTextureRegistry::new(),
             skip_draws: false,
+            hdr_enabled: false,
+            hdr_sdr_white_scale: 2.5,
+            hdr_peak_boost: 1.35,
+            hdr_blit: None,
         })
+    }
+
+    // [OLY-PATCH: OLY-04]
+    pub fn is_direct_composition_disabled(&self) -> bool {
+        self.direct_composition.is_none()
+    }
+
+    // [OLY-PATCH: OLY-02]
+    pub fn set_hdr_output(
+        &mut self,
+        enabled: bool,
+        sdr_white_nits: f32,
+        peak_boost: f32,
+    ) -> Result<bool> {
+        self.hdr_sdr_white_scale = (sdr_white_nits / 80.0).clamp(1.0, 12.0);
+        self.hdr_peak_boost = peak_boost.clamp(1.0, 2.0);
+        if enabled == self.hdr_enabled {
+            return Ok(self.hdr_enabled);
+        }
+        let disable_dc = self.direct_composition.is_none();
+        let Some(devices) = self.devices.as_ref() else {
+            self.hdr_enabled = enabled;
+            return Ok(self.hdr_enabled);
+        };
+        unsafe {
+            devices.device_context.OMSetRenderTargets(None, None);
+        }
+        self.resources.take();
+        let new_res = match DirectXResources::new(
+            devices,
+            self.width.max(1),
+            self.height.max(1),
+            self.hwnd,
+            disable_dc,
+            enabled,
+        ) {
+            Ok(res) => {
+                self.hdr_enabled = res.hdr_active;
+                res
+            }
+            Err(err) => {
+                log::warn!("HDR swap chain creation failed, falling back to SDR: {err:#}");
+                self.hdr_enabled = false;
+                DirectXResources::new(
+                    devices,
+                    self.width.max(1),
+                    self.height.max(1),
+                    self.hwnd,
+                    disable_dc,
+                    false,
+                )
+                .context("Recreating fallback SDR swap chain")?
+            }
+        };
+        if let Some(comp) = self.direct_composition.as_ref() {
+            comp.set_swap_chain(&new_res.swap_chain)
+                .context("Rebinding swap chain to DirectComposition")?;
+        }
+        unsafe {
+            devices.device_context.OMSetRenderTargets(
+                Some(slice::from_ref(&new_res.render_target_view)),
+                new_res.depth_stencil_view.as_ref(),
+            );
+        }
+        self.resources = Some(new_res);
+        Ok(self.hdr_enabled)
     }
 
     /// Returns the atlas used to store sprites for this renderer.
@@ -310,6 +420,10 @@ impl D3D11Renderer {
 
     #[inline]
     fn present(&mut self) -> Result<()> {
+        // [OLY-PATCH: OLY-02]
+        if self.resources.as_ref().is_some_and(|r| r.hdr_active) {
+            self.blit_hdr_to_backbuffer()?;
+        }
         let result = unsafe {
             self.resources
                 .as_ref()
@@ -318,6 +432,46 @@ impl D3D11Renderer {
                 .Present(0, DXGI_PRESENT(0))
         };
         result.ok().context("Presenting swap chain failed")
+    }
+
+    // [OLY-PATCH: OLY-02]
+    fn blit_hdr_to_backbuffer(&mut self) -> Result<()> {
+        let devices = self.devices.as_ref().context("devices missing")?;
+        if self.hdr_blit.is_none() {
+            self.hdr_blit = Some(create_hdr_blit_pipeline(&devices.device)?);
+        }
+        let blit = self.hdr_blit.as_ref().unwrap();
+        let resources = self.resources.as_ref().context("resources missing")?;
+        let (Some(src_srv), Some(dst_rtv)) = (
+            resources.hdr_scene_srv.as_ref(),
+            resources.hdr_backbuffer_rtv.as_ref(),
+        ) else {
+            return Ok(());
+        };
+        let params: [f32; 4] = [self.hdr_sdr_white_scale, self.hdr_peak_boost, 0.0, 0.0];
+        update_buffer(&devices.device_context, &blit.cb, &params)?;
+        let ctx = &devices.device_context;
+        unsafe {
+            ctx.OMSetRenderTargets(Some(&[Some(dst_rtv.clone())]), None);
+            ctx.OMSetDepthStencilState(None, 0);
+            ctx.OMSetBlendState(None, None, u32::MAX);
+            ctx.RSSetViewports(Some(slice::from_ref(&resources.viewport)));
+            ctx.RSSetState(self.globals.rasterizer_state.as_ref());
+            ctx.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            ctx.IASetInputLayout(None);
+            ctx.VSSetShader(&blit.vs, None);
+            ctx.PSSetShader(&blit.ps, None);
+            ctx.PSSetConstantBuffers(0, Some(&[Some(blit.cb.clone())]));
+            ctx.PSSetSamplers(0, Some(&[Some(blit.sampler.clone())]));
+            ctx.PSSetShaderResources(0, Some(&[Some(src_srv.clone())]));
+            ctx.Draw(3, 0);
+            ctx.PSSetShaderResources(0, Some(&[None]));
+            ctx.OMSetRenderTargets(
+                Some(slice::from_ref(&resources.render_target_view)),
+                resources.depth_stencil_view.as_ref(),
+            );
+        }
+        Ok(())
     }
 
     pub(crate) fn handle_device_lost(&mut self, directx_devices: &DirectXDevices) -> Result<()> {
@@ -350,6 +504,8 @@ impl D3D11Renderer {
             }
 
             self.direct_composition.take();
+            // [OLY-PATCH: OLY-01] Every uploaded texture lived on the lost device.
+            self.surfaces.clear();
             self.devices.take();
         }
 
@@ -361,8 +517,10 @@ impl D3D11Renderer {
             self.height,
             self.hwnd,
             disable_direct_composition,
+            self.hdr_enabled,
         )
         .context("Creating DirectX resources")?;
+        self.hdr_blit = None;
         let globals = DirectXGlobalElements::new(&devices.device)
             .context("Creating DirectXGlobalElements")?;
         let pipelines = DirectXRenderPipelines::new(&devices.device)
@@ -641,11 +799,19 @@ impl D3D11Renderer {
         let resources = self.resources.as_mut().context("resources missing")?;
         resources.render_target.take();
         resources.render_target_view.take();
+        // [OLY-PATCH: OLY-02] Release HDR views referencing the back buffer before ResizeBuffers.
+        resources.hdr_scene_srv.take();
+        resources.hdr_backbuffer_rtv.take();
 
         // Resizing the swap chain requires a call to the underlying DXGI adapter, which can return the device removed error.
         // The app might have moved to a monitor that's attached to a different graphics device.
         // When a graphics device is removed or reset, the desktop resolution often changes, resulting in a window size change.
         // But here we just return the error, because we are handling device lost scenarios elsewhere.
+        let swap_format = if resources.hdr_active {
+            HDR_RENDER_TARGET_FORMAT
+        } else {
+            RENDER_TARGET_FORMAT
+        };
         unsafe {
             resources
                 .swap_chain
@@ -653,7 +819,7 @@ impl D3D11Renderer {
                     BUFFER_COUNT as u32,
                     width,
                     height,
-                    RENDER_TARGET_FORMAT,
+                    swap_format,
                     DXGI_SWAP_CHAIN_FLAG(0),
                 )
                 .context("Failed to resize swap chain")?;
@@ -900,9 +1066,124 @@ impl D3D11Renderer {
         )
     }
 
+    // [OLY-PATCH: OLY-01]
     fn draw_surfaces(&mut self, surfaces: &[PaintSurface]) -> Result<()> {
         if surfaces.is_empty() {
             return Ok(());
+        }
+
+        let instances = surfaces
+            .iter()
+            .map(|surface| SurfaceInstance {
+                order: surface.order,
+                corner_radius: surface.corner_radius.0,
+                bounds: surface.bounds,
+                content_mask: surface.content_mask,
+                opacity: surface.opacity,
+                _pad: 0.0,
+            })
+            .collect::<Vec<_>>();
+
+        let devices = self.devices.as_ref().context("devices missing")?;
+        self.pipelines.surface_pipeline.update_buffer(
+            &devices.device,
+            &devices.device_context,
+            &instances,
+        )?;
+
+        let render_target = self
+            .resources
+            .as_ref()
+            .and_then(|resources| resources.render_target.clone());
+        let device_context = devices.device_context.clone();
+
+        // Save the active viewport (including MinDepth/MaxDepth set by `render()`)
+        // so pre-draw hooks cannot clobber the depth-buffer plane for this batch.
+        let mut saved_vp = D3D11_VIEWPORT::default();
+        let mut vp_count = 1u32;
+        unsafe {
+            device_context.RSGetViewports(&mut vp_count, Some(&mut saved_vp));
+        }
+
+        let mut run_start = 0;
+        while run_start < surfaces.len() {
+            let id = surfaces[run_start].custom_surface.0;
+            let mut run_end = run_start + 1;
+            while run_end < surfaces.len() && surfaces[run_end].custom_surface.0 == id {
+                run_end += 1;
+            }
+            for surface in &surfaces[run_start..run_end] {
+                let Some(hook) = surface.pre_draw else {
+                    continue;
+                };
+                let (Some(render_target), Some(target)) =
+                    (render_target.as_ref(), self.surfaces.texture(id))
+                else {
+                    continue;
+                };
+                let snapshot = surface
+                    .scene_snapshot
+                    .and_then(|handle| self.surfaces.texture(handle.0));
+                let mut context = HookContext {
+                    render_target: render_target.as_raw(),
+                    target: target.as_raw(),
+                    x: surface.bounds.origin.x.0.round() as i32,
+                    y: surface.bounds.origin.y.0.round() as i32,
+                    width: surface.bounds.size.width.0.round().max(0.0) as u32,
+                    height: surface.bounds.size.height.0.round().max(0.0) as u32,
+                    snapshot: snapshot
+                        .map(|texture| texture.as_raw())
+                        .unwrap_or(core::ptr::null_mut()),
+                };
+                unsafe { (hook.callback)(hook.user_data, &mut context) };
+                unsafe {
+                    if let Some(resources) = self.resources.as_ref() {
+                        if let Some(view) = resources.render_target_view.as_ref() {
+                            device_context.OMSetRenderTargets(
+                                Some(&[Some(view.clone())]),
+                                resources.depth_stencil_view.as_ref(),
+                            );
+                        }
+                        if vp_count > 0 {
+                            device_context.RSSetViewports(Some(&[saved_vp]));
+                        } else {
+                            device_context.RSSetViewports(Some(&[resources.viewport]));
+                        }
+                    }
+                    device_context.VSSetConstantBuffers(
+                        0,
+                        Some(slice::from_ref(&self.globals.global_params_buffer)),
+                    );
+                    device_context.PSSetConstantBuffers(
+                        0,
+                        Some(slice::from_ref(&self.globals.global_params_buffer)),
+                    );
+                    device_context.VSSetConstantBuffers(
+                        1,
+                        Some(slice::from_ref(&self.globals.batch_params_buffer)),
+                    );
+                }
+                if let Some(state) = self.globals.rasterizer_state.as_ref() {
+                    unsafe { device_context.RSSetState(Some(state)) };
+                }
+            }
+            let view = self
+                .surfaces
+                .view(id)
+                .with_context(|| format!("surface {id} is not registered"))?
+                .clone();
+            self.pipelines.surface_pipeline.draw_range_with_texture(
+                &devices.device_context,
+                slice::from_ref(&view),
+                self.globals
+                    .batch_params_buffer
+                    .as_ref()
+                    .context("batch params buffer missing")?,
+                slice::from_ref(&self.globals.sampler),
+                run_start as u32,
+                (run_end - run_start) as u32,
+            )?;
+            run_start = run_end;
         }
         Ok(())
     }
@@ -946,6 +1227,68 @@ impl D3D11Renderer {
     pub fn mark_drawable(&mut self) {
         self.skip_draws = false;
     }
+
+    // [OLY-PATCH: OLY-01]
+    pub fn create_surface_rgba8(
+        &mut self,
+        width: u32,
+        height: u32,
+        pixels: &[u8],
+    ) -> Result<CustomSurfaceHandle> {
+        let devices = self.devices.as_ref().context("devices missing")?;
+        let id = self.surfaces.create_rgba8(
+            &devices.device,
+            &devices.device_context,
+            width,
+            height,
+            pixels,
+        )?;
+        Ok(CustomSurfaceHandle(id))
+    }
+
+    pub fn update_surface_rgba8(
+        &mut self,
+        handle: CustomSurfaceHandle,
+        pixels: &[u8],
+    ) -> Result<()> {
+        let devices = self.devices.as_ref().context("devices missing")?;
+        self.surfaces
+            .update_rgba8(&devices.device_context, handle.0, pixels)
+    }
+
+    pub fn destroy_surface(&mut self, handle: CustomSurfaceHandle) {
+        self.surfaces.destroy(handle.0);
+    }
+
+    pub fn live_surfaces(&self) -> u64 {
+        self.surfaces.live_textures()
+    }
+
+    pub fn device_handle(&self) -> Result<(ID3D11Device, ID3D11DeviceContext)> {
+        let devices = self.devices.as_ref().context("devices missing")?;
+        Ok((devices.device.clone(), devices.device_context.clone()))
+    }
+
+    pub fn register_surface_gpu(
+        &mut self,
+        texture: &ID3D11Texture2D,
+    ) -> Result<CustomSurfaceHandle> {
+        let devices = self.devices.as_ref().context("devices missing")?;
+        let id = self.surfaces.register_gpu(&devices.device, texture)?;
+        Ok(CustomSurfaceHandle(id))
+    }
+
+    pub fn present_statistics(&self) -> Result<PresentStatistics> {
+        let resources = self.resources.as_ref().context("resources missing")?;
+        let mut stats = DXGI_FRAME_STATISTICS::default();
+        unsafe { resources.swap_chain.GetFrameStatistics(&mut stats)? };
+        Ok(PresentStatistics {
+            present_count: stats.PresentCount as u64,
+            refresh_count: stats.PresentRefreshCount as u64,
+            sync_qpc_time: stats.SyncQPCTime,
+            sync_gpu_time: stats.SyncGPUTime,
+        })
+    }
 }
 
 impl DirectXResources {
@@ -955,31 +1298,60 @@ impl DirectXResources {
         height: u32,
         hwnd: HWND,
         disable_direct_composition: bool,
+        hdr: bool,
     ) -> Result<Self> {
+        let format = if hdr {
+            HDR_RENDER_TARGET_FORMAT
+        } else {
+            RENDER_TARGET_FORMAT
+        };
         let swap_chain = if disable_direct_composition {
-            create_swap_chain(&devices.dxgi_factory, &devices.device, hwnd, width, height)?
+            create_swap_chain(&devices.dxgi_factory, &devices.device, hwnd, width, height, format)?
         } else {
             create_swap_chain_for_composition(
                 &devices.dxgi_factory,
                 &devices.device,
                 width,
                 height,
+                format,
             )?
         };
+
+        let mut hdr_active = false;
+        if hdr {
+            if let Ok(sc3) = swap_chain.cast::<IDXGISwapChain3>() {
+                unsafe {
+                    if sc3
+                        .SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709)
+                        .is_ok()
+                    {
+                        hdr_active = true;
+                    }
+                }
+            }
+            if !hdr_active {
+                anyhow::bail!("SwapChain3 SetColorSpace1(scRGB) not supported on this output");
+            }
+        }
 
         let (
             render_target,
             render_target_view,
+            hdr_scene_srv,
+            hdr_backbuffer_rtv,
             depth_stencil_texture,
             depth_stencil_view,
             viewport,
-        ) = create_resources(devices, &swap_chain, width, height)?;
+        ) = create_resources(devices, &swap_chain, width, height, hdr_active)?;
         set_rasterizer_state(&devices.device, &devices.device_context)?;
 
         Ok(Self {
             swap_chain,
+            hdr_active,
             render_target: Some(render_target),
             render_target_view,
+            hdr_scene_srv,
+            hdr_backbuffer_rtv,
             depth_stencil_texture,
             depth_stencil_view,
             viewport,
@@ -996,12 +1368,16 @@ impl DirectXResources {
         let (
             render_target,
             render_target_view,
+            hdr_scene_srv,
+            hdr_backbuffer_rtv,
             depth_stencil_texture,
             depth_stencil_view,
             viewport,
-        ) = create_resources(devices, &self.swap_chain, width, height)?;
+        ) = create_resources(devices, &self.swap_chain, width, height, self.hdr_active)?;
         self.render_target = Some(render_target);
         self.render_target_view = render_target_view;
+        self.hdr_scene_srv = hdr_scene_srv;
+        self.hdr_backbuffer_rtv = hdr_backbuffer_rtv;
         self.depth_stencil_texture = depth_stencil_texture;
         self.depth_stencil_view = depth_stencil_view;
         self.viewport = viewport;
@@ -1062,6 +1438,14 @@ impl DirectXRenderPipelines {
             16,
             create_blend_state(device)?,
         )?;
+        // [OLY-PATCH: OLY-01] PipelineState uses D3D11_DEPTH_WRITE_MASK_ZERO (depth test only).
+        let surface_pipeline = PipelineState::new(
+            device,
+            "surface_pipeline",
+            ShaderModule::Surface,
+            8,
+            create_blend_state(device)?,
+        )?;
         let opaque_quad_pipeline = OpaqueQuadPipeline::new(device)?;
 
         Ok(Self {
@@ -1075,6 +1459,7 @@ impl DirectXRenderPipelines {
             mono_sprites,
             subpixel_sprites,
             poly_sprites,
+            surface_pipeline,
         })
     }
 }
@@ -1125,10 +1510,13 @@ impl DirectXGlobalElements {
             output
         };
 
+        let rasterizer_state = Some(create_rasterizer_state(device)?);
+
         Ok(Self {
             global_params_buffer,
             batch_params_buffer,
             sampler,
+            rasterizer_state,
         })
     }
 }
@@ -1392,11 +1780,12 @@ fn create_swap_chain_for_composition(
     device: &ID3D11Device,
     width: u32,
     height: u32,
+    format: DXGI_FORMAT,
 ) -> Result<IDXGISwapChain1> {
     let desc = DXGI_SWAP_CHAIN_DESC1 {
         Width: width,
         Height: height,
-        Format: RENDER_TARGET_FORMAT,
+        Format: format,
         Stereo: false.into(),
         SampleDesc: DXGI_SAMPLE_DESC {
             Count: 1,
@@ -1419,13 +1808,14 @@ fn create_swap_chain(
     hwnd: HWND,
     width: u32,
     height: u32,
+    format: DXGI_FORMAT,
 ) -> Result<IDXGISwapChain1> {
     use windows::Win32::Graphics::Dxgi::DXGI_MWA_NO_ALT_ENTER;
 
     let desc = DXGI_SWAP_CHAIN_DESC1 {
         Width: width,
         Height: height,
-        Format: RENDER_TARGET_FORMAT,
+        Format: format,
         Stereo: false.into(),
         SampleDesc: DXGI_SAMPLE_DESC {
             Count: 1,
@@ -1450,21 +1840,73 @@ fn create_resources(
     swap_chain: &IDXGISwapChain1,
     width: u32,
     height: u32,
+    hdr_active: bool,
 ) -> Result<(
     ID3D11Texture2D,
+    Option<ID3D11RenderTargetView>,
+    Option<ID3D11ShaderResourceView>,
     Option<ID3D11RenderTargetView>,
     ID3D11Texture2D,
     Option<ID3D11DepthStencilView>,
     D3D11_VIEWPORT,
 )> {
-    let (render_target, render_target_view) =
-        create_render_target_and_its_view(swap_chain, &devices.device)?;
     let (depth_stencil_texture, depth_stencil_view) =
         create_depth_stencil_texture_and_view(&devices.device, width, height)?;
     let viewport = set_viewport(&devices.device_context, width as f32, height as f32);
+    if !hdr_active {
+        let (render_target, render_target_view) =
+            create_render_target_and_its_view(swap_chain, &devices.device)?;
+        return Ok((
+            render_target,
+            render_target_view,
+            None,
+            None,
+            depth_stencil_texture,
+            depth_stencil_view,
+            viewport,
+        ));
+    }
+    let (_, backbuffer_rtv) = create_render_target_and_its_view(swap_chain, &devices.device)?;
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: width.max(1),
+        Height: height.max(1),
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: HDR_RENDER_TARGET_FORMAT,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: (D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE).0 as u32,
+        CPUAccessFlags: 0,
+        MiscFlags: 0,
+    };
+    let mut scene_tex = None;
+    unsafe {
+        devices
+            .device
+            .CreateTexture2D(&desc, None, Some(&mut scene_tex))
+            .context("creating HDR intermediate scene texture")?;
+    }
+    let scene_tex = scene_tex.context("no HDR scene texture")?;
+    let mut scene_rtv = None;
+    let mut scene_srv = None;
+    unsafe {
+        devices
+            .device
+            .CreateRenderTargetView(&scene_tex, None, Some(&mut scene_rtv))
+            .context("creating HDR scene RTV")?;
+        devices
+            .device
+            .CreateShaderResourceView(&scene_tex, None, Some(&mut scene_srv))
+            .context("creating HDR scene SRV")?;
+    }
     Ok((
-        render_target,
-        render_target_view,
+        scene_tex,
+        scene_rtv,
+        scene_srv,
+        backbuffer_rtv,
         depth_stencil_texture,
         depth_stencil_view,
         viewport,
@@ -1528,7 +1970,7 @@ fn create_depth_stencil_texture_and_view(
 }
 
 #[inline]
-fn set_rasterizer_state(device: &ID3D11Device, device_context: &ID3D11DeviceContext) -> Result<()> {
+fn create_rasterizer_state(device: &ID3D11Device) -> Result<ID3D11RasterizerState> {
     let desc = D3D11_RASTERIZER_DESC {
         FillMode: D3D11_FILL_SOLID,
         CullMode: D3D11_CULL_NONE,
@@ -1546,6 +1988,12 @@ fn set_rasterizer_state(device: &ID3D11Device, device_context: &ID3D11DeviceCont
         device.CreateRasterizerState(&desc, Some(&mut state))?;
         state.unwrap()
     };
+    Ok(rasterizer_state)
+}
+
+#[inline]
+fn set_rasterizer_state(device: &ID3D11Device, device_context: &ID3D11DeviceContext) -> Result<()> {
+    let rasterizer_state = create_rasterizer_state(device)?;
     unsafe { device_context.RSSetState(&rasterizer_state) };
     Ok(())
 }
@@ -1767,6 +2215,324 @@ fn report_live_objects(device: &ID3D11Device) -> Result<()> {
 
 const BUFFER_COUNT: usize = 3;
 
+// [OLY-PATCH: OLY-01]
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct SurfaceInstance {
+    order: u32,
+    corner_radius: f32,
+    bounds: Bounds<ScaledPixels>,
+    content_mask: ContentMask<ScaledPixels>,
+    opacity: f32,
+    _pad: f32,
+}
+
+struct SurfaceTextureRegistry {
+    textures: HashMap<u64, SurfaceTexture>,
+    next_id: u64,
+}
+
+struct SurfaceTexture {
+    _texture: ID3D11Texture2D,
+    view: Option<ID3D11ShaderResourceView>,
+    width: u32,
+    height: u32,
+}
+
+impl SurfaceTextureRegistry {
+    fn new() -> Self {
+        Self {
+            textures: HashMap::default(),
+            next_id: 1,
+        }
+    }
+
+    fn create_rgba8(
+        &mut self,
+        device: &ID3D11Device,
+        device_context: &ID3D11DeviceContext,
+        width: u32,
+        height: u32,
+        pixels: &[u8],
+    ) -> Result<u64> {
+        anyhow::ensure!(width > 0 && height > 0, "surface size must be nonzero");
+        anyhow::ensure!(
+            pixels.len() == width as usize * height as usize * 4,
+            "surface pixels are {} bytes, expected {} for {width}x{height} RGBA8",
+            pixels.len(),
+            width as usize * height as usize * 4
+        );
+
+        let texture = unsafe {
+            let mut output = None;
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: width,
+                Height: height,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                CPUAccessFlags: 0,
+                MiscFlags: 0,
+            };
+            device.CreateTexture2D(&desc, None, Some(&mut output))?;
+            output.unwrap()
+        };
+        upload_rgba8(device_context, &texture, width, height, pixels)?;
+
+        let mut view = None;
+        unsafe { device.CreateShaderResourceView(&texture, None, Some(&mut view))? };
+
+        let id = self.next_id;
+        self.next_id = self.next_id.checked_add(1).context("surface id overflow")?;
+        self.textures.insert(
+            id,
+            SurfaceTexture {
+                _texture: texture,
+                view,
+                width,
+                height,
+            },
+        );
+        Ok(id)
+    }
+
+    fn register_gpu(&mut self, device: &ID3D11Device, texture: &ID3D11Texture2D) -> Result<u64> {
+        let texture_device =
+            unsafe { texture.GetDevice() }.context("querying GPU surface texture device")?;
+        let texture_identity = texture_device
+            .cast::<windows::core::IUnknown>()
+            .context("casting texture device to IUnknown")?
+            .as_raw();
+        let device_identity = device
+            .cast::<windows::core::IUnknown>()
+            .context("casting renderer device to IUnknown")?
+            .as_raw();
+        anyhow::ensure!(
+            texture_identity == device_identity,
+            "GPU surface texture does not live on this window's D3D11 device"
+        );
+
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        unsafe { texture.GetDesc(&mut desc) };
+        let mut view = None;
+        unsafe { device.CreateShaderResourceView(texture, None, Some(&mut view))? };
+
+        let id = self.next_id;
+        self.next_id = self.next_id.checked_add(1).context("surface id overflow")?;
+        self.textures.insert(
+            id,
+            SurfaceTexture {
+                _texture: texture.clone(),
+                view,
+                width: desc.Width,
+                height: desc.Height,
+            },
+        );
+        Ok(id)
+    }
+
+    fn update_rgba8(
+        &mut self,
+        device_context: &ID3D11DeviceContext,
+        id: u64,
+        pixels: &[u8],
+    ) -> Result<()> {
+        let entry = self
+            .textures
+            .get(&id)
+            .with_context(|| format!("unknown surface {id}"))?;
+        anyhow::ensure!(
+            pixels.len() == entry.width as usize * entry.height as usize * 4,
+            "surface {id} pixels are {} bytes, expected {} for {}x{} RGBA8",
+            pixels.len(),
+            entry.width as usize * entry.height as usize * 4,
+            entry.width,
+            entry.height
+        );
+        upload_rgba8(
+            device_context,
+            &entry._texture,
+            entry.width,
+            entry.height,
+            pixels,
+        )
+    }
+
+    fn destroy(&mut self, id: u64) {
+        self.textures.remove(&id);
+    }
+
+    fn live_textures(&self) -> u64 {
+        self.textures.len() as u64
+    }
+
+    fn view(&self, id: u64) -> Option<&Option<ID3D11ShaderResourceView>> {
+        self.textures.get(&id).map(|entry| &entry.view)
+    }
+
+    fn texture(&self, id: u64) -> Option<&ID3D11Texture2D> {
+        self.textures.get(&id).map(|entry| &entry._texture)
+    }
+
+    fn clear(&mut self) {
+        self.textures.clear();
+    }
+}
+
+fn upload_rgba8(
+    device_context: &ID3D11DeviceContext,
+    texture: &ID3D11Texture2D,
+    width: u32,
+    height: u32,
+    pixels: &[u8],
+) -> Result<()> {
+    unsafe {
+        device_context.UpdateSubresource(
+            texture,
+            0,
+            None,
+            pixels.as_ptr() as *const _,
+            width * 4,
+            width * height * 4,
+        );
+    }
+    Ok(())
+}
+
+// [OLY-PATCH: OLY-02]
+const HDR_BLIT_HLSL: &str = r#"
+cbuffer HdrParams : register(b0) {
+    float4 g_params; // x: sdr_white_scale (nits/80), y: peak_boost (1.0..2.0)
+};
+Texture2D t_scene : register(t0);
+SamplerState s_point : register(s0);
+
+struct VsOut {
+    float4 pos : SV_POSITION;
+    float2 uv  : TEXCOORD0;
+};
+
+VsOut vs_hdr(uint id : SV_VertexID) {
+    VsOut o;
+    o.uv = float2((id << 1) & 2, id & 2);
+    o.pos = float4(o.uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
+    return o;
+}
+
+float3 srgb_to_linear(float3 c) {
+    float3 lo = c / 12.92;
+    float3 hi = pow(max((c + 0.055) / 1.055, 0.0), 2.4);
+    return lerp(lo, hi, step(0.04045, c));
+}
+
+float tpdf_ign(float2 px) {
+    float ign = frac(52.9829189 * frac(dot(px, float2(0.06711056, 0.00583715))));
+    float o = ign * 2.0 - 1.0;
+    return sign(o) * (1.0 - sqrt(max(1.0 - abs(o), 0.0)));
+}
+
+float4 ps_hdr(VsOut i) : SV_TARGET {
+    float4 premul = t_scene.SampleLevel(s_point, i.uv, 0.0);
+    float a = saturate(premul.a);
+    if (a <= 1e-4) {
+        return float4(0.0, 0.0, 0.0, 0.0);
+    }
+    float3 srgb = saturate(premul.rgb / a + tpdf_ign(i.pos.xy) * (1.0 / 1023.0));
+    float3 lin = srgb_to_linear(srgb);
+    float luma = dot(lin, float3(0.2126, 0.7152, 0.0722));
+    float hi_w = smoothstep(0.68, 1.0, luma);
+    float boost = 1.0 + hi_w * hi_w * max(g_params.y - 1.0, 0.0);
+    float3 scrgb = lin * boost * g_params.x;
+    return float4(scrgb * a, a);
+}
+"#;
+
+fn create_hdr_blit_pipeline(device: &ID3D11Device) -> Result<HdrBlitPipeline> {
+    use windows::Win32::Graphics::Direct3D::Fxc::{D3DCOMPILE_OPTIMIZATION_LEVEL3, D3DCompile};
+    use windows::core::PCSTR;
+
+    let compile = |entry: &std::ffi::CStr, target: &std::ffi::CStr| -> Result<Vec<u8>> {
+        let mut blob = None;
+        let mut err = None;
+        let hr = unsafe {
+            D3DCompile(
+                HDR_BLIT_HLSL.as_ptr().cast(),
+                HDR_BLIT_HLSL.len(),
+                PCSTR(c"hdr_blit.hlsl".as_ptr().cast()),
+                None,
+                None,
+                PCSTR(entry.as_ptr().cast()),
+                PCSTR(target.as_ptr().cast()),
+                D3DCOMPILE_OPTIMIZATION_LEVEL3,
+                0,
+                &mut blob,
+                Some(&mut err),
+            )
+        };
+        if let Err(e) = hr {
+            let msg = err
+                .map(|b| unsafe {
+                    std::str::from_utf8(slice::from_raw_parts(
+                        b.GetBufferPointer().cast(),
+                        b.GetBufferSize(),
+                    ))
+                    .unwrap_or("")
+                    .to_string()
+                })
+                .unwrap_or_default();
+            anyhow::bail!("D3DCompile hdr_blit failed: {e}: {msg}");
+        }
+        let b = blob.context("D3DCompile returned null blob")?;
+        let bytes = unsafe { slice::from_raw_parts(b.GetBufferPointer().cast(), b.GetBufferSize()) };
+        Ok(bytes.to_vec())
+    };
+    let vs_bc = compile(c"vs_hdr", c"vs_4_1")?;
+    let ps_bc = compile(c"ps_hdr", c"ps_4_1")?;
+    let mut vs = None;
+    let mut ps = None;
+    unsafe {
+        device.CreateVertexShader(&vs_bc, None, Some(&mut vs))?;
+        device.CreatePixelShader(&ps_bc, None, Some(&mut ps))?;
+    }
+    let cb_desc = D3D11_BUFFER_DESC {
+        ByteWidth: 16,
+        Usage: D3D11_USAGE_DYNAMIC,
+        BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+        CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32,
+        MiscFlags: 0,
+        StructureByteStride: 0,
+    };
+    let mut cb = None;
+    unsafe {
+        device.CreateBuffer(&cb_desc, None, Some(&mut cb))?;
+    }
+    let samp_desc = D3D11_SAMPLER_DESC {
+        Filter: D3D11_FILTER_MIN_MAG_MIP_POINT,
+        AddressU: D3D11_TEXTURE_ADDRESS_CLAMP,
+        AddressV: D3D11_TEXTURE_ADDRESS_CLAMP,
+        AddressW: D3D11_TEXTURE_ADDRESS_CLAMP,
+        ComparisonFunc: D3D11_COMPARISON_ALWAYS,
+        MaxLOD: f32::MAX,
+        ..Default::default()
+    };
+    let mut sampler = None;
+    unsafe {
+        device.CreateSamplerState(&samp_desc, Some(&mut sampler))?;
+    }
+    Ok(HdrBlitPipeline {
+        vs: vs.context("no hdr vs")?,
+        ps: ps.context("no hdr ps")?,
+        cb: cb.context("no hdr cb")?,
+        sampler: sampler.context("no hdr sampler")?,
+    })
+}
+
 pub(crate) mod shader_resources {
     use anyhow::Result;
 
@@ -1780,6 +2546,7 @@ pub(crate) mod shader_resources {
         MonochromeSprite,
         SubpixelSprite,
         PolychromeSprite,
+        Surface,
     }
 
     #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -1824,6 +2591,8 @@ pub(crate) mod shader_resources {
             (ShaderModule::PolychromeSprite, ShaderStage::Fragment) => {
                 compiled_shader!("polychrome_sprite_ps")
             }
+            (ShaderModule::Surface, ShaderStage::Vertex) => compiled_shader!("surface_vs"),
+            (ShaderModule::Surface, ShaderStage::Fragment) => compiled_shader!("surface_ps"),
         };
         // The build script emits empty placeholders when it cannot run fxc.exe.
         anyhow::ensure!(
