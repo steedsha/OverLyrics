@@ -86,7 +86,6 @@ const MAX_INSTANCE_BUFFER_SIZE: usize = 256 * 1024 * 1024;
 pub struct D3D11Renderer {
     hwnd: HWND,
     atlas: Arc<DirectXAtlas>,
-    devices: Option<DirectXRendererDevices>,
     resources: Option<DirectXResources>,
     globals: DirectXGlobalElements,
     pipelines: DirectXRenderPipelines,
@@ -111,6 +110,11 @@ pub struct D3D11Renderer {
     hdr_sdr_white_scale: f32,
     hdr_peak_boost: f32,
     hdr_blit: Option<HdrBlitPipeline>,
+
+    // [UPSTREAM-CHERRY-PICK: #707]
+    /// Declared last because dropping it flushes the context, which has to happen
+    /// after the fields above release their resources.
+    devices: Option<DirectXRendererDevices>,
 }
 
 // [OLY-PATCH: OLY-02]
@@ -122,7 +126,6 @@ struct HdrBlitPipeline {
 }
 
 /// Direct3D objects
-#[derive(Clone)]
 pub(crate) struct DirectXRendererDevices {
     pub(crate) adapter: IDXGIAdapter1,
     pub(crate) dxgi_factory: IDXGIFactory6,
@@ -223,6 +226,18 @@ impl DirectXRendererDevices {
             dxgi_device,
             annotation,
         })
+    }
+}
+
+// [UPSTREAM-CHERRY-PICK: #707]
+impl Drop for DirectXRendererDevices {
+    /// Lets D3D11 destroy the renderer's resources immediately when a window closes,
+    /// without waiting for another window to draw or present.
+    fn drop(&mut self) {
+        unsafe {
+            self.device_context.ClearState();
+            self.device_context.Flush();
+        }
     }
 }
 
@@ -400,6 +415,10 @@ impl D3D11Renderer {
                 Some(slice::from_ref(&resources.render_target_view)),
                 resources.depth_stencil_view.as_ref(),
             );
+            // [UPSTREAM-CHERRY-PICK: #707] Rebind rasterizer after another window's ClearState().
+            if let Some(state) = self.globals.rasterizer_state.as_ref() {
+                device_context.RSSetState(Some(state));
+            }
             device_context.RSSetViewports(Some(slice::from_ref(&resources.viewport)));
             device_context
                 .VSSetConstantBuffers(0, Some(slice::from_ref(&self.globals.global_params_buffer)));
