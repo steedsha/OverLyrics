@@ -47,7 +47,7 @@ git diff c2c910f..HEAD --stat -- native/vendor/gpui native/vendor/gpui_platform_
 
 **本次升级已清理的旧补丁**：
 - 懒分配 MSAA 路径缓冲：上游 `0.3.0` 已彻底移除 MSAA 离屏路径缓冲，改用解析曲线 `PathTile` 渲染，无需再维护。
-- `ShadowCache`（~480 行）：上游 `0.3.0` 已切换至高性能 Levien 阴影近似 + 深度缓冲，暂不移植，待实机大阴影压测确认后再决定是否永久废弃。
+- `ShadowCache`（~480 行）：上游 `0.3.0` 已切换至高性能 Levien 阴影近似 + 深度缓冲；经 1920×1080 @ 240 Hz 三层封面大阴影实机 A/B 压测确认帧时与 GPU 负载零退化（Missed VSync 反而降低），已正式永久废弃。
 
 ## 4. 上游 12 月修复 Cherry-Pick 清单（`UPSTREAM-CHERRY-PICK`）
 
