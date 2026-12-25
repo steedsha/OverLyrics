@@ -91,6 +91,8 @@ pub struct WindowsWindowState {
     hwnd: HWND,
     pub(crate) a11y: RefCell<Option<A11yState>>,
     pub mouse_position: Cell<Point<Pixels>>,
+    // [OLY-PATCH: OLY-05] Tracks TME_LEAVE vs TME_NONCLIENT across client/HTCAPTION transitions.
+    pub tracking_flags: Cell<u32>,
     // [OLY-PATCH: OLY-04]
     pub(crate) backdrop: RefCell<Option<HostBackdropState>>,
 }
@@ -294,6 +296,8 @@ impl WindowsWindowState {
             direct_manipulation,
             a11y: RefCell::new(None),
             mouse_position: Cell::new(Point::default()),
+            // [OLY-PATCH: OLY-05]
+            tracking_flags: Cell::new(0),
             // [OLY-PATCH: OLY-04]
             backdrop: RefCell::new(None),
         })
@@ -705,7 +709,15 @@ impl WindowsWindow {
             if !params.focus {
                 placement.showCmd = SW_SHOWNOACTIVATE.0 as u32;
             }
-            unsafe { SetWindowPlacement(hwnd, &placement)? };
+            // [OLY-PATCH: OLY-05] Ensure newly shown focused windows actually take Win32 foreground/focus.
+            unsafe {
+                SetWindowPlacement(hwnd, &placement)?;
+                if params.focus {
+                    let _ = SetActiveWindow(hwnd);
+                    let _ = SetFocus(Some(hwnd));
+                    let _ = SetForegroundWindow(hwnd);
+                }
+            };
         } else {
             this.state.initial_placement.set(Some(WindowOpenStatus {
                 placement,
@@ -1123,6 +1135,14 @@ impl PlatformWindow for WindowsWindow {
         self.state.background_appearance.set(background_appearance);
         let hwnd = self.inner.hwnd;
         let build_number = self.inner.windows_build_number;
+
+        // [OLY-PATCH: OLY-04] Suppress Win11 default 1px DWM border and 8px corner rounding on
+        // transparent/blurred windows; Blurred restores DWMWCP_ROUND once HostBackdropBrush binds.
+        configure_dwm_transparent_frame(
+            hwnd,
+            build_number,
+            !matches!(background_appearance, WindowBackgroundAppearance::Opaque),
+        );
 
         // [OLY-PATCH: OLY-04]
         if !matches!(background_appearance, WindowBackgroundAppearance::Blurred) {
@@ -1994,6 +2014,37 @@ fn dwm_set_window_composition_attribute(
     }
 }
 
+// [OLY-PATCH: OLY-04]
+fn configure_dwm_transparent_frame(hwnd: HWND, windows_build_number: u32, transparent: bool) {
+    if windows_build_number < 22000 {
+        return;
+    }
+    let border_color: u32 = if transparent {
+        DWMWA_COLOR_NONE
+    } else {
+        DWMWA_COLOR_DEFAULT
+    };
+    let corner_pref: DWM_WINDOW_CORNER_PREFERENCE = if transparent {
+        DWMWCP_DONOTROUND
+    } else {
+        DWMWCP_DEFAULT
+    };
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            &border_color as *const _ as *const _,
+            std::mem::size_of_val(&border_color) as u32,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &corner_pref as *const _ as *const _,
+            std::mem::size_of_val(&corner_pref) as u32,
+        );
+    }
+}
+
 /// Pop-ups are created as overlapped windows, which Windows 11 outlines with its window border.
 fn hide_dwm_border(hwnd: HWND, windows_build_number: u32) {
     // DWMWA_BORDER_COLOR is available only on Windows 11 (build 22000) or later
@@ -2045,7 +2096,8 @@ fn set_window_composition_attribute(
             }
             let accent = AccentPolicy {
                 accent_state: state,
-                accent_flags: if is_acrylic { 0 } else { 2 },
+                // [OLY-PATCH: OLY-04] Keep accent_flags=0 for blur/acrylic/host-backdrop (3|4|5) so DWM draws no frame border.
+                accent_flags: if matches!(state, 3 | 4 | 5) { 0 } else { 2 },
                 gradient_color: (color.0 as u32)
                     | ((color.1 as u32) << 8)
                     | ((color.2 as u32) << 16)

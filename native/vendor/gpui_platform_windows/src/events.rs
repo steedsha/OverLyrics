@@ -111,7 +111,7 @@ impl WindowsWindowInner {
             WM_CLOSE => self.handle_close_msg(),
             WM_DESTROY => self.handle_destroy_msg(),
             WM_MOUSEMOVE => self.handle_mouse_move_msg(handle, lparam, wparam),
-            WM_MOUSELEAVE | WM_NCMOUSELEAVE => self.handle_mouse_leave_msg(),
+            WM_MOUSELEAVE | WM_NCMOUSELEAVE => self.handle_mouse_leave_msg(handle),
             WM_NCMOUSEMOVE => self.handle_nc_mouse_move_msg(handle, lparam),
             // Treat double click as a second single click, since we track the double clicks ourselves.
             // If you don't interact with any elements, this will fall through to the windows default
@@ -336,6 +336,8 @@ impl WindowsWindowInner {
 
     fn handle_destroy_msg(&self) -> Option<isize> {
         self.destroyed.set(true);
+        // [OLY-PATCH: OLY-04] Release WinRT DesktopWindowTarget immediately on HWND destroy.
+        *self.state.backdrop.borrow_mut() = None;
         // Windows also destroys owned windows when their owner is destroyed.
         self.unregister();
         let callback = { self.state.callbacks.close.take() };
@@ -355,7 +357,6 @@ impl WindowsWindowInner {
 
     fn handle_mouse_move_msg(&self, handle: HWND, lparam: LPARAM, wparam: WPARAM) -> Option<isize> {
         self.start_tracking_mouse(handle, TME_LEAVE);
-        self.restore_cursor_after_hide();
 
         let x = lparam.signed_loword() as f32;
         let y = lparam.signed_hiword() as f32;
@@ -382,6 +383,8 @@ impl WindowsWindowInner {
         if pressed_button.is_none() && new_position == self.state.mouse_position.get() {
             return Some(1);
         }
+        // [OLY-PATCH: OLY-05] Only restore hidden cursor on real mouse movement.
+        self.restore_cursor_after_hide();
         self.state.mouse_position.set(new_position);
 
         let Some(mut func) = self.state.callbacks.input.take() else {
@@ -398,7 +401,16 @@ impl WindowsWindowInner {
         if handled { Some(0) } else { Some(1) }
     }
 
-    fn handle_mouse_leave_msg(&self) -> Option<isize> {
+    fn handle_mouse_leave_msg(&self, handle: HWND) -> Option<isize> {
+        // [OLY-PATCH: OLY-05] Crossing between client area and WindowControlArea::Drag (HTCAPTION)
+        // emits WM_MOUSELEAVE / WM_NCMOUSELEAVE even while the pointer stays inside this HWND.
+        self.state.tracking_flags.set(0);
+        let mut cursor_pos = POINT::default();
+        if unsafe { GetCursorPos(&mut cursor_pos) }.is_ok()
+            && unsafe { WindowFromPoint(cursor_pos) } == handle
+        {
+            return Some(0);
+        }
         self.state.hovered.set(false);
         // The next window's `WM_SETCURSOR` picks its own cursor, so we just clear
         // the flag for tight `is_cursor_visible()` semantics.
@@ -782,6 +794,8 @@ impl WindowsWindowInner {
         }
     }
 
+    // [OLY-PATCH: OLY-05] Return 0 without DefWindowProcW so borderless transparent/overlay
+    // windows keep a zero-NC full-client rect (no Win32 toolwindow caption/close button or NC inset).
     fn handle_calc_client_size(
         &self,
         handle: HWND,
@@ -793,15 +807,17 @@ impl WindowsWindowInner {
         }
 
         unsafe {
-            let params = lparam.0 as *mut NCCALCSIZE_PARAMS;
-            let saved_top = (*params).rgrc[0].top;
-            let result = DefWindowProcW(handle, WM_NCCALCSIZE, wparam, lparam);
-            (*params).rgrc[0].top = saved_top;
             if self.state.is_maximized() {
+                let params = lparam.0 as *mut NCCALCSIZE_PARAMS;
                 let dpi = GetDpiForWindow(handle);
-                (*params).rgrc[0].top += get_frame_thicknessx(dpi);
+                let frame_x = get_frame_thicknessy(dpi);
+                let frame_y = get_frame_thicknessx(dpi);
+                (*params).rgrc[0].left += frame_x;
+                (*params).rgrc[0].top += frame_y;
+                (*params).rgrc[0].right -= frame_x;
+                (*params).rgrc[0].bottom -= frame_y;
             }
-            Some(result.0 as isize)
+            Some(0)
         }
     }
 
@@ -1018,36 +1034,39 @@ impl WindowsWindowInner {
         }
 
         let dpi = unsafe { GetDpiForWindow(handle) };
-        // We do not use the OS title bar, so the default `DefWindowProcW` will only register a 1px edge for resizes
-        // We need to calculate the frame thickness ourselves and do the hit test manually.
+        // [OLY-PATCH: OLY-05] Paired with zero-NC WM_NCCALCSIZE: handle all 8 resize edges in client coords.
         let frame_y = get_frame_thicknessx(dpi);
         let frame_x = get_frame_thicknessy(dpi);
+        let edge_x = (frame_x / 2).max(4);
+        let edge_y = (frame_y / 2).max(4);
         let mut cursor_point = POINT {
             x: lparam.signed_loword().into(),
             y: lparam.signed_hiword().into(),
         };
 
         unsafe { ScreenToClient(handle, &mut cursor_point).ok().log_err() };
-        if self.is_resizable.get()
-            && !self.state.is_maximized()
-            && 0 <= cursor_point.y
-            && cursor_point.y <= frame_y
-        {
-            // x-axis actually goes from -frame_x to 0
-            return Some(if cursor_point.x <= 0 {
-                HTTOPLEFT
-            } else {
-                let mut rect = Default::default();
-                unsafe { GetWindowRect(handle, &mut rect) }.log_err();
-                // right and bottom bounds of RECT are exclusive, thus `-1`
-                let right = rect.right - rect.left - 1;
-                // the bounds include the padding frames, so accommodate for both of them
-                if right - 2 * frame_x <= cursor_point.x {
-                    HTTOPRIGHT
-                } else {
-                    HTTOP
-                }
-            } as _);
+        if self.is_resizable.get() && !self.state.is_maximized() {
+            let mut client_rect = RECT::default();
+            unsafe { GetClientRect(handle, &mut client_rect) }.log_err();
+            let width = client_rect.right - client_rect.left;
+            let height = client_rect.bottom - client_rect.top;
+            let on_left = cursor_point.x >= 0 && cursor_point.x < edge_x;
+            let on_right = cursor_point.x <= width && cursor_point.x >= width - edge_x;
+            let on_top = cursor_point.y >= 0 && cursor_point.y < edge_y;
+            let on_bottom = cursor_point.y <= height && cursor_point.y >= height - edge_y;
+            if on_left || on_right || on_top || on_bottom {
+                return Some(match (on_left, on_right, on_top, on_bottom) {
+                    (true, _, true, _) => HTTOPLEFT,
+                    (_, true, true, _) => HTTOPRIGHT,
+                    (true, _, _, true) => HTBOTTOMLEFT,
+                    (_, true, _, true) => HTBOTTOMRIGHT,
+                    (_, _, true, _) => HTTOP,
+                    (_, _, _, true) => HTBOTTOM,
+                    (true, _, _, _) => HTLEFT,
+                    (_, true, _, _) => HTRIGHT,
+                    _ => HTCLIENT,
+                } as _);
+            }
         }
 
         drag_area
@@ -1055,18 +1074,25 @@ impl WindowsWindowInner {
 
     fn handle_nc_mouse_move_msg(&self, handle: HWND, lparam: LPARAM) -> Option<isize> {
         self.start_tracking_mouse(handle, TME_LEAVE | TME_NONCLIENT);
-        self.restore_cursor_after_hide();
 
-        let mut func = self.state.callbacks.input.take()?;
         let scale_factor = self.state.scale_factor.get();
-
         let mut cursor_point = POINT {
             x: lparam.signed_loword().into(),
             y: lparam.signed_hiword().into(),
         };
         unsafe { ScreenToClient(handle, &mut cursor_point).ok().log_err() };
+        // [OLY-PATCH: OLY-05] Deduplicate idle WM_NCMOUSEMOVE so repaints don't unhide cursor/chrome.
+        let new_position =
+            logical_point(cursor_point.x as f32, cursor_point.y as f32, scale_factor);
+        if new_position == self.state.mouse_position.get() {
+            return None;
+        }
+        self.restore_cursor_after_hide();
+        self.state.mouse_position.set(new_position);
+
+        let mut func = self.state.callbacks.input.take()?;
         let input = PlatformInput::MouseMove(MouseMoveEvent {
-            position: logical_point(cursor_point.x as f32, cursor_point.y as f32, scale_factor),
+            position: new_position,
             pressed_button: None,
             modifiers: current_modifiers(),
         });
@@ -1475,9 +1501,12 @@ impl WindowsWindowInner {
         }
     }
 
+    // [OLY-PATCH: OLY-05] Re-arm TrackMouseEvent when switching between client and non-client flags.
     fn start_tracking_mouse(&self, handle: HWND, flags: TRACKMOUSEEVENT_FLAGS) {
-        if !self.state.hovered.get() {
-            self.state.hovered.set(true);
+        let prev_flags = self.state.tracking_flags.get();
+        let was_hovered = self.state.hovered.replace(true);
+        if prev_flags != flags.0 {
+            self.state.tracking_flags.set(flags.0);
             unsafe {
                 TrackMouseEvent(&mut TRACKMOUSEEVENT {
                     cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
@@ -1487,6 +1516,8 @@ impl WindowsWindowInner {
                 })
                 .log_err()
             };
+        }
+        if !was_hovered {
             if let Some(mut callback) = self.state.callbacks.hovered_status_change.take() {
                 callback(true);
                 self.state
