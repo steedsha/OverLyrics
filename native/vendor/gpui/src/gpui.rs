@@ -43,6 +43,9 @@ mod inspector;
 mod interactive;
 mod key_dispatch;
 mod keymap;
+// [OLY-PATCH: OLY-03]
+#[cfg(target_os = "windows")]
+mod lyric_raster;
 mod path_builder;
 mod path_winding;
 mod platform;

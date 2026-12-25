@@ -4230,6 +4230,12 @@ impl Window {
                 let scale_factor = self.scale_factor;
                 self.sprite_atlas.remove_where(&mut |key| match key {
                     AtlasKey::Glyph(params) => params.scale_factor != scale_factor,
+                    // [OLY-PATCH: OLY-03]
+                    #[cfg(target_os = "windows")]
+                    AtlasKey::BlurredGlyph(params, blur_radius) => {
+                        params.scale_factor
+                            != crate::lyric_raster::lyric_raster_scale(scale_factor, *blur_radius)
+                    }
                     AtlasKey::Svg(_) => true,
                     AtlasKey::Image(_) => false,
                 });
@@ -5726,6 +5732,11 @@ impl Window {
                     color: color.opacity(element_opacity),
                     tile,
                     transformation: TransformationMatrix::unit(),
+                    // [OLY-PATCH: OLY-03]
+                    #[cfg(target_os = "windows")]
+                    lyric_mask: [0.0; 4],
+                    #[cfg(target_os = "windows")]
+                    lyric_feather: [0.0; 4],
                 });
             } else {
                 self.next_frame.scene.insert_primitive(MonochromeSprite {
@@ -5736,9 +5747,96 @@ impl Window {
                     color: color.opacity(element_opacity),
                     tile,
                     transformation: TransformationMatrix::unit(),
+                    // [OLY-PATCH: OLY-03]
+                    #[cfg(target_os = "windows")]
+                    lyric_mask: [0.0; 4],
+                    #[cfg(target_os = "windows")]
+                    lyric_feather: [0.0; 4],
                 });
             }
         }
+        Ok(())
+    }
+
+    // [OLY-PATCH: OLY-03]
+    /// Paint a cached glyph with a GPU transform and a per-pixel lyric mask.
+    /// Blur is generated only on an atlas miss, never at animated font sizes.
+    #[cfg(target_os = "windows")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint_lyric_glyph(
+        &mut self,
+        origin: Point<Pixels>,
+        font_id: FontId,
+        glyph_id: GlyphId,
+        font_size: Pixels,
+        color: Hsla,
+        transformation: TransformationMatrix,
+        lyric_mask: [f32; 4],
+        lyric_feather: [f32; 4],
+        blur_radius: u16,
+    ) -> Result<()> {
+        self.invalidator.debug_assert_paint();
+        let scale_factor = self.scale_factor();
+        let physical = origin.scale(scale_factor);
+        let raster_scale = crate::lyric_raster::lyric_raster_scale(scale_factor, blur_radius);
+        let raster_ratio = raster_scale / scale_factor;
+        let params = RenderGlyphParams {
+            font_id,
+            glyph_id,
+            font_size,
+            subpixel_variant: Point::new(0, 0),
+            scale_factor: raster_scale,
+            is_emoji: false,
+            subpixel_rendering: false,
+            dilation: self.text_system().glyph_dilation_for_color(color),
+        };
+        let raster = self.text_system().raster_bounds(&params)?;
+        if raster.is_zero() {
+            return Ok(());
+        }
+        let key = crate::AtlasKey::BlurredGlyph(params.clone(), blur_radius);
+        let mut tile = self
+            .sprite_atlas
+            .get_or_insert_with(key, &mut || {
+                let (size, bytes) = self.text_system().rasterize_glyph(&params)?;
+                let (w, h, bytes) = crate::lyric_raster::lyric_blur(
+                    &bytes,
+                    size.width.0 as usize,
+                    size.height.0 as usize,
+                    blur_radius as usize,
+                );
+                Ok(Some((
+                    Size::new(DevicePixels(w as i32), DevicePixels(h as i32)),
+                    Cow::Owned(bytes),
+                )))
+            })?
+            .expect("glyph builder returns a tile");
+        tile.bounds.origin.x.0 += 1;
+        tile.bounds.origin.y.0 += 1;
+        tile.bounds.size.width.0 -= 2;
+        tile.bounds.size.height.0 -= 2;
+        let pad = blur_radius as f32 + 1.0;
+        let bounds = Bounds {
+            origin: physical
+                + raster
+                    .origin
+                    .map(|v| ScaledPixels((v.0 as f32 - pad) / raster_ratio)),
+            size: tile
+                .bounds
+                .size
+                .map(|v| ScaledPixels(v.0 as f32 / raster_ratio)),
+        };
+        self.next_frame.scene.insert_primitive(MonochromeSprite {
+            order: 0,
+            animation: SpriteAnimationId::NONE,
+            tile,
+            bounds,
+            content_mask: self.snapped_content_mask(),
+            color: color.opacity(self.element_opacity()),
+            transformation,
+            lyric_mask,
+            lyric_feather,
+        });
         Ok(())
     }
 
@@ -5894,6 +5992,11 @@ impl Window {
             color: color.opacity(element_opacity),
             tile,
             transformation,
+            // [OLY-PATCH: OLY-03]
+            #[cfg(target_os = "windows")]
+            lyric_mask: [0.0; 4],
+            #[cfg(target_os = "windows")]
+            lyric_feather: [0.0; 4],
         };
         match animation {
             Some(animation) => self
@@ -6047,8 +6150,170 @@ impl Window {
             order: 0,
             bounds,
             content_mask,
+            corner_radius: ScaledPixels(0.0),
+            opacity: 1.0,
             image_buffer,
         });
+    }
+
+    // [OLY-PATCH: OLY-01]
+    /// Paint a custom GPU surface into the scene for the next frame at the current z-index.
+    #[cfg(target_os = "windows")]
+    pub fn paint_custom_surface(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        handle: crate::CustomSurfaceHandle,
+    ) {
+        use crate::PaintSurface;
+
+        self.invalidator.debug_assert_paint();
+
+        let bounds = self.snap_bounds(bounds);
+        let content_mask = self.snapped_content_mask();
+        self.next_frame.scene.insert_primitive(PaintSurface {
+            order: 0,
+            bounds,
+            content_mask,
+            corner_radius: ScaledPixels(0.0),
+            opacity: 1.0,
+            custom_surface: handle,
+            scene_snapshot: None,
+            pre_draw: None,
+        });
+    }
+
+    /// Paint a custom GPU surface clipped to a rounded rectangle of `corner_radius`.
+    #[cfg(target_os = "windows")]
+    pub fn paint_custom_surface_rounded(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        corner_radius: Pixels,
+        handle: crate::CustomSurfaceHandle,
+    ) {
+        self.paint_custom_surface_rounded_opacity(bounds, corner_radius, handle, 1.0);
+    }
+
+    /// Paint a custom GPU surface clipped to a rounded rectangle of `corner_radius` with `opacity`.
+    #[cfg(target_os = "windows")]
+    pub fn paint_custom_surface_rounded_opacity(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        corner_radius: Pixels,
+        handle: crate::CustomSurfaceHandle,
+        opacity: f32,
+    ) {
+        use crate::PaintSurface;
+
+        self.invalidator.debug_assert_paint();
+
+        let bounds = self.snap_bounds(bounds);
+        let content_mask = self.snapped_content_mask();
+        let corner_radius = corner_radius.scale(self.scale_factor);
+        self.next_frame.scene.insert_primitive(PaintSurface {
+            order: 0,
+            bounds,
+            content_mask,
+            corner_radius,
+            opacity: opacity.clamp(0.0, 1.0),
+            custom_surface: handle,
+            scene_snapshot: None,
+            pre_draw: None,
+        });
+    }
+
+    /// Paint a custom GPU surface whose pixels are produced by a GPU callback
+    /// that can read the frame drawn so far.
+    #[cfg(target_os = "windows")]
+    pub fn paint_custom_surface_with_scene(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        handle: crate::CustomSurfaceHandle,
+        snapshot: crate::CustomSurfaceHandle,
+        hook: crate::PaintHook,
+    ) {
+        use crate::PaintSurface;
+
+        self.invalidator.debug_assert_paint();
+
+        let bounds = self.snap_bounds(bounds);
+        let content_mask = self.snapped_content_mask();
+        self.next_frame.scene.insert_primitive(PaintSurface {
+            order: 0,
+            bounds,
+            content_mask,
+            corner_radius: ScaledPixels(0.0),
+            opacity: 1.0,
+            custom_surface: handle,
+            scene_snapshot: Some(snapshot),
+            pre_draw: Some(hook),
+        });
+    }
+
+    /// Uploads an RGBA8 texture onto this window's GPU device.
+    #[cfg(target_os = "windows")]
+    pub fn create_custom_surface(
+        &self,
+        width: u32,
+        height: u32,
+        pixels: &[u8],
+    ) -> anyhow::Result<crate::CustomSurfaceHandle> {
+        self.platform_window
+            .create_custom_surface(width, height, pixels)
+    }
+
+    /// Replaces an uploaded surface's pixels without reallocating its texture.
+    #[cfg(target_os = "windows")]
+    pub fn update_custom_surface(
+        &self,
+        handle: crate::CustomSurfaceHandle,
+        pixels: &[u8],
+    ) -> anyhow::Result<()> {
+        self.platform_window.update_custom_surface(handle, pixels)
+    }
+
+    /// Releases an uploaded surface. Unknown handles are ignored.
+    #[cfg(target_os = "windows")]
+    pub fn destroy_custom_surface(&self, handle: crate::CustomSurfaceHandle) {
+        self.platform_window.destroy_custom_surface(handle)
+    }
+
+    /// Number of uploaded surfaces currently live, for resource accounting.
+    #[cfg(target_os = "windows")]
+    pub fn live_custom_surfaces(&self) -> u64 {
+        self.platform_window.live_custom_surfaces()
+    }
+
+    /// The swap chain's own present counters, for frame-cadence evidence.
+    #[cfg(target_os = "windows")]
+    pub fn present_statistics(&self) -> anyhow::Result<crate::PresentStatistics> {
+        self.platform_window.present_statistics()
+    }
+
+    /// Returns the D3D11 device and immediate context backing this window's renderer.
+    #[cfg(target_os = "windows")]
+    pub fn gpu_device_handle(
+        &self,
+    ) -> anyhow::Result<(
+        windows::Win32::Graphics::Direct3D11::ID3D11Device,
+        windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext,
+    )> {
+        self.platform_window.gpu_device_handle()
+    }
+
+    /// Registers an application-owned GPU texture on this window's device.
+    #[cfg(target_os = "windows")]
+    pub fn register_gpu_surface(
+        &self,
+        texture: &windows::Win32::Graphics::Direct3D11::ID3D11Texture2D,
+    ) -> anyhow::Result<crate::CustomSurfaceHandle> {
+        self.platform_window.register_gpu_surface(texture)
+    }
+
+    // [OLY-PATCH: OLY-02]
+    /// Enables or disables scRGB 16-bit HDR presentation for this window (Windows DirectX).
+    pub fn set_hdr_output(&self, enabled: bool, sdr_white_nits: f32, peak_boost: f32) -> bool {
+        self.platform_window
+            .set_hdr_output(enabled, sdr_white_nits, peak_boost)
     }
 
     /// Removes an image from the sprite atlas.

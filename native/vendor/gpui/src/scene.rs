@@ -1071,6 +1071,13 @@ pub struct MonochromeSprite {
     pub content_mask: ContentMask<ScaledPixels>,
     pub color: Hsla,
     pub transformation: TransformationMatrix,
+    // [OLY-PATCH: OLY-03]
+    /// Windows lyric mask: enabled, band start, fade width, dark alpha.
+    #[cfg(target_os = "windows")]
+    pub lyric_mask: [f32; 4],
+    /// Bright alpha, top, bottom, vertical feather width (device pixels).
+    #[cfg(target_os = "windows")]
+    pub lyric_feather: [f32; 4],
 }
 
 /// Refers to an animation of the scene a sprite is inserted into.
@@ -1136,6 +1143,13 @@ pub struct SubpixelSprite {
     pub content_mask: ContentMask<ScaledPixels>,
     pub color: Hsla,
     pub transformation: TransformationMatrix,
+    // [OLY-PATCH: OLY-03]
+    /// Windows lyric mask: enabled, band start, fade width, dark alpha.
+    #[cfg(target_os = "windows")]
+    pub lyric_mask: [f32; 4],
+    /// Bright alpha, top, bottom, vertical feather width (device pixels).
+    #[cfg(target_os = "windows")]
+    pub lyric_feather: [f32; 4],
 }
 
 impl From<SubpixelSprite> for Primitive {
@@ -1164,14 +1178,63 @@ impl From<PolychromeSprite> for Primitive {
     }
 }
 
+// [OLY-PATCH: OLY-01]
+/// An opaque handle to a texture owned by the platform renderer.
+#[cfg(target_os = "windows")]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct CustomSurfaceHandle(pub u64);
+
+/// What a [`PaintHook`] is told about the frame it can sample.
+#[cfg(target_os = "windows")]
+#[derive(Clone, Copy, Debug)]
+pub struct HookContext {
+    /// The swap chain's current back buffer: the frame drawn so far.
+    pub render_target: *mut core::ffi::c_void,
+    /// The surface's own destination texture, and where it sits in the target.
+    pub target: *mut core::ffi::c_void,
+    /// Target rectangle X origin in physical pixels.
+    pub x: i32,
+    /// Target rectangle Y origin in physical pixels.
+    pub y: i32,
+    /// Target rectangle width in physical pixels.
+    pub width: u32,
+    /// Target rectangle height in physical pixels.
+    pub height: u32,
+    /// The surface's optional scene-snapshot texture, resolved from the same registry.
+    pub snapshot: *mut core::ffi::c_void,
+}
+
+/// A GPU callback run immediately before its surface is composited.
+#[cfg(target_os = "windows")]
+#[derive(Clone, Copy, Debug)]
+pub struct PaintHook {
+    /// Callback invoked on the render thread before surface composition.
+    pub callback: unsafe fn(*mut core::ffi::c_void, *mut HookContext),
+    /// Opaque user-defined pointer passed to `callback`.
+    pub user_data: *mut core::ffi::c_void,
+}
+
 #[derive(Clone, Debug)]
 #[allow(missing_docs)]
 pub struct PaintSurface {
     pub order: DrawOrder,
     pub bounds: Bounds<ScaledPixels>,
     pub content_mask: ContentMask<ScaledPixels>,
+    /// Corner radius in device pixels for rounded-rect SDF clipping in the surface pass.
+    pub corner_radius: ScaledPixels,
+    /// Composite opacity in `[0, 1]`.
+    pub opacity: f32,
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     pub image_buffer: objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>,
+    /// Windows: which registered texture to composite for this surface.
+    #[cfg(target_os = "windows")]
+    pub custom_surface: CustomSurfaceHandle,
+    /// Windows: an optional second registered texture the hook writes into.
+    #[cfg(target_os = "windows")]
+    pub scene_snapshot: Option<CustomSurfaceHandle>,
+    /// Windows: an optional GPU callback run before this surface is drawn.
+    #[cfg(target_os = "windows")]
+    pub pre_draw: Option<PaintHook>,
 }
 
 impl From<PaintSurface> for Primitive {

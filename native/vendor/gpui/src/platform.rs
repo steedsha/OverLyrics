@@ -1273,6 +1273,20 @@ impl WindowInsets {
     }
 }
 
+// [OLY-PATCH: OLY-01]
+/// Swap chain frame statistics reported by the display stack.
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
+pub struct PresentStatistics {
+    /// Presents the swap chain accepted since it was created.
+    pub present_count: u64,
+    /// Display refreshes the swap chain observed since it was created.
+    pub refresh_count: u64,
+    /// QPC timestamp of the last sync, in the swap chain's own units.
+    pub sync_qpc_time: i64,
+    /// GPU timestamp of the last sync, in the swap chain's own units.
+    pub sync_gpu_time: i64,
+}
+
 /// A change in the state of the focused text input.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 pub enum TextInputStateChange {
@@ -1495,6 +1509,63 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn set_client_corner_radii(&self, _radii: Corners<Pixels>) {}
     fn gpu_specs(&self) -> Option<GpuSpecs>;
 
+    // [OLY-PATCH: OLY-01]
+    #[cfg(target_os = "windows")]
+    fn create_custom_surface(
+        &self,
+        _width: u32,
+        _height: u32,
+        _pixels: &[u8],
+    ) -> Result<crate::CustomSurfaceHandle> {
+        anyhow::bail!("custom surfaces are not implemented for this platform")
+    }
+
+    #[cfg(target_os = "windows")]
+    fn update_custom_surface(
+        &self,
+        _handle: crate::CustomSurfaceHandle,
+        _pixels: &[u8],
+    ) -> Result<()> {
+        anyhow::bail!("custom surfaces are not implemented for this platform")
+    }
+
+    #[cfg(target_os = "windows")]
+    fn destroy_custom_surface(&self, _handle: crate::CustomSurfaceHandle) {}
+
+    #[cfg(target_os = "windows")]
+    fn live_custom_surfaces(&self) -> u64 {
+        0
+    }
+
+    #[cfg(target_os = "windows")]
+    fn present_statistics(&self) -> Result<PresentStatistics> {
+        anyhow::bail!("present statistics are not implemented for this platform")
+    }
+
+    #[cfg(target_os = "windows")]
+    fn gpu_device_handle(
+        &self,
+    ) -> Result<(
+        windows::Win32::Graphics::Direct3D11::ID3D11Device,
+        windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext,
+    )> {
+        anyhow::bail!("gpu device handle is not implemented for this platform")
+    }
+
+    #[cfg(target_os = "windows")]
+    fn register_gpu_surface(
+        &self,
+        _texture: &windows::Win32::Graphics::Direct3D11::ID3D11Texture2D,
+    ) -> Result<crate::CustomSurfaceHandle> {
+        anyhow::bail!("gpu surface registration is not implemented for this platform")
+    }
+
+    // [OLY-PATCH: OLY-02]
+    /// Configures optional scRGB 16-bit floating-point HDR output for this window (Windows DirectX).
+    fn set_hdr_output(&self, _enabled: bool, _sdr_white_nits: f32, _peak_boost: f32) -> bool {
+        false
+    }
+
     fn update_ime_position(&self, _bounds: Bounds<Pixels>);
 
     // Mobile platform methods.
@@ -1670,6 +1741,15 @@ pub trait PlatformDispatcher: Send + Sync {
 #[expect(missing_docs)]
 pub trait PlatformTextSystem: Send + Sync {
     fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()>;
+    // [OLY-PATCH: OLY-06]
+    /// Registers font files directly from disk so the platform can memory-map them.
+    fn add_font_files(&self, paths: Vec<std::path::PathBuf>) -> Result<()> {
+        let mut fonts = Vec::with_capacity(paths.len());
+        for path in paths {
+            fonts.push(Cow::Owned(std::fs::read(&path)?));
+        }
+        self.add_fonts(fonts)
+    }
     /// Installs a nonblocking sink for unresolved grapheme clusters.
     fn set_missing_glyph_sink(&self, _sink: Option<Arc<dyn MissingGlyphSink>>) {}
     /// Get all available font names.
@@ -1875,6 +1955,9 @@ pub fn get_gamma_correction_ratios(gamma: f32) -> [f32; 4] {
 #[expect(missing_docs)]
 pub enum AtlasKey {
     Glyph(RenderGlyphParams),
+    // [OLY-PATCH: OLY-03]
+    #[cfg(target_os = "windows")]
+    BlurredGlyph(RenderGlyphParams, u16),
     Svg(RenderSvgParams),
     Image(RenderImageParams),
 }
@@ -1892,6 +1975,8 @@ impl AtlasKey {
                     AtlasTextureKind::Monochrome
                 }
             }
+            #[cfg(target_os = "windows")]
+            AtlasKey::BlurredGlyph(_, _) => AtlasTextureKind::Monochrome,
             AtlasKey::Svg(_) => AtlasTextureKind::Monochrome,
             AtlasKey::Image(_) => AtlasTextureKind::Polychrome,
         }
@@ -2032,7 +2117,11 @@ impl<Backend: AtlasBackend> AtlasState<Backend> {
     pub fn remove(&mut self, key: &AtlasKey) {
         if let Some(tile) = self.tiles_by_key.remove(key) {
             self.backend.remove(tile);
-            if matches!(key, AtlasKey::Glyph(_)) {
+            #[cfg(target_os = "windows")]
+            let is_glyph = matches!(key, AtlasKey::Glyph(_) | AtlasKey::BlurredGlyph(_, _));
+            #[cfg(not(target_os = "windows"))]
+            let is_glyph = matches!(key, AtlasKey::Glyph(_));
+            if is_glyph {
                 self.glyphs_invalidated.mark();
             }
         }
@@ -2043,7 +2132,15 @@ impl<Backend: AtlasBackend> AtlasState<Backend> {
         let mut removed_glyph = false;
         self.tiles_by_key.retain(|key, tile| {
             if predicate(key) {
-                removed_glyph |= matches!(key, AtlasKey::Glyph(_));
+                #[cfg(target_os = "windows")]
+                {
+                    removed_glyph |=
+                        matches!(key, AtlasKey::Glyph(_) | AtlasKey::BlurredGlyph(_, _));
+                }
+                #[cfg(not(target_os = "windows"))]
+                {
+                    removed_glyph |= matches!(key, AtlasKey::Glyph(_));
+                }
                 backend.remove(*tile);
                 false
             } else {
