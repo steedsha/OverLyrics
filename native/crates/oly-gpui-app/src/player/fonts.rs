@@ -241,7 +241,7 @@ pub fn decompress_embedded_fonts() -> Vec<Vec<u8>> {
 /// `add_fonts`; a name that was already there came from the platform, and a
 /// name that appears afterwards came from the bytes beside the executable.
 pub fn register(
-    text_system: &std::sync::Arc<gpui_kit::TextSystem>,
+    text_system: &std::sync::Arc<gpui::TextSystem>,
 ) -> anyhow::Result<Registration> {
     let disk_paths = collect_paths();
     let using_embedded = disk_paths.is_empty();

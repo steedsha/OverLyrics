@@ -4,7 +4,7 @@
 //! `paint_segmented_*` for the 4-mode bar, `paint_menu_row` for uniform hover/chevron rows,
 //! and `paint_stepper` for the lyric sync offset row. Zero `panel_elastic` wobble.
 
-use gpui_kit::{point, px, size, App, BorderStyle, Bounds, Corners, CustomSurfaceHandle, Edges, Hsla, PaintHook, Window, bounds, quad, rgb};
+use gpui::{point, px, size, App, BorderStyle, Bounds, Corners, CustomSurfaceHandle, Edges, Hsla, PaintHook, Window, bounds, quad, rgb};
 use oly_ui::chrome::{self, MenuRowStyle, MenuRowTrailing};
 use oly_ui::geometry::Box4;
 use oly_ui::glass_pass::Rect as GlassRect;

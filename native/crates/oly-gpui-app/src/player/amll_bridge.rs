@@ -9,7 +9,7 @@ use amll_lyrics_core::{
     LyricStage, LyricStyle, MotionConfig, SpringFeel as CoreSpringFeel,
 };
 use amll_lyrics_d3d11::{LyricSurfaceRenderer, OutputAlphaMode};
-use gpui_kit::{CustomSurfaceHandle, Window};
+use gpui::{CustomSurfaceHandle, Window};
 
 use super::model::{Box4, Display, Metrics, Row, SpringFeel};
 use super::scene::PlayerScene;

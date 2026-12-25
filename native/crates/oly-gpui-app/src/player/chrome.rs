@@ -1,6 +1,6 @@
 //! Generic chrome primitives are re-exported from `oly-ui`; player-specific helpers live here.
 
-use gpui_kit::*;
+use gpui::*;
 
 pub use oly_ui::chrome::*;
 

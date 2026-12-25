@@ -1,6 +1,6 @@
 //! SVG geometry reused from OverLyricsLite/src/windows/lyrics/icons.tsx.
 use super::model::Box4;
-use gpui_kit::*;
+use gpui::*;
 #[derive(Clone, Copy)]
 pub enum Icon {
     Play,

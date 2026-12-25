@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 
-use gpui_kit::{
+use gpui::{
     BorderStyle, BoxShadow, ContentMask, Context, Corners, Edges, Hsla, InteractiveElement,
     IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render,
     Styled, Window, bounds, canvas, div, linear_color_stop, linear_gradient, point, px, quad, rgb,
@@ -341,7 +341,7 @@ impl Render for WallpaperControlBar {
 
         div()
             .size_full()
-            .bg(gpui_kit::transparent_black())
+            .bg(gpui::transparent_black())
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
                 this.cursor = Some((x, y));
@@ -481,7 +481,7 @@ impl Render for WallpaperControlBar {
 #[allow(clippy::too_many_arguments)]
 fn paint_bar_canvas(
     window: &mut Window,
-    cx: &gpui_kit::App,
+    cx: &gpui::App,
     dda_frame: Option<ui_v2::SidecarDdaFrame>,
     pill: Box4,
     progress_rect: Box4,

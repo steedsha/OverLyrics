@@ -13,7 +13,7 @@ use amll_lyrics_core::{
 use amll_lyrics_d3d11::{
     DesktopLyricScene, DesktopVertCol, DesktopVertToken, LyricSurfaceRenderer,
 };
-use gpui_kit::{CustomSurfaceHandle, Window};
+use gpui::{CustomSurfaceHandle, Window};
 
 use super::{VerticalToken, word_progress};
 use crate::player::amll_bridge::project_rows;

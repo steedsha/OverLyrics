@@ -65,7 +65,7 @@ impl PlayerView {
         let bridge = self.children.close_dialog_bridge.clone();
         let theme_mode = self.display.theme_mode;
         let accent_hex = self.display.accent_hex;
-        if let Ok((child, _)) = gpui_kit::open_window(options, cx, move |_, cx| {
+        if let Ok(child) = cx.open_window_sync(options, move |_, cx| {
             cx.new(|cx| {
                 crate::player::close_dialog::CloseConfirmDialog::new(
                     bridge,
@@ -76,20 +76,17 @@ impl PlayerView {
                 )
             })
         }) {
-            if let Some(root) = child.downcast::<gpui_kit::base::Root>() {
-                let _ = root.update(cx, |r, w, cx| {
-                    r.style().background = Some(gpui_kit::transparent_black().into());
-                    if let Some(h) = oly_ui::win32_window::hwnd_from_window(w) {
-                        if dda {
-                            oly_ui::win32_window::configure_desktop_overlay(h);
-                        } else {
-                            oly_ui::win32_window::configure_blurred_popover(h);
-                        }
+            let _ = child.update(cx, |_, w, cx| {
+                if let Some(h) = oly_ui::win32_window::hwnd_from_window(w) {
+                    if dda {
+                        oly_ui::win32_window::configure_desktop_overlay(h);
+                    } else {
+                        oly_ui::win32_window::configure_blurred_popover(h);
                     }
-                    cx.notify();
-                });
-            }
-            self.children.close_dialog = Some(child);
+                }
+                cx.notify();
+            });
+            self.children.close_dialog = Some(child.into());
         }
     }
 
@@ -225,7 +222,7 @@ impl PlayerView {
         };
         let options = WindowOptions {
             inactive_frame_interval: None,
-            window_bounds: Some(WindowBounds::Windowed(gpui_kit::bounds(
+            window_bounds: Some(WindowBounds::Windowed(gpui::bounds(
                 point(px(px_pos), px(py_pos)),
                 size(px(pw), px(ph)),
             ))),
@@ -242,19 +239,16 @@ impl PlayerView {
             ..Default::default()
         };
         let bridge = self.children.tray_bridge.clone();
-        if let Ok((child, _)) =
-            gpui_kit::open_window(options, cx, move |_, cx| cx.new(|cx| crate::player::tray::TrayMenuPopover::new(bridge, cx)))
-        {
-            if let Some(root) = child.downcast::<gpui_kit::base::Root>() {
-                let _ = root.update(cx, |r, w, cx| {
-                    r.style().background = Some(gpui_kit::transparent_black().into());
-                    if let Some(h) = oly_ui::win32_window::hwnd_from_window(w) {
-                        oly_ui::win32_window::configure_desktop_overlay(h);
-                    }
-                    cx.notify();
-                });
-            }
-            self.children.tray_menu = Some(child);
+        if let Ok(child) = cx.open_window_sync(options, move |_, cx| {
+            cx.new(|cx| crate::player::tray::TrayMenuPopover::new(bridge, cx))
+        }) {
+            let _ = child.update(cx, |_, w, cx| {
+                if let Some(h) = oly_ui::win32_window::hwnd_from_window(w) {
+                    oly_ui::win32_window::configure_desktop_overlay(h);
+                }
+                cx.notify();
+            });
+            self.children.tray_menu = Some(child.into());
         }
     }
 }

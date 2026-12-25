@@ -224,7 +224,7 @@ impl Render for DesktopColorPopover {
         div()
             .size_full()
             .track_focus(&self.host.focus)
-            .bg(gpui_kit::transparent_black())
+            .bg(gpui::transparent_black())
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key.as_str() == "escape" {
                     if this.view == ColorView::CustomPalette {

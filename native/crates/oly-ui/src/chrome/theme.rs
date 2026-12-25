@@ -1,4 +1,4 @@
-use gpui_kit::*;
+use gpui::*;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 

@@ -1,4 +1,4 @@
-use gpui_kit::*;
+use gpui::*;
 use super::*;
 
 /// Computes the live slider knob box including hover/press scale, squeeze, and pull.
@@ -324,7 +324,7 @@ fn build_perspective_round_path(
     radius: f32,
     pull: [f32; 2],
     stroke_width: Option<f32>,
-) -> Option<gpui_kit::Path<gpui_kit::Pixels>> {
+) -> Option<gpui::Path> {
     let hw = (r.w * 0.5).max(1.0);
     let hh = (r.h * 0.5).max(1.0);
     let cr = radius.clamp(0.0, hw.min(hh));
@@ -380,7 +380,7 @@ pub fn paint_perspective_round_box(
     r: crate::geometry::Box4,
     radius: f32,
     pull: [f32; 2],
-    fill: impl Into<gpui_kit::Background>,
+    fill: impl Into<gpui::Background>,
     border_width: f32,
     border_col: Hsla,
 ) {

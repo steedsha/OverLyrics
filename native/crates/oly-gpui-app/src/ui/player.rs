@@ -4,7 +4,7 @@
 //! unchanged. scroll_by subtracts its argument; thumb travel therefore uses
 //! a positive command to move content up while the thumb moves down.
 
-use gpui_kit::{Pixels, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase};
+use gpui::{Pixels, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase};
 use oly_core::scroll::{ScrollEngine, ScrollMetrics};
 
 /// One scroll surface: the engine plus the bookkeeping the app layer needs.
@@ -164,7 +164,7 @@ pub fn px_f64(value: Pixels) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui_kit::{point, px};
+    use gpui::{point, px};
 
     fn pointer(delta_y: f32, pixels: bool) -> ScrollEvent {
         ScrollEvent {
@@ -292,7 +292,7 @@ mod tests {
  use super::*;
  #[test] fn wheel_sets_a_target_without_bypassing_the_row_spring(){
  let mut s=ScrollSurface::new();s.set_bounds(-1000.,200.);s.reset(0.);
- let ev=ScrollEvent{delta:ScrollDelta::Lines(gpui_kit::point(0.,-3.)),source:ScrollSource::Pointer,..Default::default()};
+ let ev=ScrollEvent{delta:ScrollDelta::Lines(gpui::point(0.,-3.)),source:ScrollSource::Pointer,..Default::default()};
  s.on_scroll(&ev,0.);assert!(s.is_browsing());assert!(!s.is_direct());
  s.set_thumb_held(true);assert!(s.is_direct());
  }
@@ -303,7 +303,7 @@ mod tests {
  #[test] fn discrete_wheel_eases_while_a_held_thumb_tracks_one_to_one(){
  let mut s=ScrollSurface::new();s.set_bounds(-1000.,200.);s.reset(0.);
  let mut motion=crate::player::model::RowMotion::new(0.);
- s.on_scroll(&ScrollEvent{delta:ScrollDelta::Lines(gpui_kit::point(0.,-3.)),source:ScrollSource::Pointer,..Default::default()},0.);
+ s.on_scroll(&ScrollEvent{delta:ScrollDelta::Lines(gpui::point(0.,-3.)),source:ScrollSource::Pointer,..Default::default()},0.);
  let params=crate::player::model::Display::default().spring_params();
  let first=motion.step(s.offset(),s.is_direct(),0.,8.,params);assert!(first<0.&&first>s.offset());
  for _ in 0..240{motion.step(s.offset(),s.is_direct(),0.,8.,params);}

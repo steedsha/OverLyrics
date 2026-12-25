@@ -10,7 +10,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
-use gpui_kit::{
+use gpui::{
     Font, FontFallbacks, FontWeight, Hsla, SharedString, TextRun, TextSystem, WindowTextSystem, font,
     px,
 };
@@ -531,7 +531,7 @@ pub fn shape_raw(
     text_system: &Arc<TextSystem>,
     text: &str,
     input: &TextLayoutInput,
-) -> Result<Arc<gpui_kit::LineLayout>> {
+) -> Result<Arc<gpui::LineLayout>> {
     let window = WindowTextSystem::new(text_system.clone());
     let runs = build_runs(input);
     Ok(window.layout_line(text, px(input.font_size), &runs, None))

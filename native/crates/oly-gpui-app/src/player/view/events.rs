@@ -8,7 +8,7 @@ impl PlayerView {
         fold_obstacle: bool,
         fold_box: Box4,
         cx: &mut Context<Self>,
-    ) -> gpui_kit::AnyElement {
+    ) -> gpui::AnyElement {
         let mut root = div()
             .id("player-root")
             .track_focus(&self.focus)
@@ -188,7 +188,7 @@ impl PlayerView {
                     cx.notify();
                 }),
             )
-            .on_drop::<gpui_kit::ExternalPaths>(cx.listener(|this, paths: &gpui_kit::ExternalPaths, _window, cx| {
+            .on_drop::<gpui::ExternalPaths>(cx.listener(|this, paths: &gpui::ExternalPaths, _window, cx| {
                 if let Some(dir) = paths.0.iter().find(|p| p.is_dir()) {
                     let dir_str = dir.to_string_lossy().to_string();
                     this.change_setting(oly_core::config::keys::LYRICS_CUSTOM_DIR, serde_json::json!(dir_str));
@@ -331,14 +331,14 @@ impl PlayerView {
                     } else if ctrl && key == "c" {
                         if !this.settings.active_text_is_secret() {
                             if let Some(sel) = this.settings.selected_text() {
-                                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(sel));
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(sel));
                             }
                         }
                         cx.stop_propagation();
                     } else if ctrl && key == "x" {
                         if !this.settings.active_text_is_secret() {
                             if let Some(sel) = this.settings.selected_text() {
-                                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(sel));
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(sel));
                                 if let Some(field) = this.settings.active_text_field_mut() {
                                     field.backspace();
                                 }

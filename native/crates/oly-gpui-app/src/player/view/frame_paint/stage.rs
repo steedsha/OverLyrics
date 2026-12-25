@@ -6,18 +6,18 @@ pub(super) fn paint_backdrop(window: &mut Window, plan: &Plan, win_radius: f32) 
     let m = &plan.metrics;
     if let Some(bg) = plan.bg {
         window.paint_custom_surface_rounded(
-            gpui_kit::Bounds {
+            gpui::Bounds {
                 origin: point(px(0.0), px(0.0)),
-                size: gpui_kit::size(px(m.win_w), px(m.win_h)),
+                size: gpui::size(px(m.win_w), px(m.win_h)),
             },
             px(win_radius),
             bg,
         );
     } else if let Some(dda) = plan.dda_backdrop {
         window.paint_custom_surface_rounded(
-            gpui_kit::Bounds {
+            gpui::Bounds {
                 origin: point(px(0.0), px(0.0)),
-                size: gpui_kit::size(px(m.win_w), px(m.win_h)),
+                size: gpui::size(px(m.win_w), px(m.win_h)),
             },
             px(win_radius),
             dda,
@@ -122,9 +122,9 @@ pub(super) fn paint_cover_stage(
         ]
     };
     window.paint_drop_shadows(
-        gpui_kit::Bounds {
+        gpui::Bounds {
             origin: point(px(cover.x), px(cover.y)),
-            size: gpui_kit::size(px(cover.w), px(cover.h)),
+            size: gpui::size(px(cover.w), px(cover.h)),
         },
         Corners::all(px(radius)),
         shadows,
@@ -133,9 +133,9 @@ pub(super) fn paint_cover_stage(
         && (plan.motion.is_none() || plan.motion_alpha < 0.999);
     if still_needed {
         if let Some(still) = plan.cover {
-            let b = gpui_kit::Bounds {
+            let b = gpui::Bounds {
                 origin: point(px(cover.x), px(cover.y)),
-                size: gpui_kit::size(px(cover.w), px(cover.h)),
+                size: gpui::size(px(cover.w), px(cover.h)),
             };
             if let Some(prev) = plan.prev_cover.filter(|_| plan.cover_fade < 0.999) {
                 if cover_alpha < 0.999 {
@@ -157,9 +157,9 @@ pub(super) fn paint_cover_stage(
     }
     if let Some(motion) = plan.motion.filter(|_| plan.motion_alpha > 0.001) {
         window.paint_custom_surface_rounded_opacity(
-            gpui_kit::Bounds {
+            gpui::Bounds {
                 origin: point(px(cover.x), px(cover.y)),
-                size: gpui_kit::size(px(cover.w), px(cover.h)),
+                size: gpui::size(px(cover.w), px(cover.h)),
             },
             px(radius),
             motion,
@@ -233,9 +233,9 @@ pub(super) fn paint_lyrics_column(window: &mut Window, plan: &Plan, fg_alpha: f3
     let mask_left = (m.lyric_viewport.x - glow_pad).max(0.0);
     let mask_right = (m.lyric_viewport.right() + glow_pad).min(m.win_w);
     let mask = ContentMask {
-        bounds: gpui_kit::Bounds {
+        bounds: gpui::Bounds {
             origin: point(px(mask_left), px(m.lyric_viewport.y)),
-            size: gpui_kit::size(
+            size: gpui::size(
                 px((mask_right - mask_left).max(1.0)),
                 px((m.lyric_viewport.h - lyrics_chrome_inset).max(1.0)),
             ),
@@ -256,9 +256,9 @@ pub(super) fn paint_lyrics_column(window: &mut Window, plan: &Plan, fg_alpha: f3
             let amll_alpha = (plan.lyrics_alpha * cg_alpha * fg_alpha).clamp(0.0, 1.0);
             if amll_alpha > 0.005 {
                 window.paint_custom_surface_rounded_opacity(
-                    gpui_kit::Bounds {
+                    gpui::Bounds {
                         origin: point(px(amll_rect.x), px(amll_rect.y)),
-                        size: gpui_kit::size(px(amll_rect.w), px(amll_rect.h)),
+                        size: gpui::size(px(amll_rect.w), px(amll_rect.h)),
                     },
                     px(0.0),
                     amll_surface,
@@ -393,11 +393,11 @@ fn paint_meta_line(
 ) {
     let (off, period) = marquee;
     if off > 0.0 && period > max_w {
-        let clip = gpui_kit::Bounds {
+        let clip = gpui::Bounds {
             origin: point(px(x), px(y - size * 0.25)),
-            size: gpui_kit::size(px(max_w), px(size * 1.65)),
+            size: gpui::size(px(max_w), px(size * 1.65)),
         };
-        window.with_content_mask(Some(gpui_kit::ContentMask { bounds: clip }), |window| {
+        window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |window| {
             chrome::paint_text(window, text, x - off, y, size, weight, color);
             if x - off + period < x + max_w {
                 chrome::paint_text(window, text, x - off + period, y, size, weight, color);
@@ -440,28 +440,28 @@ pub(super) fn paint_cover_meta(
         };
         let scrim_top = m.win_h - scrim_h;
         let bottom_r = win_radius.min(scrim_h * 0.5);
-        window.paint_quad(gpui_kit::quad(
-            gpui_kit::bounds(
-                gpui_kit::point(px(0.0), px(scrim_top)),
-                gpui_kit::size(px(m.win_w), px(scrim_h)),
+        window.paint_quad(gpui::quad(
+            gpui::bounds(
+                gpui::point(px(0.0), px(scrim_top)),
+                gpui::size(px(m.win_w), px(scrim_h)),
             ),
-            gpui_kit::Corners {
+            gpui::Corners {
                 top_left: px(0.0),
                 top_right: px(0.0),
                 bottom_left: px(bottom_r),
                 bottom_right: px(bottom_r),
             },
-            gpui_kit::linear_gradient(
+            gpui::linear_gradient(
                 180.0,
-                gpui_kit::linear_color_stop(Hsla::from(rgb(0x00_00_00)).opacity(0.0), 0.0),
-                gpui_kit::linear_color_stop(
+                gpui::linear_color_stop(Hsla::from(rgb(0x00_00_00)).opacity(0.0), 0.0),
+                gpui::linear_color_stop(
                     Hsla::from(rgb(0x00_00_00)).opacity((0.78 * scrim_a).clamp(0.0, 0.85)),
                     1.0,
                 ),
             ),
-            gpui_kit::Edges::default(),
+            gpui::Edges::default(),
             Hsla::default(),
-            gpui_kit::BorderStyle::Solid,
+            gpui::BorderStyle::Solid,
         ));
     }
     if plan.lyrics_fusion && fg_alpha > 0.005 {
@@ -469,25 +469,25 @@ pub(super) fn paint_cover_meta(
         let scrim_h = (84.0 * m.ui_scale).min(m.win_h * 0.26);
         let top_r = win_radius.min(scrim_h * 0.5);
         let top_a = ((0.42 + 0.14 * plan.window_controls_alpha) * fg_alpha).clamp(0.0, 0.62);
-        window.paint_quad(gpui_kit::quad(
-            gpui_kit::bounds(
-                gpui_kit::point(px(0.0), px(0.0)),
-                gpui_kit::size(px(m.win_w), px(scrim_h)),
+        window.paint_quad(gpui::quad(
+            gpui::bounds(
+                gpui::point(px(0.0), px(0.0)),
+                gpui::size(px(m.win_w), px(scrim_h)),
             ),
-            gpui_kit::Corners {
+            gpui::Corners {
                 top_left: px(top_r),
                 top_right: px(top_r),
                 bottom_left: px(0.0),
                 bottom_right: px(0.0),
             },
-            gpui_kit::linear_gradient(
+            gpui::linear_gradient(
                 180.0,
-                gpui_kit::linear_color_stop(Hsla::from(rgb(0x00_00_00)).opacity(top_a), 0.0),
-                gpui_kit::linear_color_stop(Hsla::from(rgb(0x00_00_00)).opacity(0.0), 1.0),
+                gpui::linear_color_stop(Hsla::from(rgb(0x00_00_00)).opacity(top_a), 0.0),
+                gpui::linear_color_stop(Hsla::from(rgb(0x00_00_00)).opacity(0.0), 1.0),
             ),
-            gpui_kit::Edges::default(),
+            gpui::Edges::default(),
             Hsla::default(),
-            gpui_kit::BorderStyle::Solid,
+            gpui::BorderStyle::Solid,
         ));
     }
     let album_meta_a = (plan.album_meta_alpha * cg_alpha).clamp(0.0, 1.0);

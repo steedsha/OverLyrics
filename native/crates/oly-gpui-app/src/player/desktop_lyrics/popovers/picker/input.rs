@@ -1,7 +1,7 @@
 use super::super::*;
 use super::{DesktopLyricsPickerPopover, PickerDown};
 
-impl gpui_kit::EntityInputHandler for DesktopLyricsPickerPopover {
+impl gpui::EntityInputHandler for DesktopLyricsPickerPopover {
     fn accepts_text_input(&self, _window: &mut Window, _cx: &mut Context<Self>) -> bool {
         self.manual_search_input_active()
     }
@@ -28,11 +28,11 @@ impl gpui_kit::EntityInputHandler for DesktopLyricsPickerPopover {
         _ignore_disabled_input: bool,
         _window: &mut Window,
         _cx: &mut Context<Self>,
-    ) -> Option<gpui_kit::UTF16Selection> {
+    ) -> Option<gpui::UTF16Selection> {
         if !self.manual_search_input_active() {
             return None;
         }
-        Some(self.bridge.with_manual_search(|ms| gpui_kit::UTF16Selection {
+        Some(self.bridge.with_manual_search(|ms| gpui::UTF16Selection {
             range: ms.field.selected_utf16_range(),
             reversed: ms.field.head < ms.field.anchor,
         }))
@@ -94,15 +94,15 @@ impl gpui_kit::EntityInputHandler for DesktopLyricsPickerPopover {
     fn bounds_for_range(
         &mut self,
         _range_utf16: std::ops::Range<usize>,
-        element_bounds: gpui_kit::Bounds<gpui_kit::Pixels>,
+        element_bounds: gpui::Bounds<gpui::Pixels>,
         _window: &mut Window,
         _cx: &mut Context<Self>,
-    ) -> Option<gpui_kit::Bounds<gpui_kit::Pixels>> {
+    ) -> Option<gpui::Bounds<gpui::Pixels>> {
         if self.manual_search_input_active() {
             let r = manual_search_input_rect(self.panel_rect());
-            return Some(gpui_kit::Bounds {
+            return Some(gpui::Bounds {
                 origin: point(px(r.x + 12.0), px(r.y + 4.0)),
-                size: gpui_kit::size(px(2.0), px((r.h - 8.0).max(4.0))),
+                size: gpui::size(px(2.0), px((r.h - 8.0).max(4.0))),
             });
         }
         Some(element_bounds)
@@ -110,7 +110,7 @@ impl gpui_kit::EntityInputHandler for DesktopLyricsPickerPopover {
 
     fn character_index_for_point(
         &mut self,
-        _point: gpui_kit::Point<gpui_kit::Pixels>,
+        _point: gpui::Point<gpui::Pixels>,
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<usize> {

@@ -23,7 +23,7 @@
 use std::ffi::c_void;
 
 use anyhow::{Context as _, Result};
-use gpui_kit::{CustomSurfaceHandle, HookContext, PaintHook, Window};
+use gpui::{CustomSurfaceHandle, HookContext, PaintHook, Window};
 pub use crate::glass_pass::gpu::{FigmaGlassSpec, GlassRole, WindowGlassStyle};
 use crate::glass_pass::gpu::{GlassRenderer, GlassRequest};
 use crate::glass_pass::{Material, Rect as GlassRect};

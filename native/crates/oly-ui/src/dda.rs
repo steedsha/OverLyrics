@@ -10,7 +10,7 @@
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use gpui_kit::{CustomSurfaceHandle, Window};
+use gpui::{CustomSurfaceHandle, Window};
 
 #[cfg(target_os = "windows")]
 use windows::{

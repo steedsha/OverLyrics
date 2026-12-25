@@ -3,7 +3,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-use gpui_kit::{
+use gpui::{
     Context, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ParentElement, Render, ScrollDelta, ScrollEvent, Styled, Window,
     canvas, div,
@@ -35,7 +35,7 @@ pub(super) struct WallpaperMorePopover {
     wp_bridge: Arc<SharedWallpaperBridge>,
     dl_bridge: Arc<SharedDesktopBridge>,
     host: ui_v2::SidecarPopoverHost,
-    bar_weak: gpui_kit::WeakEntity<super::control_bar::WallpaperControlBar>,
+    bar_weak: gpui::WeakEntity<super::control_bar::WallpaperControlBar>,
     cover_open_flag: Arc<AtomicBool>,
     picker_open_flag: Arc<AtomicBool>,
     closed_flag: Arc<AtomicBool>,
@@ -54,7 +54,7 @@ impl WallpaperMorePopover {
     pub(super) fn new(
         wp_bridge: Arc<SharedWallpaperBridge>,
         dl_bridge: Arc<SharedDesktopBridge>,
-        bar_weak: gpui_kit::WeakEntity<super::control_bar::WallpaperControlBar>,
+        bar_weak: gpui::WeakEntity<super::control_bar::WallpaperControlBar>,
         cover_open_flag: Arc<AtomicBool>,
         picker_open_flag: Arc<AtomicBool>,
         closed_flag: Arc<AtomicBool>,
@@ -248,7 +248,7 @@ impl Render for WallpaperMorePopover {
         div()
             .size_full()
             .track_focus(&self.host.focus)
-            .bg(gpui_kit::transparent_black())
+            .bg(gpui::transparent_black())
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key.as_str() == "escape" {
                     let bar = this.bar_weak.clone();

@@ -1,4 +1,4 @@
-use gpui_kit::*;
+use gpui::*;
 use super::*;
 
 /// Subtle horizontal divider line inside liquid glass menus and dialogs.

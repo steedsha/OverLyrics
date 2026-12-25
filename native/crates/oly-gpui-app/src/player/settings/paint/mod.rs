@@ -19,9 +19,9 @@ pub struct DropdownPresentation {
     pub scrollbar_press: f32,
     pub glass: Option<(
         oly_ui::glass_pass::Rect,
-        gpui_kit::CustomSurfaceHandle,
-        gpui_kit::CustomSurfaceHandle,
-        gpui_kit::PaintHook,
+        gpui::CustomSurfaceHandle,
+        gpui::CustomSurfaceHandle,
+        gpui::PaintHook,
     )>,
 }
 
@@ -68,9 +68,9 @@ pub struct SegmentedPresentation {
     pub active_slot: usize,
     pub glass: Option<(
         oly_ui::glass_pass::Rect,
-        gpui_kit::CustomSurfaceHandle,
-        gpui_kit::CustomSurfaceHandle,
-        gpui_kit::PaintHook,
+        gpui::CustomSurfaceHandle,
+        gpui::CustomSurfaceHandle,
+        gpui::PaintHook,
     )>,
 }
 
@@ -103,15 +103,15 @@ pub struct Presentation {
     pub tab_swell: f32,
     pub tab_lens_glass: Option<(
         oly_ui::glass_pass::Rect,
-        gpui_kit::CustomSurfaceHandle,
-        gpui_kit::CustomSurfaceHandle,
-        gpui_kit::PaintHook,
+        gpui::CustomSurfaceHandle,
+        gpui::CustomSurfaceHandle,
+        gpui::PaintHook,
     )>,
     pub close_lens: Option<(
         oly_ui::glass_pass::Rect,
-        gpui_kit::CustomSurfaceHandle,
-        gpui_kit::CustomSurfaceHandle,
-        gpui_kit::PaintHook,
+        gpui::CustomSurfaceHandle,
+        gpui::CustomSurfaceHandle,
+        gpui::PaintHook,
     )>,
     pub dropdown: Option<DropdownPresentation>,
     pub segmented: std::collections::HashMap<&'static str, SegmentedPresentation>,
@@ -127,9 +127,9 @@ pub struct Presentation {
     pub modal_offset: [f32; 2],
     pub modal_glass: Option<(
         oly_ui::glass_pass::Rect,
-        gpui_kit::CustomSurfaceHandle,
-        gpui_kit::CustomSurfaceHandle,
-        gpui_kit::PaintHook,
+        gpui::CustomSurfaceHandle,
+        gpui::CustomSurfaceHandle,
+        gpui::PaintHook,
     )>,
     pub status_alpha: f32,
     pub reset_armed: bool,
@@ -358,8 +358,8 @@ impl Settings {
 }
 #[allow(clippy::too_many_arguments)]
 pub fn paint(
-    window: &mut gpui_kit::Window,
-    cx: &gpui_kit::App,
+    window: &mut gpui::Window,
+    cx: &gpui::App,
     p: &Presentation,
     opacity: f32,
     feedback: impl Fn(u8) -> crate::player::interaction::Feedback,
@@ -397,9 +397,9 @@ pub fn paint(
     }
     if let Some((grect, surface, snapshot, hook)) = p.close_lens {
         window.paint_custom_surface_with_scene(
-            gpui_kit::Bounds {
-                origin: gpui_kit::point(gpui_kit::px(grect.left as f32), gpui_kit::px(grect.top as f32)),
-                size: gpui_kit::size(gpui_kit::px(grect.width as f32), gpui_kit::px(grect.height as f32)),
+            gpui::Bounds {
+                origin: gpui::point(gpui::px(grect.left as f32), gpui::px(grect.top as f32)),
+                size: gpui::size(gpui::px(grect.width as f32), gpui::px(grect.height as f32)),
             },
             surface,
             snapshot,
@@ -489,9 +489,9 @@ pub fn paint(
     if swell > 0.005 {
         if let Some((grect, surface, snapshot, hook)) = p.tab_lens_glass {
             window.paint_custom_surface_with_scene(
-                gpui_kit::Bounds {
-                    origin: gpui_kit::point(gpui_kit::px(grect.left as f32), gpui_kit::px(grect.top as f32)),
-                    size: gpui_kit::size(gpui_kit::px(grect.width as f32), gpui_kit::px(grect.height as f32)),
+                gpui::Bounds {
+                    origin: gpui::point(gpui::px(grect.left as f32), gpui::px(grect.top as f32)),
+                    size: gpui::size(gpui::px(grect.width as f32), gpui::px(grect.height as f32)),
                 },
                 surface,
                 snapshot,
@@ -501,10 +501,10 @@ pub fn paint(
             chrome::paint_segmented_lens(window, lens_box, lens_radius, p.tab_swell, active_page_fb, opacity);
         }
     }
-    let page_mask = gpui_kit::ContentMask {
-        bounds: gpui_kit::bounds(
-            gpui_kit::point(gpui_kit::px(c.x - 4.0), gpui_kit::px(c.y)),
-            gpui_kit::size(gpui_kit::px(c.w + 8.0), gpui_kit::px(c.h)),
+    let page_mask = gpui::ContentMask {
+        bounds: gpui::bounds(
+            gpui::point(gpui::px(c.x - 4.0), gpui::px(c.y)),
+            gpui::size(gpui::px(c.w + 8.0), gpui::px(c.h)),
         ),
     };
     if p.outgoing_rows.is_empty() || p.page_progress >= 1.0 {
@@ -600,10 +600,10 @@ pub fn paint(
                 opacity,
             );
         }
-        let inner_mask = gpui_kit::ContentMask {
-            bounds: gpui_kit::Bounds {
-                origin: gpui_kit::point(gpui_kit::px(d.rect.x + 2.0), gpui_kit::px(d.rect.y + 4.0)),
-                size: gpui_kit::size(gpui_kit::px((d.rect.w - 4.0).max(1.0)), gpui_kit::px((d.rect.h - 8.0).max(1.0))),
+        let inner_mask = gpui::ContentMask {
+            bounds: gpui::Bounds {
+                origin: gpui::point(gpui::px(d.rect.x + 2.0), gpui::px(d.rect.y + 4.0)),
+                size: gpui::size(gpui::px((d.rect.w - 4.0).max(1.0)), gpui::px((d.rect.h - 8.0).max(1.0))),
             },
         };
         window.with_content_mask(Some(inner_mask), |window| {
@@ -811,14 +811,14 @@ pub fn paint(
 }
 
 fn paint_settings_tooltip(
-    window: &mut gpui_kit::Window,
+    window: &mut gpui::Window,
     bounds: Box4,
     tip: &TooltipPresentation,
     accent_hex: u32,
     opacity: f32,
 ) {
     use crate::player::chrome;
-    use gpui_kit::{Hsla, PathBuilder, point, px, rgb};
+    use gpui::{Hsla, PathBuilder, point, px, rgb};
 
     if tip.alpha < 0.5 && tip.progress > 0.001 {
         let ring_a = ((1.0 - tip.alpha * 2.0).clamp(0.0, 1.0)) * opacity;
@@ -914,7 +914,7 @@ fn paint_settings_tooltip(
     }
 }
 
-pub(super) fn wrap_modal_lines(window: &mut gpui_kit::Window, text: &str, max_w: f32, size: f32, weight: f32) -> Vec<String> {
+pub(super) fn wrap_modal_lines(window: &mut gpui::Window, text: &str, max_w: f32, size: f32, weight: f32) -> Vec<String> {
     let mut lines = Vec::new();
     let mut cur = String::new();
     for ch in text.chars() {

@@ -8,7 +8,7 @@ rust-version.workspace = true
 [dependencies]
 anyhow.workspace = true
 log.workspace = true
-gpui-kit.workspace = true
+gpui.workspace = true
 # `oly_core::cache` owns the one temporary-bitmap ledger every image pipeline
 # reports into; a second accounting scheme would let a leak hide between them.
 oly-core.workspace = true
@@ -31,7 +31,7 @@ features = [
 [features]
 # Enables the QA-only frame capture path. Off in the shipped binary so the
 # render loop never performs a GPU readback or a stall.
-qa-capture = ["gpui-kit/test-support"]
+qa-capture = ["gpui/test-support"]
 
 # The interop test owns a real window and a real GPU, so it runs as a plain
 # binary: libtest would swallow the window's message loop and the readback
@@ -44,6 +44,7 @@ required-features = ["qa-capture"]
 
 [dev-dependencies]
 env_logger.workspace = true
+gpui_platform = { workspace = true, features = ["test-support"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 serde_json.workspace = true
 sha2.workspace = true

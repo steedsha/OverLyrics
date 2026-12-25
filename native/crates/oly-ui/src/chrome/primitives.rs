@@ -1,4 +1,4 @@
-use gpui_kit::*;
+use gpui::*;
 use super::*;
 
 /// A filled rounded rectangle.

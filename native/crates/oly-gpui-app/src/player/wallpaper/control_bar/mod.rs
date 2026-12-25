@@ -16,7 +16,7 @@ use std::sync::{
 };
 use std::time::Instant;
 
-use gpui_kit::{App, Context, Window};
+use gpui::{App, Context, Window};
 use oly_core::scroll::{Spring, SpringParams};
 use oly_ui::interaction::{Feedback, state_icon_spring};
 

@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use gpui_kit::*;
+use gpui::*;
 
 /// Parsed launch parameters (live player by default; replay/capture flags for QA).
 #[derive(Clone, Debug)]
@@ -119,15 +119,6 @@ fn demo_assets() -> (Option<PathBuf>, Option<PathBuf>, Option<PathBuf>) {
         pick("cover-600.png"),
         pick("motion-a.mp4"),
     )
-}
-
-fn make_root_transparent(window_handle: gpui_kit::AnyWindowHandle, cx: &mut App) {
-    if let Some(root_win) = window_handle.downcast::<gpui_kit::base::Root>() {
-        let _ = root_win.update(cx, |root, _window, cx| {
-            root.style().background = Some(gpui_kit::transparent_black().into());
-            cx.notify();
-        });
-    }
 }
 
 fn logs_dir() -> Option<PathBuf> {
@@ -302,12 +293,7 @@ fn main() {
         None
     };
 
-    gpui_kit::application().run(move |cx| {
-        gpui_kit::init(cx);
-        if cx.has_global::<gpui_kit::base::Theme>() {
-            let theme = gpui_kit::base::Theme::global_mut(cx);
-            theme.tokens.colors.background = gpui_kit::transparent_black();
-        }
+    gpui_platform::application().run(move |cx| {
 
         let start_mini = match args.start_mode.as_deref() {
             Some("mini") => true,
@@ -385,11 +371,11 @@ fn main() {
         };
         let log_fixture = cfg.fixture.clone();
         let log_evidence = cfg.evidence_dir.clone();
-        let (player_window, _view) = gpui_kit::open_window(options, cx, move |window, cx| {
-            cx.new(|cx| oly_gpui_app::player::view::PlayerView::new(cfg, window, cx))
-        })
-        .expect("failed to open the player window");
-        make_root_transparent(player_window, cx);
+        let player_window = cx
+            .open_window_sync(options, move |window, cx| {
+                cx.new(|cx| oly_gpui_app::player::view::PlayerView::new(cfg, window, cx))
+            })
+            .expect("failed to open the player window");
         let _ = player_window.update(cx, |_, window, _| {
             if !hide_on_start {
                 window.activate_window();

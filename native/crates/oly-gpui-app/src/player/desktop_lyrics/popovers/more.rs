@@ -264,7 +264,7 @@ impl Render for DesktopMorePopover {
         div()
             .size_full()
             .track_focus(&self.host.focus)
-            .bg(gpui_kit::transparent_black())
+            .bg(gpui::transparent_black())
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key.as_str() == "escape" {
                     this.bridge.mark_more_closed();

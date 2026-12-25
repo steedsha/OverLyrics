@@ -567,7 +567,7 @@ impl Render for LyricEditorView {
                         if active_field.is_some() {
                             window.handle_input(
                                 &focus_for_ime,
-                                gpui_kit::ElementInputHandler::new(bounds, entity_for_ime.clone()),
+                                gpui::ElementInputHandler::new(bounds, entity_for_ime.clone()),
                                 cx,
                             );
                         }

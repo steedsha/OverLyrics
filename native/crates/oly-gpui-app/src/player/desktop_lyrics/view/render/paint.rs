@@ -58,7 +58,7 @@ pub(super) fn paint_desktop_canvas(
                 fr.w,
                 fr.h,
                 8.0,
-                Hsla::from(gpui_kit::rgb(0xFFFFFF)).opacity(0.06 * a.hover_alpha * a.tb_vis),
+                Hsla::from(gpui::rgb(0xFFFFFF)).opacity(0.06 * a.hover_alpha * a.tb_vis),
             );
         }
         chrome::stroke_round(
@@ -69,7 +69,7 @@ pub(super) fn paint_desktop_canvas(
             fr.h,
             if a.is_taskbar { 8.0 } else { 15.0 },
             1.0,
-            Hsla::from(gpui_kit::rgb(0xFFFFFF)).opacity(border_a * a.hover_alpha * a.tb_vis),
+            Hsla::from(gpui::rgb(0xFFFFFF)).opacity(border_a * a.hover_alpha * a.tb_vis),
         );
     }
 
@@ -107,10 +107,10 @@ pub(super) fn paint_desktop_canvas(
             } else {
                 0.84
             };
-            let icon_col = Hsla::from(gpui_kit::rgb(0xFFFFFF))
+            let icon_col = Hsla::from(gpui::rgb(0xFFFFFF))
                 .opacity(((base_op + 0.16 * fb.hover).min(1.0)) * a.hover_alpha);
             let shadow_box = Box4::new(icon_box.x, icon_box.y + 1.0, icon_box.w, icon_box.h);
-            let shadow_col = Hsla::from(gpui_kit::rgb(0x000000)).opacity(0.45 * a.hover_alpha);
+            let shadow_col = Hsla::from(gpui::rgb(0x000000)).opacity(0.45 * a.hover_alpha);
             if *btn == Btn::Play {
                 icons::paint_toggle(
                     window,
@@ -148,7 +148,7 @@ pub(super) fn paint_desktop_canvas(
             1.0,
             (a.win_h - 12.0).max(1.0),
             0.5,
-            Hsla::from(gpui_kit::rgb(0xFFFFFF)).opacity(0.45),
+            Hsla::from(gpui::rgb(0xFFFFFF)).opacity(0.45),
         );
     }
     if a.snap_guide_y {
@@ -159,7 +159,7 @@ pub(super) fn paint_desktop_canvas(
             (a.win_w - 12.0).max(1.0),
             1.0,
             0.5,
-            Hsla::from(gpui_kit::rgb(0xFFFFFF)).opacity(0.45),
+            Hsla::from(gpui::rgb(0xFFFFFF)).opacity(0.45),
         );
     }
 
@@ -180,9 +180,9 @@ pub(super) fn paint_desktop_canvas(
         // Taskbar hidden: skip lyric draw while hidden.
     } else if let Some((surface, rect)) = a.amll_surface {
         window.paint_custom_surface_rounded_opacity(
-            gpui_kit::Bounds {
+            gpui::Bounds {
                 origin: point(px(rect.x), px(rect.y + a.tb_slide_y)),
-                size: gpui_kit::size(px(rect.w), px(rect.h)),
+                size: gpui::size(px(rect.w), px(rect.h)),
             },
             px(0.0),
             surface,
@@ -193,9 +193,9 @@ pub(super) fn paint_desktop_canvas(
         let origin_x_box = (a.win_w - a.ly.horiz_avail_w) * 0.5;
         window.with_content_mask(
             Some(ContentMask {
-                bounds: gpui_kit::bounds(
+                bounds: gpui::bounds(
                     point(px(0.0), px(0.0)),
-                    gpui_kit::size(px(a.win_w), px(a.win_h)),
+                    gpui::size(px(a.win_w), px(a.win_h)),
                 ),
             }),
             |window| {
@@ -311,9 +311,9 @@ pub(super) fn paint_desktop_canvas(
                     if row_overflow {
                         window.with_content_mask(
                             Some(ContentMask {
-                                bounds: gpui_kit::bounds(
+                                bounds: gpui::bounds(
                                     point(px(pad_x), px(a.ly.amll_area_top)),
-                                    gpui_kit::size(px(a.ly.horiz_avail_w), px(a.ly.amll_area_h)),
+                                    gpui::size(px(a.ly.horiz_avail_w), px(a.ly.amll_area_h)),
                                 ),
                             }),
                             draw_row,
@@ -331,7 +331,7 @@ pub(super) fn paint_desktop_canvas(
                             } else {
                                 origin_x_box
                             };
-                            let col = Hsla::from(gpui_kit::rgb(a.text_color)).opacity(trans_a);
+                            let col = Hsla::from(gpui::rgb(a.text_color)).opacity(trans_a);
                             chrome::paint_text(
                                 window,
                                 t_text,
@@ -408,9 +408,9 @@ pub(super) fn paint_desktop_canvas(
                 continue;
             }
             let col_mask = ContentMask {
-                bounds: gpui_kit::bounds(
+                bounds: gpui::bounds(
                     point(px(clip_left), px(0.0)),
-                    gpui_kit::size(px((clip_right - clip_left).max(1.0)), px(a.win_h)),
+                    gpui::size(px((clip_right - clip_left).max(1.0)), px(a.win_h)),
                 ),
             };
             window.with_content_mask(Some(col_mask), |window| {

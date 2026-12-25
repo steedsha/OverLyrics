@@ -1,4 +1,4 @@
-use gpui_kit::{bounds, fill, point, px, rgb, size, ContentMask, Hsla, Pixels, Window};
+use gpui::{bounds, fill, point, px, rgb, size, ContentMask, Hsla, Pixels, Window};
 use oly_ui::chrome;
 
 use crate::player::model::Box4;
@@ -31,7 +31,7 @@ pub(super) fn draw_rect(window: &mut Window, r: Box4, radius: f32, hex: u32, alp
         bounds(point(px(r.x), px(r.y)), size(px(r.w), px(r.h))),
         hex_hsla(hex, alpha),
     );
-    q.corner_radii = gpui_kit::Corners::all(px(radius));
+    q.corner_radii = gpui::Corners::all(px(radius));
     window.paint_quad(q);
 }
 
@@ -41,10 +41,10 @@ pub(super) fn draw_border(window: &mut Window, r: Box4, radius: f32, hex: u32, a
     }
     let mut q = fill(
         bounds(point(px(r.x), px(r.y)), size(px(r.w), px(r.h))),
-        gpui_kit::transparent_black(),
+        gpui::transparent_black(),
     );
-    q.corner_radii = gpui_kit::Corners::all(px(radius));
-    q.border_widths = gpui_kit::Edges::all(px(width));
+    q.corner_radii = gpui::Corners::all(px(radius));
+    q.border_widths = gpui::Edges::all(px(width));
     q.border_color = hex_hsla(hex, alpha);
     window.paint_quad(q);
 }
@@ -108,7 +108,7 @@ pub(super) fn draw_label_right(
     let color = hex_hsla(hex, alpha);
     let run = chrome::text_run(text.len(), weight, color);
     let laid = window.text_system().layout_line(
-        &gpui_kit::SharedString::from(text.to_string()),
+        &gpui::SharedString::from(text.to_string()),
         px(font_size),
         &[run],
         None,

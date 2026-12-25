@@ -6,7 +6,7 @@ impl PlayerView {
         &self,
         window: &Window,
         cx: &App,
-    ) -> Option<std::rc::Rc<dyn gpui_kit::PlatformDisplay>> {
+    ) -> Option<std::rc::Rc<dyn gpui::PlatformDisplay>> {
         let displays = cx.displays();
         let pref_val = self.settings.value(oly_core::config::keys::WINDOW_WALLPAPER_DISPLAY);
         let pref = pref_val.as_str().unwrap_or("primary");
@@ -228,7 +228,7 @@ impl PlayerView {
         };
         let options = WindowOptions {
             inactive_frame_interval: None,
-            window_bounds: Some(WindowBounds::Windowed(gpui_kit::bounds(
+            window_bounds: Some(WindowBounds::Windowed(gpui::bounds(
                 point(px(bx), px(by)),
                 size(px(bar_w), px(bar_h)),
             ))),
@@ -246,19 +246,15 @@ impl PlayerView {
         };
         let wp_bridge = self.children.wallpaper_bridge.clone();
         let dl_bridge = self.children.desktop_bridge.clone();
-        if let Ok((bar, bar_view)) = gpui_kit::open_window(options, cx, move |_, cx| {
+        if let Ok(bar) = cx.open_window_sync(options, move |_, cx| {
             cx.new(|_| {
                 crate::player::wallpaper::control_bar::WallpaperControlBar::new(wp_bridge, dl_bridge)
             })
         }) {
-            if let Some(root) = bar.downcast::<gpui_kit::base::Root>() {
-                let _ = root.update(cx, |r, _, cx| {
-                    r.style().background = Some(gpui_kit::transparent_black().into());
-                    cx.notify();
-                });
+            if let Ok(bar_view) = bar.entity(cx) {
+                self.children.wallpaper_control_bar_view = Some(bar_view.downgrade());
             }
-            self.children.wallpaper_control_bar = Some(bar);
-            self.children.wallpaper_control_bar_view = Some(bar_view.downgrade());
+            self.children.wallpaper_control_bar = Some(bar.into());
         }
     }
 

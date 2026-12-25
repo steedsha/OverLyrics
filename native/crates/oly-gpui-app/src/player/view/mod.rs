@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
-use gpui_kit::*;
+use gpui::*;
 use oly_contracts::lyrics::LyricDoc;
 use oly_ui::glass_pass::{place_popover, Material, Rect as GlassRect, Side};
 use oly_render::mask::position_at;
@@ -321,10 +321,6 @@ pub struct PlayerView {
 
 impl PlayerView {
     pub fn new(cfg: ViewConfig, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        if cx.has_global::<gpui_kit::base::Theme>() {
-            let theme = gpui_kit::base::Theme::global_mut(cx);
-            theme.tokens.colors.background = gpui_kit::transparent_black();
-        }
         let registration = if cfg.settings_only {
             fonts::Registration {
                 all: cx.text_system().all_font_names(),

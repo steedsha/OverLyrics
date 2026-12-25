@@ -7,7 +7,7 @@
 
 use std::ops::Range;
 
-use gpui_kit::{App, ClipboardItem, Window};
+use gpui::{App, ClipboardItem, Window};
 
 use crate::chrome;
 

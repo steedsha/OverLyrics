@@ -1,4 +1,4 @@
-use gpui_kit::*;
+use gpui::*;
 use super::*;
 use super::theme::segmented_accent_hex;
 
@@ -477,7 +477,7 @@ pub fn paint_segmented_lens(
             linear_color_stop(text(bot_alpha.min(1.0)), 1.0),
         ),
         Edges::default(),
-        gpui_kit::transparent_black(),
+        gpui::transparent_black(),
         BorderStyle::Solid,
     ));
 }

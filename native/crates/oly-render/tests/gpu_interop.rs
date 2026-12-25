@@ -21,7 +21,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui_kit::*;
+use gpui::*;
 
 const WINDOW_W: f32 = 400.0;
 const WINDOW_H: f32 = 300.0;
@@ -161,8 +161,7 @@ fn main() {
     let report = failures.clone();
     let shared: Rc<Cell<Option<CustomSurfaceHandle>>> = Rc::new(Cell::new(None));
 
-    gpui_kit::application().run(move |cx| {
-        gpui_kit::init(cx);
+    gpui_platform::application().run(move |cx| {
         let failures = failures.clone();
         let view_shared = shared.clone();
 
@@ -180,11 +179,12 @@ fn main() {
             ..Default::default()
         };
 
-        let (handle, _view) = gpui_kit::open_window(options, cx, move |_, cx| {
-            let view_shared = view_shared.clone();
-            cx.new(move |_| InteropView::new(view_shared))
-        })
-        .expect("opening the interop window");
+        let handle = cx
+            .open_window_sync(options, move |_, cx| {
+                let view_shared = view_shared.clone();
+                cx.new(move |_| InteropView::new(view_shared))
+            })
+            .expect("opening the interop window");
         let any_handle: AnyWindowHandle = handle.into();
         let task_shared = shared.clone();
 

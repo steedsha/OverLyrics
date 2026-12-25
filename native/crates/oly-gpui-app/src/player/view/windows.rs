@@ -1,6 +1,8 @@
 //! Child windows (settings, desktop lyrics), picker actions, QA scenarios, and evidence reports.
 
 use super::*;
+#[cfg(feature = "qa-capture")]
+use super::render::CornerBackdrop;
 
 impl PlayerView {
     /// Renders the last painted frame to an offscreen texture and writes it as
@@ -237,7 +239,7 @@ impl PlayerView {
                 Act::FocusAway=>{
                     log::info!("[focus-qa] creating auxiliary window at {now:.1}ms");
                     #[cfg(feature="qa-capture")]
-                    {let _=gpui_kit::open_window(WindowOptions{window_bounds:Some(WindowBounds::Windowed(gpui_kit::bounds(point(px(0.),px(0.)),size(px(100.),px(100.))))),titlebar:Some(TitlebarOptions{title:Some("Focus QA".into()),..Default::default()}),..Default::default()},cx,|_,cx|cx.new(|_|CornerBackdrop));}
+                    {let _=cx.open_window_sync(WindowOptions{window_bounds:Some(WindowBounds::Windowed(gpui::bounds(point(px(0.),px(0.)),size(px(100.),px(100.))))),titlebar:Some(TitlebarOptions{title:Some("Focus QA".into()),..Default::default()}),..Default::default()},|_,cx|cx.new(|_|CornerBackdrop));}
                     log::info!("[focus-qa] auxiliary window opened at {now:.1}ms");
                 }
                 Act::FrameSample=>{assert!(!window.is_window_active());self.qa.frame_sample=Some((self.frames,now));}
@@ -254,7 +256,7 @@ impl PlayerView {
                 Act::DetailsProbe=>{
                     let child=self.children.settings_child.expect("settings sidecar must be created");
                     let host=window.bounds();let area=window.display(cx).unwrap().visible_bounds();
-                    let b=|b:gpui_kit::Bounds<Pixels>|Box4::new(b.origin.x.into(),b.origin.y.into(),b.size.width.into(),b.size.height.into());
+                    let b=|b:gpui::Bounds<Pixels>|Box4::new(b.origin.x.into(),b.origin.y.into(),b.size.width.into(),b.size.height.into());
                     let (expected,side)=oly_ui::details::side_panel(b(host),b(area),380.);
                     let actual=child.update(cx,|_,w,_|b(w.bounds())).expect("settings sidecar must remain open");
                     #[cfg(feature="qa-capture")]
@@ -397,7 +399,7 @@ impl PlayerView {
         let (sw, sh) = (632.0_f32, 496.0_f32);
         let host = window.bounds();
         let area = window.display(cx).map(|d| d.visible_bounds()).unwrap_or(host);
-        let b = |b: gpui_kit::Bounds<Pixels>| {
+        let b = |b: gpui::Bounds<Pixels>| {
             Box4::new(
                 b.origin.x.into(),
                 b.origin.y.into(),
@@ -408,9 +410,9 @@ impl PlayerView {
         let (rect, side) = oly_ui::details::side_panel_sized(b(host), b(area), sw, sh);
         #[cfg(feature = "qa-capture")]
         if self.cfg.scenario.as_deref() == Some("settings-corners") {
-            let _ = gpui_kit::open_window(
+            let _ = cx.open_window_sync(
                 WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(gpui_kit::bounds(
+                    window_bounds: Some(WindowBounds::Windowed(gpui::bounds(
                         point(px(rect.x - 8.), px(rect.y - 8.)),
                         size(px(rect.w + 16.), px(rect.h + 16.)),
                     ))),
@@ -423,7 +425,6 @@ impl PlayerView {
                     is_resizable: false,
                     ..Default::default()
                 },
-                cx,
                 |_, cx| cx.new(|_| CornerBackdrop),
             );
         }
@@ -436,7 +437,7 @@ impl PlayerView {
         &mut self,
         rect: Box4,
         side: Option<oly_ui::details::PanelSide>,
-        display_id: Option<gpui_kit::DisplayId>,
+        display_id: Option<gpui::DisplayId>,
         page: usize,
         reposition_existing: bool,
         cx: &mut Context<Self>,
@@ -456,7 +457,7 @@ impl PlayerView {
                 .update(cx, |_, w, _| {
                     w.set_window_title(win_title);
                     if reposition_existing {
-                        w.set_bounds(gpui_kit::bounds(
+                        w.set_bounds(gpui::bounds(
                             point(px(rect.x), px(rect.y)),
                             size(px(rect.w), px(rect.h)),
                         ));
@@ -493,7 +494,7 @@ impl PlayerView {
         let display_mode_label = self.settings.display_mode_label;
         let options = WindowOptions {
             inactive_frame_interval: None,
-            window_bounds: Some(WindowBounds::Windowed(gpui_kit::bounds(
+            window_bounds: Some(WindowBounds::Windowed(gpui::bounds(
                 point(px(rect.x), px(rect.y)),
                 size(px(rect.w), px(rect.h)),
             ))),
@@ -508,7 +509,7 @@ impl PlayerView {
             display_id,
             ..Default::default()
         };
-        match gpui_kit::open_window(options, cx, move |w, cx| {
+        match cx.open_window_sync(options, move |w, cx| {
             cx.new(|cx| {
                 let mut view = Self::new(
                     ViewConfig {
@@ -541,19 +542,18 @@ impl PlayerView {
                 view
             })
         }) {
-            Ok((child, view)) => {
-                self.children.settings_child_view = Some(view.downgrade());
-                if let Some(root) = child.downcast::<gpui_kit::base::Root>() {
-                    let always_on_top = self.always_on_top;
-                    let _ = root.update(cx, |r, w, cx| {
-                        r.style().background = Some(gpui_kit::transparent_black().into());
-                        if let Some(h) = oly_ui::win32_window::hwnd_from_window(w) {
-                            oly_ui::win32_window::configure_blurred_popover_zorder(h, always_on_top);
-                        }
-                        cx.notify();
-                    });
+            Ok(child) => {
+                if let Ok(view) = child.entity(cx) {
+                    self.children.settings_child_view = Some(view.downgrade());
                 }
-                self.children.settings_child = Some(child);
+                let always_on_top = self.always_on_top;
+                let _ = child.update(cx, |_, w, cx| {
+                    if let Some(h) = oly_ui::win32_window::hwnd_from_window(w) {
+                        oly_ui::win32_window::configure_blurred_popover_zorder(h, always_on_top);
+                    }
+                    cx.notify();
+                });
+                self.children.settings_child = Some(child.into());
                 log::info!("[settings-window] side={side:?} bounds={rect:?}");
             }
             Err(error) => {
@@ -708,7 +708,7 @@ impl PlayerView {
         );
         let options = WindowOptions {
             inactive_frame_interval: None,
-            window_bounds: Some(WindowBounds::Windowed(gpui_kit::bounds(
+            window_bounds: Some(WindowBounds::Windowed(gpui::bounds(
                 point(px(x), px(y)),
                 size(px(w), px(h)),
             ))),
@@ -727,21 +727,17 @@ impl PlayerView {
         let bridge = self.children.desktop_bridge.clone();
         let parent = cx.entity().downgrade();
         self.tick_live_for_desktop();
-        match gpui_kit::open_window(options, cx, move |w, cx| {
+        match cx.open_window_sync(options, move |w, cx| {
             let text_system = cx.text_system().clone();
             cx.new(|cx| {
                 crate::player::desktop_lyrics::DesktopLyricsView::new(bridge, parent, cfg, text_system, w, cx)
             })
         }) {
-            Ok((child, view)) => {
-                if let Some(root) = child.downcast::<gpui_kit::base::Root>() {
-                    let _ = root.update(cx, |r, _, cx| {
-                        r.style().background = Some(gpui_kit::transparent_black().into());
-                        cx.notify();
-                    });
+            Ok(child) => {
+                if let Ok(view) = child.entity(cx) {
+                    self.children.desktop_child_view = Some(view.downgrade());
                 }
-                self.children.desktop_child = Some(child);
-                self.children.desktop_child_view = Some(view.downgrade());
+                self.children.desktop_child = Some(child.into());
             }
             Err(error) => log::warn!("desktop lyrics window: {error}"),
         }
@@ -810,7 +806,7 @@ impl PlayerView {
         }
 
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(gpui_kit::bounds(
+            window_bounds: Some(WindowBounds::Windowed(gpui::bounds(
                 point(px(120.0), px(90.0)),
                 size(px(1080.0), px(680.0)),
             ))),
@@ -827,7 +823,7 @@ impl PlayerView {
         let parent = cx.entity().downgrade();
         let parent_close = parent.clone();
         let bridge = self.children.editor_bridge.clone();
-        match gpui_kit::open_window(options, cx, move |w, cx| {
+        match cx.open_window_sync(options, move |w, cx| {
             w.on_window_should_close(cx, move |_, cx| {
                 if let Some(pv) = parent_close.upgrade() {
                     pv.update(cx, |v, _| {
@@ -848,9 +844,11 @@ impl PlayerView {
                 )
             })
         }) {
-            Ok((child, view)) => {
-                self.children.editor_child = Some(child);
-                self.children.editor_child_view = Some(view.downgrade());
+            Ok(child) => {
+                if let Ok(view) = child.entity(cx) {
+                    self.children.editor_child_view = Some(view.downgrade());
+                }
+                self.children.editor_child = Some(child.into());
             }
             Err(error) => log::warn!("lyric editor window: {error}"),
         }

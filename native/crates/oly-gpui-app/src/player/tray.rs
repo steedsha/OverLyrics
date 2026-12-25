@@ -12,7 +12,7 @@ use std::sync::{
 };
 use std::time::Instant;
 
-use gpui_kit::*;
+use gpui::*;
 
 use super::chrome;
 use super::icons::{self, Icon};
@@ -554,7 +554,7 @@ pub fn ensure_hwnd_on_cursor_monitor_if_hidden_or_offscreen(raw_hwnd: isize) {
 /// Compact Liquid Glass tray context menu aligned with `oly-ui` and experimental DDA glass.
 pub struct TrayMenuPopover {
     bridge: Arc<SharedTrayBridge>,
-    focus: gpui_kit::FocusHandle,
+    focus: gpui::FocusHandle,
     motion: PanelMotion,
     feedback: HashMap<TrayAction, Feedback>,
     pressed: Option<TrayAction>,
@@ -705,7 +705,7 @@ impl Render for TrayMenuPopover {
         div()
             .size_full()
             .track_focus(&self.focus)
-            .bg(gpui_kit::transparent_black())
+            .bg(gpui::transparent_black())
             .on_key_down(cx.listener(|_this, ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key.as_str() == "escape" {
                     window.remove_window();

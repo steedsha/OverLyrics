@@ -1783,7 +1783,9 @@ impl App {
         })
     }
 
-    pub(crate) fn open_window_sync<V: 'static + Render>(
+    // [OLY-PATCH: OLY-01] Exposed for synchronous Win32 child-window/popover lifecycle.
+    /// Synchronously opens a new window and draws its initial frame before returning.
+    pub fn open_window_sync<V: 'static + Render>(
         &mut self,
         options: crate::WindowOptions,
         build_root_view: impl FnOnce(&mut Window, &mut App) -> Entity<V>,

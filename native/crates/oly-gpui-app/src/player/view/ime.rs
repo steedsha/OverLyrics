@@ -1,6 +1,6 @@
 use super::*;
 
-impl gpui_kit::EntityInputHandler for PlayerView {
+impl gpui::EntityInputHandler for PlayerView {
     fn accepts_text_input(&self, _window: &mut Window, _cx: &mut Context<Self>) -> bool {
         (self.settings.open && self.settings.active_text_field().is_some())
             || (self.picker_open
@@ -31,13 +31,13 @@ impl gpui_kit::EntityInputHandler for PlayerView {
         _ignore_disabled_input: bool,
         _window: &mut Window,
         _cx: &mut Context<Self>,
-    ) -> Option<gpui_kit::UTF16Selection> {
+    ) -> Option<gpui::UTF16Selection> {
         let field = if self.manual_search_input_active() {
             &self.manual_search.field
         } else {
             self.settings.active_text_field()?
         };
-        Some(gpui_kit::UTF16Selection {
+        Some(gpui::UTF16Selection {
             range: field.selected_utf16_range(),
             reversed: field.head < field.anchor,
         })
@@ -104,15 +104,15 @@ impl gpui_kit::EntityInputHandler for PlayerView {
     fn bounds_for_range(
         &mut self,
         _range_utf16: std::ops::Range<usize>,
-        element_bounds: gpui_kit::Bounds<gpui_kit::Pixels>,
+        element_bounds: gpui::Bounds<gpui::Pixels>,
         _window: &mut Window,
         _cx: &mut Context<Self>,
-    ) -> Option<gpui_kit::Bounds<gpui_kit::Pixels>> {
+    ) -> Option<gpui::Bounds<gpui::Pixels>> {
         if self.manual_search_input_active() {
             if let Some((_, r)) = self.hot.iter().find(|(h, _)| *h == Hot::ManualSearchInput) {
-                return Some(gpui_kit::Bounds {
+                return Some(gpui::Bounds {
                     origin: point(px(r.x + 12.0), px(r.y + 4.0)),
-                    size: gpui_kit::size(px(2.0), px((r.h - 8.0).max(4.0))),
+                    size: gpui::size(px(2.0), px((r.h - 8.0).max(4.0))),
                 });
             }
         }
@@ -122,9 +122,9 @@ impl gpui_kit::EntityInputHandler for PlayerView {
             .copied()
             .unwrap_or(Box4::new(0.0, 0.0, 540.0, 440.0));
         if let Some((r, _)) = self.settings.active_text_rect(panel_r) {
-            return Some(gpui_kit::Bounds {
+            return Some(gpui::Bounds {
                 origin: point(px(r.x + 12.0), px(r.y + 4.0)),
-                size: gpui_kit::size(px(2.0), px((r.h - 8.0).max(4.0))),
+                size: gpui::size(px(2.0), px((r.h - 8.0).max(4.0))),
             });
         }
         Some(element_bounds)
@@ -132,7 +132,7 @@ impl gpui_kit::EntityInputHandler for PlayerView {
 
     fn character_index_for_point(
         &mut self,
-        _point: gpui_kit::Point<gpui_kit::Pixels>,
+        _point: gpui::Point<gpui::Pixels>,
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<usize> {

@@ -14,7 +14,7 @@ use super::*;
 use schedule::RedrawInputs;
 
 #[cfg(feature = "qa-capture")]
-struct CornerBackdrop;
+pub(super) struct CornerBackdrop;
 #[cfg(feature = "qa-capture")]
 impl Render for CornerBackdrop {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -1058,7 +1058,7 @@ impl Render for PlayerView {
                 if input_active {
                     window.handle_input(
                         &input_focus,
-                        gpui_kit::ElementInputHandler::new(bounds, input_entity.clone()),
+                        gpui::ElementInputHandler::new(bounds, input_entity.clone()),
                         cx,
                     );
                 }

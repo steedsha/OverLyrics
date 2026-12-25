@@ -692,8 +692,8 @@ impl Render for DesktopLyricsPickerPopover {
         div()
             .size_full()
             .track_focus(&self.host.focus)
-            .bg(gpui_kit::transparent_black())
-            .on_drop::<gpui_kit::ExternalPaths>(cx.listener(|this, paths: &gpui_kit::ExternalPaths, _, cx| {
+            .bg(gpui::transparent_black())
+            .on_drop::<gpui::ExternalPaths>(cx.listener(|this, paths: &gpui::ExternalPaths, _, cx| {
                 if let Some(dir) = paths.0.iter().find(|p| p.is_dir()) {
                     this.bridge.push(DesktopCommand::SetLyricsFolder(dir.clone()));
                     cx.notify();
@@ -747,7 +747,7 @@ impl Render for DesktopLyricsPickerPopover {
                         if input_active {
                             window.handle_input(
                                 &input_focus,
-                                gpui_kit::ElementInputHandler::new(bounds, input_entity.clone()),
+                                gpui::ElementInputHandler::new(bounds, input_entity.clone()),
                                 cx,
                             );
                         }

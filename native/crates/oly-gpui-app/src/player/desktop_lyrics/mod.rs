@@ -19,7 +19,7 @@ use std::sync::{
 };
 use std::time::Instant;
 
-use gpui_kit::*;
+use gpui::*;
 use oly_core::interlude::InterludeDots;
 use oly_core::scroll::{Spring, SpringParams};
 use oly_render::emphasis::{PlainFloat, sample_float, sample_glow};

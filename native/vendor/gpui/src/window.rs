@@ -3583,6 +3583,12 @@ impl Window {
         self.platform_window.resize(size);
     }
 
+    // [OLY-PATCH: OLY-05]
+    /// Set both content origin and size of the window in logical global coordinates.
+    pub fn set_bounds(&mut self, bounds: Bounds<Pixels>) {
+        self.platform_window.set_bounds(bounds);
+    }
+
     /// Returns whether or not the window is currently fullscreen
     pub fn is_fullscreen(&self) -> bool {
         self.platform_window.is_fullscreen()
@@ -3721,6 +3727,16 @@ impl Window {
     /// Returns whether this window is resizable.
     pub fn is_resizable(&self) -> bool {
         self.is_resizable
+    }
+
+    // [OLY-PATCH: OLY-05]
+    /// Updates whether this window can be resized by the user.
+    pub fn set_resizable(&mut self, resizable: bool) {
+        if self.is_resizable == resizable {
+            return;
+        }
+        self.is_resizable = resizable;
+        self.platform_window.set_resizable(resizable);
     }
 
     /// Returns whether this window is minimizable.
@@ -4959,6 +4975,12 @@ impl Window {
         })
     }
 
+    // [OLY-PATCH: OLY-05]
+    /// Hides the window cursor until the mouse moves again.
+    pub fn hide_cursor_until_mouse_moves(&self, cx: &App) {
+        cx.platform.hide_cursor_until_mouse_moves();
+    }
+
     /// Sets a tooltip to be rendered for the upcoming frame. This method should only be called
     /// during the paint phase of element drawing.
     pub fn set_tooltip(&mut self, tooltip: AnyTooltip) -> TooltipId {
@@ -5515,6 +5537,27 @@ impl Window {
         self.insert_quad(quad);
     }
 
+    // [OLY-PATCH: OLY-03]
+    /// Paint a quad without snapping edges to integer device pixels, keeping
+    /// continuous sub-pixel positioning/sizing smooth for small scaling dots.
+    pub fn paint_subpixel_quad(&mut self, quad: PaintQuad) {
+        self.invalidator.debug_assert_paint();
+
+        let opacity = self.element_opacity();
+        let scale_factor = self.scale_factor();
+        let quad = Quad {
+            order: 0,
+            bounds: quad.bounds.scale(scale_factor),
+            content_mask: self.snapped_content_mask(),
+            background: quad.background.opacity(opacity),
+            border_color: quad.border_color.opacity(opacity),
+            corner_radii: quad.corner_radii.scale(scale_factor),
+            border_widths: self.snap_border_widths(quad.border_widths),
+            border_style: quad.border_style,
+        };
+        self.next_frame.scene.insert_primitive(quad);
+    }
+
     fn insert_quad(&mut self, quad: Quad) {
         let has_background = !quad.background.is_transparent();
         let has_border =
@@ -5798,7 +5841,9 @@ impl Window {
         let mut tile = self
             .sprite_atlas
             .get_or_insert_with(key, &mut || {
-                let (size, bytes) = self.text_system().rasterize_glyph(&params)?;
+                let (size, bytes) = self
+                    .text_system()
+                    .rasterize_glyph_with_bounds(&params, raster)?;
                 let (w, h, bytes) = crate::lyric_raster::lyric_blur(
                     &bytes,
                     size.width.0 as usize,

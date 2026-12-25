@@ -33,7 +33,7 @@ use windows::Win32::{
     },
 };
 
-pub fn hwnd_from_window(window: &gpui_kit::Window) -> Option<isize> {
+pub fn hwnd_from_window(window: &gpui::Window) -> Option<isize> {
     #[cfg(target_os = "windows")]
     {
         let handle = HasWindowHandle::window_handle(window).ok()?;
@@ -214,7 +214,7 @@ pub fn is_shift_down() -> bool {
 
 /// Returns the current OS cursor position in `window`-local client logical pixels,
 /// continuing to track smoothly even after the cursor leaves `window`'s bounds.
-pub fn cursor_in_window_logical(window: &gpui_kit::Window) -> Option<(f32, f32)> {
+pub fn cursor_in_window_logical(window: &gpui::Window) -> Option<(f32, f32)> {
     #[cfg(target_os = "windows")]
     unsafe {
         let hwnd = hwnd_from_window(window)?;

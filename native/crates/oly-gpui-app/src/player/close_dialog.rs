@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use gpui_kit::{
+use gpui::{
     App, Context, IntoElement, InteractiveElement, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ParentElement, Render, Styled, Window, WindowControlArea, div, linear_color_stop,
     linear_gradient, point, px, size,
@@ -150,7 +150,7 @@ fn paint_borderless_primary_button(
         (base_a - 0.14 + 0.06 * f.hover).clamp(0.0, 1.0) * opacity,
     );
     let fg = if clear {
-        gpui_kit::Hsla::from(gpui_kit::rgb(0xFF_FF_FF)).opacity(0.98 * opacity)
+        gpui::Hsla::from(gpui::rgb(0xFF_FF_FF)).opacity(0.98 * opacity)
     } else {
         chrome::accent_contrast_text(accent_hex, 0.98 * opacity)
     };
@@ -168,7 +168,7 @@ fn paint_borderless_primary_button(
             linear_color_stop(bot, 1.0),
         ),
         0.0,
-        gpui_kit::transparent_black(),
+        gpui::transparent_black(),
     );
     chrome::paint_pseudo3d_tilt_sheen(window, btn_box, radius, f.pull, opacity);
     chrome::paint_text_box_centred(window, label, btn_box, 12.0, 580.0, fg);
@@ -176,7 +176,7 @@ fn paint_borderless_primary_button(
 
 pub struct CloseConfirmDialog {
     bridge: Arc<SharedCloseDialogBridge>,
-    focus: gpui_kit::FocusHandle,
+    focus: gpui::FocusHandle,
     focused_once: bool,
     theme_mode: ThemeMode,
     accent_hex: u32,
@@ -416,9 +416,9 @@ impl Render for CloseConfirmDialog {
         div()
             .size_full()
             .track_focus(&self.focus)
-            .bg(gpui_kit::transparent_black())
+            .bg(gpui::transparent_black())
             .cursor_default()
-            .on_key_down(cx.listener(|this, ev: &gpui_kit::KeyDownEvent, window, cx| {
+            .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
                 match ev.keystroke.key.as_str() {
                     "escape" => {
                         window.remove_window();
@@ -520,7 +520,7 @@ impl Render for CloseConfirmDialog {
                 }),
             )
             .child(
-                gpui_kit::canvas(
+                gpui::canvas(
                     move |_, _, _| {},
                     move |_, _, window, cx| {
                         chrome::with_theme_mode(theme_mode.to_ui(), || {
@@ -682,9 +682,9 @@ pub fn dialog_origin_for(window: &Window, cx: &App, dda_transparent: bool) -> (f
     (x, y)
 }
 
-pub fn dialog_bounds(origin: (f32, f32), dda_transparent: bool) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+pub fn dialog_bounds(origin: (f32, f32), dda_transparent: bool) -> gpui::Bounds<gpui::Pixels> {
     let (dw, dh) = dialog_size(dda_transparent);
-    gpui_kit::bounds(point(px(origin.0), px(origin.1)), size(px(dw), px(dh)))
+    gpui::bounds(point(px(origin.0), px(origin.1)), size(px(dw), px(dh)))
 }
 
 #[cfg(test)]

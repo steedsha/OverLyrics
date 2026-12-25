@@ -993,7 +993,7 @@ impl WindowsWindowInner {
                 WindowControlArea::Drag if self.is_movable => Some(HTCAPTION as _),
                 WindowControlArea::Drag => None,
                 WindowControlArea::Close => Some(HTCLOSE as _),
-                WindowControlArea::Max if self.is_resizable => Some(HTMAXBUTTON as _),
+                WindowControlArea::Max if self.is_resizable.get() => Some(HTMAXBUTTON as _),
                 WindowControlArea::Max if self.is_movable => Some(HTCAPTION as _),
                 WindowControlArea::Max => Some(HTNOWHERE as _),
                 WindowControlArea::Min if self.is_minimizable => Some(HTMINBUTTON as _),
@@ -1020,7 +1020,7 @@ impl WindowsWindowInner {
         };
 
         unsafe { ScreenToClient(handle, &mut cursor_point).ok().log_err() };
-        if self.is_resizable
+        if self.is_resizable.get()
             && !self.state.is_maximized()
             && 0 <= cursor_point.y
             && cursor_point.y <= frame_y
@@ -1155,7 +1155,7 @@ impl WindowsWindowInner {
                     true
                 }
                 (HTMINBUTTON, HTMINBUTTON) => true,
-                (HTMAXBUTTON, HTMAXBUTTON) if self.is_resizable => {
+                (HTMAXBUTTON, HTMAXBUTTON) if self.is_resizable.get() => {
                     if self.state.is_maximized() {
                         unsafe { ShowWindowAsync(handle, SW_NORMAL).ok().log_err() };
                     } else {

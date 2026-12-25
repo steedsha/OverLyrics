@@ -201,7 +201,7 @@ pub(crate) struct WindowsWindowInner {
     pub(crate) handle: AnyWindowHandle,
     pub(crate) hide_title_bar: bool,
     pub(crate) is_movable: bool,
-    pub(crate) is_resizable: bool,
+    pub(crate) is_resizable: Cell<bool>,
     pub(crate) is_minimizable: bool,
     pub(crate) executor: ForegroundExecutor,
     pub(crate) validation_number: usize,
@@ -410,7 +410,7 @@ impl WindowsWindowInner {
             handle: context.handle,
             hide_title_bar: context.hide_title_bar,
             is_movable: context.is_movable,
-            is_resizable: context.is_resizable,
+            is_resizable: Cell::new(context.is_resizable),
             is_minimizable: context.is_minimizable,
             executor: context.executor.clone(),
             validation_number: context.validation_number,
@@ -811,6 +811,50 @@ impl PlatformWindow for WindowsWindow {
         self.state.scale_factor.get()
     }
 
+    // [OLY-PATCH: OLY-05]
+    fn set_bounds(&mut self, bounds: Bounds<Pixels>) {
+        let hwnd = self.inner.hwnd;
+        let is_fullscreen = self.state.is_fullscreen();
+        let bounds = bounds.to_device_pixels(self.scale_factor());
+        let windowed_rect = calculate_window_rect(bounds, &self.state.border_offset);
+        if let Some(mut saved) = self.state.fullscreen.take() {
+            saved.x = windowed_rect.left;
+            saved.y = windowed_rect.top;
+            saved.cx = windowed_rect.right - windowed_rect.left;
+            saved.cy = windowed_rect.bottom - windowed_rect.top;
+            self.state.fullscreen.set(Some(saved));
+        }
+        let rect = if is_fullscreen {
+            RECT {
+                left: bounds.left().0,
+                top: bounds.top().0,
+                right: bounds.right().0,
+                bottom: bounds.bottom().0,
+            }
+        } else {
+            windowed_rect
+        };
+
+        self.inner
+            .executor
+            .spawn(async move {
+                unsafe {
+                    SetWindowPos(
+                        hwnd,
+                        None,
+                        rect.left,
+                        rect.top,
+                        rect.right - rect.left,
+                        rect.bottom - rect.top,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    )
+                    .context("unable to set window bounds")
+                    .log_err();
+                }
+            })
+            .detach();
+    }
+
     fn appearance(&self) -> WindowAppearance {
         self.state.appearance.get()
     }
@@ -1041,6 +1085,33 @@ impl PlatformWindow for WindowsWindow {
         unsafe { SetWindowTextW(self.inner.hwnd, &HSTRING::from(title)) }
             .inspect_err(|e| log::error!("Set title failed: {e}"))
             .ok();
+    }
+
+    // [OLY-PATCH: OLY-05]
+    fn set_resizable(&self, resizable: bool) {
+        self.inner.is_resizable.set(resizable);
+        let hwnd = self.inner.hwnd;
+        unsafe {
+            let current = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+            let flags = (WS_THICKFRAME | WS_MAXIMIZEBOX).0;
+            let next = if resizable {
+                current | flags
+            } else {
+                current & !flags
+            };
+            if next != current {
+                SetWindowLongW(hwnd, GWL_STYLE, next as i32);
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                );
+            }
+        }
     }
 
     fn set_background_appearance(&self, background_appearance: WindowBackgroundAppearance) {

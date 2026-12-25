@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use gpui_kit::{
+use gpui::{
     Context, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ParentElement, Render, Styled, Window, canvas, div,
 };
@@ -23,7 +23,7 @@ pub(super) const COVER_PAD: f32 = 0.0;
 pub(super) struct WallpaperCoverPopover {
     wp_bridge: Arc<SharedWallpaperBridge>,
     dl_bridge: Arc<SharedDesktopBridge>,
-    bar_weak: gpui_kit::WeakEntity<super::control_bar::WallpaperControlBar>,
+    bar_weak: gpui::WeakEntity<super::control_bar::WallpaperControlBar>,
     open_flag: Arc<std::sync::atomic::AtomicBool>,
     host: ui_v2::SidecarPopoverHost,
     cursor: Option<(f32, f32)>,
@@ -44,7 +44,7 @@ impl WallpaperCoverPopover {
     pub(super) fn new(
         wp_bridge: Arc<SharedWallpaperBridge>,
         dl_bridge: Arc<SharedDesktopBridge>,
-        bar_weak: gpui_kit::WeakEntity<super::control_bar::WallpaperControlBar>,
+        bar_weak: gpui::WeakEntity<super::control_bar::WallpaperControlBar>,
         open_flag: Arc<std::sync::atomic::AtomicBool>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -167,7 +167,7 @@ impl Render for WallpaperCoverPopover {
         div()
             .size_full()
             .track_focus(&self.host.focus)
-            .bg(gpui_kit::transparent_black())
+            .bg(gpui::transparent_black())
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key.as_str() == "escape" {
                     this.open_flag.store(false, std::sync::atomic::Ordering::SeqCst);

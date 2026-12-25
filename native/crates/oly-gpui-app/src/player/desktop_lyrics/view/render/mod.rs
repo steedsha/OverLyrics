@@ -57,10 +57,10 @@ impl DesktopLyricsView {
     fn attach_pointer_handlers(
         active_cursor: CursorStyle,
         cx: &mut Context<Self>,
-    ) -> gpui_kit::Div {
+    ) -> gpui::Div {
         div()
             .size_full()
-            .bg(gpui_kit::transparent_black())
+            .bg(gpui::transparent_black())
             .cursor(active_cursor)
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));

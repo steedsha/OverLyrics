@@ -392,7 +392,7 @@ impl DesktopLyricsView {
             let (c, _) = resolve_restored_origin(self.cfg.saved_pos(), w, h, orient, window, cx);
             (c, (w, h))
         };
-        window.set_bounds(gpui_kit::bounds(
+        window.set_bounds(gpui::bounds(
             point(px(clamped.0), px(clamped.1)),
             size(px(w), px(h)),
         ));
@@ -444,7 +444,7 @@ impl DesktopLyricsView {
 
 #[cfg(test)]
 mod property_tests {
-    // Explicit imports only: never `use super::*;` here because `gpui_kit::*` shadows `#[test]`.
+    // Explicit imports only: never `use super::*;` here because `gpui::*` shadows `#[test]`.
     use super::geometry::snap_axis;
     use super::paint_helpers::word_progress;
     use proptest::prelude::*;

@@ -8,7 +8,7 @@
 use std::ffi::c_void;
 
 use anyhow::{Context as _, Result};
-use gpui_kit::{CustomSurfaceHandle, Window};
+use gpui::{CustomSurfaceHandle, Window};
 use windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE,

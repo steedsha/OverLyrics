@@ -30,11 +30,10 @@ serde_json = "1"
 sha2 = "0.10"
 proptest = "1"
 
-# GPUI Kit is the only GPUI entry point. The exact upstream snapshot is pinned
-# by the Kit release itself (gpui-pre / gpui-pre-platform / gpui-pre-macros at
-# =0.3.12); we never depend on those crates directly so a second copy of the
-# GPUI types can never enter the graph.
-gpui-kit = { version = "0.9.1", default-features = false }
+# Official standalone GPUI 0.3.0 crates, pinned to exact version so a second
+# copy of the GPUI types can never enter the graph.
+gpui = { version = "=0.3.0", default-features = false }
+gpui_platform = { version = "=0.3.0", default-features = false }
 
 oly-contracts = { path = "crates/oly-contracts" }
 oly-core = { path = "crates/oly-core" }
@@ -70,10 +69,10 @@ panic = "abort"
 strip = "symbols"
 debug = false
 
-# Both GPUI crates are vendored so the Windows renderer can be extended with a
-# custom surface primitive. The patch redirects every consumer (gpui-kit,
-# gpui-pre-platform, gpui-pre-windows itself) onto the same path crates, so the
-# graph still contains exactly one copy of the GPUI types.
+# Official GPUI 0.3.0 crates vendored with minimal Windows rendering/backdrop
+# extensions (OLY-01..07; see docs/gpui/UPSTREAM.md). The patch redirects every
+# consumer onto the same path crates so the graph keeps one copy of GPUI types.
 [patch.crates-io]
-gpui-pre = { path = "vendor/gpui-pre" }
-gpui-pre-windows = { path = "vendor/gpui-pre-windows" }
+gpui = { path = "vendor/gpui" }
+gpui_platform_windows = { path = "vendor/gpui_platform_windows" }
+gpui_renderer_d3d11 = { path = "vendor/gpui_renderer_d3d11" }

@@ -115,23 +115,18 @@ pub fn spawn_glass_popover<V: 'static + Render>(
         display_id: window.display(cx).map(|d| d.id()),
         ..Default::default()
     };
-    if let Ok((child, _)) =
-        gpui_kit::open_window(options, cx, move |w, cx| cx.new(|cx| build(w, cx)))
-    {
-        if let Some(root) = child.downcast::<gpui_kit::base::Root>() {
-            let _ = root.update(cx, |r, w, cx| {
-                r.style().background = Some(gpui_kit::transparent_black().into());
-                if let Some(h) = oly_ui::win32_window::hwnd_from_window(w) {
-                    if dda_transparent {
-                        oly_ui::win32_window::configure_desktop_overlay(h);
-                    } else {
-                        oly_ui::win32_window::configure_blurred_popover(h);
-                    }
+    if let Ok(child) = cx.open_window_sync(options, move |w, cx| cx.new(|cx| build(w, cx))) {
+        let _ = child.update(cx, |_, w, cx| {
+            if let Some(h) = oly_ui::win32_window::hwnd_from_window(w) {
+                if dda_transparent {
+                    oly_ui::win32_window::configure_desktop_overlay(h);
+                } else {
+                    oly_ui::win32_window::configure_blurred_popover(h);
                 }
-                cx.notify();
-            });
-        }
-        Some(child)
+            }
+            cx.notify();
+        });
+        Some(child.into())
     } else {
         None
     }

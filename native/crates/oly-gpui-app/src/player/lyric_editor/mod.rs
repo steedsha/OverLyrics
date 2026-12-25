@@ -17,7 +17,7 @@ use draw::*;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use gpui_kit::{
+use gpui::{
     App, Context, CursorStyle, EntityInputHandler, FocusHandle, Focusable, IntoElement,
     InteractiveElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement, Render, ScrollDelta, ScrollEvent, Styled, WeakEntity, Window, canvas, div,
@@ -236,9 +236,9 @@ impl EntityInputHandler for LyricEditorView {
         _ignore_disabled_input: bool,
         _window: &mut Window,
         _cx: &mut Context<Self>,
-    ) -> Option<gpui_kit::UTF16Selection> {
+    ) -> Option<gpui::UTF16Selection> {
         let field = self.active_field_mut()?;
-        Some(gpui_kit::UTF16Selection {
+        Some(gpui::UTF16Selection {
             range: field.selected_utf16_range(),
             reversed: field.head < field.anchor,
         })
@@ -296,10 +296,10 @@ impl EntityInputHandler for LyricEditorView {
     fn bounds_for_range(
         &mut self,
         _range_utf16: std::ops::Range<usize>,
-        bounds: gpui_kit::Bounds<gpui_kit::Pixels>,
+        bounds: gpui::Bounds<gpui::Pixels>,
         _window: &mut Window,
         _cx: &mut Context<Self>,
-    ) -> Option<gpui_kit::Bounds<gpui_kit::Pixels>> {
+    ) -> Option<gpui::Bounds<gpui::Pixels>> {
         let af = self.active_field?;
         let rect = if af == ActiveField::InlineRowText {
             self.hot
@@ -314,7 +314,7 @@ impl EntityInputHandler for LyricEditorView {
                 .find(|(h, _)| *h == Hit::Field(af))
                 .map(|(_, r)| *r)
         }?;
-        Some(gpui_kit::bounds(
+        Some(gpui::bounds(
             point(bounds.origin.x + px(rect.x + 12.0), bounds.origin.y + px(rect.y + 4.0)),
             size(px(2.0), px((rect.h - 8.0).max(16.0))),
         ))
@@ -322,7 +322,7 @@ impl EntityInputHandler for LyricEditorView {
 
     fn character_index_for_point(
         &mut self,
-        _point: gpui_kit::Point<gpui_kit::Pixels>,
+        _point: gpui::Point<gpui::Pixels>,
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<usize> {

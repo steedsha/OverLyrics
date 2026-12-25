@@ -1,6 +1,6 @@
 //! Explicit UI theme value object for reusable multi-window components.
 
-use gpui_kit::{Hsla, rgb};
+use gpui::{Hsla, rgb};
 
 use crate::chrome::{ACCENT_HEX, LIGHT_TEXT_HEX, TEXT_HEX};
 

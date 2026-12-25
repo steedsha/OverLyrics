@@ -162,10 +162,10 @@ fn cached_vertical_shape(
     text: &str,
     font_size: f32,
     weight: f32,
-) -> Arc<gpui_kit::LineLayout> {
+) -> Arc<gpui::LineLayout> {
     use std::hash::{Hash, Hasher};
     thread_local! {
-        static CACHE: std::cell::RefCell<HashMap<(u64, u32, u32), Vec<(SharedString, Arc<gpui_kit::LineLayout>)>>> =
+        static CACHE: std::cell::RefCell<HashMap<(u64, u32, u32), Vec<(SharedString, Arc<gpui::LineLayout>)>>> =
             std::cell::RefCell::new(HashMap::with_capacity(256));
     }
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -328,7 +328,7 @@ pub(super) fn paint_vertical_text_column(
                 let alpha = (dark_a + (bright_a - dark_a) * p) * ea;
                 let (sc, lift_px, glow, blur) =
                     sample_amll_motion(*word_source, *char_index, *start_ms, *end_ms);
-                let color = Hsla::from(gpui_kit::rgb(text_rgb)).opacity(alpha);
+                let color = Hsla::from(gpui::rgb(text_rgb)).opacity(alpha);
                 let layout = cached_vertical_shape(window, &ch.to_string(), fs, display.weight);
                 let gw = f32::from(layout.width);
                 let ascent = f32::from(layout.ascent);
@@ -355,7 +355,7 @@ pub(super) fn paint_vertical_text_column(
                                 r.font_id,
                                 g.id,
                                 px(fs),
-                                Hsla::from(gpui_kit::rgb(shadow_rgb))
+                                Hsla::from(gpui::rgb(shadow_rgb))
                                     .opacity((shadow_alpha_scale * alpha).clamp(0.0, 0.85)),
                                 st,
                                 [0.0; 4],
@@ -368,7 +368,7 @@ pub(super) fn paint_vertical_text_column(
                                     r.font_id,
                                     g.id,
                                     px(fs),
-                                    Hsla::from(gpui_kit::rgb(glow_rgb)).opacity(glow * ea),
+                                    Hsla::from(gpui::rgb(glow_rgb)).opacity(glow * ea),
                                     transform,
                                     [0.0; 4],
                                     [0.0; 4],
@@ -444,7 +444,7 @@ pub(super) fn paint_vertical_text_column(
                             1.0
                         };
                         let alpha = (dark_a + (bright_a - dark_a) * gp) * ea;
-                        let color = Hsla::from(gpui_kit::rgb(text_rgb)).opacity(alpha);
+                        let color = Hsla::from(gpui::rgb(text_rgb)).opacity(alpha);
                         let origin = point(px(gx) + g.position.x, px(baseline) + g.position.y);
                         #[cfg(target_os = "windows")]
                         {
@@ -458,7 +458,7 @@ pub(super) fn paint_vertical_text_column(
                                     r.font_id,
                                     g.id,
                                     px(run_fs),
-                                    Hsla::from(gpui_kit::rgb(shadow_rgb)).opacity(sa),
+                                    Hsla::from(gpui::rgb(shadow_rgb)).opacity(sa),
                                     st,
                                     [0.0; 4],
                                     [0.0; 4],
@@ -471,7 +471,7 @@ pub(super) fn paint_vertical_text_column(
                                     r.font_id,
                                     g.id,
                                     px(run_fs),
-                                    Hsla::from(gpui_kit::rgb(glow_rgb)).opacity(glow * ea),
+                                    Hsla::from(gpui::rgb(glow_rgb)).opacity(glow * ea),
                                     transform,
                                     [0.0; 4],
                                     [0.0; 4],
@@ -548,7 +548,7 @@ pub(super) fn paint_horiz_translation(
             y_top + if dark_text { 0.8 } else { 1.2 },
             fs,
             500.0,
-            Hsla::from(gpui_kit::rgb(0x000000)).opacity(shadow_a),
+            Hsla::from(gpui::rgb(0x000000)).opacity(shadow_a),
         );
         chrome::paint_text(
             window,
@@ -557,15 +557,15 @@ pub(super) fn paint_horiz_translation(
             y_top,
             fs,
             500.0,
-            Hsla::from(gpui_kit::rgb(text_rgb)).opacity(alpha),
+            Hsla::from(gpui::rgb(text_rgb)).opacity(alpha),
         );
     };
     if overflowing {
         window.with_content_mask(
             Some(ContentMask {
-                bounds: gpui_kit::bounds(
+                bounds: gpui::bounds(
                     point(px(pad_x), px((y_top - 4.0).max(0.0))),
-                    gpui_kit::size(px(max_w), px(fs * 1.6 + 8.0)),
+                    gpui::size(px(max_w), px(fs * 1.6 + 8.0)),
                 ),
             }),
             draw,

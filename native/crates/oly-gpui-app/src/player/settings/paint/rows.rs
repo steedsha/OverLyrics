@@ -2,7 +2,7 @@ use super::*;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn paint_page_rows(
-    window: &mut gpui_kit::Window,
+    window: &mut gpui::Window,
     p: &Presentation,
     rows: &[(usize, Item, Box4)],
     dx: f32,
@@ -92,7 +92,7 @@ pub(super) fn paint_page_rows(
                 group_box.w,
                 group_box.h,
                 12.0,
-                gpui_kit::Hsla::from(gpui_kit::rgb(0xFF_FF_FF)).opacity(0.05 * opacity),
+                gpui::Hsla::from(gpui::rgb(0xFF_FF_FF)).opacity(0.05 * opacity),
             );
             chrome::stroke_round(
                 window,
@@ -102,7 +102,7 @@ pub(super) fn paint_page_rows(
                 group_box.h,
                 12.0,
                 0.75,
-                gpui_kit::Hsla::from(gpui_kit::rgb(0xFF_FF_FF)).opacity(0.11 * opacity),
+                gpui::Hsla::from(gpui::rgb(0xFF_FF_FF)).opacity(0.11 * opacity),
             );
         } else {
             chrome::fill_round(window, group_box.x, group_box.y, group_box.w, group_box.h, 12.0, color(0.04));
@@ -419,14 +419,14 @@ pub(super) fn paint_page_rows(
                 if dx.abs() < 0.5 && dy.abs() < 0.5 && swell > 0.005 {
                     if let Some((grect, surface, snapshot, hook)) = seg.and_then(|s| s.glass) {
                         window.paint_custom_surface_with_scene(
-                            gpui_kit::Bounds {
-                                origin: gpui_kit::point(
-                                    gpui_kit::px(grect.left as f32),
-                                    gpui_kit::px(grect.top as f32),
+                            gpui::Bounds {
+                                origin: gpui::point(
+                                    gpui::px(grect.left as f32),
+                                    gpui::px(grect.top as f32),
                                 ),
-                                size: gpui_kit::size(
-                                    gpui_kit::px(grect.width as f32),
-                                    gpui_kit::px(grect.height as f32),
+                                size: gpui::size(
+                                    gpui::px(grect.width as f32),
+                                    gpui::px(grect.height as f32),
                                 ),
                             },
                             surface,
@@ -645,7 +645,7 @@ pub(super) fn paint_page_rows(
                         0.45 + 0.20 * fb.hover
                     };
                     let ring_color = if selected {
-                        gpui_kit::Hsla::from(gpui_kit::rgb(p.accent_hex)).opacity(ring_alpha * opacity)
+                        gpui::Hsla::from(gpui::rgb(p.accent_hex)).opacity(ring_alpha * opacity)
                     } else {
                         color(ring_alpha)
                     };
@@ -659,7 +659,7 @@ pub(super) fn paint_page_rows(
                             ir * 2.0,
                             ir * 2.0,
                             ir,
-                            gpui_kit::Hsla::from(gpui_kit::rgb(p.accent_hex)).opacity(0.98 * opacity),
+                            gpui::Hsla::from(gpui::rgb(p.accent_hex)).opacity(0.98 * opacity),
                         );
                     }
                     let label_alpha = if selected {
@@ -755,7 +755,7 @@ pub(super) fn paint_page_rows(
             );
             chrome::elevation(window, card, 10.5, 0.14 * swell * opacity);
             let fill = if chrome::is_light_theme() {
-                gpui_kit::Hsla::from(gpui_kit::rgb(0xFF_FF_FF))
+                gpui::Hsla::from(gpui::rgb(0xFF_FF_FF))
                     .opacity((0.86 + 0.08 * swell) * opacity)
             } else {
                 color(0.075 + 0.045 * swell)

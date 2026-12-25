@@ -213,7 +213,7 @@ impl LyricEditorView {
                     if let Some((lo, hi)) = f.selection() {
                         let b0 = TextFieldState::char_to_utf8_offset(&f.text, lo);
                         let b1 = TextFieldState::char_to_utf8_offset(&f.text, hi);
-                        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
                             f.text[b0..b1].to_string(),
                         ));
                     }
@@ -225,7 +225,7 @@ impl LyricEditorView {
                     if let Some((lo, hi)) = f.selection() {
                         let b0 = TextFieldState::char_to_utf8_offset(&f.text, lo);
                         let b1 = TextFieldState::char_to_utf8_offset(&f.text, hi);
-                        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
                             f.text[b0..b1].to_string(),
                         ));
                         f.backspace();

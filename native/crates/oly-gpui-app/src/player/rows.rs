@@ -7,7 +7,7 @@
 //! `oly_render::layout` so balanced and natural wrapping stay identical to the
 //! records in `FIDELITY.md`.
 //!
-//! The result is one `gpui_kit::LineLayout` per *visual* line (rebased to that
+//! The result is one `gpui::LineLayout` per *visual* line (rebased to that
 //! line's own origin, which is what `split_at` does) plus the word boxes the
 //! karaoke mask needs.
 
@@ -17,7 +17,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use anyhow::{Result, anyhow};
-use gpui_kit::TextSystem;
+use gpui::TextSystem;
 use oly_render::layout::{LineBreakMode, Rect as LayoutRect, SourceWord, tracking_offsets, wrap_balanced, wrap_greedy};
 use oly_render::text::{FontSpec, shape_raw};
 
@@ -46,13 +46,13 @@ pub struct RowLines {
     pub is_bg: bool,
     pub word_fade: f32,
     /// The (already shaped) translation, when the row has one.
-    pub trans: Option<Arc<gpui_kit::LineLayout>>,
-    pub trans_lines: Vec<Arc<gpui_kit::LineLayout>>,
+    pub trans: Option<Arc<gpui::LineLayout>>,
+    pub trans_lines: Vec<Arc<gpui::LineLayout>>,
     pub trans_font: f32,
     pub trans_gap: f32,
     /// Romanisation is laid out immediately after the translation.
-    pub roman: Option<Arc<gpui_kit::LineLayout>>,
-    pub roman_lines: Vec<Arc<gpui_kit::LineLayout>>,
+    pub roman: Option<Arc<gpui::LineLayout>>,
+    pub roman_lines: Vec<Arc<gpui::LineLayout>>,
     pub roman_font: f32,
     pub roman_line_height: f32,
     pub trans_line_height: f32,
@@ -75,7 +75,7 @@ impl RowLines {
 /// Shaped bottom credits line, ready to paint.
 #[derive(Clone)]
 pub struct BottomLines {
-    pub lines: Vec<Arc<gpui_kit::LineLayout>>,
+    pub lines: Vec<Arc<gpui::LineLayout>>,
     pub font_size: f32,
     pub line_height: f32,
     pub height: f32,
@@ -368,7 +368,7 @@ impl Shaper {
             }
         }
 
-        let ranges: Vec<Range<usize>> = if raw.width <= gpui_kit::px(wrap_width) && !text.is_empty() {
+        let ranges: Vec<Range<usize>> = if raw.width <= gpui::px(wrap_width) && !text.is_empty() {
             std::iter::once(0..text.len()).collect()
         } else if d.balanced {
             wrap_balanced(&text, &pens, wrap_width)
@@ -489,7 +489,7 @@ fn subline_ranges(text: &str, pens: &[(usize, f32)], wrap_width: f32) -> Vec<Ran
 }
 
 fn shape_subline(text_system: &Arc<TextSystem>, input: &oly_render::text::TextLayoutInput,
-    wrap_width: f32) -> Result<Vec<Arc<gpui_kit::LineLayout>>> {
+    wrap_width: f32) -> Result<Vec<Arc<gpui::LineLayout>>> {
     let raw = shape_raw(text_system,&input.text,input)?;
     let mut pens: Vec<_> = raw.runs.iter().flat_map(|run| run.glyphs.iter()
         .map(|g| (g.index,f32::from(g.position.x)))).collect();

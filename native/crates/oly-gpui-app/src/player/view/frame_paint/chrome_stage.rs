@@ -7,9 +7,9 @@ fn paint_btn_lens_alpha(window: &mut Window, plan: &Plan, target: Hot, alpha: f3
         if *hot == target {
             if let Some(g) = panel.glass {
                 window.paint_custom_surface_with_scene(
-                    gpui_kit::Bounds {
+                    gpui::Bounds {
                         origin: point(px(panel.rect.left as f32), px(panel.rect.top as f32)),
-                        size: gpui_kit::size(px(panel.rect.width as f32), px(panel.rect.height as f32)),
+                        size: gpui::size(px(panel.rect.width as f32), px(panel.rect.height as f32)),
                     },
                     g.surface,
                     g.snapshot,
@@ -46,9 +46,9 @@ pub(super) fn paint_playbar_and_scrollbar(
             if let Some(gp) = &plan.island_glass_panel {
                 if let Some(g) = gp.glass {
                     window.paint_custom_surface_with_scene(
-                        gpui_kit::Bounds {
+                        gpui::Bounds {
                             origin: point(px(gp.rect.left as f32), px(gp.rect.top as f32)),
-                            size: gpui_kit::size(px(gp.rect.width as f32), px(gp.rect.height as f32)),
+                            size: gpui::size(px(gp.rect.width as f32), px(gp.rect.height as f32)),
                         },
                         g.surface,
                         g.snapshot,
@@ -68,9 +68,9 @@ pub(super) fn paint_playbar_and_scrollbar(
             chrome::stroke_round(window, ir.x, ir.y, ir.w, ir.h, 18.0, 1.0, chrome::text(0.16 * ia));
             let has_thumb = plan.cover.is_some();
             if let Some(still) = plan.cover {
-                let thumb = gpui_kit::Bounds {
+                let thumb = gpui::Bounds {
                     origin: point(px(ir.x + 10.0), px(ir.y + 8.0)),
-                    size: gpui_kit::size(px(36.0), px(36.0)),
+                    size: gpui::size(px(36.0), px(36.0)),
                 };
                 window.paint_custom_surface_rounded(thumb, px(8.0), still);
                 chrome::stroke_round(window, ir.x + 10.0, ir.y + 8.0, 36.0, 36.0, 8.0, 0.75, chrome::text(0.16 * ia));
@@ -181,9 +181,9 @@ pub(super) fn paint_playbar_and_scrollbar(
         if let Some(panel) = &plan.scroll_glass {
             if let Some(g) = panel.glass {
                 window.paint_custom_surface_with_scene(
-                    gpui_kit::Bounds {
+                    gpui::Bounds {
                         origin: point(px(panel.rect.left as f32), px(panel.rect.top as f32)),
-                        size: gpui_kit::size(px(panel.rect.width as f32), px(panel.rect.height as f32)),
+                        size: gpui::size(px(panel.rect.width as f32), px(panel.rect.height as f32)),
                     },
                     g.surface,
                     g.snapshot,
@@ -425,22 +425,22 @@ pub(super) fn paint_window_chrome(
             // Soft top gradient scrim matching the bottom playback bar scrim for natural icon legibility.
             let scrim_h = 96.0_f32.min(m.win_h * 0.5);
             let top_r = win_radius.min(scrim_h * 0.5);
-            window.paint_quad(gpui_kit::quad(
-                gpui_kit::bounds(gpui_kit::point(px(0.0), px(0.0)), gpui_kit::size(px(m.win_w), px(scrim_h))),
-                gpui_kit::Corners {
+            window.paint_quad(gpui::quad(
+                gpui::bounds(gpui::point(px(0.0), px(0.0)), gpui::size(px(m.win_w), px(scrim_h))),
+                gpui::Corners {
                     top_left: px(top_r),
                     top_right: px(top_r),
                     bottom_left: px(0.0),
                     bottom_right: px(0.0),
                 },
-                gpui_kit::linear_gradient(
+                gpui::linear_gradient(
                     180.0,
-                    gpui_kit::linear_color_stop(Hsla::from(rgb(0x00_00_00)).opacity((0.48 * wca).clamp(0.0, 0.55)), 0.0),
-                    gpui_kit::linear_color_stop(Hsla::from(rgb(0x00_00_00)).opacity(0.0), 1.0),
+                    gpui::linear_color_stop(Hsla::from(rgb(0x00_00_00)).opacity((0.48 * wca).clamp(0.0, 0.55)), 0.0),
+                    gpui::linear_color_stop(Hsla::from(rgb(0x00_00_00)).opacity(0.0), 1.0),
                 ),
-                gpui_kit::Edges::default(),
+                gpui::Edges::default(),
                 Hsla::default(),
-                gpui_kit::BorderStyle::Solid,
+                gpui::BorderStyle::Solid,
             ));
             5
         } else {

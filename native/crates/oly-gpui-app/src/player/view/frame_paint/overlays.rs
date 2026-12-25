@@ -27,9 +27,9 @@ pub(super) fn paint_panels(
                 panel.rect.width as f32,
                 panel.rect.height as f32,
             );
-            let bounds = gpui_kit::Bounds {
+            let bounds = gpui::Bounds {
                 origin: point(px(panel_box.x), px(panel_box.y)),
-                size: gpui_kit::size(px(panel_box.w), px(panel_box.h)),
+                size: gpui::size(px(panel_box.w), px(panel_box.h)),
             };
             let role = if panel.kind == PanelKind::Settings {
                 oly_ui::glass::GlassRole::Modal
@@ -39,9 +39,9 @@ pub(super) fn paint_panels(
             if plan.settings_only && panel.kind == PanelKind::Settings {
                 if let Some(dda) = plan.dda_backdrop {
                     window.paint_custom_surface_rounded(
-                        gpui_kit::Bounds {
+                        gpui::Bounds {
                             origin: point(px(0.0), px(0.0)),
-                            size: gpui_kit::size(px(m.win_w), px(m.win_h)),
+                            size: gpui::size(px(m.win_w), px(m.win_h)),
                         },
                         px(8.0),
                         dda,
@@ -268,9 +268,9 @@ pub(super) fn paint_overlays_and_hud(
     if let Some(lens) = &plan.slider_lens {
         if let Some(g) = lens.glass {
             window.paint_custom_surface_with_scene(
-                gpui_kit::Bounds {
+                gpui::Bounds {
                     origin: point(px(lens.rect.left as f32), px(lens.rect.top as f32)),
-                    size: gpui_kit::size(px(lens.rect.width as f32), px(lens.rect.height as f32)),
+                    size: gpui::size(px(lens.rect.width as f32), px(lens.rect.height as f32)),
                 },
                 g.surface,
                 g.snapshot,

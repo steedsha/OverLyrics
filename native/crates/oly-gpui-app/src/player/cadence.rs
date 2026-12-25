@@ -6,7 +6,7 @@
 //! platform (never assumed to be 10 MHz), and the timestamps are converted to
 //! milliseconds before any interval is computed.
 
-use gpui_kit::Window;
+use gpui::Window;
 
 /// Read the platform's QPC frequency once, in ticks per second.
 ///

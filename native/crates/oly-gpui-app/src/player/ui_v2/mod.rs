@@ -10,9 +10,9 @@
 
 pub mod more_menu;
 
-use gpui_kit::{
+use gpui::{
     AnyWindowHandle, App, AppContext, BorderStyle, Bounds, BoxShadow, Context, Corners,
-    CustomSurfaceHandle, Edges, Hsla, PaintHook, Render, Styled, TitlebarOptions, Window,
+    CustomSurfaceHandle, Edges, Hsla, PaintHook, Render, TitlebarOptions, Window,
     WindowBackgroundAppearance, WindowBounds, WindowOptions, bounds, linear_color_stop,
     linear_gradient, point, px, quad, rgb, size,
 };

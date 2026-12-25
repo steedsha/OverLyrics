@@ -1,5 +1,5 @@
 //! Glyph-atlas lyrics: pixel masks, cached glyph shadows and GPU-only motion.
-use gpui_kit::{px, point, Hsla, Window};
+use gpui::{px, point, Hsla, Window};
 use oly_render::layout::Rect as LayoutRect;
 use oly_render::mask::{alpha_at_x, MaskSpec};
 use super::rows::{RowLines, tracking_at};
@@ -40,7 +40,7 @@ impl WordBox {
 
 /// One visual line as GPUI shaped it, plus the byte range it covers.
 pub struct RawLine {
-    pub layout: std::sync::Arc<gpui_kit::LineLayout>,
+    pub layout: std::sync::Arc<gpui::LineLayout>,
     pub start: usize,
     pub end: usize,
 }
@@ -354,7 +354,7 @@ pub fn paint_row_with_shadow(
                         + wrapper.scale * ((1.0 - line_scale) * line_px + line_scale * ((1.0 - scale) * cx + dx));
                     let ty = (1.0 - wrapper.scale) * wrapper.pivot_y
                         + wrapper.scale * ((1.0 - line_scale) * line_py + line_scale * ((1.0 - scale) * cy + dy));
-                    let transform = gpui_kit::TransformationMatrix {
+                    let transform = gpui::TransformationMatrix {
                         rotation_scale: [[total_scale, 0.0], [0.0, total_scale]],
                         translation: [tx*scale_factor, ty*scale_factor],
                     };
@@ -377,7 +377,7 @@ pub fn paint_row_with_shadow(
                                     run.font_id,
                                     glyph.id,
                                     px(font_size),
-                                    Hsla::from(gpui_kit::rgb(0x000000)).opacity(sa),
+                                    Hsla::from(gpui::rgb(0x000000)).opacity(sa),
                                     st,
                                     [0.0; 4],
                                     [0.0; 4],
@@ -387,12 +387,12 @@ pub fn paint_row_with_shadow(
                         }
                         if let Err(error) = window.paint_lyric_glyph(
                             point(px(x), px(y)), run.font_id, glyph.id, px(font_size),
-                            Hsla::from(gpui_kit::rgb(text_rgb)), transform, mask, feather,
+                            Hsla::from(gpui::rgb(text_rgb)), transform, mask, feather,
                             if shadow { quantize_glow_blur(blur * scale_factor * 1.5) } else { quantized_row_blur },
                         ) { log::warn!("lyric glyph: {error:#}"); }
                     }
                     #[cfg(not(target_os = "windows"))]
-                    { let _ = window.paint_glyph(point(px(x+dx), px(y+dy)), run.font_id, glyph.id, px(font_size), Hsla::from(gpui_kit::rgb(text_rgb)).opacity(dark_out)); }
+                    { let _ = window.paint_glyph(point(px(x+dx), px(y+dy)), run.font_id, glyph.id, px(font_size), Hsla::from(gpui::rgb(text_rgb)).opacity(dark_out)); }
                 }
             }
         }
@@ -497,11 +497,11 @@ pub fn paint_interlude_strip(
                 d,
                 d,
                 d * 0.5,
-                Hsla::from(gpui_kit::rgb(s_rgb)).opacity(0.55 * a),
+                Hsla::from(gpui::rgb(s_rgb)).opacity(0.55 * a),
             );
         }
         let fill = match color_rgb {
-            Some(rgb) => Hsla::from(gpui_kit::rgb(rgb)).opacity(a),
+            Some(rgb) => Hsla::from(gpui::rgb(rgb)).opacity(a),
             None => super::chrome::text(a),
         };
         super::chrome::fill_round_subpixel(window, dx, dy, d, d, d * 0.5, fill);
@@ -509,7 +509,7 @@ pub fn paint_interlude_strip(
 }
 
 /// Translation uses the same pixel feather as the original, with its own opacity.
-pub fn paint_translation(window: &mut Window, layout: &gpui_kit::LineLayout, x: f32, y: f32, font_size: f32, alpha: f32, clip: [f32; 3], line_scale: f32, pivot_x: f32, pivot_y: f32, wrapper: WrapperTransform, blur: f32) {
+pub fn paint_translation(window: &mut Window, layout: &gpui::LineLayout, x: f32, y: f32, font_size: f32, alpha: f32, clip: [f32; 3], line_scale: f32, pivot_x: f32, pivot_y: f32, wrapper: WrapperTransform, blur: f32) {
     let sf = window.scale_factor();
     let total_scale = line_scale * wrapper.scale;
     let tx = (1.0 - wrapper.scale) * wrapper.pivot_x + wrapper.scale * (1.0 - line_scale) * pivot_x;
@@ -521,10 +521,10 @@ pub fn paint_translation(window: &mut Window, layout: &gpui_kit::LineLayout, x: 
         for glyph in &run.glyphs {
             let origin = point(px(x + f32::from(glyph.position.x)), px(y + f32::from(layout.ascent) + f32::from(glyph.position.y)));
             #[cfg(target_os = "windows")]
-            { let _ = window.paint_lyric_glyph(origin, run.font_id, glyph.id, px(font_size), Hsla::from(gpui_kit::rgb(text_rgb)),
-                gpui_kit::TransformationMatrix { rotation_scale: [[total_scale,0.0],[0.0,total_scale]], translation: [tx*sf,ty*sf] }, [1.0,0.0,1.0,alpha_out], [alpha_out,clip[0]*sf,clip[1]*sf,clip[2]*sf], quantized_blur); }
+            { let _ = window.paint_lyric_glyph(origin, run.font_id, glyph.id, px(font_size), Hsla::from(gpui::rgb(text_rgb)),
+                gpui::TransformationMatrix { rotation_scale: [[total_scale,0.0],[0.0,total_scale]], translation: [tx*sf,ty*sf] }, [1.0,0.0,1.0,alpha_out], [alpha_out,clip[0]*sf,clip[1]*sf,clip[2]*sf], quantized_blur); }
             #[cfg(not(target_os = "windows"))]
-            { let _ = window.paint_glyph(origin,run.font_id,glyph.id,px(font_size),Hsla::from(gpui_kit::rgb(text_rgb)).opacity(alpha_out)); }
+            { let _ = window.paint_glyph(origin,run.font_id,glyph.id,px(font_size),Hsla::from(gpui::rgb(text_rgb)).opacity(alpha_out)); }
         }
     }
 }

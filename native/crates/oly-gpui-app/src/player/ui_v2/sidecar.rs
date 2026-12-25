@@ -162,7 +162,7 @@ impl SidecarDdaGlass {
     #[allow(clippy::too_many_arguments)]
     pub fn schedule_popover_refresh<V: 'static>(
         window: &mut Window,
-        cx: &mut gpui_kit::Context<V>,
+        cx: &mut gpui::Context<V>,
         animating: bool,
         dda_enabled: bool,
         frame: Option<&SidecarDdaFrame>,
@@ -226,8 +226,8 @@ impl SidecarWindowGuard {
     pub fn step<V: 'static>(
         &mut self,
         window: &mut Window,
-        cx: &mut gpui_kit::Context<V>,
-        focus: &gpui_kit::FocusHandle,
+        cx: &mut gpui::Context<V>,
+        focus: &gpui::FocusHandle,
         transparent: bool,
         keep_open: bool,
     ) -> bool {
@@ -260,7 +260,7 @@ impl SidecarWindowGuard {
 /// Shared lifecycle, animation clock, and DDA/fallback glass state for
 /// standalone sidecar popover windows.
 pub struct SidecarPopoverHost {
-    pub focus: gpui_kit::FocusHandle,
+    pub focus: gpui::FocusHandle,
     pub guard: SidecarWindowGuard,
     pub motion: oly_ui::panel_motion::PanelMotion,
     pub dda_window: bool,
@@ -272,18 +272,18 @@ pub struct SidecarPopoverHost {
 }
 
 impl SidecarPopoverHost {
-    pub fn new(dda_window: bool, focus: gpui_kit::FocusHandle) -> Self {
+    pub fn new(dda_window: bool, focus: gpui::FocusHandle) -> Self {
         Self::new_with_focus(dda_window, focus, true)
     }
 
     /// Creates a child cascading submenu host that does not steal OS focus on open.
-    pub fn new_child(dda_window: bool, focus: gpui_kit::FocusHandle) -> Self {
+    pub fn new_child(dda_window: bool, focus: gpui::FocusHandle) -> Self {
         Self::new_with_focus(dda_window, focus, false)
     }
 
     fn new_with_focus(
         dda_window: bool,
-        focus: gpui_kit::FocusHandle,
+        focus: gpui::FocusHandle,
         focus_on_open: bool,
     ) -> Self {
         Self {
@@ -338,7 +338,7 @@ impl SidecarPopoverHost {
     pub fn step_window<V: 'static>(
         &mut self,
         window: &mut Window,
-        cx: &mut gpui_kit::Context<V>,
+        cx: &mut gpui::Context<V>,
         keep_open: bool,
     ) -> (bool, bool) {
         let visible = oly_ui::win32_window::hwnd_from_window(window)
@@ -410,7 +410,7 @@ impl SidecarPopoverHost {
     pub fn prepare_and_schedule<V: 'static>(
         &mut self,
         window: &mut Window,
-        cx: &mut gpui_kit::Context<V>,
+        cx: &mut gpui::Context<V>,
         card: Box4,
         radius: f32,
         dda_enabled: bool,

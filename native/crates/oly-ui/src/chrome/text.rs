@@ -1,4 +1,4 @@
-use gpui_kit::*;
+use gpui::*;
 use super::*;
 
 /// The interface font.
@@ -16,7 +16,7 @@ pub fn ui_font(weight: f32) -> Font {
             "Deng".to_string(),
         ])
     });
-    let mut font = gpui_kit::font("Pretendard");
+    let mut font = gpui::font("Pretendard");
     font.weight = FontWeight(weight);
     font.fallbacks = Some(fallbacks.clone());
     font

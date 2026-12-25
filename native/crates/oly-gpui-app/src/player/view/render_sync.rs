@@ -280,9 +280,9 @@ impl PlayerView {
                 tr.render_fullscreen(window.is_fullscreen(), step_now)
             };
             if let Some(b) = step.bounds {
-                window.set_bounds(gpui_kit::Bounds {
+                window.set_bounds(gpui::Bounds {
                     origin: point(px(b.x), px(b.y)),
-                    size: gpui_kit::size(px(b.w), px(b.h)),
+                    size: gpui::size(px(b.w), px(b.h)),
                 });
             }
             if step.trigger_fullscreen_toggle {
@@ -307,7 +307,7 @@ impl PlayerView {
                 176.0
             };
             if (f32::from(window.viewport_size().height) - h).abs() > 0.5 {
-                window.resize(gpui_kit::size(px(380.0), px(h)));
+                window.resize(gpui::size(px(380.0), px(h)));
             }
         }
         if !self.wp.active
@@ -321,7 +321,7 @@ impl PlayerView {
             if self.pending_lyrics_size_reset {
                 self.pending_lyrics_size_reset = false;
                 if self.tool.mode() == Some(Mode::Lyrics) && self.mode_transition.is_none() {
-                    window.resize(gpui_kit::size(
+                    window.resize(gpui::size(
                         px(crate::player::transition::MINI_WIDTH),
                         px(crate::player::transition::LYRICS_HEIGHT),
                     ));
@@ -403,7 +403,7 @@ impl PlayerView {
                 let vw = f32::from(vp.width);
                 let vh = f32::from(vp.height);
                 if vw < 760.0 || vh < 500.0 {
-                    window.resize(gpui_kit::size(px(vw.max(760.0)), px(vh.max(500.0))));
+                    window.resize(gpui::size(px(vw.max(760.0)), px(vh.max(500.0))));
                 }
             }
         }

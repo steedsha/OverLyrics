@@ -245,9 +245,9 @@ pub(in crate::player) fn paint_lyrics_picker_contents(
     let scroll_px = picker_scroll_px.clamp(0.0, max_scroll_px);
     window.with_content_mask(
         Some(ContentMask {
-            bounds: gpui_kit::bounds(
+            bounds: gpui::bounds(
                 point(px(panel_rect.left as f32), px(list_top)),
-                gpui_kit::size(px(panel_rect.width as f32), px(list_h)),
+                gpui::size(px(panel_rect.width as f32), px(list_h)),
             ),
         }),
         |window| {
@@ -283,7 +283,7 @@ pub(in crate::player) fn paint_lyrics_picker_contents(
         let top_right_reserve = check_w + match_w + 8.0;
         let bot_right_reserve = if has_smart_btn { 104.0 } else { 8.0 };
         let row_mask = ContentMask {
-            bounds: gpui_kit::bounds(
+            bounds: gpui::bounds(
                 point(px(r.x + 3.0), px(r.y + 3.0)),
                 size(px((r.w - 6.0).max(20.0)), px(r.h - 6.0)),
             ),
@@ -545,9 +545,9 @@ pub(in crate::player) fn paint_manual_search_panel_contents(
 
     window.with_content_mask(
         Some(ContentMask {
-            bounds: gpui_kit::bounds(
+            bounds: gpui::bounds(
                 point(px(panel_rect.left as f32), px(list_top)),
-                gpui_kit::size(px(panel_rect.width as f32), px(list_h)),
+                gpui::size(px(panel_rect.width as f32), px(list_h)),
             ),
         }),
         |window| {
