@@ -91,6 +91,103 @@ pub struct WindowsWindowState {
     hwnd: HWND,
     pub(crate) a11y: RefCell<Option<A11yState>>,
     pub mouse_position: Cell<Point<Pixels>>,
+    // [OLY-PATCH: OLY-04]
+    pub(crate) backdrop: RefCell<Option<HostBackdropState>>,
+}
+
+// [OLY-PATCH: OLY-04]
+struct SharedHostBackdrop {
+    _queue: Option<windows::System::DispatcherQueueController>,
+    compositor: windows::UI::Composition::Compositor,
+    brush: windows::UI::Composition::CompositionBackdropBrush,
+}
+
+thread_local! {
+    static SHARED_HOST_BACKDROP: RefCell<Option<SharedHostBackdrop>> = const { RefCell::new(None) };
+}
+
+pub(crate) struct HostBackdropState {
+    target: windows::UI::Composition::Desktop::DesktopWindowTarget,
+    visual: windows::UI::Composition::SpriteVisual,
+    geometry: windows::UI::Composition::CompositionRoundedRectangleGeometry,
+}
+
+impl Drop for HostBackdropState {
+    fn drop(&mut self) {
+        let _ = self.target.Close();
+    }
+}
+
+impl HostBackdropState {
+    fn apply(
+        slot: &RefCell<Option<Self>>,
+        hwnd: HWND,
+        width_px: f32,
+        height_px: f32,
+        radius_px: f32,
+    ) -> anyhow::Result<()> {
+        use windows::System::DispatcherQueue;
+        use windows::UI::Composition::{CompositionBorderMode, Compositor};
+        use windows::Win32::System::WinRT::{
+            Composition::ICompositorDesktopInterop,
+            CreateDispatcherQueueController, DQTAT_COM_NONE, DQTYPE_THREAD_CURRENT,
+            DispatcherQueueOptions as WinRtQueueOptions,
+        };
+        use windows_numerics::Vector2;
+
+        let mut guard = slot.borrow_mut();
+        if guard.is_none() {
+            let (compositor, brush) = SHARED_HOST_BACKDROP.with(|cell| -> anyhow::Result<_> {
+                let mut shared = cell.borrow_mut();
+                if shared.is_none() {
+                    let queue = if DispatcherQueue::GetForCurrentThread().is_ok() {
+                        None
+                    } else {
+                        Some(unsafe {
+                            CreateDispatcherQueueController(WinRtQueueOptions {
+                                dwSize: std::mem::size_of::<WinRtQueueOptions>() as u32,
+                                threadType: DQTYPE_THREAD_CURRENT,
+                                apartmentType: DQTAT_COM_NONE,
+                            })?
+                        })
+                    };
+                    let compositor = Compositor::new()?;
+                    let brush = compositor.CreateHostBackdropBrush()?;
+                    *shared = Some(SharedHostBackdrop {
+                        _queue: queue,
+                        compositor,
+                        brush,
+                    });
+                }
+                let s = shared.as_ref().unwrap();
+                Ok((s.compositor.clone(), s.brush.clone()))
+            })?;
+            let interop: ICompositorDesktopInterop = compositor.cast()?;
+            let target = unsafe { interop.CreateDesktopWindowTarget(hwnd, false)? };
+            let visual = compositor.CreateSpriteVisual()?;
+            visual.SetBrush(&brush)?;
+            visual.SetBorderMode(CompositionBorderMode::Soft)?;
+            let geometry = compositor.CreateRoundedRectangleGeometry()?;
+            visual.SetClip(&compositor.CreateGeometricClipWithGeometry(&geometry)?)?;
+            target.SetRoot(&visual)?;
+            *guard = Some(Self {
+                target,
+                visual,
+                geometry,
+            });
+        }
+        if let Some(plate) = guard.as_ref() {
+            let size = Vector2 {
+                X: width_px.max(1.0),
+                Y: height_px.max(1.0),
+            };
+            let r = radius_px.clamp(0.0, size.X.min(size.Y) * 0.5);
+            plate.geometry.SetSize(size)?;
+            plate.geometry.SetCornerRadius(Vector2 { X: r, Y: r })?;
+            plate.visual.SetSize(size)?;
+        }
+        Ok(())
+    }
 }
 
 pub(crate) struct WindowsWindowInner {
@@ -195,7 +292,22 @@ impl WindowsWindowState {
             direct_manipulation,
             a11y: RefCell::new(None),
             mouse_position: Cell::new(Point::default()),
+            // [OLY-PATCH: OLY-04]
+            backdrop: RefCell::new(None),
         })
+    }
+
+    // [OLY-PATCH: OLY-04]
+    pub(crate) fn update_backdrop_size(&self, device_size: Size<DevicePixels>, scale_factor: f32) {
+        if self.backdrop.borrow().is_some() {
+            let _ = HostBackdropState::apply(
+                &self.backdrop,
+                self.hwnd,
+                device_size.width.0 as f32,
+                device_size.height.0 as f32,
+                8.0 * scale_factor,
+            );
+        }
     }
 
     #[inline]
@@ -339,12 +451,14 @@ impl WindowsWindowInner {
                             cx: rc.right - rc.left,
                             cy: rc.bottom - rc.top,
                         }));
+                        // [OLY-PATCH: OLY-05]
                         let style = style
                             & !(WS_THICKFRAME
                                 | WS_SYSMENU
                                 | WS_MAXIMIZEBOX
                                 | WS_MINIMIZEBOX
-                                | WS_CAPTION);
+                                | WS_CAPTION
+                                | WS_MAXIMIZE);
                         let physical_bounds = this.state.display.get().physical_bounds();
                         StyleAndBounds {
                             style,
@@ -355,20 +469,16 @@ impl WindowsWindowInner {
                         }
                     }
                 };
-                set_non_rude_hwnd(this.hwnd, !this.state.is_fullscreen());
+                let is_fullscreen = this.state.is_fullscreen();
+                set_non_rude_hwnd(this.hwnd, !is_fullscreen);
                 unsafe { set_window_long(this.hwnd, GWL_STYLE, style.0 as isize) };
-                unsafe {
-                    SetWindowPos(
-                        this.hwnd,
-                        None,
-                        x,
-                        y,
-                        cx,
-                        cy,
-                        SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOZORDER,
-                    )
-                }
-                .log_err();
+                let (insert_after, flags) = if is_fullscreen {
+                    (Some(HWND_TOP), SWP_FRAMECHANGED)
+                } else {
+                    (None, SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOZORDER)
+                };
+                unsafe { SetWindowPos(this.hwnd, insert_after, x, y, cx, cy, flags) }.log_err();
+                mark_fullscreen_window(this.hwnd, is_fullscreen);
             })
             .detach();
     }
@@ -938,6 +1048,27 @@ impl PlatformWindow for WindowsWindow {
         let hwnd = self.inner.hwnd;
         let build_number = self.inner.windows_build_number;
 
+        // [OLY-PATCH: OLY-04]
+        if !matches!(background_appearance, WindowBackgroundAppearance::Blurred) {
+            *self.state.backdrop.borrow_mut() = None;
+            let use_host = BOOL(0);
+            unsafe {
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_USE_HOSTBACKDROPBRUSH,
+                    &use_host as *const _ as _,
+                    std::mem::size_of_val(&use_host) as u32,
+                );
+            }
+        }
+
+        if matches!(
+            background_appearance,
+            WindowBackgroundAppearance::Opaque | WindowBackgroundAppearance::Transparent
+        ) {
+            dwm_set_window_composition_attribute(hwnd, build_number, 1);
+        }
+
         // using Dwm APIs for Mica and MicaAlt backdrops.
         // others follow the set_window_composition_attribute approach
         match background_appearance {
@@ -945,10 +1076,85 @@ impl PlatformWindow for WindowsWindow {
                 set_window_composition_attribute(hwnd, build_number, None, 0);
             }
             WindowBackgroundAppearance::Transparent => {
-                set_window_composition_attribute(hwnd, build_number, None, 2);
+                if self.state.renderer.borrow().is_direct_composition_disabled() {
+                    set_window_composition_attribute(hwnd, build_number, None, 2);
+                } else {
+                    set_window_composition_attribute(hwnd, build_number, None, 0);
+                }
             }
             WindowBackgroundAppearance::Blurred => {
-                set_window_composition_attribute(hwnd, build_number, Some((0, 0, 0, 0)), 4);
+                let scale = self.state.scale_factor.get();
+                let mut rect = RECT::default();
+                let (w_px, h_px) = if unsafe { GetClientRect(hwnd, &mut rect) }.is_ok()
+                    && rect.right > rect.left
+                    && rect.bottom > rect.top
+                {
+                    (
+                        (rect.right - rect.left) as f32,
+                        (rect.bottom - rect.top) as f32,
+                    )
+                } else {
+                    let s = self.state.logical_size.get().to_device_pixels(scale);
+                    (s.width.0 as f32, s.height.0 as f32)
+                };
+                let use_host = BOOL(1);
+                unsafe {
+                    let _ = DwmSetWindowAttribute(
+                        hwnd,
+                        DWMWA_USE_HOSTBACKDROPBRUSH,
+                        &use_host as *const _ as _,
+                        std::mem::size_of_val(&use_host) as u32,
+                    );
+                }
+                set_window_composition_attribute(hwnd, build_number, None, 5);
+                if HostBackdropState::apply(&self.state.backdrop, hwnd, w_px, h_px, 8.0 * scale)
+                    .is_ok()
+                {
+                    dwm_set_window_composition_attribute(hwnd, build_number, 1);
+                    let preference = DWMWCP_ROUND;
+                    unsafe {
+                        DwmSetWindowAttribute(
+                            hwnd,
+                            DWMWA_WINDOW_CORNER_PREFERENCE,
+                            &preference as *const _ as _,
+                            std::mem::size_of_val(&preference) as u32,
+                        )
+                    }
+                    .log_err();
+                    log::info!("[backdrop] HostBackdropBrush active with rounded clip");
+                } else {
+                    let use_host = BOOL(0);
+                    unsafe {
+                        let _ = DwmSetWindowAttribute(
+                            hwnd,
+                            DWMWA_USE_HOSTBACKDROPBRUSH,
+                            &use_host as *const _ as _,
+                            std::mem::size_of_val(&use_host) as u32,
+                        );
+                    }
+                    set_window_composition_attribute(hwnd, build_number, None, 0);
+                    if dwm_set_window_composition_attribute(hwnd, build_number, 3) {
+                        let preference = DWMWCP_ROUND;
+                        unsafe {
+                            DwmSetWindowAttribute(
+                                hwnd,
+                                DWMWA_WINDOW_CORNER_PREFERENCE,
+                                &preference as *const _ as _,
+                                std::mem::size_of_val(&preference) as u32,
+                            )
+                        }
+                        .log_err();
+                        log::info!("[backdrop] DWM desktop acrylic fallback with system corners");
+                    } else {
+                        set_window_composition_attribute(
+                            hwnd,
+                            build_number,
+                            Some((0, 0, 0, 0)),
+                            4,
+                        );
+                        log::warn!("DWM desktop acrylic unavailable; using legacy acrylic");
+                    }
+                }
             }
             WindowBackgroundAppearance::MicaBackdrop => {
                 // DWMSBT_MAINWINDOW => MicaBase
@@ -1087,6 +1293,66 @@ impl PlatformWindow for WindowsWindow {
 
     fn gpu_specs(&self) -> Option<GpuSpecs> {
         self.state.renderer.borrow().gpu_specs().log_err()
+    }
+
+    // [OLY-PATCH: OLY-01]
+    fn create_custom_surface(
+        &self,
+        width: u32,
+        height: u32,
+        pixels: &[u8],
+    ) -> Result<CustomSurfaceHandle> {
+        self.state
+            .renderer
+            .borrow_mut()
+            .create_surface_rgba8(width, height, pixels)
+    }
+
+    fn update_custom_surface(&self, handle: CustomSurfaceHandle, pixels: &[u8]) -> Result<()> {
+        self.state
+            .renderer
+            .borrow_mut()
+            .update_surface_rgba8(handle, pixels)
+    }
+
+    fn destroy_custom_surface(&self, handle: CustomSurfaceHandle) {
+        self.state.renderer.borrow_mut().destroy_surface(handle);
+    }
+
+    fn live_custom_surfaces(&self) -> u64 {
+        self.state.renderer.borrow().live_surfaces()
+    }
+
+    fn present_statistics(&self) -> Result<PresentStatistics> {
+        self.state.renderer.borrow().present_statistics()
+    }
+
+    fn gpu_device_handle(
+        &self,
+    ) -> Result<(
+        windows::Win32::Graphics::Direct3D11::ID3D11Device,
+        windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext,
+    )> {
+        self.state.renderer.borrow().device_handle()
+    }
+
+    fn register_gpu_surface(
+        &self,
+        texture: &windows::Win32::Graphics::Direct3D11::ID3D11Texture2D,
+    ) -> Result<CustomSurfaceHandle> {
+        self.state
+            .renderer
+            .borrow_mut()
+            .register_surface_gpu(texture)
+    }
+
+    // [OLY-PATCH: OLY-02]
+    fn set_hdr_output(&self, enabled: bool, sdr_white_nits: f32, peak_boost: f32) -> bool {
+        self.state
+            .renderer
+            .borrow_mut()
+            .set_hdr_output(enabled, sdr_white_nits, peak_boost)
+            .unwrap_or(false)
     }
 
     fn update_ime_position(&self, bounds: Bounds<Pixels>) {
@@ -1630,24 +1896,25 @@ fn retrieve_window_placement(
     Ok(placement)
 }
 
-fn dwm_set_window_composition_attribute(hwnd: HWND, windows_build_number: u32, backdrop_type: u32) {
+fn dwm_set_window_composition_attribute(
+    hwnd: HWND,
+    windows_build_number: u32,
+    backdrop_type: u32,
+) -> bool {
     // DWMWA_SYSTEMBACKDROP_TYPE is available only on version 22621 or later
     // using SetWindowCompositionAttributeType as a fallback
     if windows_build_number < 22621 {
-        return;
+        return false;
     }
 
     unsafe {
-        let result = DwmSetWindowAttribute(
+        DwmSetWindowAttribute(
             hwnd,
             DWMWA_SYSTEMBACKDROP_TYPE,
             &backdrop_type as *const _ as *const _,
             std::mem::size_of_val(&backdrop_type) as u32,
-        );
-
-        if !result.is_ok() {
-            return;
-        }
+        )
+        .is_ok()
     }
 }
 
@@ -1727,6 +1994,17 @@ fn set_non_rude_hwnd(hwnd: HWND, non_rude: bool) {
         unsafe { SetPropW(hwnd, w!("NonRudeHWND"), Some(HANDLE(1 as _))) }.log_err();
     } else {
         unsafe { RemovePropW(hwnd, w!("NonRudeHWND")) }.log_err();
+    }
+}
+
+// [OLY-PATCH: OLY-05]
+fn mark_fullscreen_window(hwnd: HWND, fullscreen: bool) {
+    let taskbar: windows::core::Result<ITaskbarList2> =
+        unsafe { CoCreateInstance(&TaskbarList, None, CLSCTX_INPROC_SERVER) };
+    if let Ok(taskbar) = taskbar {
+        if unsafe { taskbar.HrInit() }.is_ok() {
+            unsafe { taskbar.MarkFullscreenWindow(hwnd, fullscreen) }.log_err();
+        }
     }
 }
 

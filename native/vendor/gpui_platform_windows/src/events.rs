@@ -267,6 +267,8 @@ impl WindowsWindowInner {
         self.state.logical_size.set(new_logical_size);
         if should_resize_renderer {
             self.state.renderer.borrow_mut().resize(device_size);
+            // [OLY-PATCH: OLY-04]
+            self.state.update_backdrop_size(device_size, scale_factor);
         }
         if let Some(mut callback) = self.state.callbacks.resize.take() {
             callback(new_logical_size, scale_factor);

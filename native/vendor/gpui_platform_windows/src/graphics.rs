@@ -77,6 +77,65 @@ mod unavailable {
         pub(crate) fn gpu_specs(&self) -> Result<GpuSpecs> {
             match *self {}
         }
+
+        // [OLY-PATCH: OLY-01/02/04]
+        pub(crate) fn is_direct_composition_disabled(&self) -> bool {
+            match *self {}
+        }
+
+        pub(crate) fn create_surface_rgba8(
+            &mut self,
+            _width: u32,
+            _height: u32,
+            _pixels: &[u8],
+        ) -> Result<gpui::CustomSurfaceHandle> {
+            match *self {}
+        }
+
+        pub(crate) fn update_surface_rgba8(
+            &mut self,
+            _handle: gpui::CustomSurfaceHandle,
+            _pixels: &[u8],
+        ) -> Result<()> {
+            match *self {}
+        }
+
+        pub(crate) fn destroy_surface(&mut self, _handle: gpui::CustomSurfaceHandle) {
+            match *self {}
+        }
+
+        pub(crate) fn live_surfaces(&self) -> u64 {
+            match *self {}
+        }
+
+        pub(crate) fn present_statistics(&self) -> Result<gpui::PresentStatistics> {
+            match *self {}
+        }
+
+        pub(crate) fn device_handle(
+            &self,
+        ) -> Result<(
+            windows::Win32::Graphics::Direct3D11::ID3D11Device,
+            windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext,
+        )> {
+            match *self {}
+        }
+
+        pub(crate) fn register_surface_gpu(
+            &mut self,
+            _texture: &windows::Win32::Graphics::Direct3D11::ID3D11Texture2D,
+        ) -> Result<gpui::CustomSurfaceHandle> {
+            match *self {}
+        }
+
+        pub(crate) fn set_hdr_output(
+            &mut self,
+            _enabled: bool,
+            _sdr_white_nits: f32,
+            _peak_boost: f32,
+        ) -> Result<bool> {
+            match *self {}
+        }
     }
 }
 pub(crate) const WINDOWING_REQUIRES_D3D11: &str = "Windows windowing requires the `d3d11` feature";

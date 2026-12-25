@@ -178,6 +178,11 @@ impl PlatformTextSystem for DirectWriteTextSystem {
         self.state.write().add_fonts(&self.components, fonts)
     }
 
+    // [OLY-PATCH: OLY-06]
+    fn add_font_files(&self, paths: Vec<std::path::PathBuf>) -> Result<()> {
+        self.state.write().add_font_files(&self.components, paths)
+    }
+
     fn all_font_names(&self) -> Vec<String> {
         self.state.read().all_font_names(&self.components)
     }
@@ -326,6 +331,28 @@ impl DirectWriteState {
                         )?;
                     components.builder.AddFontFile(&font_file)?;
                 },
+            }
+        }
+        let set = unsafe { components.builder.CreateFontSet()? };
+        let collection = unsafe { components.factory.CreateFontCollectionFromFontSet(&set)? };
+        self.custom_font_collection = collection;
+
+        Ok(())
+    }
+
+    // [OLY-PATCH: OLY-06]
+    fn add_font_files(
+        &mut self,
+        components: &DirectWriteComponents,
+        paths: Vec<std::path::PathBuf>,
+    ) -> Result<()> {
+        for path in paths {
+            let wide_path = HSTRING::from(path.as_os_str());
+            unsafe {
+                let font_file = components
+                    .factory
+                    .CreateFontFileReference(&wide_path, None)?;
+                components.builder.AddFontFile(&font_file)?;
             }
         }
         let set = unsafe { components.builder.CreateFontSet()? };
