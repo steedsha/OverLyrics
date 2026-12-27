@@ -125,3 +125,23 @@ fn prove_spring_always_finite() {
     assert!(spring.position().is_finite());
     assert!(spring.velocity().is_finite());
 }
+
+#[kani::proof]
+#[kani::unwind(4)]
+fn prove_texture_cache_overflow_refusal_preserves_accounting() {
+    let mut cache = TextureCache::new(0, 0);
+    let b1: u64 = kani::any();
+    let b2: u64 = kani::any();
+    assert!(cache.insert(1, b1));
+    let before = cache.used_bytes();
+    let ok = cache.insert(2, b2);
+    if b1.checked_add(b2).is_none() {
+        assert!(!ok);
+        assert_eq!(cache.used_bytes(), before);
+        assert_eq!(cache.len(), 1);
+    } else {
+        assert!(ok);
+        assert_eq!(cache.used_bytes(), b1 + b2);
+        assert_eq!(cache.len(), 2);
+    }
+}
