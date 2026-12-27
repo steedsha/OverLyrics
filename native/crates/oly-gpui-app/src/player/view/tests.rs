@@ -363,4 +363,33 @@ mod window_lyrics_toggle_tests {
         assert!(cs_results.rect.h > COMPACT_SEARCH_BAR_H + 120.0);
         assert!(cs_results.list_rect.is_some());
     }
+
+    #[::std::prelude::v1::test]
+    fn portrait_mode_drag_regions_cover_empty_space_and_exclude_lyric_rows() {
+        let d = Display::default();
+        let mut m = model::compact_lyrics_fusion_metrics(380.0, 650.0, &d);
+        let row0 = Box4::new(m.lyrics.x, m.lyrics.y + 10.0, m.lyrics.w, 34.0);
+        let row1 = Box4::new(m.lyrics.x, m.lyrics.y + 68.0, m.lyrics.w, 34.0);
+        let fold = oly_ui::details::fold_hit_box(m.win_w, m.win_h);
+        // Portrait mode clears whole-viewport lyric blocking so only actual visible lyric rows
+        // and interactive controls block window dragging.
+        m.lyric_viewport = Box4::default();
+        let rs = input::drag_regions(&m, [row0, row1, fold]);
+        // Top header, outer margins, inter-line gap, and empty space below rows are draggable.
+        assert!(rs.iter().any(|r| r.contains(190.0, 24.0)), "top header must stay draggable");
+        assert!(rs.iter().any(|r| r.contains(6.0, row0.centre().1)), "left outer margin must stay draggable");
+        assert!(rs.iter().any(|r| r.contains(190.0, row0.bottom() + 8.0)), "gap between rows must stay draggable");
+        assert!(rs.iter().any(|r| r.contains(190.0, row1.bottom() + 30.0)), "empty space below rows must stay draggable");
+        // Every visible lyric row and fold zone must stay strictly outside drag_regions.
+        for obs in [row0, row1, fold] {
+            for r in &rs {
+                let overlap_x = r.right().min(obs.right()) - r.x.max(obs.x);
+                let overlap_y = r.bottom().min(obs.bottom()) - r.y.max(obs.y);
+                assert!(
+                    overlap_x <= 0.01 || overlap_y <= 0.01,
+                    "drag region {r:?} must never overlap obstacle {obs:?}"
+                );
+            }
+        }
+    }
 }
