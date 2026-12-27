@@ -52,38 +52,51 @@ fn prove_timeline_set_and_nan_invariants() {
 #[kani::unwind(8)]
 fn prove_texture_cache_byte_conservation_and_bounds() {
     let max_items: usize = kani::any();
-    let max_bytes: usize = kani::any();
+    let max_bytes: u64 = kani::any();
     kani::assume(max_items >= 1 && max_items <= 4);
     kani::assume(max_bytes >= 64 && max_bytes <= 1024);
 
-    let mut cache: TextureCache<u8, u8> = TextureCache::new(max_items, max_bytes);
+    let mut cache = TextureCache::new(max_items, max_bytes);
+    let mut pinned_keys = [0u32; 4];
     for _ in 0..4 {
         let op: u8 = kani::any();
-        let k: u8 = kani::any();
+        let k: u64 = kani::any();
         kani::assume(k < 4);
+        let ki = k as usize;
         match op % 5 {
             0 => {
-                let bytes: usize = kani::any();
+                let bytes: u64 = kani::any();
                 kani::assume(bytes <= 512);
-                cache.insert(k, k, bytes);
+                let inserted = cache.insert(k, bytes);
+                if inserted {
+                    pinned_keys[ki] = 0;
+                }
             }
             1 => {
-                let _ = cache.get(&k);
+                let _ = cache.touch(k);
             }
             2 => {
-                let _ = cache.pin(&k);
+                if cache.pin(k) {
+                    pinned_keys[ki] = pinned_keys[ki].saturating_add(1);
+                }
             }
             3 => {
-                let _ = cache.unpin(&k);
-                let _ = cache.evict_to_budget();
+                if cache.unpin(k) {
+                    pinned_keys[ki] = pinned_keys[ki].saturating_sub(1);
+                }
+                cache.evict_to_budget();
             }
             _ => {
-                let _ = cache.remove(&k);
+                if cache.remove(k).is_some() {
+                    pinned_keys[ki] = 0;
+                }
             }
         }
         let stats = cache.stats();
         assert_eq!(cache.len(), stats.items);
-        if stats.pinned == 0 {
+        assert_eq!(cache.used_bytes(), stats.bytes);
+        let any_pinned = pinned_keys.iter().any(|&p| p > 0);
+        if !any_pinned {
             assert!(!cache.is_over_budget());
         }
     }

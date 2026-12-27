@@ -609,21 +609,21 @@ pub(super) fn mode_bar_layout(win_w: f32, compact: bool, expand: f32) -> ModeBar
     let rest_right = toggle_rest_x + btn_sz;
     let right_edge = (rest_right + 2.0).min(cap_pin.x - 2.0);
 
+    let collapsed_w = btn_sz + 4.0;
     let (bar_h, bar_y, full_w) = if narrow {
         let bar_h = 34.0_f32;
         let bar_y = 5.0_f32;
-        let avail = (right_edge - 6.0).max(188.0);
+        let avail = (right_edge - 6.0).max(collapsed_w);
         let full_w = 274.0_f32.min(avail);
         (bar_h, bar_y, full_w)
     } else {
         let bar_h = 40.0_f32;
         let bar_y = 8.0_f32;
-        let avail = (right_edge - 12.0).max(220.0);
+        let avail = (right_edge - 12.0).max(collapsed_w);
         let full_w = 360.0_f32.min(avail);
         (bar_h, bar_y, full_w)
     };
 
-    let collapsed_w = btn_sz + 4.0;
     let cur_w = collapsed_w + (full_w - collapsed_w) * eased;
     let bar = Box4::new((right_edge - cur_w).max(6.0), bar_y, cur_w, bar_h);
     let full_left = (right_edge - full_w).max(6.0);
@@ -648,7 +648,7 @@ pub(super) fn mode_bar_layout(win_w: f32, compact: bool, expand: f32) -> ModeBar
     let desktop_x = wallpaper_x - ext_gap - ext_btn_w;
     let divider_x = desktop_x - div_pad;
     let seg_x = full_left + 4.0;
-    let seg_w = (divider_x - div_pad - seg_x).max(78.0);
+    let seg_w = (divider_x - div_pad - seg_x).max(3.0);
     let seg_well = Box4::new(seg_x, inner_y, seg_w, inner_h);
     let cell_w = seg_w / 3.0;
     let mode_rects = [

@@ -1,6 +1,15 @@
 //! Native drag exclusions and picker capacity helpers.
 use super::model::{Box4, Metrics};
 fn subtract(r: Box4, b: Box4) -> Vec<Box4> {
+    if !b.x.is_finite()
+        || !b.y.is_finite()
+        || !b.w.is_finite()
+        || !b.h.is_finite()
+        || b.w <= 0.0
+        || b.h <= 0.0
+    {
+        return vec![r];
+    }
     let l = r.x.max(b.x);
     let t = r.y.max(b.y);
     let right = r.right().min(b.right());
@@ -19,6 +28,9 @@ fn subtract(r: Box4, b: Box4) -> Vec<Box4> {
     .collect()
 }
 pub fn drag_regions(m: &Metrics, obstacles: impl IntoIterator<Item = Box4>) -> Vec<Box4> {
+    if !m.win_w.is_finite() || !m.win_h.is_finite() || m.win_w <= 1.0 || m.win_h <= 1.0 {
+        return Vec::new();
+    }
     let mut regions = vec![Box4::new(0., 0., m.win_w, m.win_h)];
     for obstacle in std::iter::once(m.lyric_viewport).chain(obstacles) {
         regions = regions
@@ -47,6 +59,19 @@ mod tests {
         ] {
             assert!(!rs.iter().any(|r| r.contains(x, y)));
         }
+    }
+
+    #[test]
+    fn drag_regions_ignores_non_finite_obstacles_and_degenerate_windows() {
+        let mut m =
+            super::super::model::metrics(400., 600., (1920., 1080.), false, &Default::default());
+        m.lyric_viewport = Box4::default();
+        let nan_obs = Box4::new(f32::NAN, 10.0, 50.0, 50.0);
+        let rs = drag_regions(&m, [nan_obs]);
+        assert_eq!(rs.len(), 1);
+        assert!(rs[0].x.is_finite() && rs[0].w == 400.0 && rs[0].h == 600.0);
+        m.win_w = f32::NAN;
+        assert!(drag_regions(&m, []).is_empty());
     }
 }
 

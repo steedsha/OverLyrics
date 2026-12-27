@@ -56,11 +56,11 @@ The following code blocks look redundant/unusual at a glance but enforce hard OS
 
 ## 3. Stage 2 Counterexample & Hidden Defect Queue (For Stage 5)
 
-| Defect ID | Location | Invariant Violated | Minimal Counterexample / Mechanism | Severity |
+| Defect ID | Location | Invariant Violated | Minimal Counterexample / Mechanism | Status |
 | :--- | :--- | :--- | :--- | :--- |
-| `BUG-S2-01` | `oly-core/src/cache.rs:189,216` | `INV-C3` | `TextureCache::pin` uses unchecked `node.pins += 1` (can wrap to `0` in release) and `TextureCache::insert` uses unchecked `self.used_bytes += bytes` (panics in debug / wraps in release when `max_bytes == 0` and sum exceeds `u64::MAX`, or when pinned entries accumulate over budget). | Medium |
-| `BUG-S2-02` | `oly-gpui-app/src/player/view/handlers/mod.rs:308` | `INV-A6` | `has_active_press()` omits `more_dock_strip_drag`, `dropdown_scroll_drag`, and `settings_sheet_drag` (all of which `cancel_press()` clears). Dragging any of these past window edge loses cursor tracking and drops `self.cursor`. | High |
-| `BUG-S2-03` | `oly-core/src/kani_proofs.rs:55-82` | `INV-C3` / Formal CI | `prove_texture_cache_byte_conservation_and_bounds` calls obsolete generic `TextureCache<u8, u8>` / `get` / `remove` / `stats.pinned` API; `cargo kani -p oly-core` will fail to compile until updated to the current arena-LRU `TextureCache` API. | High |
-| `BUG-S2-04` | `oly-gpui-app/src/player/ui_v2/more_menu.rs:432` | Lint/Correctness | `0xF9_73_16` fails `-D clippy::correctness` (`clippy::mistyped_literal_suffixes`); should be `0xF97316` or `0x00F9_7316`. | Low |
-| `BUG-S2-05` | `oly-gpui-app/src/player/input.rs:43,59` | `INV-A1` | If `m.win_w` or `m.win_h` is `<= 1.0` or non-finite (`NaN`), or an obstacle contains `NaN`, `subtract()` fails to filter non-finite rects cleanly, emitting degenerate `NaN` boxes into `WindowControlArea::Drag`. | Medium |
-| `PROBE-OK` | `mode_bar_layout` & `cover_quick_pill_layout` | `INV-A3`, `INV-A4` | Verified across 128 randomized `proptest` cases each (`win_w ∈ [320, 2560]`, `expand ∈ [0, 1]`, arbitrary anchors): 0 counterexamples found. | Verified |
+| `BUG-S2-01` | `oly-core/src/cache.rs:189,216` | `INV-C3` | Unchecked `node.pins += 1` and `used_bytes += bytes` overflow. | **Fixed in Stage 5** (`saturating_add` / `checked_add` + unit test) |
+| `BUG-S2-02` | `oly-gpui-app/src/player/view/handlers/mod.rs:308` | `INV-A6` | `has_active_press()` omitted `more_dock_strip_drag`, `dropdown_scroll_drag`, `settings_sheet_drag`. | **Fixed in Stage 5** |
+| `BUG-S2-03` | `oly-core/src/kani_proofs.rs:55-82` | `INV-C3` / Formal CI | Kani proof drifted from arena-LRU `TextureCache` API. | **Fixed in Stage 5** |
+| `BUG-S2-04` | `oly-gpui-app/src/player/ui_v2/more_menu/primitives.rs` | Lint/Correctness | `0xF9_73_16` failed `-D clippy::correctness`. | **Fixed in Stage 3** |
+| `BUG-S2-05` | `oly-gpui-app/src/player/input.rs:43,59` | `INV-A1` | Non-finite / degenerate `win_w`/`win_h` or `NaN` obstacles leaked into `drag_regions`. | **Fixed in Stage 5** (+ unit test) |
+| `BUG-S2-06` | `oly-gpui-app/src/player/view/types.rs` (`mode_bar_layout`) | `INV-A3` | Caught live by Stage 2 `proptest` (`win_w=320, compact=false, expand=0.88`): hardcoded `.max(188.0)` / `.max(78.0)` overlapped `WindowPin`. | **Fixed in Stage 5** (+ regression test) |

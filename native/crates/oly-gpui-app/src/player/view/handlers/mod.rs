@@ -312,6 +312,9 @@ impl PlayerView {
             || self.source_reorder_drag.is_some()
             || self.segmented_drag.is_some()
             || self.portrait_drag.is_some()
+            || self.more_dock_strip_drag.is_some()
+            || self.dropdown_scroll_drag.is_some()
+            || self.settings_sheet_drag.is_some()
     }
 
     fn begin_switch_rubber(&mut self, key: Hot, x: f32, y: f32) {

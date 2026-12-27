@@ -186,7 +186,7 @@ impl TextureCache {
     pub fn pin(&mut self, key: u64) -> bool {
         if let Some(&idx) = self.index.get(&key) {
             if let Some(node) = self.nodes[idx].as_mut() {
-                node.pins += 1;
+                node.pins = node.pins.saturating_add(1);
                 return true;
             }
         }
@@ -214,7 +214,11 @@ impl TextureCache {
             self.stats.refusals += 1;
             return false;
         }
-        self.used_bytes += bytes;
+        let Some(next_used) = self.used_bytes.checked_add(bytes) else {
+            self.stats.refusals += 1;
+            return false;
+        };
+        self.used_bytes = next_used;
         let node = Node {
             key,
             bytes,
@@ -259,7 +263,7 @@ impl TextureCache {
             if pins == 0 {
                 self.index.remove(&key);
                 let evicted = self.remove_idx(idx);
-                self.used_bytes -= evicted.bytes;
+                self.used_bytes = self.used_bytes.saturating_sub(evicted.bytes);
                 self.stats.evictions += 1;
             }
         }
@@ -268,7 +272,7 @@ impl TextureCache {
     pub fn remove(&mut self, key: u64) -> Option<u64> {
         let idx = self.index.remove(&key)?;
         let node = self.remove_idx(idx);
-        self.used_bytes -= node.bytes;
+        self.used_bytes = self.used_bytes.saturating_sub(node.bytes);
         Some(node.bytes)
     }
 
@@ -441,5 +445,15 @@ mod tests {
         assert_eq!(ledger.live_bytes(), 0);
         assert_eq!(ledger.created(), 2);
         assert_eq!(ledger.already_freed(), 2);
+    }
+
+    #[test]
+    fn insert_refuses_u64_byte_overflow_without_corrupting_accounting() {
+        let mut cache = TextureCache::new(0, 0);
+        assert!(cache.insert(1, u64::MAX - 10));
+        assert!(!cache.insert(2, 20));
+        assert_eq!(cache.used_bytes(), u64::MAX - 10);
+        assert_eq!(cache.len(), 1);
+        assert_eq!(cache.stats().refusals, 1);
     }
 }

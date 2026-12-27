@@ -204,6 +204,11 @@ mod window_lyrics_toggle_tests {
         assert!(narrow_open.narrow);
         assert!(narrow_open.bar.x >= 6.0 && narrow_open.bar.right() < c_pin.x);
         assert!(narrow_open.wallpaper.right() < narrow_open.toggle.x);
+
+        // Regression guard for BUG-S2-06 (proptest counterexample: win_w=320, compact=false).
+        let (_, [tiny_pin, ..]) = window_caption_rects(320.0, false);
+        let tiny_open = mode_bar_layout(320.0, false, 0.88137823);
+        assert!(tiny_open.bar.x >= 6.0 && tiny_open.bar.right() <= tiny_pin.x);
     }
 
     #[::std::prelude::v1::test]
