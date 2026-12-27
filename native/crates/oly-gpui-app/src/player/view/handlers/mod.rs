@@ -222,19 +222,42 @@ impl PlayerView {
                 return;
             }
         }
-        let Some(Hot::Candidate(i)) = hit else {
+        if let Some(Hot::Candidate(i)) = hit {
+            let list = self.candidates();
+            if let Some(entry) = list
+                .get(i)
+                .filter(|e| e.source == "custom" && e.path.as_os_str().is_empty())
+            {
+                let removed_id = entry.id.clone();
+                if self.delete_custom_lyric_by_id(&removed_id) {
+                    self.show_toast("已删除本地导入歌词");
+                }
+                return;
+            }
+        }
+        if self.cover_bar_open {
+            self.cover_bar_open = false;
             return;
-        };
-        let list = self.candidates();
-        let Some(entry) = list
-            .get(i)
-            .filter(|e| e.source == "custom" && e.path.as_os_str().is_empty())
-        else {
-            return;
-        };
-        let removed_id = entry.id.clone();
-        if self.delete_custom_lyric_by_id(&removed_id) {
-            self.show_toast("已删除本地导入歌词");
+        }
+        let can_open_cover_bar = self.settings_host.is_none()
+            && !self.wp.active
+            && self.display.show_cover
+            && matches!(self.tool.mode(), Some(Mode::Window | Mode::Lyrics))
+            && !self.panel_bounds.iter().any(|r| r.contains(x, y))
+            && self.last_cover_rect.w > 1.0
+            && self.last_cover_rect.h > 1.0
+            && self.last_cover_rect.contains(x, y);
+        if can_open_cover_bar {
+            self.cover_bar_open = true;
+            self.cover_bar_anchor = (x, y);
+            self.mode_bar_open = false;
+            self.tool.set_more_open(false);
+            self.picker_open = false;
+            self.picker_locked = false;
+            self.close_manual_search_page();
+            self.close_volume_panel();
+            self.settings.close_choice();
+            self.settings.open = false;
         }
     }
 
@@ -251,6 +274,22 @@ impl PlayerView {
         let r0 = self.hot.iter().find(|(h, _)| *h == Hot::MenuMode(0))?.1;
         let r3 = self.hot.iter().find(|(h, _)| *h == Hot::MenuMode(3))?.1;
         Some((r0.x - 1.0, (r3.right() - r0.x + 2.0).max(1.0)))
+    }
+
+    pub(super) fn mode_bar_track(&self) -> Option<(f32, f32)> {
+        let r0 = self.hot.iter().find(|(h, _)| *h == Hot::WindowModeItem(0))?.1;
+        let r2 = self.hot.iter().find(|(h, _)| *h == Hot::WindowModeItem(2))?.1;
+        Some((r0.x, (r2.right() - r0.x).max(1.0)))
+    }
+
+    pub(super) fn cover_bar_track(&self) -> Option<(f32, f32, usize)> {
+        let r0 = self.hot.iter().find(|(h, _)| *h == Hot::CoverQuickSeg(0))?.1;
+        if let Some((_, r2)) = self.hot.iter().find(|(h, _)| *h == Hot::CoverQuickSeg(2)) {
+            Some((r0.x, (r2.right() - r0.x).max(1.0), 3))
+        } else {
+            let r1 = self.hot.iter().find(|(h, _)| *h == Hot::CoverQuickSeg(1))?.1;
+            Some((r0.x, (r1.right() - r0.x).max(1.0), 2))
+        }
     }
 
     pub(super) fn settings_page_axis(&self) -> Option<(bool, f32, f32)> {
@@ -272,6 +311,7 @@ impl PlayerView {
             || self.text_drag.is_some()
             || self.source_reorder_drag.is_some()
             || self.segmented_drag.is_some()
+            || self.portrait_drag.is_some()
     }
 
     fn begin_switch_rubber(&mut self, key: Hot, x: f32, y: f32) {
@@ -292,7 +332,7 @@ impl PlayerView {
         lens_rect: Box4,
         swell: f32,
         content_alpha: f32,
-        fb: Feedback,
+        _fb: Feedback,
         scale: f32,
         vertical: bool,
     ) -> Option<PlanPanel> {
@@ -300,12 +340,7 @@ impl PlayerView {
         if swell <= 0.005 {
             return None;
         }
-        let lens_box = Box4::new(
-            lens_rect.x + fb.pull[0] * 0.35,
-            lens_rect.y + fb.pull[1] * 0.25,
-            lens_rect.w,
-            lens_rect.h,
-        );
+        let lens_box = lens_rect;
         let (_, glass_alpha) = crate::player::chrome::segmented_crossfade(swell);
         let lens_alpha = (content_alpha * glass_alpha * 0.96).clamp(0.0, 0.96);
         let bw = crate::player::ui_v2::PILL_BACKING_W;

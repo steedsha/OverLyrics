@@ -231,14 +231,27 @@ impl ReusablePopover {
                 .update(cx, |_, w, cx| {
                     if let Some(hwnd) = oly_ui::win32_window::hwnd_from_window(w) {
                         let sf = w.scale_factor().max(1.0);
-                        oly_ui::win32_window::set_window_rect_physical(
-                            hwnd,
-                            (win_pos.0 * sf).round() as i32,
-                            (win_pos.1 * sf).round() as i32,
-                            (win_size.0 * sf).round().max(1.0) as i32,
-                            (win_size.1 * sf).round().max(1.0) as i32,
-                        );
+                        let px_x = (win_pos.0 * sf).round() as i32;
+                        let px_y = (win_pos.1 * sf).round() as i32;
+                        let px_w = (win_size.0 * sf).round().max(1.0) as i32;
+                        let px_h = (win_size.1 * sf).round().max(1.0) as i32;
+                        let vp = w.viewport_size();
+                        let need_resize = (f32::from(vp.width) - win_size.0).abs() >= 1.0
+                            || (f32::from(vp.height) - win_size.1).abs() >= 1.0;
+                        // Never call SetWindowPos with a size change synchronously inside an active
+                        // GPUI borrow: synchronous WM_SIZE drops `window.bounds_changed(cx)` on
+                        // re-entrant borrow failure, leaving `viewport_size()` permanently stale.
+                        oly_ui::win32_window::move_window_physical(hwnd, px_x, px_y);
                         oly_ui::win32_window::set_popover_visible(hwnd, true, focus);
+                        if need_resize {
+                            cx.foreground_executor()
+                                .spawn(async move {
+                                    oly_ui::win32_window::set_window_rect_physical(
+                                        hwnd, px_x, px_y, px_w, px_h,
+                                    );
+                                })
+                                .detach();
+                        }
                         w.refresh();
                         cx.refresh_windows();
                         hwnd
@@ -310,6 +323,131 @@ impl ReusablePopover {
             }
         }
     }
+}
+
+/// Horizontal anchor mode when resizing a standalone capsule dock window in-place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DockAnchorAlign {
+    Center,
+    Left,
+}
+
+/// Resizes an active standalone sidecar capsule window in-place without destroying its HWND
+/// or losing focus, preserving horizontal anchor alignment and clamping within monitor bounds.
+/// Dispatches `SetWindowPos` asynchronously on the foreground executor so `WM_SIZE` runs outside
+/// the active GPUI `render`/event borrow and `window.bounds_changed(cx)` always updates `viewport_size()`.
+pub fn resize_sidecar_window_anchored(
+    window: &Window,
+    cx: &App,
+    new_card_w: f32,
+    new_card_h: f32,
+    dda_window: bool,
+    align: DockAnchorAlign,
+    pending_phys: &mut Option<(i32, i32)>,
+) {
+    let Some(hwnd) = oly_ui::win32_window::hwnd_from_window(window) else {
+        return;
+    };
+    let (pad_x, pad_top, pad_bot) = if dda_window {
+        (OVERLAY_PAD_X, OVERLAY_PAD_TOP, OVERLAY_PAD_BOT)
+    } else {
+        (0.0, 0.0, 0.0)
+    };
+    let new_win_w = new_card_w + pad_x * 2.0;
+    let new_win_h = new_card_h + pad_top + pad_bot;
+    let sf = window.scale_factor().max(1.0);
+    let px_w = (new_win_w * sf).round().max(1.0) as i32;
+    let px_h = (new_win_h * sf).round().max(1.0) as i32;
+
+    let vp = window.viewport_size();
+    let vp_w = f32::from(vp.width).max(1.0);
+    let vp_h = f32::from(vp.height).max(1.0);
+    let wb = window.bounds();
+    let cur_x = f32::from(wb.origin.x);
+    let cur_y = f32::from(wb.origin.y);
+    let cur_w = f32::from(wb.size.width).max(1.0);
+    let cur_h = f32::from(wb.size.height).max(1.0);
+    if (vp_w - new_win_w).abs() < 1.0
+        && (vp_h - new_win_h).abs() < 1.0
+        && (cur_w - new_win_w).abs() < 1.0
+        && (cur_h - new_win_h).abs() < 1.0
+    {
+        *pending_phys = None;
+        return;
+    }
+    if *pending_phys == Some((px_w, px_h)) {
+        return;
+    }
+    *pending_phys = Some((px_w, px_h));
+
+    let cur_card_x = cur_x + pad_x;
+    let cur_card_w = (cur_w - pad_x * 2.0).max(1.0);
+    let mut next_card_x = match align {
+        DockAnchorAlign::Center => cur_card_x + (cur_card_w - new_card_w) * 0.5,
+        DockAnchorAlign::Left => cur_card_x,
+    };
+    let mut next_card_y = cur_y + pad_top;
+    if let Some(d) = window.display(cx) {
+        let vb = d.visible_bounds();
+        let dl = f32::from(vb.origin.x);
+        let dt = f32::from(vb.origin.y);
+        let dr = dl + f32::from(vb.size.width);
+        let db = dt + f32::from(vb.size.height);
+        next_card_x = next_card_x.clamp(dl + 8.0, (dr - new_card_w - 8.0).max(dl + 8.0));
+        next_card_y = next_card_y.clamp(dt + 8.0, (db - new_card_h - 8.0).max(dt + 8.0));
+    }
+    let px_x = ((next_card_x - pad_x) * sf).round() as i32;
+    let px_y = ((next_card_y - pad_top) * sf).round() as i32;
+    cx.foreground_executor()
+        .spawn(async move {
+            oly_ui::win32_window::set_window_rect_physical(hwnd, px_x, px_y, px_w, px_h);
+        })
+        .detach();
+}
+
+/// Computes the screen-space origin `(card_x, card_y)` for a compact secondary capsule
+/// (e.g. 46px Compact Search or Color Swatches) stacked cleanly above or below a parent capsule.
+pub fn stacked_capsule_origin(
+    parent_card_screen: Box4,
+    card_w: f32,
+    card_h: f32,
+    align: DockAnchorAlign,
+    prefer_below: bool,
+    window: &Window,
+    cx: &App,
+) -> (f32, f32) {
+    let (dx, dy, dw, dh) = window
+        .display(cx)
+        .map(|d| {
+            let b = d.visible_bounds();
+            (
+                f32::from(b.origin.x),
+                f32::from(b.origin.y),
+                f32::from(b.size.width),
+                f32::from(b.size.height),
+            )
+        })
+        .unwrap_or((0.0, 0.0, 1920.0, 1080.0));
+    let gap = 8.0_f32;
+    let raw_x = match align {
+        DockAnchorAlign::Center => parent_card_screen.centre().0 - card_w * 0.5,
+        DockAnchorAlign::Left => parent_card_screen.x,
+    };
+    let below_y = parent_card_screen.bottom() + gap;
+    let above_y = parent_card_screen.y - card_h - gap;
+    let fits_below = below_y + card_h <= dy + dh - 8.0;
+    let fits_above = above_y >= dy + 8.0;
+    let raw_y = if prefer_below {
+        if fits_below || !fits_above { below_y } else { above_y }
+    } else if fits_above || !fits_below {
+        above_y
+    } else {
+        below_y
+    };
+    (
+        raw_x.clamp(dx + 8.0, (dx + dw - card_w - 8.0).max(dx + 8.0)),
+        raw_y.clamp(dy + 8.0, (dy + dh - card_h - 8.0).max(dy + 8.0)),
+    )
 }
 
 /// Drives an active [`oly_ui::interaction::StepperRepeat`] while the mouse is held,

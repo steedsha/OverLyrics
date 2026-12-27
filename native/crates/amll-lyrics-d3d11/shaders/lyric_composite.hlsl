@@ -8,7 +8,7 @@ cbuffer CompositeParams : register(b0) {
     float edge_feather_px;
     float bloom_strength;
     float4 clear_rgba;
-    float4 text_rgb_pad;    // xyz = style.text_rgb, w = unused
+    float4 text_rgb_pad;    // xyz = style.text_rgb, w = bottom_fade_inset_px (DIPs)
     uint enable_blur;
     uint has_bloom;
     uint output_straight_alpha;
@@ -40,9 +40,16 @@ VsOut vs_fullscreen(uint id : SV_VertexID) {
 
 float4 ps_composite(VsOut i) : SV_TARGET {
     float y_px = i.uv.y * viewport_size.y;
-    float feather = (edge_feather_px > 0.5)
-        ? (smoothstep(0.0, edge_feather_px, y_px) * smoothstep(0.0, edge_feather_px, viewport_size.y - y_px))
+    float top_feather = (edge_feather_px > 0.5)
+        ? smoothstep(0.0, edge_feather_px, y_px)
         : 1.0;
+    float bot_inset = max(0.0, text_rgb_pad.w);
+    float eff_bot = max(0.0, viewport_size.y - bot_inset);
+    float bot_feather_w = (bot_inset > 0.5) ? max(edge_feather_px, 44.0) : edge_feather_px;
+    float bot_feather = (bot_feather_w > 0.5)
+        ? smoothstep(0.0, bot_feather_w, eff_bot - y_px)
+        : 1.0;
+    float feather = top_feather * bot_feather;
 
     float3 base_rgb = text_rgb_pad.rgb;
     float3 defocus_rgb = saturate(base_rgb * float3(0.97, 0.98, 1.0));

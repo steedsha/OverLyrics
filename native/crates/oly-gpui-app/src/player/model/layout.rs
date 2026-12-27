@@ -258,7 +258,7 @@ pub fn metrics(w: f32, h: f32, screen: (f32, f32), fullscreen: bool, d: &Display
         art_height,
         cover_meta_top,
         feather_px: d.edge_feather * h_scale,
-        anchor_px: lyrics.h * (d.top_offset / 100.0),
+        anchor_px: lyrics.h * d.effective_anchor_fraction(),
         wide_left,
         toolbar,
         progress,
@@ -329,4 +329,85 @@ pub fn compact_lyrics_fusion_metrics(w: f32, h: f32, d: &Display) -> Metrics {
     m.feather_px = (d.edge_feather * 0.32 * s).clamp(0.0, (20.0 * s).min(m.lyrics.h * 0.10));
     m.anchor_px = m.lyrics.h * (d.top_offset.clamp(0.0, 85.0) / 100.0);
     m
+}
+
+/// Centered large-cover vinyl/record pose for `Mode::Lyrics` (`portrait_morph = 0.0`).
+/// Keeps the existing single-row 5-button transport bar aligned flush with the cover and
+/// progress bar, leaving a clean bottom slot for the 1-line live lyric peek strip above Fold.
+pub fn compact_lyrics_record_metrics(w: f32, h: f32, d: &Display) -> Metrics {
+    let mut m = compact_metrics(w, h, true, d);
+    let s = (w / 380.0).clamp(0.84, 1.47);
+    let pad_x = (24.0 * s).round();
+    let top_pad = (34.0 * s).round();
+    // Reserve room below cover for title/artist, progress+times, 5-button toolbar, lyric peek, and Fold.
+    let below_reserve = 252.0 * s;
+    let side = (w - pad_x * 2.0)
+        .min((h - top_pad - below_reserve).max(120.0))
+        .max(120.0)
+        .round();
+    let cover_x = ((w - side) * 0.5).round();
+    let cover = Box4::new(cover_x, top_pad, side, side);
+    let cover_meta_top = cover.bottom() + (20.0 * s).round();
+    let progress_y = cover_meta_top + (64.0 * s).round();
+    let toolbar_y = progress_y + (54.0 * s).round();
+
+    m.ui_scale = s;
+    m.wide_left = cover_x;
+    m.column = side;
+    m.art_height = side;
+    m.cover = cover;
+    m.cover_meta_top = cover_meta_top;
+    m.progress = Box4::new(cover_x, progress_y, side, (22.0 * s).round());
+    m.toolbar = Box4::new(cover_x, toolbar_y, side, (50.0 * s).round());
+    m
+}
+
+/// Bottom 1-line live lyric peek strip in `Mode::Lyrics` record state, positioned cleanly
+/// above the invisible `Fold` bar (`h - 14px`).
+pub fn portrait_lyric_peek_rect(w: f32, h: f32) -> Box4 {
+    let s = (w / 380.0).clamp(0.84, 1.47);
+    let pad_x = (24.0 * s).round();
+    Box4::new(
+        pad_x,
+        (h - 54.0 * s).max(0.0),
+        (w - pad_x * 2.0).max(1.0),
+        (28.0 * s).round(),
+    )
+}
+
+#[cfg(test)]
+mod portrait_tests {
+    use super::*;
+
+    #[test]
+    fn portrait_record_metrics_align_edges_and_avoid_overlap() {
+        let d = Display::default();
+        for (w, h) in [(380.0_f32, 650.0_f32), (380.0, 540.0), (460.0, 760.0)] {
+            let m = compact_lyrics_record_metrics(w, h, &d);
+            let peek = portrait_lyric_peek_rect(w, h);
+            assert_eq!(m.cover.w, m.cover.h, "record cover must stay square");
+            assert!((m.progress.x - m.cover.x).abs() < 0.5);
+            assert!((m.progress.right() - m.cover.right()).abs() < 0.5);
+            assert!((m.toolbar.x - m.cover.x).abs() < 0.5);
+            assert!((m.toolbar.right() - m.cover.right()).abs() < 0.5);
+            assert!(m.cover_meta_top >= m.cover.bottom() + 12.0);
+            assert!(m.progress.y >= m.cover_meta_top + 48.0);
+            assert!(m.toolbar.y >= m.progress.bottom() + 20.0);
+            assert!(peek.y >= m.toolbar.bottom() + 4.0, "peek strip must stay below toolbar at {w}x{h}");
+            assert!(peek.bottom() <= h - 14.0, "peek strip must clear bottom Fold hit zone at {w}x{h}");
+        }
+    }
+
+    #[test]
+    fn nocover_hide_passed_caps_top_anchor() {
+        let mut d = Display::default();
+        d.top_offset = 42.0;
+        d.show_cover = true;
+        d.hide_passed_lines = true;
+        assert!((d.effective_anchor_fraction() - 0.42).abs() < 0.001);
+        d.show_cover = false;
+        assert!((d.effective_anchor_fraction() - 0.22).abs() < 0.001);
+        d.top_offset = 16.0;
+        assert!((d.effective_anchor_fraction() - 0.16).abs() < 0.001);
+    }
 }

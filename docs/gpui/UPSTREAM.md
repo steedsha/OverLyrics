@@ -40,7 +40,7 @@ git diff c2c910f..HEAD --stat -- native/vendor/gpui native/vendor/gpui_platform_
 | `OLY-01` | Windows Custom Surface、GPU 直通、`present_statistics`、`open_window_sync` | `gpui`, `gpui_platform_windows`, `gpui_renderer_d3d11` | 补齐上游仍为空实现的 Windows `draw_surfaces`，支持圆角/透明度/`pre_draw` 帧快照钩子、同设备 `ID3D11Device` 借出与零拷贝纹理注册、DXGI `GetFrameStatistics` 帧时统计；`surface_pipeline` 使用 `D3D11_DEPTH_WRITE_MASK_ZERO` 与上游深度缓冲协作，hook 后精确恢复含 depth range 的 viewport 与 DSV；公开 `App::open_window_sync` 保持 Win32 弹窗同步生命周期。 |
 | `OLY-02` | HDR scRGB 16F 输出（`HdrBlitPipeline` + `set_hdr_output`） | `gpui`, `gpui_platform_windows`, `gpui_renderer_d3d11` | 支持可选 `DXGI_FORMAT_R16G16B16A16_FLOAT` scRGB 输出与 10-bit TPDF 抖动高光平滑提亮，驱动不支持时自动回落 SDR；blit 阶段解绑 DSV 避免与深度缓冲冲突。 |
 | `OLY-03` | 歌词专用字形通路与亚像素 Quad | `gpui`, `gpui_renderer_d3d11` | `paint_lyric_glyph`、`lyric_raster.rs`（2px 透明护边 + 1 texel 内缩）、`AtlasKey::BlurredGlyph` 与 `MAX_BLURRED_GLYPH_TILES = 2048` LRU 上限、`MonochromeSprite`/`SubpixelSprite` 32B 歌词遮罩/羽化 ABI 与 4-tap 缩小时区域滤波、`paint_subpixel_quad`。 |
-| `OLY-04` | WinRT `SharedHostBackdrop` 圆角毛玻璃与透明 DWM 去框 | `gpui_platform_windows` | 跨窗口共享 `Compositor` 与 `HostBackdropBrush`（附圆角裁剪、resize 同步、destroy 释放与 DWM Acrylic fallback）；`configure_dwm_transparent_frame` 对透明/毛玻璃窗口关闭 Win11 默认 1px 灰边与 8px 系统圆角，`accent_flags` 对 `3|4|5` 清零。 |
+| `OLY-04` | WinRT `SharedHostBackdrop` 自定义圆角毛玻璃与透明 DWM 去框 | `gpui`, `gpui_platform_windows`, `gpui_renderer_d3d11` | 跨窗口共享 `Compositor` 与 `HostBackdropBrush`，新增 `Window::set_corner_radius` 与 Win11 `DirectComposition` 顶层组合链（`CreateSwapChainForComposition` + `GaussianBlurEffect` / `CompositionRoundedRectangleGeometry` 裁剪），使透明毛玻璃窗口在任意自定义圆角（如 `16–22px`）下保持圆角内背景模糊且与沉浸/DDA 圆角完全一致；`configure_dwm_transparent_frame` 关闭 Win11 默认 1px 灰边与 8px 系统圆角，`accent_flags` 对 `3|4|5` 清零。 |
 | `OLY-05` | Windows 窗口控制与无边框交互增强 | `gpui`, `gpui_platform_windows` | 全屏任务栏隐藏增强（清理 `WS_MAXIMIZE` + `ITaskbarList2::MarkFullscreenWindow`）、`Window::set_bounds`、`Window::set_resizable`、`Window::hide_cursor_until_mouse_moves`；零非客户区 `WM_NCCALCSIZE` + 成对 8 方向 `WM_NCHITTEST` 缩放、`HTCAPTION` 跨界 hover 防闪烁、静止鼠标去重与初始焦点激活。 |
 | `OLY-06` | 磁盘映射字体加载（`add_font_files`） | `gpui`, `gpui_platform_windows` | 通过 DirectWrite `CreateFontFileReference` 直接磁盘映射内置字体缓存，避免常驻私有堆拷贝。 |
 | `OLY-07` | 阴影 8-bit TPDF 抖动 | `gpui_renderer_d3d11` | 在上游新 Levien `shadow_fragment` 输出 alpha 前叠加轻量 TPDF 抖动，消除深色阴影在灰底上的 8-bit 色带。 |
@@ -70,19 +70,19 @@ native/vendor/gpui/Cargo.toml                              +1    -0
 native/vendor/gpui/src/app.rs                              +3    -1
 native/vendor/gpui/src/gpui.rs                             +3    -0
 native/vendor/gpui/src/lyric_raster.rs                   +111    -0
-native/vendor/gpui/src/platform.rs                       +104    -2
+native/vendor/gpui/src/platform.rs                       +106    -2
 native/vendor/gpui/src/scene.rs                           +63    -0
 native/vendor/gpui/src/text_system.rs                     +10    -0
-native/vendor/gpui/src/window.rs                         +310    -0
-native/vendor/gpui_platform_windows/Cargo.toml             +6    -0
+native/vendor/gpui/src/window.rs                         +318    -0
+native/vendor/gpui_platform_windows/Cargo.toml             +9    -0
 native/vendor/gpui_platform_windows/src/direct_write.rs   +27    -0
 native/vendor/gpui_platform_windows/src/events.rs        +115   -73
 native/vendor/gpui_platform_windows/src/graphics.rs       +59    -0
-native/vendor/gpui_platform_windows/src/window.rs        +433   -27
+native/vendor/gpui_platform_windows/src/window.rs        +592   -27
 native/vendor/gpui_renderer_d3d11/Cargo.toml               +2    -0
 native/vendor/gpui_renderer_d3d11/build.rs                 +3    -1
 native/vendor/gpui_renderer_d3d11/src/directx_atlas.rs    +33    -8
-native/vendor/gpui_renderer_d3d11/src/directx_renderer.rs +825  -37
+native/vendor/gpui_renderer_d3d11/src/directx_renderer.rs +829  -38
 native/vendor/gpui_renderer_d3d11/src/shaders.hlsl       +142    -5
 ```
 

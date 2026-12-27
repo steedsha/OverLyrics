@@ -76,6 +76,8 @@ pub struct LyricStage {
     last_overflow_shift: f32,
     last_interlude_is_duet: bool,
     last_long_syllable_ms: i64,
+    trans_reveal: Spring,
+    prev_show_translation: bool,
     browsing: bool,
     browse_snapshot: Option<(usize, bool, bool)>,
     browse_idle_ms: f64,
@@ -90,6 +92,9 @@ pub struct LyricStage {
 impl LyricStage {
     pub fn new(style: LyricStyle, motion: MotionConfig) -> Self {
         let last_long_syllable_ms = motion.long_syllable_ms;
+        let prev_show_translation = style.show_translation;
+        let mut trans_reveal = Spring::new(if prev_show_translation { 1.0 } else { 0.0 });
+        trans_reveal.update_params(SpringParams::new(92.0, 18.8));
         Self {
             style,
             motion,
@@ -114,6 +119,8 @@ impl LyricStage {
             last_overflow_shift: 0.0,
             last_interlude_is_duet: false,
             last_long_syllable_ms,
+            trans_reveal,
+            prev_show_translation,
             browsing: false,
             browse_snapshot: None,
             browse_idle_ms: 0.0,
@@ -202,6 +209,9 @@ impl LyricStage {
         self.last_overflow_shift = 0.0;
         self.last_interlude_is_duet = false;
         self.last_long_syllable_ms = self.motion.long_syllable_ms;
+        self.prev_show_translation = self.style.show_translation;
+        self.trans_reveal
+            .set_position(if self.prev_show_translation { 1.0 } else { 0.0 });
         self.browsing = false;
         self.browse_snapshot = None;
         self.browse_idle_ms = 0.0;
@@ -888,9 +898,23 @@ impl LyricStage {
             out.doc_rev = self.doc_rev;
         }
 
+        let trans_toggled =
+            self.initialized && self.style.show_translation != self.prev_show_translation;
+        let trans_target = if self.style.show_translation { 1.0 } else { 0.0 };
+        if hard_snap || !self.motion.enable_spring {
+            self.trans_reveal.set_position(trans_target);
+        } else {
+            self.trans_reveal.set_target_position(trans_target);
+            self.trans_reveal.update(dt_secs);
+        }
+        let trans_reveal_raw = self.trans_reveal.position().clamp(0.0, 1.0) as f32;
+        let trans_reveal_alpha = smoothstep01(trans_reveal_raw);
+        let trans_animating = !self.trans_reveal.arrived();
+
         let mut any_spring_moving = self.scroll.is_interacting()
             || self.scroll.has_inertia()
-            || self.interlude_dots.pending();
+            || self.interlude_dots.pending()
+            || trans_animating;
 
         let moving_forward = if focal_changed {
             focal >= self.last_focal_index
@@ -902,6 +926,8 @@ impl LyricStage {
             && !smooth_realign
             && !focal_changed
             && !overflow_changed
+            && !trans_toggled
+            && !trans_animating
             && self.motion.enable_spring
             && !user_browsing
             && self.prev_doc_y.len() == self.scratch_doc_y.len()
@@ -962,17 +988,33 @@ impl LyricStage {
             let target_blur = if !self.motion.enable_blur || is_active || parent_preview || user_browsing {
                 0.0
             } else {
+                // Measure blur distance from the active interlude slot (between `anchor` and `anchor + 1`),
+                // or from before `focal` during a pre-intro gap where no row is highlighted yet.
+                let (blur_dist, is_next) = if snap.focus_on_interlude
+                    && let Some(inter) = snap.active_interlude
+                {
+                    let idx = i as isize;
+                    if idx > inter.anchor_line_index {
+                        ((idx - inter.anchor_line_index) as f64, true)
+                    } else {
+                        ((inter.anchor_line_index - idx + 1) as f64, false)
+                    }
+                } else if !is_passed && i >= focal && !self.timeline.is_highlighted(focal) {
+                    ((i - focal + 1) as f64, true)
+                } else {
+                    (dist, i > focal)
+                };
                 let scale_factor = (self.motion.blur_max_px / 5.5).max(0.0);
-                let raw = if dist <= 1.0 {
-                    if i > focal {
+                let raw = if blur_dist <= 1.0 {
+                    if is_next {
                         (2.4 * self.motion.next_line_blur_scale) * scale_factor
                     } else {
                         1.45 * scale_factor
                     }
-                } else if dist <= 2.0 {
+                } else if blur_dist <= 2.0 {
                     1.75 * scale_factor
                 } else {
-                    (1.75 + (dist - 2.0).powf(1.30) as f32 * 1.65) * scale_factor
+                    (1.75 + (blur_dist - 2.0).powf(1.30) as f32 * 1.65) * scale_factor
                 };
                 raw.min(self.motion.blur_max_px)
             } as f64;
@@ -1104,7 +1146,7 @@ impl LyricStage {
             }
 
             let row_out = &mut out.rows[i];
-            eval_row_words(
+            if eval_row_words(
                 line,
                 row_s,
                 self.motion.word_lift_scale,
@@ -1113,13 +1155,16 @@ impl LyricStage {
                 is_passed,
                 is_playing,
                 &mut row_out.words,
-            );
+            ) {
+                any_spring_moving = true;
+            }
 
             row_out.y = row_s.pos_y.position() as f32;
             row_out.height = self.scratch_eff_heights[i];
             row_out.scale = row_s.scale.position() as f32;
             row_out.alpha = row_s.alpha.position().clamp(0.0, 1.0) as f32;
-            row_out.trans_alpha = row_s.trans_alpha.position().clamp(0.0, 1.0) as f32;
+            row_out.trans_alpha =
+                (row_s.trans_alpha.position().clamp(0.0, 1.0) as f32) * trans_reveal_alpha;
             row_out.blur_px = row_s.blur.position().max(0.0) as f32;
             row_out.is_active = is_active;
             row_out.is_passed = is_passed;
@@ -1161,6 +1206,7 @@ impl LyricStage {
         self.last_overflow_shift = overflow_shift;
         self.last_interlude_anchor = active_interlude_anchor;
         self.last_focus_on_interlude = snap.focus_on_interlude;
+        self.prev_show_translation = self.style.show_translation;
         self.initialized = true;
 
         out.playhead_ms = input.playhead_ms;
@@ -1168,6 +1214,7 @@ impl LyricStage {
         out.viewport_h = input.viewport_h;
         out.scroll_offset = scroll_offset;
         out.focal_index = focal;
+        out.trans_reveal = trans_reveal_raw;
         out.interlude = self.interlude_dots.visible_snapshot().map(|(snapshot, _x, y)| {
             InterludeRenderState {
                 anchor_line_index: active_interlude_anchor
@@ -1222,7 +1269,7 @@ fn eval_row_words(
     is_passed: bool,
     is_playing: bool,
     words_out: &mut [WordRenderState],
-) {
+) -> bool {
     let elapsed_line = playhead_ms - line.start_time;
     let line_settle = if playhead_ms <= line.end_time {
         1.0_f32
@@ -1231,6 +1278,7 @@ fn eval_row_words(
     };
     let motion_live =
         line.word_timed && (is_active || line_settle > 0.001) && elapsed_line >= 0.0;
+    let mut has_tail_motion = line.word_timed && !is_active && line_settle > 0.001 && elapsed_line >= 0.0;
 
     for (wi, (w, w_out)) in line.words.iter().zip(words_out.iter_mut()).enumerate() {
         let dur = (w.end_time - w.start_time).max(1) as f64;
@@ -1261,19 +1309,19 @@ fn eval_row_words(
         }
 
         if let Some(emp) = &row_s.word_emphasis[wi] {
-            eval_syllable_emphasis(
+            if eval_syllable_emphasis(
                 emp,
                 playhead_ms,
                 line.is_bg,
-                motion_live,
-                line_settle,
                 word_lift_scale,
                 &mut lift_em,
                 &mut w_scale,
                 &mut glow_alpha,
                 &mut glow_blur_em,
                 &mut w_out.char_emphasis,
-            );
+            ) {
+                has_tail_motion = true;
+            }
         }
 
         w_out.fill_progress = fill_progress;
@@ -1282,4 +1330,5 @@ fn eval_row_words(
         w_out.glow_alpha = glow_alpha;
         w_out.glow_blur_em = glow_blur_em;
     }
+    has_tail_motion
 }

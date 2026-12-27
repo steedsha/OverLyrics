@@ -15,6 +15,7 @@ pub(super) struct WallpaperRuntimeState {
     pub(super) paused_since_ms: Option<f64>,
     pub(super) last_occlusion_ms: f64,
     pub(super) occluded: bool,
+    pub(super) pause_idle: bool,
     pub(super) sleeping: bool,
     pub(super) pending_enter: bool,
     pub(super) pending_exit: bool,
@@ -34,6 +35,7 @@ impl Default for WallpaperRuntimeState {
             paused_since_ms: None,
             last_occlusion_ms: -1000.0,
             occluded: false,
+            pause_idle: false,
             sleeping: false,
             pending_enter: false,
             pending_exit: false,
@@ -47,11 +49,12 @@ impl WallpaperRuntimeState {
     /// Pause-to-sleep grace window in wallpaper mode (30 seconds).
     pub(super) const PAUSE_SLEEP_DELAY_MS: f64 = 30_000.0;
 
-    /// Updates pause timestamp and recomputes `sleeping` from occlusion or sustained pause.
-    /// Returns the new `sleeping` flag.
+    /// Updates pause timestamp and recomputes `pause_idle` (static-frame low-power while visible)
+    /// and `sleeping` (either occluded or pause-idle). Returns the new `sleeping` flag.
     pub(super) fn update_sleep_state(&mut self, playing: bool, now: f64) -> bool {
         if !self.active {
             self.paused_since_ms = None;
+            self.pause_idle = false;
             self.sleeping = false;
             return false;
         }
@@ -60,11 +63,17 @@ impl WallpaperRuntimeState {
         } else if self.paused_since_ms.is_none() {
             self.paused_since_ms = Some(now);
         }
-        let pause_slept = self
+        self.pause_idle = self
             .paused_since_ms
             .is_some_and(|t| now - t >= Self::PAUSE_SLEEP_DELAY_MS);
-        self.sleeping = self.occluded || pause_slept;
+        self.sleeping = self.occluded || self.pause_idle;
         self.sleeping
+    }
+
+    /// True only when the wallpaper surface is actually hidden behind an occluding/locked screen
+    /// and safe to tear down GPU backing textures. Sustained pause keeps the static frame visible.
+    pub(super) fn should_release_gpu(&self) -> bool {
+        self.active && self.occluded
     }
 }
 
@@ -189,6 +198,8 @@ pub(super) struct MotionSurfaceState {
     pub(super) pending_path: Option<(u64, PathBuf)>,
     pub(super) debounce_deadline_ms: Option<(u64, f64)>,
     pub(super) dispatched: Option<(u64, String, String, bool)>,
+    pub(super) dispatched_with_cover: bool,
+    pub(super) retry_on_cover_gen: Option<u64>,
     pub(super) needs_clear: bool,
     pub(super) frozen_for_switch: bool,
     pub(super) frozen_since_ms: Option<f64>,
@@ -207,6 +218,8 @@ impl Default for MotionSurfaceState {
             pending_path: None,
             debounce_deadline_ms: None,
             dispatched: None,
+            dispatched_with_cover: false,
+            retry_on_cover_gen: None,
             needs_clear: false,
             frozen_for_switch: false,
             frozen_since_ms: None,
@@ -273,10 +286,14 @@ mod tests {
         assert_eq!(wp.paused_since_ms, Some(2000.0));
         assert!(!wp.update_sleep_state(false, 31_999.0));
         assert!(wp.update_sleep_state(false, 32_000.0));
+        assert!(wp.pause_idle);
+        // Pause-idle freezes animation for power saving but never tears down visible GPU surfaces.
+        assert!(!wp.should_release_gpu());
 
         // Resuming playback clears pause anchor and wakes immediately.
         assert!(!wp.update_sleep_state(true, 33_000.0));
         assert!(wp.paused_since_ms.is_none());
+        assert!(!wp.pause_idle);
     }
 
     #[test]
@@ -287,8 +304,10 @@ mod tests {
             ..Default::default()
         };
         assert!(wp.update_sleep_state(true, 500.0));
+        assert!(wp.should_release_gpu());
         wp.occluded = false;
         assert!(!wp.update_sleep_state(true, 800.0));
+        assert!(!wp.should_release_gpu());
     }
 
     #[test]

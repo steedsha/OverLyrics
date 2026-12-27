@@ -51,16 +51,34 @@ pub struct Cover {
 
 /// Decode a PNG/JPEG cover from memory and precompute its background field &
 /// accent colour on the caller's background thread.
+const MIN_COVER_EDGE: u32 = 1024;
 const MAX_COVER_EDGE: u32 = 2048;
+
+static TARGET_COVER_MAX_EDGE: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(MIN_COVER_EDGE);
+
+/// Updates the dynamic cover decode ceiling (`max(1024, physical_display_edge)`, capped at 2048)
+/// so portrait cards avoid oversampling 2048px covers while 1080p/4K screens stay native sharp.
+pub fn set_cover_max_edge(edge: u32) {
+    TARGET_COVER_MAX_EDGE.store(
+        edge.clamp(MIN_COVER_EDGE, MAX_COVER_EDGE),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+pub fn cover_max_edge() -> u32 {
+    TARGET_COVER_MAX_EDGE.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 pub fn decode_cover(bytes: &[u8]) -> Result<Cover> {
     use std::hash::{Hash, Hasher};
     let decoded = image::load_from_memory(bytes).context("decoding the cover image")?;
     let (raw_w, raw_h) = (decoded.width(), decoded.height());
-    let decoded = if raw_w > MAX_COVER_EDGE || raw_h > MAX_COVER_EDGE {
+    let max_edge = cover_max_edge();
+    let decoded = if raw_w > max_edge || raw_h > max_edge {
         decoded.resize(
-            MAX_COVER_EDGE,
-            MAX_COVER_EDGE,
+            max_edge,
+            max_edge,
             image::imageops::FilterType::CatmullRom,
         )
     } else {
@@ -125,6 +143,7 @@ impl Default for BeatConfig {
 #[derive(Clone, Copy, Debug)]
 pub struct FusionFrame {
     pub enabled: bool,
+    pub bucket_resize: bool,
     pub output_size: (u32, u32),
     pub fusion_mix: f32,
     pub extended_mix: f32,
@@ -142,6 +161,7 @@ impl Default for FusionFrame {
     fn default() -> Self {
         Self {
             enabled: false,
+            bucket_resize: false,
             output_size: (1, 1),
             fusion_mix: 1.0,
             extended_mix: 0.0,
@@ -195,6 +215,12 @@ pub struct PlayerScene {
     beat: BeatConfig,
     sim_speed: f64,
     breath_smooth: f32,
+    last_beat_step_ms: Option<f64>,
+    last_beat_playing: bool,
+    quantized_breath: f32,
+    quantized_beat_flash: f32,
+    quantized_beat_wobble: f32,
+    fusion_disabled_since_ms: Option<f64>,
     last_frame_ms: Option<f64>,
     sim_clock_ms: Option<f64>,
     video: Option<MotionCover>,
@@ -245,6 +271,12 @@ impl PlayerScene {
             beat: BeatConfig::default(),
             sim_speed: 1.0,
             breath_smooth: 1.0,
+            last_beat_step_ms: None,
+            last_beat_playing: true,
+            quantized_breath: 1.0,
+            quantized_beat_flash: 0.0,
+            quantized_beat_wobble: 0.0,
+            fusion_disabled_since_ms: None,
             last_frame_ms: None,
             sim_clock_ms: None,
             video: None,
@@ -357,13 +389,29 @@ impl PlayerScene {
             || (self.breath_smooth - 0.92).abs() > 0.004
     }
 
+    /// Flushes deferred D3D11 resource releases and trims DXGI driver slabs.
+    /// Call only on idle / transition / hide boundaries, never per frame.
+    pub fn flush_and_trim(&self) {
+        oly_render::flush_and_trim(&self.device, &self.context);
+    }
+
+    /// True when Fusion is disabled and waiting out its 1.5s grace period before GPU release.
+    pub fn has_pending_fusion_release(&self) -> bool {
+        self.fusion.is_some() && self.fusion_disabled_since_ms.is_some()
+    }
+
     /// Reclaims the full-resolution Fusion output texture (up to ~33 MB at 4K)
     /// while the window is hidden or wallpaper-sleeping.
     pub fn reclaim_fusion_output(&mut self) {
         self.last_fusion_key = None;
-        if self.fusion.take().is_some() || self.fusion_active_output {
+        self.fusion_disabled_since_ms = None;
+        let dropped = self.fusion.take().is_some();
+        if dropped || self.fusion_active_output {
             self.fusion_active_output = false;
             self.bg_texture_gen = self.bg_texture_gen.wrapping_add(1);
+        }
+        if dropped {
+            self.flush_and_trim();
         }
     }
 
@@ -392,7 +440,7 @@ impl PlayerScene {
     }
 
     /// Install a decoded cover as the immersion background's artwork.
-    pub fn set_cover(&mut self, cover: &Cover) -> Result<()> {
+    pub fn set_cover(&mut self, cover: &mut Cover) -> Result<()> {
         self.set_cover_with_options(cover, None, true, true)
     }
 
@@ -411,7 +459,7 @@ impl PlayerScene {
     /// never when a late cover arrives for the track whose motion cover is already playing.
     pub fn set_cover_with_options(
         &mut self,
-        cover: &Cover,
+        cover: &mut Cover,
         track_gen: Option<u64>,
         update_background: bool,
         retire_motion: bool,
@@ -429,7 +477,17 @@ impl PlayerScene {
             self.clear_motion();
         }
         if !same_sig {
-            match StaticCoverTexture::from_rgba(&self.device, &cover.rgba) {
+            let upload = if let Some(img) = Arc::get_mut(&mut cover.rgba) {
+                StaticCoverTexture::from_rgba_in_place(
+                    &self.device,
+                    img.width,
+                    img.height,
+                    &mut img.pixels,
+                )
+            } else {
+                StaticCoverTexture::from_rgba(&self.device, &cover.rgba)
+            };
+            match upload {
                 Ok(tex) => {
                     self.fusion_prev_cover = self.fusion_static_cover.take();
                     if self.fusion_prev_cover.is_none() {
@@ -460,9 +518,19 @@ impl PlayerScene {
     /// Resize the background's present target. The window's own size is the
     /// reference: the CSS backdrop is painted at the window's device pixels.
     pub fn resize(&mut self, width: u32, height: u32) {
+        self.resize_with_bucketing(width, height, false);
+    }
+
+    /// Resize the background's present target, optionally bucketing up in 256px steps
+    /// during interactive resizes / transitions so rapid bounds changes don't churn slabs.
+    pub fn resize_with_bucketing(&mut self, width: u32, height: u32, bucketed: bool) {
         if let Some(background) = self.background.as_mut() {
             let prev = background.present_size();
-            let _ = background.resize(width.max(1), height.max(1));
+            let _ = if bucketed {
+                background.resize_bucketed(width.max(1), height.max(1))
+            } else {
+                background.resize(width.max(1), height.max(1))
+            };
             if background.present_size() != prev && !self.fusion_active_output {
                 self.bg_texture_gen = self.bg_texture_gen.wrapping_add(1);
             }
@@ -641,5 +709,21 @@ mod background_animation_tests {
             assert!(rendered_times.windows(2).all(|pair| pair[1] > pair[0]));
             assert!((background.time() - 2.0).abs() < 1e-10);
         }
+    }
+
+    #[test]
+    fn beat_quantization_absorbs_sub_threshold_drift_and_cover_cap_clamps() {
+        use super::{cover_max_edge, set_cover_max_edge, tick::quantize_beat_value};
+
+        assert_eq!(quantize_beat_value(1.0004), quantize_beat_value(0.9997));
+        assert_ne!(quantize_beat_value(1.000), quantize_beat_value(1.004));
+
+        set_cover_max_edge(559);
+        assert_eq!(cover_max_edge(), 1024);
+        set_cover_max_edge(1080);
+        assert_eq!(cover_max_edge(), 1080);
+        set_cover_max_edge(4096);
+        assert_eq!(cover_max_edge(), 2048);
+        set_cover_max_edge(1024);
     }
 }

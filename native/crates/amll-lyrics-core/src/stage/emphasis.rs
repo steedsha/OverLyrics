@@ -248,27 +248,27 @@ pub(super) fn build_word_motion_groups(
 }
 
 /// Evaluates held-syllable emphasis in place, reusing `char_emphasis` capacity.
+/// Returns `true` while this syllable is still within its active rise/settle window
+/// so outgoing rows finish their held-note arc naturally instead of snapping mid-flight.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn eval_syllable_emphasis(
     emp: &SyllableEmphasis,
     playhead_ms: f64,
     is_bg: bool,
-    motion_live: bool,
-    line_settle: f32,
     word_lift_scale: f32,
     lift_em: &mut f32,
     w_scale: &mut f32,
     glow_alpha: &mut f32,
     glow_blur_em: &mut f32,
     char_emphasis: &mut Vec<CharEmphasisState>,
-) {
+) -> bool {
     let base_lift_em = *lift_em;
     let elapsed_w = playhead_ms - emp.start_ms as f64;
     let held_ms = emp.duration_ms as f64;
     let tail_ms = if emp.is_last_word { 640.0 } else { 420.0 };
     let total_window_ms = held_ms + tail_ms;
     if elapsed_w <= 0.0 || elapsed_w >= total_window_ms {
-        return;
+        return false;
     }
 
     let soft_floor_ms = (emp.threshold_ms as f64 - 160.0).max(0.0);
@@ -278,7 +278,7 @@ pub(super) fn eval_syllable_emphasis(
     let bg_mult = if is_bg { 0.68 } else { 1.0 };
     let strength = intensity * last_mult * bg_mult;
     if strength <= 0.002 {
-        return;
+        return false;
     }
 
     let word_u = (elapsed_w / total_window_ms).clamp(0.0, 1.0) as f32;
@@ -291,19 +291,17 @@ pub(super) fn eval_syllable_emphasis(
     let word_sustain = rise_env * fall_env;
 
     let lift_mult = 0.72 + 0.38 * word_lift_scale;
-    // Emphasize a graceful slow vertical lift & subtle 3D pop (Apple Music style)
-    // instead of relying purely on harsh glow bloom.
-    let scale_boost = (word_wave * strength * 0.056 * line_settle).min(0.062);
-    if motion_live {
-        *w_scale = 1.0 + scale_boost;
-        *lift_em = base_lift_em - word_wave * strength * 0.068 * lift_mult * line_settle;
-    }
+    // Let `word_wave` (C1-smooth return to 0 at u=1) govern the entire held-note arc
+    // independently of line deactivation so pushed-away rows finish their motion naturally.
+    let scale_boost = (word_wave * strength * 0.056).min(0.062);
+    *w_scale = 1.0 + scale_boost;
+    *lift_em = base_lift_em - word_wave * strength * 0.068 * lift_mult;
     *glow_alpha = ((0.52 * word_sustain + 0.48 * word_wave) * strength * 0.82).min(0.90);
     if *glow_alpha > 0.005 {
         *glow_blur_em = 0.24;
     }
 
-    if emp.body_char_count >= 2 && (motion_live || *glow_alpha > 0.005) {
+    if emp.body_char_count >= 2 {
         let n = emp.body_char_count as f64;
         let center_idx = (n - 1.0) * 0.5;
         let total_stagger = (held_ms * 0.24).clamp(150.0, 520.0);
@@ -319,7 +317,7 @@ pub(super) fn eval_syllable_emphasis(
                     utf16_offset,
                     utf16_len,
                     shift_x_em: 0.0,
-                    lift_em: if motion_live { base_lift_em } else { 0.0 },
+                    lift_em: base_lift_em,
                     scale: 1.0,
                     glow_alpha: 0.0,
                 });
@@ -333,7 +331,7 @@ pub(super) fn eval_syllable_emphasis(
                     utf16_offset,
                     utf16_len,
                     shift_x_em: 0.0,
-                    lift_em: if motion_live { base_lift_em } else { 0.0 },
+                    lift_em: base_lift_em,
                     scale: 1.0,
                     glow_alpha: 0.0,
                 });
@@ -351,21 +349,9 @@ pub(super) fn eval_syllable_emphasis(
                 1.0 - smoothstep01(((c_elapsed - c_rel_start) / c_rel_span) as f32);
             let c_glow_sustain = c_glow_rise * c_glow_fall;
 
-            let c_scale = if motion_live {
-                1.0 + wave * strength * 0.052 * line_settle
-            } else {
-                1.0
-            };
-            let c_lift = if motion_live {
-                base_lift_em - wave * strength * 0.095 * lift_mult * line_settle
-            } else {
-                0.0
-            };
-            let c_shift_x = if motion_live {
-                ((bi as f64 - center_idx) as f32) * 0.011 * wave * strength * line_settle
-            } else {
-                0.0
-            };
+            let c_scale = 1.0 + wave * strength * 0.052;
+            let c_lift = base_lift_em - wave * strength * 0.095 * lift_mult;
+            let c_shift_x = ((bi as f64 - center_idx) as f32) * 0.011 * wave * strength;
             let c_glow = ((0.55 * c_glow_sustain + 0.45 * wave) * strength * 0.94).min(0.96);
             max_char_glow = max_char_glow.max(c_glow);
 
@@ -383,4 +369,5 @@ pub(super) fn eval_syllable_emphasis(
             *glow_blur_em = 0.24;
         }
     }
+    true
 }

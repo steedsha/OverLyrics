@@ -32,7 +32,7 @@ impl PlayerView {
                     self.bg_surface = Some(handle);
                     self.bg_size = size;
                     self.bg_gen = tex_gen;
-                    log::info!("background surface registered at {size:?} (gen={tex_gen})");
+                    log::debug!("background surface registered at {size:?} (gen={tex_gen})");
                 }
                 Err(error) => log::warn!("background surface: {error:#}"),
             }
@@ -172,7 +172,10 @@ impl PlayerView {
     pub(super) fn ensure_glass(&mut self, window: &mut Window, kind: PanelKind, size: (f64, f64), scale: f32) -> bool {
         let slot = self.glass.slot_mut(kind);
         let (w, h) = panel_pixels(size, scale);
-        let reusable_lens = matches!(kind, PanelKind::SegmentedLens | PanelKind::TabLens);
+        let reusable_lens = matches!(
+            kind,
+            PanelKind::SegmentedLens | PanelKind::TabLens | PanelKind::ButtonLens
+        );
         if slot.as_ref().is_some_and(|panel| {
             let (pw, ph) = panel.pixels();
             if reusable_lens {
@@ -216,7 +219,7 @@ impl PlayerView {
                 if let Some(error) = panel.take_error() {
                     log::warn!("glass {kind:?}: {error}");
                 }
-                log::info!("glass {kind:?} created at {w}x{h}");
+                log::debug!("glass {kind:?} created at {w}x{h}");
                 *slot = Some(panel);
                 true
             }

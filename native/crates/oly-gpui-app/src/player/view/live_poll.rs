@@ -141,12 +141,15 @@ impl PlayerView {
                     }
                 }
             }
-            if self.picker_open
-                && self.picker_kind == PickerKind::Media
+            if (self.picker_open && self.picker_kind == PickerKind::Media
+                || self.more_dock_page == crate::player::ui_v2::more_menu::MoreDockPage::Media)
                 && live.media_sessions.len() <= 1
             {
                 self.picker_open = false;
                 self.picker_kind = PickerKind::Lyrics;
+                if self.more_dock_page == crate::player::ui_v2::more_menu::MoreDockPage::Media {
+                    self.more_dock_page = crate::player::ui_v2::more_menu::MoreDockPage::Root;
+                }
             }
             live.model.tick(live_now);
             let seek_timed_out = live.model.take_seek_timed_out();
@@ -456,6 +459,8 @@ impl PlayerView {
             self.motion_art.pending_path = None;
             self.motion_art.debounce_deadline_ms = None;
             self.motion_art.dispatched = None;
+            self.motion_art.dispatched_with_cover = false;
+            self.motion_art.retry_on_cover_gen = None;
             self.motion_art.fade = 0.0;
             self.motion_art.frozen_for_switch = false;
             self.motion_art.frozen_since_ms = None;
@@ -467,6 +472,8 @@ impl PlayerView {
             self.motion_art.pending_path = None;
             self.motion_art.debounce_deadline_ms = None;
             self.motion_art.dispatched = None;
+            self.motion_art.dispatched_with_cover = false;
+            self.motion_art.retry_on_cover_gen = None;
             // Immediately retire the outgoing track's motion cover on track switch so
             // stale video can never stay visible over or compete with the incoming cover.
             self.motion_art.fade = 0.0;
@@ -484,6 +491,8 @@ impl PlayerView {
             self.motion_art.pending_path = None;
             self.motion_art.debounce_deadline_ms = None;
             self.motion_art.dispatched = None;
+            self.motion_art.dispatched_with_cover = false;
+            self.motion_art.retry_on_cover_gen = None;
             self.motion_art.frozen_for_switch = false;
             self.motion_art.frozen_since_ms = None;
         } else if self.display.motion_ultra_hevc != self.motion_art.last_ultra_hevc {
@@ -493,6 +502,8 @@ impl PlayerView {
             self.motion_art.pending_path = None;
             self.motion_art.debounce_deadline_ms = None;
             self.motion_art.dispatched = None;
+            self.motion_art.dispatched_with_cover = false;
+            self.motion_art.retry_on_cover_gen = None;
             self.motion_art.frozen_for_switch = false;
             self.motion_art.frozen_since_ms = None;
             self.motion_art.needs_clear = true;
@@ -531,7 +542,7 @@ impl PlayerView {
                     if !(is_hd_upgrade && already_has_gen_cover && motion_won_this_gen) {
                         let is_same_track_hd_upgrade = already_has_gen_cover
                             && self.scene.as_ref().is_some_and(PlayerScene::has_background);
-                        self.install_cover(&cover, Some(after_gen), !is_same_track_hd_upgrade);
+                        self.install_cover(cover, Some(after_gen), !is_same_track_hd_upgrade);
                     }
                 }
                 // Only clear the stale previous-track card after HD lookup explicitly missed AND
@@ -553,7 +564,9 @@ impl PlayerView {
             self.clear_stale_cover();
         }
         if (after_gen != prev_gen || (reset && !idle_reset)) && track_meta.is_some() {
-            self.island_wake_ms = self.now_ms();
+            let now = self.now_ms();
+            self.island_wake_ms = now;
+            self.portrait_header_wake_ms = now;
         }
         // Keep the current track's motion cover alive across compact modes (including
         // Mode::Lyrics, where frame pumping simply pauses) so returning to Window mode
@@ -563,6 +576,13 @@ impl PlayerView {
         if motion_wanted_now {
             if let Some((generation, tk, title, artist, album)) = track_meta {
                 let target_key = (generation, tk.clone(), album.clone(), self.display.motion_ultra_hevc);
+                let has_gen_cover =
+                    self.motion_art.bg_cover_gen == Some(generation) && self.cover.is_some();
+                if has_gen_cover && self.motion_art.retry_on_cover_gen == Some(generation) {
+                    self.motion_art.retry_on_cover_gen = None;
+                    self.motion_art.dispatched = None;
+                    self.motion_art.debounce_deadline_ms = Some((generation, mono_now));
+                }
                 if self.motion_art.dispatched.as_ref() != Some(&target_key) {
                     match self.motion_art.debounce_deadline_ms {
                         Some((g, deadline)) if g == generation => {
@@ -574,6 +594,16 @@ impl PlayerView {
                                 } else {
                                     oly_engine::motion_cover::MotionQuality::HighH264
                                 };
+                                let duration_ms = (self.duration_ms.is_finite()
+                                    && self.duration_ms > 0.0)
+                                    .then_some(self.duration_ms.round() as u64);
+                                let cover_thumb = (self.motion_art.bg_cover_gen == Some(generation))
+                                    .then(|| self.cover.as_ref().map(crate::live::cover_thumb8))
+                                    .flatten();
+                                self.motion_art.dispatched_with_cover = cover_thumb.is_some();
+                                if cover_thumb.is_some() {
+                                    self.motion_art.retry_on_cover_gen = None;
+                                }
                                 if let Some(live) = self.live.as_ref() {
                                     live.motion.request(
                                         generation,
@@ -581,6 +611,8 @@ impl PlayerView {
                                         title,
                                         artist,
                                         album,
+                                        duration_ms,
+                                        cover_thumb,
                                         true,
                                         self.display.motion_cache_mb,
                                         quality,
@@ -596,6 +628,9 @@ impl PlayerView {
                 if let Some(ans) = motion_answer {
                     if let Some(path) = ans.file {
                         self.motion_art.pending_path = Some((ans.generation, path));
+                        self.motion_art.retry_on_cover_gen = None;
+                    } else if ans.inconclusive && !self.motion_art.dispatched_with_cover {
+                        self.motion_art.retry_on_cover_gen = Some(ans.generation);
                     }
                 }
             }
@@ -761,7 +796,7 @@ impl PlayerView {
         }
     }
 
-    pub(super) fn install_cover(&mut self, cover: &Cover, track_gen: Option<u64>, update_background: bool) {
+    pub(super) fn install_cover(&mut self, mut cover: Cover, track_gen: Option<u64>, update_background: bool) {
         let retire_motion = state::should_retire_motion(
             update_background,
             self.motion_art.frozen_for_switch,
@@ -810,13 +845,13 @@ impl PlayerView {
             return;
         };
         if let Err(error) =
-            scene.set_cover_with_options(cover, track_gen, update_background, retire_motion)
+            scene.set_cover_with_options(&mut cover, track_gen, update_background, retire_motion)
         {
             log::warn!("background artwork: {error:#}");
         }
         self.cover_dirty = true;
         self.cover_accent_hex = cover.accent_hex;
-        self.cover = Some(cover.clone());
+        self.cover = Some(cover);
     }
 
     /// Advances the replay clock. A live source would feed the same fields from

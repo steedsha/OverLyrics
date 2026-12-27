@@ -275,16 +275,25 @@ impl Render for DesktopLyricsView {
         self.interlude_dots.update(dt);
         let interlude_snap = self.interlude_dots.visible_snapshot().map(|(s, _, _)| s);
 
-        let any_popover_open = self.prune_closed_popovers(cx);
+        let (any_popover_open, volume_open, more_open) = self.prune_closed_popovers(cx);
+        #[cfg(feature = "qa-capture")]
+        let force_hover = self.qa_force_hover;
+        #[cfg(not(feature = "qa-capture"))]
+        let force_hover = false;
         let hovering = !self.cfg.locked
             && (os_cursor_inside
+                || force_hover
                 || self.drag.is_some()
                 || self.resize.is_some()
                 || self.pressed_btn.is_some()
                 || any_popover_open);
         if hovering {
             self.leave_at_ms = None;
-            self.hover_alpha = (self.hover_alpha + (dt as f32) / 220.0).clamp(0.0, 1.0);
+            if force_hover {
+                self.hover_alpha = 1.0;
+            } else {
+                self.hover_alpha = (self.hover_alpha + (dt as f32) / 220.0).clamp(0.0, 1.0);
+            }
         } else {
             let leave_at = *self.leave_at_ms.get_or_insert(now);
             if self.cfg.locked || now - leave_at >= 220.0 {
@@ -313,29 +322,35 @@ impl Render for DesktopLyricsView {
         let text_color = self.cfg.text_color;
         let hover_alpha = smoothstep01(self.hover_alpha);
 
-        let wb = window.bounds();
-        let (disp_x, disp_y, disp_w, disp_h) = window
-            .display(cx)
-            .map(|d| {
-                let b = d.visible_bounds();
-                (
-                    f32::from(b.origin.x),
-                    f32::from(b.origin.y),
-                    f32::from(b.size.width),
-                    f32::from(b.size.height),
-                )
-            })
-            .unwrap_or((0.0, 0.0, 1920.0, 1080.0));
-        let win_x = f32::from(wb.origin.x);
-        let win_y = f32::from(wb.origin.y);
-        let in_top_half = (win_y + win_h * 0.5) < (disp_y + disp_h * 0.5);
-        let in_right_half = (win_x + win_w * 0.5) >= (disp_x + disp_w * 0.5);
-        let target_bar_side = match orient {
-            DesktopOrientation::Horizontal | DesktopOrientation::Taskbar => {
-                if in_top_half { 1.0_f32 } else { 0.0_f32 }
-            }
-            DesktopOrientation::Vertical => if !in_right_half { 1.0_f32 } else { 0.0_f32 },
+        let (in_top_half, in_right_half) = if let Some(((wl, wt, wr, wb_p), (ml, mt, mr, mb))) =
+            win32_window::hwnd_from_window(window)
+                .and_then(win32_window::window_monitor_work_rect_physical)
+        {
+            // Compare physical centers directly so multi-monitor & mixed-DPI scales never skew.
+            ((wt + wb_p) < (mt + mb), (wl + wr) >= (ml + mr))
+        } else {
+            let wb = window.bounds();
+            let (disp_x, disp_y, disp_w, disp_h) = window
+                .display(cx)
+                .map(|d| {
+                    let b = d.visible_bounds();
+                    (
+                        f32::from(b.origin.x),
+                        f32::from(b.origin.y),
+                        f32::from(b.size.width),
+                        f32::from(b.size.height),
+                    )
+                })
+                .unwrap_or((0.0, 0.0, 1920.0, 1080.0));
+            let win_x = self.last_origin.map(|o| o.0).unwrap_or_else(|| f32::from(wb.origin.x));
+            let win_y = self.last_origin.map(|o| o.1).unwrap_or_else(|| f32::from(wb.origin.y));
+            (
+                (win_y + win_h * 0.5) < (disp_y + disp_h * 0.5),
+                (win_x + win_w * 0.5) >= (disp_x + disp_w * 0.5),
+            )
         };
+        let target_bar_side =
+            layout::desktop_toolbar_side_target(orient, in_top_half, in_right_half);
         if !self.bar_side_inited {
             self.bar_side_inited = true;
             self.bar_side_blend = target_bar_side;
@@ -361,7 +376,7 @@ impl Render for DesktopLyricsView {
                 self.trans_right_blend = (self.trans_right_blend - step).max(target_trans_right);
             }
         }
-        let trans_right_t = smoothstep01(self.trans_right_blend);
+        let _trans_right_t = smoothstep01(self.trans_right_blend);
 
         let btn_specs: [(Btn, Icon); Btn::COUNT] = [
             (Btn::Lock, Icon::Lock),
@@ -384,35 +399,47 @@ impl Render for DesktopLyricsView {
         let bar_rect = match orient {
             DesktopOrientation::Horizontal => {
                 let btn_s = 28.0_f32;
-                let gap = 6.0_f32;
+                let gap = 5.0_f32;
+                let group_extra = 9.0_f32;
                 let pad_x = 6.0_f32;
                 let total_w = btn_specs.len() as f32 * btn_s
                     + (btn_specs.len() - 1) as f32 * gap
+                    + group_extra * 2.0
                     + pad_x * 2.0;
                 let bx = (win_w - total_w) * 0.5;
-                let top_y = 6.0_f32;
-                let bot_y = (win_h - 38.0).max(top_y);
+                let top_y = 8.0_f32;
+                let bot_y = (win_h - 40.0).max(top_y);
                 let by = top_y + (bot_y - top_y) * bar_side_t;
+                let mut rx = bx + pad_x;
                 for (i, (btn, _)) in btn_specs.iter().enumerate() {
-                    let rx = bx + pad_x + i as f32 * (btn_s + gap);
+                    if i == 2 || i == 5 {
+                        rx += group_extra;
+                    }
                     buttons.push((*btn, Box4::new(rx, by + 2.0, btn_s, btn_s)));
+                    rx += btn_s + gap;
                 }
                 Box4::new(bx, by, total_w, 32.0)
             }
             DesktopOrientation::Vertical => {
                 let btn_s = 28.0_f32;
-                let gap = 6.0_f32;
+                let gap = 5.0_f32;
+                let group_extra = 9.0_f32;
                 let pad_y = 6.0_f32;
                 let total_h = btn_specs.len() as f32 * btn_s
                     + (btn_specs.len() - 1) as f32 * gap
+                    + group_extra * 2.0
                     + pad_y * 2.0;
-                let left_x = 6.0_f32;
-                let right_x = (win_w - 38.0).max(left_x);
+                let left_x = 8.0_f32;
+                let right_x = (win_w - 40.0).max(left_x);
                 let bx = left_x + (right_x - left_x) * bar_side_t;
                 let by = (win_h - total_h) * 0.5;
+                let mut ry = by + pad_y;
                 for (i, (btn, _)) in btn_specs.iter().enumerate() {
-                    let ry = by + pad_y + i as f32 * (btn_s + gap);
+                    if i == 2 || i == 5 {
+                        ry += group_extra;
+                    }
                     buttons.push((*btn, Box4::new(bx + 2.0, ry, btn_s, btn_s)));
+                    ry += btn_s + gap;
                 }
                 Box4::new(bx, by, 32.0, total_h)
             }
@@ -453,7 +480,7 @@ impl Render for DesktopLyricsView {
             font_size,
             win_w,
             win_h,
-            trans_right_t,
+            bar_side_t,
             live_pos_ms,
             dt,
             amll_snap_instant,
@@ -603,7 +630,7 @@ impl Render for DesktopLyricsView {
             font_size,
             text_color,
             line_fade,
-            trans_right_t,
+            bar_side_t,
             live_pos_ms,
             win_w,
             win_h,
@@ -619,6 +646,8 @@ impl Render for DesktopLyricsView {
             orient,
             is_taskbar,
             show_trans,
+            volume_open,
+            more_open,
             auto_scroll,
             font_size,
             text_color,
@@ -629,6 +658,8 @@ impl Render for DesktopLyricsView {
             tb_slide_y,
             win_w,
             win_h,
+            bar_rect,
+            bar_side_t,
             btn_specs,
             buttons,
             btn_feedback,
@@ -637,7 +668,6 @@ impl Render for DesktopLyricsView {
             snap_guide_y,
             live_pos_ms,
             line_fade,
-            trans_right_t,
             interlude_snap,
             toast_info,
             btn_tooltip,

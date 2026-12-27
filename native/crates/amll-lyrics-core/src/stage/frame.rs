@@ -95,7 +95,7 @@ pub struct InterludeRenderState {
 /// Hosts that render at high refresh rates (60–240 Hz) should retain a single
 /// `LyricFrame` across frames and pass it to [`super::LyricStage::step_into`]
 /// so steady playback performs zero per-frame string or vector allocations.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct LyricFrame {
     /// Monotonic revision of the stage's loaded lyric text/credits, enabling
     /// O(1) cache validation in both [`super::LyricStage::step_into`] and GPU renderers.
@@ -110,7 +110,28 @@ pub struct LyricFrame {
     pub credits: String,
     /// Optional row index currently hovered by the pointer for subtle Apple Music pill feedback.
     pub hovered_row: Option<usize>,
+    /// Smooth translation reveal factor in `[0.0, 1.0]` driven by `LyricStyle::show_translation`.
+    pub trans_reveal: f32,
     /// False when all springs have settled and playback is paused, allowing the
     /// host to skip GPU work to save power.
     pub is_animating: bool,
+}
+
+impl Default for LyricFrame {
+    fn default() -> Self {
+        Self {
+            doc_rev: 0,
+            playhead_ms: 0.0,
+            viewport_w: 0.0,
+            viewport_h: 0.0,
+            scroll_offset: 0.0,
+            focal_index: 0,
+            rows: Vec::new(),
+            interlude: None,
+            credits: String::new(),
+            hovered_row: None,
+            trans_reveal: 1.0,
+            is_animating: false,
+        }
+    }
 }

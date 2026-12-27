@@ -129,8 +129,6 @@ pub struct DesktopLyricsView {
     buttons: Vec<(Btn, Box4)>,
     volume_popover: crate::player::ui_v2::ReusablePopover,
     more_popover: crate::player::ui_v2::ReusablePopover,
-    orient_popover: crate::player::ui_v2::ReusablePopover,
-    display_popover: crate::player::ui_v2::ReusablePopover,
     color_popover: crate::player::ui_v2::ReusablePopover,
     picker_popover: crate::player::ui_v2::ReusablePopover,
     last_picker_more_rect: Box4,
@@ -147,6 +145,8 @@ pub struct DesktopLyricsView {
     taskbar_mode_active: Arc<std::sync::atomic::AtomicBool>,
     last_taskbar_poll_ms: f64,
     last_taskbar_rect_phys: Option<(i32, i32, i32, i32)>,
+    #[cfg(feature = "qa-capture")]
+    qa_force_hover: bool,
 }
 
 impl DesktopLyricsView {
@@ -296,8 +296,6 @@ impl DesktopLyricsView {
             buttons: Vec::new(),
             volume_popover: crate::player::ui_v2::ReusablePopover::default(),
             more_popover: crate::player::ui_v2::ReusablePopover::default(),
-            orient_popover: crate::player::ui_v2::ReusablePopover::default(),
-            display_popover: crate::player::ui_v2::ReusablePopover::default(),
             color_popover: crate::player::ui_v2::ReusablePopover::default(),
             picker_popover: crate::player::ui_v2::ReusablePopover::default(),
             last_picker_more_rect: Box4::default(),
@@ -313,7 +311,16 @@ impl DesktopLyricsView {
             taskbar_mode_active,
             last_taskbar_poll_ms: -1000.0,
             last_taskbar_rect_phys: None,
+            #[cfg(feature = "qa-capture")]
+            qa_force_hover: false,
         }
+    }
+
+    #[cfg(feature = "qa-capture")]
+    pub fn qa_set_hover(&mut self, hover: bool) {
+        self.qa_force_hover = hover;
+        self.hover_alpha = if hover { 1.0 } else { 0.0 };
+        self.leave_at_ms = None;
     }
 
     fn now_ms(&self) -> f64 {

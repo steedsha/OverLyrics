@@ -8,6 +8,7 @@ pub struct MotionAnswer {
     pub file: Option<std::path::PathBuf>,
     pub collection_id: Option<String>,
     pub album_hit: bool,
+    pub inconclusive: bool,
 }
 
 #[derive(Clone)]
@@ -17,6 +18,8 @@ struct MotionJob {
     title: String,
     artist: String,
     album: String,
+    duration_ms: Option<u64>,
+    cover_thumb: Option<[u8; 8 * 8 * 3]>,
     enabled: bool,
     max_cache_mb: u64,
     quality: oly_engine::motion_cover::MotionQuality,
@@ -113,13 +116,45 @@ impl MotionWorker {
                         title: job.title,
                         artist: job.artist,
                         album: job.album,
+                        duration_ms: job.duration_ms,
                     };
-                    let resolved = resolver.resolve_with_quality(
+                    let validator = job.cover_thumb.map(|smtc_thumb| {
+                        move |bytes: &[u8],
+                              strength: oly_engine::motion_cover::ArtworkMatchStrength|
+                              -> bool {
+                            let Ok(cand_cover) = crate::player::scene::decode_cover(bytes) else {
+                                return false;
+                            };
+                            let cand_thumb = super::artwork_worker::cover_thumb8(&cand_cover);
+                            match strength {
+                                oly_engine::motion_cover::ArtworkMatchStrength::Standard => {
+                                    super::artwork_worker::thumbs_look_similar_with_thresholds(
+                                        &smtc_thumb,
+                                        &cand_thumb,
+                                        28.0,
+                                        0.80,
+                                        18.0,
+                                    )
+                                }
+                                oly_engine::motion_cover::ArtworkMatchStrength::Strict => {
+                                    super::artwork_worker::thumbs_look_similar_with_thresholds(
+                                        &smtc_thumb,
+                                        &cand_thumb,
+                                        25.0,
+                                        0.85,
+                                        16.0,
+                                    )
+                                }
+                            }
+                        }
+                    });
+                    let resolved = resolver.resolve_with_quality_and_artwork(
                         &input,
                         job.enabled,
                         job.max_cache_mb.max(50),
                         job.quality,
                         &transport,
+                        validator,
                     );
                     let current = gen_ref.load(std::sync::atomic::Ordering::Acquire);
                     if current == job.generation {
@@ -129,6 +164,7 @@ impl MotionWorker {
                             file: resolved.file,
                             collection_id: resolved.collection_id,
                             album_hit: resolved.album_hit,
+                            inconclusive: resolved.reason == Some("inconclusive"),
                         });
                     }
                 }
@@ -149,6 +185,8 @@ impl MotionWorker {
         title: String,
         artist: String,
         album: String,
+        duration_ms: Option<u64>,
+        cover_thumb: Option<[u8; 8 * 8 * 3]>,
         enabled: bool,
         max_cache_mb: u64,
         quality: oly_engine::motion_cover::MotionQuality,
@@ -163,6 +201,8 @@ impl MotionWorker {
             title,
             artist,
             album,
+            duration_ms,
+            cover_thumb,
             enabled,
             max_cache_mb,
             quality,

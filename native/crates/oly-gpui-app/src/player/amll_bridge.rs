@@ -103,17 +103,32 @@ impl AmllLyricsBridge {
         self.dirty = true;
     }
 
-    /// Destroys the GPUI surface handle and frees all 12 offscreen D3D11 textures.
-    /// Safe to call repeatedly when hidden, in Mini/Album mode, or on classic mode.
-    pub fn release_gpu(&mut self, window: &mut Window) {
+    /// True when offscreen GPU render targets or atlas pages are currently allocated.
+    pub fn has_gpu_resources(&self) -> bool {
+        self.surface.is_some()
+            || self.renderer.as_ref().is_some_and(|r| {
+                r.present_texture_handle().is_some() || r.atlas_vram_bytes() > 0
+            })
+    }
+
+    /// Destroys the GPUI surface handle and frees all offscreen D3D11 textures while
+    /// retaining `LayoutCache` so switching back to lyrics avoids full-song re-shaping.
+    /// Returns `true` if any GPU resources were actually released.
+    pub fn release_gpu(&mut self, window: &mut Window) -> bool {
+        let mut released = false;
         if let Some(old) = self.surface.take() {
             window.destroy_custom_surface(old);
+            released = true;
         }
         self.surface_size = (0, 0);
         if let Some(renderer) = self.renderer.as_mut() {
+            if renderer.present_texture_handle().is_some() || renderer.atlas_vram_bytes() > 0 {
+                released = true;
+            }
             renderer.release_targets();
         }
         self.dirty = true;
+        released
     }
 
     /// Clears lyrics and layout cache (e.g. on track unload).
@@ -167,6 +182,7 @@ impl AmllLyricsBridge {
         has_dda_window_glass: bool,
         wallpaper_mode: bool,
         chrome_visible: bool,
+        compact_chrome_alpha: f32,
         scale_factor: f32,
         playhead_ms: f64,
         wall_ms: f64,
@@ -175,6 +191,7 @@ impl AmllLyricsBridge {
         force_seek: bool,
         cursor: Option<(f32, f32)>,
         pointer_blocked: bool,
+        is_resizing: bool,
     ) -> Option<AmllPaintOutput> {
         if rows.is_empty() {
             if !self.stage.is_empty() || self.surface.is_some() {
@@ -212,7 +229,13 @@ impl AmllLyricsBridge {
             self.cached_has_duet = rows.iter().any(|r| r.is_duet);
         }
         let has_duet = self.cached_has_duet;
-        let (new_style, new_motion) = build_style_and_motion(
+        let bottom_fade_inset_px = if mode == Mode::Lyrics && lyrics_fusion && chrome_visible {
+            let t = crate::player::transition::quintic(compact_chrome_alpha.clamp(0.0, 1.0));
+            (m.lyrics.bottom() - (m.progress.y - 10.0 * m.ui_scale)).max(0.0) * t
+        } else {
+            0.0
+        };
+        let (mut new_style, new_motion) = build_style_and_motion(
             display,
             m,
             mode,
@@ -221,6 +244,7 @@ impl AmllLyricsBridge {
             pad_x,
             wallpaper_mode,
         );
+        new_style.bottom_fade_inset_px = bottom_fade_inset_px;
         // Apply style/motion BEFORE `load_lines` so newly loaded songs immediately
         // classify long-syllable emphasis and springs with the active Display settings.
         let style_changed = self.stage.style != new_style || self.stage.motion != new_motion;
@@ -270,13 +294,24 @@ impl AmllLyricsBridge {
 
         let renderer = self.renderer.as_mut()?;
         let prev_size = renderer.present_size();
+        let prev_logical = renderer.logical_size();
         let prev_dpr = renderer.dpi_scale();
-        if let Err(err) = renderer.resize_scaled(phys_w, phys_h, dpr) {
+        let resize_res = if is_resizing {
+            renderer.resize_scaled_bucketed(phys_w, phys_h, dpr)
+        } else {
+            renderer.resize_scaled(phys_w, phys_h, dpr)
+        };
+        if let Err(err) = resize_res {
             log::warn!("AMLL lyric resize ({phys_w}x{phys_h}): {err:#}");
             return None;
         }
-        let resized = prev_size != (phys_w, phys_h) || (prev_dpr - dpr).abs() > 1e-3;
-        if self.surface.is_none() || self.surface_size != (phys_w, phys_h) {
+        let backing_size = renderer.present_size();
+        let (lw, lh) = renderer.logical_size();
+        let resized = prev_size != backing_size
+            || (prev_logical.0 - lw).abs() > 0.5
+            || (prev_logical.1 - lh).abs() > 0.5
+            || (prev_dpr - dpr).abs() > 1e-3;
+        if self.surface.is_none() || self.surface_size != backing_size {
             if let Some(old) = self.surface.take() {
                 window.destroy_custom_surface(old);
             }
@@ -284,7 +319,7 @@ impl AmllLyricsBridge {
             match window.register_gpu_surface(texture) {
                 Ok(handle) => {
                     self.surface = Some(handle);
-                    self.surface_size = (phys_w, phys_h);
+                    self.surface_size = backing_size;
                 }
                 Err(err) => {
                     log::warn!("AMLL lyric register_gpu_surface: {err:#}");
@@ -292,8 +327,12 @@ impl AmllLyricsBridge {
                 }
             }
         }
-
-        let (lw, lh) = renderer.logical_size();
+        let paint_rect = Box4::new(
+            rx,
+            ry,
+            backing_size.0 as f32 / dpr,
+            backing_size.1 as f32 / dpr,
+        );
         let heights = renderer
             .measure_row_heights_cached(self.stage.doc_rev(), self.stage.lines(), &self.stage.style, lw)
             .ok();
@@ -355,7 +394,7 @@ impl AmllLyricsBridge {
 
         Some(AmllPaintOutput {
             surface: self.surface?,
-            rect,
+            rect: paint_rect,
             row_hits,
             is_animating: self.frame_buf.is_animating,
             scroll_classic: amll_to_classic_scroll(self.stage.scroll_metrics()),
@@ -439,7 +478,7 @@ pub(crate) fn build_style_and_motion(
         line_height_em: d.line_height_em,
         line_gap,
         trans_gap,
-        anchor_fraction: (d.top_offset / 100.0).clamp(0.0, 0.85),
+        anchor_fraction: d.effective_anchor_fraction(),
         anchor_top_pad_px: if lyrics_fusion {
             super::model::row_padding(m, d, false).max(m.feather_px + 2.0 * m.ui_scale)
         } else {
@@ -449,6 +488,7 @@ pub(crate) fn build_style_and_motion(
         duet_width_fraction: 0.85,
         padding_x,
         edge_feather_px: m.feather_px,
+        bottom_fade_inset_px: 0.0,
         show_translation: d.show_translation,
         show_romanization: d.show_romanization,
         roman_font_scale: d.roman_font_scale,

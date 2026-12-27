@@ -448,6 +448,8 @@ fn motion_worker_disabled_and_cancel_behave_cleanly() {
         "Style".into(),
         "Taylor Swift".into(),
         "1989".into(),
+        None,
+        None,
         false,
         500,
         oly_engine::motion_cover::MotionQuality::HighH264,

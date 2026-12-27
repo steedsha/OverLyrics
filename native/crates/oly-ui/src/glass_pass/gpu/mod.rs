@@ -21,8 +21,10 @@
 #![allow(unsafe_code)]
 
 use std::ffi::c_void;
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use anyhow::{anyhow, Context, Result};
+use windows::core::Interface;
 use windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP;
 use windows::Win32::Graphics::Direct3D11::{
     ID3D11BlendState, ID3D11Buffer, ID3D11Device, ID3D11DeviceContext,
@@ -136,10 +138,65 @@ struct Target {
     rtv: ID3D11RenderTargetView,
 }
 
-/// Pipelines and vertex data shared by every panel render.
-struct Pipelines {
+/// Device-wide immutable shaders and pipeline states shared by every `GlassRenderer`
+/// on the same `ID3D11Device`, avoiding per-panel COM shader/state duplication.
+struct GlassPipelineCache {
     quad_vs: ID3D11VertexShader,
     glass_ps: ID3D11PixelShader,
+    params: ID3D11Buffer,
+    sampler: ID3D11SamplerState,
+    blend_opaque: ID3D11BlendState,
+    raster: ID3D11RasterizerState,
+}
+
+// D3D11 immutable shaders/states/buffers created on a device are safe to share across
+// panels on that device (synchronized with the immediate context on the render thread).
+unsafe impl Send for GlassPipelineCache {}
+unsafe impl Sync for GlassPipelineCache {}
+
+fn shared_pipeline_cache(device: &ID3D11Device) -> Result<Arc<GlassPipelineCache>> {
+    static CACHE: OnceLock<Mutex<Vec<(usize, Weak<GlassPipelineCache>)>>> = OnceLock::new();
+    let key = device.as_raw() as usize;
+    let map = CACHE.get_or_init(|| Mutex::new(Vec::new()));
+    {
+        let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+        guard.retain(|(_, w)| w.strong_count() > 0);
+        if let Some((_, weak)) = guard.iter().find(|(k, _)| *k == key)
+            && let Some(hit) = weak.upgrade()
+        {
+            return Ok(hit);
+        }
+    }
+    let (quad_vs_bytes, glass_ps_bytes) = cached_shader_bytecode()?;
+    let mut quad_vs = None;
+    unsafe {
+        device
+            .CreateVertexShader(quad_vs_bytes, None, Some(&mut quad_vs))
+            .context("creating the glass vertex shader")?;
+    }
+    let mut glass_ps = None;
+    unsafe {
+        device
+            .CreatePixelShader(glass_ps_bytes, None, Some(&mut glass_ps))
+            .context("creating the glass pixel shader")?;
+    }
+    let created = Arc::new(GlassPipelineCache {
+        quad_vs: quad_vs.context("no glass vertex shader")?,
+        glass_ps: glass_ps.context("no glass pixel shader")?,
+        params: create_params(device).context("creating the glass constant buffer")?,
+        sampler: create_sampler(device).context("creating the glass sampler")?,
+        blend_opaque: create_blend(device).context("creating the glass blend state")?,
+        raster: create_rasterizer(device).context("creating the glass rasterizer")?,
+    });
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    guard.retain(|(_, w)| w.strong_count() > 0);
+    if let Some((_, weak)) = guard.iter().find(|(k, _)| *k == key)
+        && let Some(hit) = weak.upgrade()
+    {
+        return Ok(hit);
+    }
+    guard.push((key, Arc::downgrade(&created)));
+    Ok(created)
 }
 
 /// The glass pass renderer. Owns its own D3D11 device when built with
@@ -148,14 +205,10 @@ struct Pipelines {
 pub struct GlassRenderer {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
-    pipelines: Pipelines,
-    params: ID3D11Buffer,
-    sampler: ID3D11SamplerState,
+    shared: Arc<GlassPipelineCache>,
     liquid: [f32; 4],
     light: [f32; 4],
     figma: [[f32; 4]; 7],
-    blend_opaque: ID3D11BlendState,
-    raster: ID3D11RasterizerState,
     /// Region-sized intermediates, recreated when the region size changes.
     /// The two blur intermediates are RGBA16F so the separable kernel is
     /// quantised once (at the composite) exactly like the CPU reference; the
@@ -207,27 +260,6 @@ fn cached_shader_bytecode() -> Result<(&'static [u8], &'static [u8])> {
     }
 }
 
-/// Creates the D3D11 shader objects from the cached DXBC bytecode.
-fn make_pipelines(device: &ID3D11Device) -> Result<Pipelines> {
-    let (quad_vs_bytes, glass_ps_bytes) = cached_shader_bytecode()?;
-    let mut quad_vs = None;
-    unsafe {
-        device
-            .CreateVertexShader(quad_vs_bytes, None, Some(&mut quad_vs))
-            .context("creating the glass vertex shader")?;
-    }
-    let mut glass_ps = None;
-    unsafe {
-        device
-            .CreatePixelShader(glass_ps_bytes, None, Some(&mut glass_ps))
-            .context("creating the glass pixel shader")?;
-    }
-    Ok(Pipelines {
-        quad_vs: quad_vs.context("no glass vertex shader")?,
-        glass_ps: glass_ps.context("no glass pixel shader")?,
-    })
-}
-
 impl GlassRenderer {
     /// Builds a renderer on its own hardware D3D11 device (tests, QA).
     pub fn new_own() -> Result<Self> {
@@ -241,22 +273,14 @@ impl GlassRenderer {
     }
 
     fn from_device_inner(device: ID3D11Device, context: ID3D11DeviceContext) -> Result<Self> {
-        let pipelines = make_pipelines(&device).context("creating the glass pipelines")?;
-        let params = create_params(&device).context("creating the glass constant buffer")?;
-        let sampler = create_sampler(&device).context("creating the glass sampler")?;
-        let blend_opaque = create_blend(&device).context("creating the glass blend state")?;
-        let raster = create_rasterizer(&device).context("creating the glass rasterizer")?;
+        let shared = shared_pipeline_cache(&device).context("creating the glass pipelines")?;
         Ok(Self {
             device,
             context,
-            pipelines,
-            params,
-            sampler,
+            shared,
             liquid: [0.0, 12.0, 0.0, 1.0],
             light: [0.25, 0.05, 0.0, 0.0],
             figma: [[0.0; 4]; 7],
-            blend_opaque,
-            raster,
             scratch: [None, None],
             output: None,
             scratch_size: (0, 0),
@@ -264,6 +288,15 @@ impl GlassRenderer {
             scene_cache: None,
             staging_cache: None,
         })
+    }
+
+    /// Drops the two RGBA16F blur scratch targets immediately to reclaim VRAM while idle.
+    /// Returns `true` if scratch targets were allocated.
+    pub fn release_scratch(&mut self) -> bool {
+        let had = self.scratch[0].is_some() || self.scratch[1].is_some();
+        self.scratch = [None, None];
+        self.scratch_size = (0, 0);
+        had
     }
 
     /// A normalized local light position and its energy.
@@ -631,13 +664,13 @@ impl GlassRenderer {
                 MinDepth: 0.0,
                 MaxDepth: 1.0,
             }]));
-            self.context.RSSetState(&self.raster);
+            self.context.RSSetState(&self.shared.raster);
             self.context
-                .OMSetBlendState(&self.blend_opaque, None, u32::MAX);
+                .OMSetBlendState(&self.shared.blend_opaque, None, u32::MAX);
             self.upload(params)?;
 
-            self.context.VSSetShader(&self.pipelines.quad_vs, None);
-            self.context.PSSetShader(&self.pipelines.glass_ps, None);
+            self.context.VSSetShader(&self.shared.quad_vs, None);
+            self.context.PSSetShader(&self.shared.glass_ps, None);
             self.context
                 .IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
             if let Some(view) = source {
@@ -645,7 +678,7 @@ impl GlassRenderer {
                     .PSSetShaderResources(0, Some(&[Some(view.clone())]));
             }
             self.context
-                .PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
+                .PSSetSamplers(0, Some(&[Some(self.shared.sampler.clone())]));
             self.context.Draw(4, 0);
             // Unbind to avoid a feedback loop on the next pass.
             self.context.PSSetShaderResources(0, Some(&[None]));
@@ -657,7 +690,7 @@ impl GlassRenderer {
         let bytes = params.to_bytes();
         unsafe {
             self.context.UpdateSubresource(
-                &self.params,
+                &self.shared.params,
                 0,
                 None,
                 bytes.as_ptr() as *const c_void,
@@ -665,9 +698,9 @@ impl GlassRenderer {
                 0,
             );
             self.context
-                .VSSetConstantBuffers(0, Some(&[Some(self.params.clone())]));
+                .VSSetConstantBuffers(0, Some(&[Some(self.shared.params.clone())]));
             self.context
-                .PSSetConstantBuffers(0, Some(&[Some(self.params.clone())]));
+                .PSSetConstantBuffers(0, Some(&[Some(self.shared.params.clone())]));
         }
         Ok(())
     }

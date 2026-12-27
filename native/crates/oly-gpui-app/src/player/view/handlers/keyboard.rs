@@ -72,12 +72,21 @@ impl PlayerView {
                 // up. A second Escape closes the panel itself.
                 if self.manual_search.open && self.picker_open && self.tool.panels().more_open {
                     self.close_manual_search_page();
-                } else if self.picker_open && self.tool.panels().more_open {
+                    self.picker_open = false;
+                } else if self.tool.panels().more_open
+                    && self.more_dock_page != crate::player::ui_v2::more_menu::MoreDockPage::Root
+                {
+                    self.more_dock_page = crate::player::ui_v2::more_menu::MoreDockPage::Root;
                     self.picker_open = false;
                     self.picker_locked = false;
+                    self.more_dock_scroll_x.set_target_position(0.0);
                 } else if self.tool.panels().more_open || self.tool.panels().volume_open {
                     self.tool.set_more_open(false);
                     self.close_volume_panel();
+                } else if self.cover_bar_open {
+                    self.cover_bar_open = false;
+                } else if self.mode_bar_open {
+                    self.mode_bar_open = false;
                 } else if self.last_fullscreen && self.settings_host.is_none() {
                     self.activate(Some(Hot::WindowFullscreen), 0.0, 0.0);
                 }

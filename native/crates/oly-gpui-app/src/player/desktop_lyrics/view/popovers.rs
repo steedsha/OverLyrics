@@ -23,25 +23,6 @@ impl DesktopLyricsView {
         );
     }
 
-    fn close_display_popover(&mut self, cx: &mut App) {
-        self.close_color_popover(cx);
-        Self::hide_side_slot(
-            &mut self.display_popover,
-            &self.bridge.display_popover_open,
-            Some(&self.bridge.display_popover_side),
-            cx,
-        );
-    }
-
-    fn close_orient_popover(&mut self, cx: &mut App) {
-        Self::hide_side_slot(
-            &mut self.orient_popover,
-            &self.bridge.orient_popover_open,
-            Some(&self.bridge.orient_popover_side),
-            cx,
-        );
-    }
-
     fn close_picker_popover(&mut self, cx: &mut App) {
         if self.bridge.reset_manual_search_ui_if_owned(PickerOwner::Desktop) {
             self.bridge.push(DesktopCommand::ClearManualSearch);
@@ -56,12 +37,13 @@ impl DesktopLyricsView {
 
     /// Hides all pooled popovers (`SW_HIDE`) for instant reuse on next open.
     pub(crate) fn hide_popovers(&mut self, cx: &mut App) {
-        self.close_orient_popover(cx);
-        self.close_display_popover(cx);
+        self.close_color_popover(cx);
         self.close_picker_popover(cx);
-        self.bridge.mark_volume_closed();
+        self.bridge.clear_color_closed();
+        self.bridge.clear_picker_closed();
+        self.bridge.clear_volume_closed();
         self.volume_popover.hide(cx);
-        self.bridge.mark_more_closed();
+        self.bridge.clear_more_closed();
         self.more_popover.hide(cx);
     }
 
@@ -80,8 +62,6 @@ impl DesktopLyricsView {
         self.bridge.mark_volume_closed();
         self.bridge.mark_more_closed();
         self.color_popover.destroy(cx);
-        self.display_popover.destroy(cx);
-        self.orient_popover.destroy(cx);
         self.picker_popover.destroy(cx);
         self.volume_popover.destroy(cx);
         self.more_popover.destroy(cx);
@@ -130,12 +110,18 @@ impl DesktopLyricsView {
                 let above_y = wy - pop_h - gap;
                 let space_below = (dy + dh - 8.0) - below_y;
                 let space_above = wy - gap - (dy + 8.0);
-                // Prefer below the lyrics window when room allows so the popover never covers lyrics;
-                // flip above the entire lyrics window when near the bottom edge.
-                let py = if space_below >= pop_h || space_below >= space_above {
-                    below_y
-                } else {
+                // Match toolbar side: upper half (toolbar at bottom) opens below; lower half (toolbar at top) opens above.
+                let prefer_below = self.bar_side_blend >= 0.5;
+                let py = if prefer_below {
+                    if space_below >= pop_h || space_below >= space_above {
+                        below_y
+                    } else {
+                        above_y
+                    }
+                } else if space_above >= pop_h || space_above >= space_below {
                     above_y
+                } else {
+                    below_y
                 };
                 (cx_a, py)
             }
@@ -195,20 +181,21 @@ impl DesktopLyricsView {
     pub(super) fn toggle_more_popover(&mut self, anchor: Box4, window: &mut Window, cx: &mut Context<Self>) {
         self.last_more_anchor = anchor;
         if self.more_popover.is_visible(cx) {
-            self.close_orient_popover(cx);
-            self.close_display_popover(cx);
+            self.close_color_popover(cx);
             self.close_picker_popover(cx);
             self.more_popover.hide(cx);
             return;
         }
         if self.bridge.was_more_recently_closed() {
-            self.close_orient_popover(cx);
-            self.close_display_popover(cx);
+            self.close_color_popover(cx);
             self.close_picker_popover(cx);
             return;
         }
         self.hide_popovers(cx);
-        let (pw, ph) = (264.0_f32 + POPOVER_ELASTIC_PAD * 2.0, 214.0_f32 + POPOVER_ELASTIC_PAD * 2.0);
+        let (pw, ph) = (
+            DESKTOP_MORE_ROOT_W + POPOVER_ELASTIC_PAD * 2.0,
+            DESKTOP_MORE_ROOT_H + POPOVER_ELASTIC_PAD * 2.0,
+        );
         let pos = self.open_popover_rect(anchor, pw, ph, window, cx);
         let dda = self.bridge.read_snapshot().display.desktop_refraction;
         let bridge = self.bridge.clone();
@@ -224,126 +211,10 @@ impl DesktopLyricsView {
         );
     }
 
-    fn open_orient_popover(
-        &mut self,
-        more_card_screen: Box4,
-        row_center_y_screen: f32,
-        toggle: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.close_display_popover(cx);
-        self.close_picker_popover(cx);
-        if self.orient_popover.is_visible(cx) {
-            if !toggle {
-                return;
-            }
-            self.close_orient_popover(cx);
-            return;
-        }
-        if toggle && self.bridge.was_orient_recently_closed() {
-            return;
-        }
-        let (card_w, card_h) = (132.0_f32, 114.0_f32);
-        let (pw, ph) = (card_w + POPOVER_ELASTIC_PAD * 2.0, card_h + POPOVER_ELASTIC_PAD * 2.0);
-        let sel_idx = match self.cfg.orientation {
-            DesktopOrientation::Horizontal => 0.0_f32,
-            DesktopOrientation::Vertical => 1.0_f32,
-            DesktopOrientation::Taskbar => 2.0_f32,
-        };
-        let (pos, side) = crate::player::ui_v2::side_popover_origin(
-            more_card_screen,
-            row_center_y_screen,
-            card_w,
-            card_h,
-            POPOVER_ELASTIC_PAD,
-            8.0 + sel_idx * 32.0 + 16.0,
-            false,
-            1,
-            window,
-            cx,
-        );
-        self.bridge.orient_popover_open.store(true, Ordering::SeqCst);
-        self.bridge.orient_popover_side.store(side, Ordering::SeqCst);
-        let dda = self.bridge.read_snapshot().display.desktop_refraction;
-        let bridge = self.bridge.clone();
-        self.orient_popover.show_or_spawn(
-            "OverLyrics Desktop Orientation",
-            pos,
-            (pw, ph),
-            dda,
-            false,
-            window,
-            cx,
-            move |_, cx| DesktopOrientPopover::new(bridge, cx),
-        );
-    }
-
-    fn open_display_popover(
-        &mut self,
-        more_card_screen: Box4,
-        row_center_y_screen: f32,
-        toggle: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.close_orient_popover(cx);
-        self.close_picker_popover(cx);
-        if self.display_popover.is_visible(cx) {
-            if !toggle {
-                return;
-            }
-            self.close_display_popover(cx);
-            return;
-        }
-        if toggle && self.bridge.was_display_recently_closed() {
-            return;
-        }
-        let (card_w, card_h) = (252.0_f32, 160.0_f32);
-        let (pw, ph) = (card_w + POPOVER_ELASTIC_PAD * 2.0, card_h + POPOVER_ELASTIC_PAD * 2.0);
-        let pref_l2: i8 = window
-            .display(cx)
-            .map(|d| {
-                let b = d.visible_bounds();
-                let dl = f32::from(b.origin.x);
-                let dr = dl + f32::from(b.size.width);
-                let right_room = dr - more_card_screen.right();
-                let left_room = more_card_screen.x - dl;
-                if right_room < card_w + 256.0 && left_room > right_room { -1 } else { 1 }
-            })
-            .unwrap_or(1);
-        let (pos, side) = crate::player::ui_v2::side_popover_origin(
-            more_card_screen,
-            row_center_y_screen,
-            card_w,
-            card_h,
-            POPOVER_ELASTIC_PAD,
-            26.0,
-            false,
-            pref_l2,
-            window,
-            cx,
-        );
-        self.bridge.display_popover_open.store(true, Ordering::SeqCst);
-        self.bridge.display_popover_side.store(side, Ordering::SeqCst);
-        let dda = self.bridge.read_snapshot().display.desktop_refraction;
-        let bridge = self.bridge.clone();
-        self.display_popover.show_or_spawn(
-            "OverLyrics Desktop Display",
-            pos,
-            (pw, ph),
-            dda,
-            false,
-            window,
-            cx,
-            move |_, cx| DesktopDisplayPopover::new(bridge, cx),
-        );
-    }
-
     fn open_color_popover(
         &mut self,
         parent_card_screen: Box4,
-        color_row_center_y_screen: f32,
+        _color_row_center_y_screen: f32,
         toggle: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -360,29 +231,17 @@ impl DesktopLyricsView {
         }
         let (card_w, card_h) = (240.0_f32, 214.0_f32);
         let (pw, ph) = (card_w + POPOVER_ELASTIC_PAD * 2.0, card_h + POPOVER_ELASTIC_PAD * 2.0);
-        let selected_row_center_in_card = if let Some(idx) = COLOR_PRESETS
-            .iter()
-            .position(|&(rgb_v, _)| rgb_v == self.cfg.text_color)
-        {
-            8.0 + idx as f32 * 32.0 + 16.0
-        } else {
-            8.0 + COLOR_PRESETS.len() as f32 * 32.0 + 6.0 + 16.0
-        };
-        let preferred_side = self.bridge.display_popover_side.load(Ordering::SeqCst);
-        let (pos, side) = crate::player::ui_v2::side_popover_origin(
+        let pos = crate::player::ui_v2::stacked_capsule_origin(
             parent_card_screen,
-            color_row_center_y_screen,
             card_w,
             card_h,
-            POPOVER_ELASTIC_PAD,
-            selected_row_center_in_card,
-            false,
-            preferred_side,
+            crate::player::ui_v2::DockAnchorAlign::Center,
+            true,
             window,
             cx,
         );
         self.bridge.color_popover_open.store(true, Ordering::SeqCst);
-        self.bridge.color_popover_side.store(side, Ordering::SeqCst);
+        self.bridge.color_popover_side.store(1, Ordering::SeqCst);
         let dda = self.bridge.read_snapshot().display.desktop_refraction;
         let bridge = self.bridge.clone();
         self.color_popover.show_or_spawn(
@@ -404,21 +263,24 @@ impl DesktopLyricsView {
         cx: &mut Context<Self>,
     ) {
         if self.picker_popover.is_visible(cx) {
+            self.bridge.clear_picker_closed();
             self.close_picker_popover(cx);
             return;
         }
-        self.close_orient_popover(cx);
-        self.close_display_popover(cx);
+        if self.bridge.was_picker_recently_closed() {
+            return;
+        }
+        self.close_color_popover(cx);
         self.last_picker_more_rect = more_card_screen;
         self.bridge.reset_manual_search_ui();
         self.bridge.picker_popover_open.store(true, Ordering::SeqCst);
         open_or_resize_lyrics_picker(
             &mut self.picker_popover,
-            "OverLyrics Desktop Lyrics Picker",
+            "OverLyrics Desktop Lyrics Search",
             &self.bridge,
             PickerHostTarget::Desktop,
             more_card_screen,
-            false,
+            true,
             window,
             cx,
         );
@@ -436,7 +298,7 @@ impl DesktopLyricsView {
         self.bridge.picker_popover_open.store(true, Ordering::SeqCst);
         open_or_resize_lyrics_picker(
             &mut self.picker_popover,
-            "OverLyrics Desktop Lyrics Picker",
+            "OverLyrics Desktop Lyrics Search",
             &self.bridge,
             PickerHostTarget::Desktop,
             self.last_picker_more_rect,
@@ -456,9 +318,11 @@ impl DesktopLyricsView {
         for act in self.bridge.drain_popover() {
             match act {
                 PopoverAction::SetOrientation(orient) => {
-                    self.hide_popovers(cx);
-                    self.set_orientation(orient, window, cx);
-                    break;
+                    if self.cfg.orientation != orient {
+                        self.hide_popovers(cx);
+                        self.set_orientation(orient, window, cx);
+                        break;
+                    }
                 }
                 PopoverAction::FontDelta(delta) => {
                     self.cfg.font_size = (self.cfg.font_size + delta).clamp(MIN_FONT, MAX_FONT);
@@ -484,18 +348,10 @@ impl DesktopLyricsView {
                     self.bridge
                         .push(DesktopCommand::SaveConfig(self.cfg.clone()));
                 }
-                PopoverAction::OpenOrientPopover(more_card_screen, row_center_y, toggle) => {
-                    self.open_orient_popover(more_card_screen, row_center_y, toggle, window, cx);
-                }
-                PopoverAction::CloseOrientPopover => {
-                    self.close_orient_popover(cx);
-                }
-                PopoverAction::OpenDisplayPopover(more_card_screen, row_center_y, toggle) => {
-                    self.open_display_popover(more_card_screen, row_center_y, toggle, window, cx);
-                }
-                PopoverAction::CloseDisplayPopover => {
-                    self.close_display_popover(cx);
-                }
+                PopoverAction::OpenOrientPopover(..)
+                | PopoverAction::CloseOrientPopover
+                | PopoverAction::OpenDisplayPopover(..)
+                | PopoverAction::CloseDisplayPopover => {}
                 PopoverAction::OpenColorPopover(parent_card_screen, color_row_center_y, toggle) => {
                     self.open_color_popover(parent_card_screen, color_row_center_y, toggle, window, cx);
                 }
@@ -516,12 +372,11 @@ impl DesktopLyricsView {
                 }
                 PopoverAction::DismissCascadeIfInactive => {
                     let any_active = self.more_popover.is_active(cx)
-                        || self.orient_popover.is_active(cx)
-                        || self.display_popover.is_active(cx)
                         || self.color_popover.is_active(cx)
                         || self.picker_popover.is_active(cx);
                     if !any_active {
                         self.hide_popovers(cx);
+                        self.bridge.mark_more_closed();
                     }
                 }
                 PopoverAction::CloseDesktop => {
@@ -547,24 +402,12 @@ impl DesktopLyricsView {
         false
     }
 
-    pub(super) fn prune_closed_popovers(&mut self, cx: &mut App) -> bool {
+    pub(super) fn prune_closed_popovers(&mut self, cx: &mut App) -> (bool, bool, bool) {
         let vol_vis = self.volume_popover.is_visible(cx);
         let more_vis = self.more_popover.is_visible(cx);
         if !more_vis {
-            self.close_orient_popover(cx);
-            self.close_display_popover(cx);
-            self.close_picker_popover(cx);
-        }
-        let orient_vis = self.orient_popover.is_visible(cx);
-        if !orient_vis {
-            self.bridge.orient_popover_open.store(false, Ordering::SeqCst);
-            self.bridge.orient_popover_side.store(0, Ordering::SeqCst);
-        }
-        let disp_vis = self.display_popover.is_visible(cx);
-        if !disp_vis {
-            self.bridge.display_popover_open.store(false, Ordering::SeqCst);
-            self.bridge.display_popover_side.store(0, Ordering::SeqCst);
             self.close_color_popover(cx);
+            self.close_picker_popover(cx);
         }
         let color_vis = self.color_popover.is_visible(cx);
         if !color_vis {
@@ -575,6 +418,6 @@ impl DesktopLyricsView {
         if !picker_vis {
             self.bridge.picker_popover_open.store(false, Ordering::SeqCst);
         }
-        vol_vis || more_vis || orient_vis || disp_vis || color_vis || picker_vis
+        (vol_vis || more_vis || color_vis || picker_vis, vol_vis, more_vis)
     }
 }

@@ -99,9 +99,9 @@ fn glass_roles_and_lens_preserve_optical_hierarchy() {
     let lens = FigmaGlassSpec::for_window_dda(WindowGlassStyle::Lens);
     let prism = FigmaGlassSpec::for_window_dda(WindowGlassStyle::Prism);
     assert_eq!(clear.frost_radius, 0.0);
-    assert!(frost.frost_radius > clear.frost_radius && frost.refraction == 0.0);
-    assert!(lens.frost_radius > frost.frost_radius && lens.refraction >= 0.99);
-    assert!(prism.dispersion > clear.dispersion && prism.splay >= 0.99);
+    assert!(frost.frost_radius > lens.frost_radius && frost.refraction < lens.refraction);
+    assert!(lens.refraction >= 0.99 && lens.depth > frost.depth);
+    assert!(prism.dispersion > clear.dispersion && prism.splay >= 0.70);
     for mode in [ThemeMode::Light, ThemeMode::Dark, ThemeMode::Clear] {
         let win = FigmaGlassSpec::for_role(GlassRole::Window, mode);
         let pop = FigmaGlassSpec::for_role(GlassRole::Popover, mode);
@@ -113,17 +113,22 @@ fn glass_roles_and_lens_preserve_optical_hierarchy() {
         assert!(modal.drop1_blur >= pop.drop1_blur);
     }
 
-    assert!(FigmaGlassSpec::for_role(GlassRole::Popover, ThemeMode::Dark).fill_alpha < -0.5);
+    let dark_pop_fill = FigmaGlassSpec::for_role(GlassRole::Popover, ThemeMode::Dark).fill_alpha;
+    assert!(
+        (-0.45..=-0.20).contains(&dark_pop_fill),
+        "dark popover glass should stay airy/translucent instead of opaque black: {dark_pop_fill}"
+    );
     assert!(FigmaGlassSpec::for_role(GlassRole::Popover, ThemeMode::Light).fill_alpha >= 0.34);
     assert!(FigmaGlassSpec::for_role(GlassRole::Window, ThemeMode::Clear).refraction >= 0.9);
-    // Stage 1 guardrail: main-window DDA glass must stay on the neutral Clear base (negative fill).
+    // Main-window DDA glass must stay on the neutral dark-clear base (negative fill) with 0 corner smoothing.
     for (style, expected) in [
-        (WindowGlassStyle::Clear, -0.10),
-        (WindowGlassStyle::Frost, -0.18),
-        (WindowGlassStyle::Lens, -0.14),
-        (WindowGlassStyle::Prism, -0.08),
+        (WindowGlassStyle::Clear, -0.30),
+        (WindowGlassStyle::Frost, -0.26),
+        (WindowGlassStyle::Lens, -0.20),
+        (WindowGlassStyle::Prism, -0.18),
     ] {
         let spec = FigmaGlassSpec::for_window_dda(style);
+        assert_eq!(spec.corner_smoothing, 0.0);
         assert!(
             (spec.fill_alpha - expected).abs() < 0.001,
             "{style:?} fill_alpha drifted to {}",
@@ -221,4 +226,40 @@ fn frosted_blur_keeps_full_resolution_and_clear_releases_scratch() {
     assert_eq!(renderer.scratch_size, (0, 0));
     let out = renderer.read_output(region).expect("read full-res output");
     assert_eq!(out.len(), (region.0 * region.1 * 4) as usize);
+}
+
+#[test]
+fn asymmetric_popover_shadow_has_no_horizontal_midline_seam() {
+    let mut renderer = GlassRenderer::new_own().expect("d3d11 device");
+    // Asymmetric top/bottom padding mirroring OVERLAY_PAD_TOP (16) vs OVERLAY_PAD_BOT (36).
+    let region = (272u32, 260u32);
+    let scene = vec![200u8; (region.0 * region.1 * 4) as usize];
+    let panel = Rect {
+        left: 28.0,
+        top: 16.0,
+        width: 216.0,
+        height: 208.0,
+    };
+    let spec = FigmaGlassSpec::for_role(GlassRole::Popover, ThemeMode::Clear);
+    renderer.set_figma_glass(Some(spec), 1.0);
+    let mut mat = Material::popover_clear();
+    mat.blur_px = spec.frost_radius as f64;
+    mat.radius = 16.0;
+    renderer
+        .render(&GlassRequest {
+            material: &mat,
+            panel,
+            region,
+            scene: &scene,
+        })
+        .expect("render asymmetric popover shadow");
+    let out = renderer.read_output(region).expect("read output");
+    let mid_y = (panel.top + panel.height * 0.5) as u32;
+    let sample_x = 14u32; // inside left outer shadow margin
+    let alpha_above = out[((mid_y - 2) * region.0 + sample_x) as usize * 4 + 3] as i32;
+    let alpha_below = out[((mid_y + 2) * region.0 + sample_x) as usize * 4 + 3] as i32;
+    assert!(
+        (alpha_above - alpha_below).abs() <= 2,
+        "expected smooth outer shadow across midline, got above={alpha_above}, below={alpha_below}"
+    );
 }

@@ -13,11 +13,24 @@ use windows::Win32::Graphics::Direct3D::Fxc::{
 };
 #[cfg(not(oly_precompiled_shaders))]
 use windows::Win32::Graphics::Direct3D::{ID3DBlob, ID3DInclude};
+use windows::core::Interface;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_CONSTANT_BUFFER, D3D11_BUFFER_DESC, D3D11_CPU_ACCESS_WRITE,
     D3D11_MAP_WRITE_DISCARD, D3D11_MAPPED_SUBRESOURCE, D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC,
     ID3D11Buffer, ID3D11Device, ID3D11DeviceContext,
 };
+use windows::Win32::Graphics::Dxgi::IDXGIDevice3;
+
+/// Flushes pending deferred D3D11 releases and asks DXGI to trim driver-retained
+/// internal memory slabs. Call only on idle/transition/hide boundaries, never per frame.
+pub fn flush_and_trim(device: &ID3D11Device, context: &ID3D11DeviceContext) {
+    unsafe {
+        context.Flush();
+        if let Ok(dxgi) = device.cast::<IDXGIDevice3>() {
+            dxgi.Trim();
+        }
+    }
+}
 
 pub(crate) fn create_constant_buffer(
     device: &ID3D11Device,

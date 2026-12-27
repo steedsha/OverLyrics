@@ -7,18 +7,9 @@ pub(super) struct PanelFrameState {
     pub(super) settings_paint: Option<settings::Presentation>,
     pub(super) picker_candidates: Vec<PickerEntry>,
     pub(super) manual_search_entries: Vec<PickerEntry>,
-    pub(super) more_has_tiles: bool,
-    pub(super) more_lyrics_summary: String,
-    pub(super) more_cover_summary: String,
-    pub(super) show_cover_row: bool,
-    pub(super) show_media: bool,
-    pub(super) show_wallpaper: bool,
-    pub(super) active_mode_u8: u8,
-    pub(super) mode_well_rect: Box4,
-    pub(super) mode_lens_rect: Box4,
-    pub(super) mode_swell: f32,
-    pub(super) mode_content_alpha: f32,
-    pub(super) hover_wait_cover: bool,
+    pub(super) more_dock: Option<crate::player::ui_v2::more_menu::MoreDockLayout>,
+    pub(super) compact_search: Option<crate::player::ui_v2::more_menu::CompactSearchLayout>,
+    pub(super) active_mode_u8: Option<u8>,
     pub(super) translation_pending: bool,
 }
 
@@ -28,6 +19,7 @@ impl PlayerView {
         &mut self,
         m: &model::Metrics,
         chrome: &Chrome,
+        island_plan: Option<(Box4, f32)>,
         render_mode: Mode,
         render_fullscreen: bool,
         overlay_uses_gpu_glass: bool,
@@ -42,10 +34,16 @@ impl PlayerView {
             self.picker_open = false;
             self.picker_locked = false;
             self.cover_hover_enter_ms = None;
+            self.more_dock_page = crate::player::ui_v2::more_menu::MoreDockPage::Root;
+            self.more_dock_scroll_x.set_position(0.0);
+            self.more_dock_scroll_x.set_target_position(0.0);
+            self.more_dock_max_scroll_x = 0.0;
             self.close_manual_search_page();
         }
-        let picker_open = self.tool.panels().more_open && self.more_open_sub();
-        // Side-by-side layout: keep the More menu visible next to its secondary panel.
+        let picker_open = self.tool.panels().more_open
+            && self.more_open_sub()
+            && self.manual_search.open
+            && self.picker_kind == PickerKind::Lyrics;
         if more_open || picker_open {
             self.panel_motion[1] = PanelMotion::default();
         }
@@ -57,6 +55,20 @@ impl PlayerView {
         self.panel_motion[1].step(volume_open, dt);
         self.panel_motion[2].step(picker_open, dt);
         self.panel_motion[3].step(self.settings.open, dt);
+        self.more_dock_expand = model::step_opacity(
+            self.more_dock_expand,
+            if more_open { 1.0 } else { 0.0 },
+            dt,
+            if more_open { 210.0 } else { 170.0 },
+            false,
+        );
+        if !more_open && self.more_dock_expand <= 0.01 {
+            self.more_dock_width_spring.set_position(0.0);
+            self.more_dock_width_spring.set_target_position(0.0);
+            self.more_dock_rect = None;
+            self.more_dock_strip_rect = None;
+            self.more_dock_strip_drag = None;
+        }
         if let Some(grab) = self.dropdown_scroll_drag {
             if !oly_ui::win32_window::is_left_mouse_down() {
                 self.dropdown_scroll_drag = None;
@@ -85,7 +97,9 @@ impl PlayerView {
         if refresh_searching {
             self.picker_refresh_spinning = true;
         }
-        if !picker_open && !refresh_searching {
+        let lyrics_dock_visible = self.more_dock_expand > 0.01
+            && self.more_dock_page == crate::player::ui_v2::more_menu::MoreDockPage::Lyrics;
+        if !picker_open && !lyrics_dock_visible && !refresh_searching {
             self.picker_refresh_angle = 0.0;
             self.picker_refresh_spinning = false;
         } else if self.picker_refresh_spinning || self.picker_refresh_angle > 0.0 {
@@ -114,203 +128,123 @@ impl PlayerView {
 
         let mut panels: Vec<PlanPanel> = Vec::new();
         let panel_radius = if self.settings_host.is_some() {
-            self.display.corner_radius.clamp(12.0, 22.0)
+            crate::player::ui_v2::settings_corner_radius(self.display.corner_radius)
         } else {
-            self.display.corner_radius.clamp(8.0, 28.0)
+            self.display.corner_radius.clamp(12.0, 24.0)
         };
         let viewport = (m.win_w as f64, m.win_h as f64);
-        let current_window_mode: u8 = if window.is_fullscreen() {
-            3
-        } else {
-            match self.tool.mode().unwrap_or(Mode::Window) {
-                Mode::Mini | Mode::Album => 0,
-                Mode::Lyrics => 1,
-                _ => 2,
-            }
+        let active_mode_u8: Option<u8> = match render_mode {
+            Mode::Mini => Some(0),
+            Mode::Lyrics => Some(1),
+            Mode::Window => Some(2),
+            Mode::Album => None,
         };
-        let mut active_mode_u8 = self.staged_mode.unwrap_or(current_window_mode);
-        let mut mode_well_rect = Box4::default();
-        let mut mode_lens_rect = Box4::default();
-        let mut mode_swell = 0.0;
-        let mut mode_content_alpha = 1.0_f32;
-        let show_cover_row = render_mode != Mode::Album;
-        if !show_cover_row && self.picker_open && self.picker_kind == PickerKind::Cover {
+        let _ = render_fullscreen;
+        if self.picker_open && self.picker_kind == PickerKind::Cover {
             self.picker_open = false;
         }
         let show_media = self.has_multiple_media_sessions();
-        let show_wallpaper = self.settings_host.is_none()
-            && (render_mode == Mode::Window || render_fullscreen);
-        let more_has_tiles = show_wallpaper && m.win_h >= 360.0;
-        let more_row_count = if more_has_tiles {
-            3 + usize::from(show_cover_row) + usize::from(show_media)
-        } else {
-            4 + usize::from(show_cover_row) + usize::from(show_wallpaper) + usize::from(show_media)
-        };
-        let (more_lyrics_summary, more_cover_summary) = if self.panel_motion[0].visible() {
-            let lyr = self.lyrics_menu_summary();
-            let cov = if !self.display.show_cover {
-                "已隐藏".to_string()
+        if !show_media
+            && self.more_dock_page == crate::player::ui_v2::more_menu::MoreDockPage::Media
+        {
+            self.more_dock_page = crate::player::ui_v2::more_menu::MoreDockPage::Root;
+            self.picker_kind = PickerKind::Lyrics;
+        }
+        let dock_visible = self.more_dock_expand > 0.01 && chrome.more.w > 0.0 && chrome.more.h > 0.0;
+        let picker_candidates = if dock_visible {
+            if self.more_dock_page == crate::player::ui_v2::more_menu::MoreDockPage::Media {
+                self.candidates_for(PickerKind::Media)
             } else {
-                format!(
-                    "{} · {}",
-                    if self.display.motion_cover { "动态" } else { "静态" },
-                    if self.display.cover_layout == model::CoverLayout::Classic {
-                        "经典"
-                    } else {
-                        "融合"
-                    }
-                )
-            };
-            (lyr, cov)
+                self.candidates_for(PickerKind::Lyrics)
+            }
         } else {
-            (String::new(), String::new())
+            Vec::new()
         };
+        let has_track = self.live.as_ref().is_some_and(|l| l.model.packet.is_some())
+            || self.doc.is_some();
         let mut more_anchor_rect: Option<GlassRect> = None;
-        let mut cover_row_center_y: f64 = 0.0;
-        let mut hover_wait_cover = false;
-        if self.panel_motion[0].visible() {
-            let size = input::more_size_layout(m.win_h, more_row_count, more_has_tiles);
-            let (mut rect, side) = self.panel_rect(chrome.more, size, viewport);
-            if side == Side::Above && self.display.show_progress && chrome.progress.h > 0.0 {
-                let max_bot = chrome.progress.y as f64 - 10.0;
-                if rect.top + rect.height > max_bot {
-                    rect.top = (max_bot - rect.height).max(8.0);
-                }
+        let mut more_dock: Option<crate::player::ui_v2::more_menu::MoreDockLayout> = None;
+        let mut compact_search: Option<crate::player::ui_v2::more_menu::CompactSearchLayout> = None;
+        let dock_show_ai = self.more_dock_page
+            == crate::player::ui_v2::more_menu::MoreDockPage::Lyrics
+            && picker_candidates
+                .iter()
+                .find(|c| c.selected)
+                .is_some_and(|c| !c.has_translation && !c.smart_translation_key.is_empty());
+        if dock_visible {
+            use crate::player::ui_v2::more_menu::{compute_more_dock_layout, MoreDockPage};
+            let target_layout = compute_more_dock_layout(
+                self.more_dock_page,
+                chrome.more,
+                m.win_w,
+                m.win_h,
+                self.more_dock_expand,
+                None,
+                show_media,
+                picker_candidates.len(),
+                has_track,
+                dock_show_ai,
+                self.manual_search.open,
+                self.more_dock_scroll_x.position() as f32,
+            );
+            if self.more_dock_width_spring.position() <= 1.0 {
+                self.more_dock_width_spring
+                    .set_position(target_layout.full_width as f64);
+                self.more_dock_width_spring
+                    .set_target_position(target_layout.full_width as f64);
+            } else {
+                self.more_dock_width_spring
+                    .set_target_position(target_layout.full_width as f64);
+                self.more_dock_width_spring.update(dt / 1000.0);
             }
-            let presentation = &self.panel_motion[0];
-            rect.top +=
-                (if side == Side::Above { 1.0 } else { -1.0 }) * presentation.offset() as f64;
+            let clamped_scroll_t = (self.more_dock_scroll_x.target() as f32)
+                .clamp(0.0, target_layout.max_scroll_x);
+            self.more_dock_scroll_x
+                .set_target_position(clamped_scroll_t as f64);
+            self.more_dock_scroll_x.update(dt / 1000.0);
+            let scroll_x = (self.more_dock_scroll_x.position() as f32)
+                .clamp(0.0, target_layout.max_scroll_x);
+            let layout = compute_more_dock_layout(
+                self.more_dock_page,
+                chrome.more,
+                m.win_w,
+                m.win_h,
+                self.more_dock_expand,
+                Some(self.more_dock_width_spring.position() as f32),
+                show_media,
+                picker_candidates.len(),
+                has_track,
+                dock_show_ai,
+                self.manual_search.open,
+                scroll_x,
+            );
+            self.more_dock_max_scroll_x = layout.max_scroll_x;
+            self.more_dock_rect = Some(layout.bar);
+            self.more_dock_strip_rect =
+                matches!(layout.page, MoreDockPage::Lyrics | MoreDockPage::Media)
+                    .then_some(layout.strip_clip);
+            let rect = GlassRect {
+                left: layout.bar.x as f64,
+                top: layout.bar.y as f64,
+                width: layout.bar.w as f64,
+                height: layout.bar.h as f64,
+            };
             more_anchor_rect = Some(rect);
-            if show_cover_row {
-                let r = Box4::new(
-                    rect.left as f32,
-                    rect.top as f32,
-                    rect.width as f32,
-                    rect.height as f32,
-                );
-                let cover_r = input::more_row_rect(r, 2, more_row_count, more_has_tiles);
-                cover_row_center_y = cover_r.centre().1 as f64;
-                if more_open && !self.picker_locked {
-                    let over_cover = self.cursor.is_some_and(|(mx, my)| cover_r.contains(mx, my));
-                    let over_sub = self
-                        .last_cover_sub_rect
-                        .zip(self.cursor)
-                        .is_some_and(|(sub, (mx, my))| sub.contains(mx, my));
-                    // Safe bridge corridor spanning the gap between the trigger row and submenu
-                    // (both side-by-side and stacked-above on narrow Lyrics viewports).
-                    let in_corridor = self
-                        .last_cover_sub_rect
-                        .zip(self.cursor)
-                        .is_some_and(|(sub, (mx, my))| {
-                            if sub.bottom() <= r.y + 2.0 {
-                                let cx0 = r.x.min(sub.x) - 4.0;
-                                let cx1 = r.right().max(sub.right()) + 4.0;
-                                let cy0 = sub.bottom() - 4.0;
-                                let cy1 = cover_r.bottom() + 4.0;
-                                mx >= cx0 && mx <= cx1 && my >= cy0 && my <= cy1
-                            } else {
-                                let gx0 = r.right().min(sub.right()) - 2.0;
-                                let gx1 = r.x.max(sub.x) + 2.0;
-                                let (cx0, cx1) = (gx0.min(gx1), gx0.max(gx1));
-                                let cy0 = cover_r.y.min(sub.y) - 6.0;
-                                let cy1 = cover_r.bottom().max(sub.bottom()) + 6.0;
-                                mx >= cx0 && mx <= cx1 && my >= cy0 && my <= cy1
-                            }
-                        });
-                    let cover_open = self.picker_open && self.picker_kind == PickerKind::Cover;
-                    if over_cover {
-                        self.cover_hover_leave_ms = None;
-                        let entered = *self.cover_hover_enter_ms.get_or_insert(now);
-                        if now - entered >= 90.0 {
-                            if !cover_open {
-                                self.picker_kind = PickerKind::Cover;
-                                self.picker_open = true;
-                            }
-                        } else {
-                            hover_wait_cover = true;
-                        }
-                    } else if cover_open && (over_sub || in_corridor) {
-                        self.cover_hover_enter_ms = None;
-                        self.cover_hover_leave_ms = None;
-                    } else {
-                        self.cover_hover_enter_ms = None;
-                        if cover_open {
-                            let left_at = *self.cover_hover_leave_ms.get_or_insert(now);
-                            if now - left_at >= 220.0 {
-                                self.picker_open = false;
-                                self.cover_hover_leave_ms = None;
-                                self.last_cover_sub_rect = None;
-                            } else {
-                                hover_wait_cover = true;
-                            }
-                        } else {
-                            self.cover_hover_leave_ms = None;
-                        }
-                    }
-                } else {
-                    self.cover_hover_leave_ms = None;
-                }
-            }
-            let content_alpha = presentation.content_alpha();
-            let surface_alpha = presentation.surface_alpha();
-            mode_content_alpha = content_alpha;
-            let cell_w = (size.0 as f32 - 16.0) / 4.0;
-            let mode_held = matches!(self.pressed, Some(Hot::MenuMode(_)));
-            let target_mode_u8 = if mode_held {
-                current_window_mode
-            } else {
-                self.staged_mode.unwrap_or(current_window_mode)
-            };
-            self.mode_lens.step(
-                target_mode_u8 as f32 * cell_w + 4.0,
-                (cell_w - 8.0).max(16.0),
-                mode_held,
-                dt,
-            );
-            if !mode_held {
-                if let Some(staged) = self.staged_mode {
-                    if self.mode_lens.settled_near_target() {
-                        self.staged_mode = None;
-                        if staged != current_window_mode {
-                            self.pending_mode = Some(staged);
-                        }
-                    }
-                }
-            }
-            let base_well = Box4::new(
-                rect.left as f32 + 8.0,
-                rect.top as f32 + 8.0,
-                rect.width as f32 - 16.0,
-                34.0,
-            );
-            mode_well_rect = self.mode_lens.well_rect(base_well);
-            mode_lens_rect = self.mode_lens.rect(
-                rect.left as f32 + 8.0,
-                rect.top as f32 + 11.0,
-                28.0,
-                Feedback::default(),
-            );
-            mode_swell = self.mode_lens.swell();
-            let track_x = rect.left as f32 + 8.0;
-            let visual_slot = (((mode_lens_rect.centre().0 - track_x) / cell_w).floor() as i32)
-                .clamp(0, 3) as u8;
-            active_mode_u8 = if mode_held || self.mode_lens.pending() || self.staged_mode.is_some()
-            {
-                visual_slot
-            } else {
-                current_window_mode
-            };
-            let more_radius = (size.1 as f32 * 0.45).min(24.0);
+            let surface_alpha = (self.more_dock_expand * 1.65).clamp(0.0, 1.0);
+            let content_alpha = ((self.more_dock_expand - 0.14) / 0.86).clamp(0.0, 1.0);
+            let more_radius = layout.bar.h * 0.5;
             let more_glass = if overlay_uses_gpu_glass {
-                crate::player::ui_v2::ensure_overlay_glass(
+                crate::player::ui_v2::ensure_overlay_glass_bucketed(
                     &mut self.glass.more,
                     window,
-                    size.0 as f32,
-                    size.1 as f32,
+                    layout.bar.w,
+                    layout.bar.h,
+                    layout.full_width.max(layout.bar.w),
+                    layout.bar.h.max(62.0),
                     more_radius,
                     scale,
                     oly_ui::glass::GlassRole::Popover,
-                    self.display.theme_mode.to_ui(),
+                    self.display.theme_mode.overlay_mode().to_ui(),
                     surface_alpha,
                 )
             } else {
@@ -327,63 +261,145 @@ impl PlayerView {
                     rect,
                     glass: more_glass,
                 });
-                if more_open {
-                    let r = Box4::new(
-                        rect.left as f32,
-                        rect.top as f32,
-                        rect.width as f32,
-                        rect.height as f32,
-                    );
-                    let row_count = more_row_count;
-                    for i in 0..4 {
-                        hot.push((Hot::MenuMode(i), input::mode_rect(r, i)));
+            }
+            if let Some(tb) = layout.tools_bar {
+                let tb_rect = GlassRect {
+                    left: tb.x as f64,
+                    top: tb.y as f64,
+                    width: tb.w as f64,
+                    height: tb.h as f64,
+                };
+                let tools_glass = if overlay_uses_gpu_glass {
+                    crate::player::ui_v2::ensure_overlay_glass_bucketed(
+                        &mut self.glass.more_tools,
+                        window,
+                        tb.w,
+                        tb.h,
+                        tb.w,
+                        tb.h,
+                        tb.h * 0.5,
+                        scale,
+                        oly_ui::glass::GlassRole::Popover,
+                        self.display.theme_mode.overlay_mode().to_ui(),
+                        surface_alpha,
+                    )
+                } else {
+                    if let Some(mut old) = self.glass.more_tools.take() {
+                        old.destroy(window);
                     }
-                    if more_has_tiles {
-                        hot.push((Hot::MoreTile(0), input::more_tile_rect(r, 0)));
-                        hot.push((Hot::MoreTile(1), input::more_tile_rect(r, 1)));
+                    None
+                };
+                if !overlay_uses_gpu_glass || tools_glass.is_some() {
+                    panels.push(PlanPanel {
+                        content_alpha,
+                        surface_alpha,
+                        kind: PanelKind::MoreTools,
+                        rect: tb_rect,
+                        glass: tools_glass,
+                    });
+                }
+            }
+            if more_open && self.more_dock_expand > 0.45 {
+                if layout.page == MoreDockPage::Root {
+                    hot.push((Hot::MoreDockClose, layout.close_or_back));
+                    for &(id, r) in &layout.root_items {
+                        if id == 0 && !self.sync.enabled() {
+                            continue;
+                        }
+                        hot.push((Hot::MoreDockItem(id), r));
                     }
-                    for i in 1..row_count {
-                        hot.push((
-                            Hot::MoreRow(i as u8),
-                            input::more_row_rect(r, i as u8, row_count, more_has_tiles),
-                        ));
-                    }
-                    if self.sync.enabled() {
-                        hot.push((
-                            Hot::SyncMinus,
-                            input::more_sync_rect(r, false, row_count, more_has_tiles),
-                        ));
-                        hot.push((
-                            Hot::SyncPlus,
-                            input::more_sync_rect(r, true, row_count, more_has_tiles),
-                        ));
+                } else {
+                    hot.push((Hot::MoreDockBack, layout.close_or_back));
+                    match layout.page {
+                        MoreDockPage::Sync => {
+                            if self.sync.enabled() {
+                                hot.push((Hot::SyncMinus, layout.sync_minus));
+                                hot.push((Hot::SyncPlus, layout.sync_plus));
+                                if self.sync.offset_ms() != 0 {
+                                    hot.push((Hot::SyncReset, layout.sync_value));
+                                }
+                            }
+                        }
+                        MoreDockPage::Lyrics | MoreDockPage::Media => {
+                            let clip = layout.strip_clip;
+                            for (i, &r) in layout.strip_items.iter().enumerate() {
+                                let x0 = r.x.max(clip.x);
+                                let x1 = r.right().min(clip.right());
+                                if x1 - x0 >= 8.0 {
+                                    hot.push((
+                                        Hot::Candidate(i),
+                                        Box4::new(x0, r.y, x1 - x0, r.h),
+                                    ));
+                                }
+                            }
+                            if layout.can_scroll_prev {
+                                if let Some(pb) = layout.scroll_prev_btn {
+                                    hot.push((Hot::MoreDockScrollPrev, pb));
+                                }
+                            }
+                            if layout.can_scroll_next {
+                                if let Some(nb) = layout.scroll_next_btn {
+                                    hot.push((Hot::MoreDockScrollNext, nb));
+                                }
+                            }
+                            if let Some(fb) = layout.empty_folder_btn {
+                                hot.push((Hot::PickerPickFolder, fb));
+                            }
+                            if let Some(ab) = layout.ai_btn {
+                                hot.push((Hot::DockAiTranslate, ab));
+                            }
+                            if let Some(sb) = layout.search_btn {
+                                hot.push((Hot::PickerSearchOpen, sb));
+                            }
+                            if let Some(ib) = layout.import_btn {
+                                hot.push((Hot::PickerImport, ib));
+                            }
+                            if let Some(rb) = layout.refresh_btn {
+                                hot.push((Hot::PickerRefresh, rb));
+                            }
+                        }
+                        MoreDockPage::Root => {}
                     }
                 }
             }
-        } else if let Some(staged) = self.staged_mode.take() {
-            if staged != current_window_mode {
-                self.pending_mode = Some(staged);
-            }
+            more_dock = Some(layout);
         }
         if self.panel_motion[1].visible() {
             let size = (264.0, 72.0);
-            let (mut rect, side) = place_popover(
-                GlassRect {
-                    left: chrome.volume.x as f64,
-                    top: chrome.volume.y as f64,
-                    width: chrome.volume.w as f64,
-                    height: chrome.volume.h as f64,
-                },
-                size,
-                viewport,
-                Some(Side::Above),
-            );
+            // When anchored to the top no-cover island (or near the top edge), drop the volume
+            // popover cleanly below the island instead of forcing `Side::Above` and clamping onto it.
+            let (vol_anchor, vol_side) = if let Some((ir, _)) = island_plan {
+                (
+                    GlassRect {
+                        left: chrome.volume.x as f64,
+                        top: ir.y as f64,
+                        width: chrome.volume.w as f64,
+                        height: ir.h as f64,
+                    },
+                    Some(Side::Below),
+                )
+            } else {
+                let fits_above = (chrome.volume.y as f64) - 8.0 - size.1 >= 8.0;
+                (
+                    GlassRect {
+                        left: chrome.volume.x as f64,
+                        top: chrome.volume.y as f64,
+                        width: chrome.volume.w as f64,
+                        height: chrome.volume.h as f64,
+                    },
+                    Some(if fits_above { Side::Above } else { Side::Below }),
+                )
+            };
+            let (mut rect, side) = place_popover(vol_anchor, size, viewport, vol_side);
             let presentation = &self.panel_motion[1];
             rect.top +=
                 (if side == Side::Above { 1.0 } else { -1.0 }) * presentation.offset() as f64;
             let content_alpha = presentation.content_alpha();
             let surface_alpha = presentation.surface_alpha();
-            let vol_radius = (size.1 as f32 * 0.45).min(24.0);
+            let vol_radius = crate::player::ui_v2::popover_radius_for_height(
+                size.1 as f32,
+                crate::player::ui_v2::MAIN_POPOVER_RADIUS,
+            );
             let vol_glass = if overlay_uses_gpu_glass {
                 crate::player::ui_v2::ensure_overlay_glass(
                     &mut self.glass.volume,
@@ -393,7 +409,7 @@ impl PlayerView {
                     vol_radius,
                     scale,
                     oly_ui::glass::GlassRole::Popover,
-                    self.display.theme_mode.to_ui(),
+                    self.display.theme_mode.overlay_mode().to_ui(),
                     surface_alpha,
                 )
             } else {
@@ -423,81 +439,65 @@ impl PlayerView {
                 }
             }
         }
-        let picker_candidates = if self.panel_motion[2].visible()
-            && self.picker_kind != PickerKind::Cover
-            && !(self.picker_kind == PickerKind::Lyrics && self.manual_search.open)
-        {
-            self.candidates()
-        } else {
-            Vec::new()
-        };
-        let manual_search_entries = if self.panel_motion[2].visible()
-            && self.picker_kind == PickerKind::Lyrics
-            && self.manual_search.open
-        {
+        let manual_search_entries = if self.panel_motion[2].visible() {
             self.manual_search_entries()
         } else {
             Vec::new()
         };
         if self.panel_motion[2].visible() {
-            let is_cover = self.picker_kind == PickerKind::Cover;
-            let is_manual_search =
-                self.picker_kind == PickerKind::Lyrics && self.manual_search.open;
-            let list = &picker_candidates;
-            let visible_rows = if is_manual_search {
-                manual_search_entries.len().clamp(1, 4)
-            } else {
-                self.picker_locked_rows
-                    .filter(|_| self.picker_refresh_active)
-                    .unwrap_or_else(|| list.len().clamp(1, 4))
-            };
-            let size = if is_cover {
-                (
-                    268.0_f64.min(viewport.0 - 16.0),
-                    (2.0 * COVER_SWITCH_PAD_Y as f64 + 3.0 * COVER_SWITCH_ROW as f64 - 4.0)
-                        .min(viewport.1 - 16.0),
-                )
-            } else {
-                let (cw, ch) = lyrics_picker_card_size(is_manual_search, visible_rows);
-                (
-                    (cw as f64).min(viewport.0 - 16.0),
-                    (ch as f64).min(viewport.1 - 16.0),
-                )
-            };
-            let (mut rect, side) = if let Some(anchor) = more_anchor_rect {
-                (
-                    Self::side_panel_rect(anchor, size, viewport, cover_row_center_y, !is_cover),
-                    Side::Above,
-                )
-            } else {
-                self.panel_rect(chrome.more, size, viewport)
+            use crate::player::ui_v2::more_menu::{
+                compute_compact_search_layout, COMPACT_SEARCH_ROW_H,
             };
             let presentation = &self.panel_motion[2];
-            rect.top +=
-                (if side == Side::Above { 1.0 } else { -1.0 }) * presentation.offset() as f64;
-            if is_cover {
-                self.last_cover_sub_rect = Some(Box4::new(
-                    rect.left as f32,
-                    rect.top as f32,
-                    rect.width as f32,
-                    rect.height as f32,
-                ));
-            } else {
-                self.last_cover_sub_rect = None;
-            }
             let content_alpha = presentation.content_alpha();
             let surface_alpha = presentation.surface_alpha();
-            let picker_radius = (size.1 as f32 * 0.45).min(24.0);
+            let anchor_box = more_anchor_rect
+                .map(|a| Box4::new(a.left as f32, a.top as f32, a.width as f32, a.height as f32))
+                .unwrap_or(chrome.more);
+            let expand_right = more_dock
+                .as_ref()
+                .map(|d| d.expand_right)
+                .unwrap_or_else(|| chrome.more.centre().0 < m.win_w * 0.5);
+            let mut cs = compute_compact_search_layout(
+                anchor_box,
+                expand_right,
+                m.win_w,
+                m.win_h,
+                manual_search_entries.len(),
+                self.manual_search.searching,
+                self.manual_search.submitted,
+            );
+            let dy = if cs.rect.y < anchor_box.y {
+                presentation.offset()
+            } else {
+                -presentation.offset()
+            };
+            cs.rect.y += dy;
+            cs.input_rect.y += dy;
+            cs.submit_rect.y += dy;
+            if let Some(lr) = cs.list_rect.as_mut() {
+                lr.y += dy;
+            }
+            compact_search = Some(cs);
+            let rect = GlassRect {
+                left: cs.rect.x as f64,
+                top: cs.rect.y as f64,
+                width: cs.rect.w as f64,
+                height: cs.rect.h as f64,
+            };
+            self.last_cover_sub_rect = None;
             let picker_glass = if overlay_uses_gpu_glass {
-                crate::player::ui_v2::ensure_overlay_glass(
+                crate::player::ui_v2::ensure_overlay_glass_bucketed(
                     &mut self.glass.picker,
                     window,
-                    size.0 as f32,
-                    size.1 as f32,
-                    picker_radius,
+                    cs.rect.w,
+                    cs.rect.h,
+                    cs.rect.w,
+                    cs.rect.h,
+                    cs.radius,
                     scale,
                     oly_ui::glass::GlassRole::Popover,
-                    self.display.theme_mode.to_ui(),
+                    self.display.theme_mode.overlay_mode().to_ui(),
                     surface_alpha,
                 )
             } else {
@@ -514,102 +514,34 @@ impl PlayerView {
                     rect,
                     glass: picker_glass,
                 });
-                let ms_cap = (((rect.height as f32 - MANUAL_SEARCH_HEADER) / VERSION_ROW).floor()
-                    as usize)
-                    .clamp(1, 5);
-                if is_manual_search {
-                    let max_ms =
-                        manual_search_entries.len().saturating_sub(ms_cap) as f32 * VERSION_ROW;
-                    let clamped_t =
-                        (self.manual_search.scroll_spring.target() as f32).clamp(0.0, max_ms);
-                    self.manual_search
-                        .scroll_spring
-                        .set_target_position(clamped_t as f64);
-                    self.manual_search.scroll_spring.update(dt / 1000.0);
-                } else if !is_cover {
-                    self.picker_capacity = (((rect.height as f32 - VERSION_HEADER) / VERSION_ROW)
-                        .floor() as usize)
-                        .min(4);
-                    let max_scroll_px =
-                        list.len().saturating_sub(self.picker_capacity) as f32 * VERSION_ROW;
-                    let clamped_t =
-                        (self.picker_scroll_spring.target() as f32).clamp(0.0, max_scroll_px);
-                    self.picker_scroll_spring
-                        .set_target_position(clamped_t as f64);
-                    self.picker_scroll_spring.update(dt / 1000.0);
-                }
-                let picker_scroll_px = (self.picker_scroll_spring.position() as f32).clamp(
-                    0.0,
-                    list.len().saturating_sub(self.picker_capacity) as f32 * VERSION_ROW,
-                );
-                let ms_scroll_px = (self.manual_search.scroll_spring.position() as f32).clamp(
-                    0.0,
-                    manual_search_entries.len().saturating_sub(ms_cap) as f32 * VERSION_ROW,
-                );
+                let max_ms = manual_search_entries.len().saturating_sub(cs.capacity) as f32
+                    * COMPACT_SEARCH_ROW_H;
+                let clamped_t =
+                    (self.manual_search.scroll_spring.target() as f32).clamp(0.0, max_ms);
+                self.manual_search
+                    .scroll_spring
+                    .set_target_position(clamped_t as f64);
+                self.manual_search.scroll_spring.update(dt / 1000.0);
+                let ms_scroll_px =
+                    (self.manual_search.scroll_spring.position() as f32).clamp(0.0, max_ms);
                 if picker_open {
-                    if is_cover {
-                        for i in 0..3u8 {
-                            hot.push((
-                                Hot::CoverSwitch(i),
-                                cover_switch_row_rect(
-                                    rect.left as f32,
-                                    rect.top as f32,
-                                    rect.width as f32,
-                                    i,
-                                ),
-                            ));
-                        }
-                    } else if is_manual_search {
-                        hot.push((Hot::ManualSearchBack, manual_search_back_rect(rect)));
-                        hot.push((Hot::ManualSearchInput, manual_search_input_rect(rect)));
-                        hot.push((Hot::ManualSearchSubmit, manual_search_submit_rect(rect)));
-                        let list_top = rect.top as f32 + MANUAL_SEARCH_HEADER;
-                        let list_bot = list_top + ms_cap as f32 * VERSION_ROW;
+                    hot.push((Hot::ManualSearchInput, cs.input_rect));
+                    hot.push((Hot::ManualSearchSubmit, cs.submit_rect));
+                    if let Some(lr) = cs.list_rect {
+                        let list_top = lr.y + 6.0;
+                        let list_bot = lr.bottom() - 6.0;
                         for (i, _) in manual_search_entries.iter().enumerate() {
-                            let y = list_top + i as f32 * VERSION_ROW - ms_scroll_px;
+                            let y = list_top + i as f32 * COMPACT_SEARCH_ROW_H - ms_scroll_px;
                             let row_r = Box4::new(
-                                rect.left as f32 + 8.,
-                                y,
-                                rect.width as f32 - 16.,
-                                VERSION_ROW - 4.,
+                                lr.x + 6.0,
+                                y + 1.0,
+                                (lr.w - 12.0).max(40.0),
+                                COMPACT_SEARCH_ROW_H - 2.0,
                             );
                             if row_r.bottom() <= list_top + 2.0 || row_r.y >= list_bot - 2.0 {
                                 continue;
                             }
                             hot.push((Hot::ManualSearchCandidate(i), row_r));
-                        }
-                    } else {
-                        if self.picker_kind == PickerKind::Lyrics {
-                            hot.push((Hot::PickerSearchOpen, picker_search_rect(rect)));
-                            hot.push((Hot::PickerImport, picker_import_rect(rect)));
-                            hot.push((Hot::PickerRefresh, picker_refresh_rect(rect)));
-                            let has_track =
-                                self.live.as_ref().is_some_and(|l| l.model.packet.is_some())
-                                    || self.doc.is_some();
-                            if list.is_empty() && has_track {
-                                hot.push((
-                                    Hot::PickerPickFolder,
-                                    picker_offline_folder_btn_rect(rect),
-                                ));
-                            }
-                        }
-                        let list_top = rect.top as f32 + VERSION_HEADER;
-                        let list_bot = list_top + self.picker_capacity as f32 * VERSION_ROW;
-                        for (i, entry) in list.iter().enumerate() {
-                            let y = list_top + i as f32 * VERSION_ROW - picker_scroll_px;
-                            let row_r = Box4::new(
-                                rect.left as f32 + 8.,
-                                y,
-                                rect.width as f32 - 16.,
-                                VERSION_ROW - 4.,
-                            );
-                            if row_r.bottom() <= list_top + 2.0 || row_r.y >= list_bot - 2.0 {
-                                continue;
-                            }
-                            hot.push((Hot::Candidate(i), row_r));
-                            if !entry.has_translation && !entry.smart_translation_key.is_empty() {
-                                hot.push((Hot::SmartTranslation(i), picker_smart_btn_rect(row_r)));
-                            }
                         }
                     }
                 }
@@ -703,7 +635,7 @@ impl PlayerView {
                     window,
                     r.w,
                     r.h,
-                    8.0,
+                    panel_radius,
                     scale,
                     oly_ui::glass::GlassRole::Modal,
                     self.display.theme_mode.to_ui(),
@@ -770,7 +702,7 @@ impl PlayerView {
                             let hit_opt = if item.control.slider_bounds().is_some() {
                                 Some((
                                     Hot::SettingSlider(i as u8),
-                                    Box4::new(row.x + 8.0, row.y + 22.0, row.w - 16.0, 26.0),
+                                    Box4::new(row.x + 16.0, row.y + 22.0, (row.w - 32.0).max(20.0), 26.0),
                                 ))
                             } else {
                                 let rect = match item.control {
@@ -948,18 +880,9 @@ impl PlayerView {
             settings_paint,
             picker_candidates,
             manual_search_entries,
-            more_has_tiles,
-            more_lyrics_summary,
-            more_cover_summary,
-            show_cover_row,
-            show_media,
-            show_wallpaper,
+            more_dock,
+            compact_search,
             active_mode_u8,
-            mode_well_rect,
-            mode_lens_rect,
-            mode_swell,
-            mode_content_alpha,
-            hover_wait_cover,
             translation_pending,
         }
     }

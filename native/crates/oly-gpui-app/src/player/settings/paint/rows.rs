@@ -83,7 +83,25 @@ pub(super) fn paint_page_rows(
             (last.bottom() - first.y) + 6.0,
         );
         if chrome::is_light_theme() {
-            // Keep Light Settings open and airy like oly-ui-lab: no grey nested card box.
+            chrome::fill_round(
+                window,
+                group_box.x,
+                group_box.y,
+                group_box.w,
+                group_box.h,
+                12.0,
+                gpui::Hsla::from(gpui::rgb(0xFF_FF_FF)).opacity(0.56 * opacity),
+            );
+            chrome::stroke_round(
+                window,
+                group_box.x,
+                group_box.y,
+                group_box.w,
+                group_box.h,
+                12.0,
+                0.75,
+                gpui::Hsla::from(gpui::rgb(0x0F_17_2A)).opacity(0.08 * opacity),
+            );
         } else if chrome::is_clear_glass() {
             chrome::fill_round(
                 window,
@@ -105,14 +123,31 @@ pub(super) fn paint_page_rows(
                 gpui::Hsla::from(gpui::rgb(0xFF_FF_FF)).opacity(0.11 * opacity),
             );
         } else {
-            chrome::fill_round(window, group_box.x, group_box.y, group_box.w, group_box.h, 12.0, color(0.04));
-            chrome::stroke_round(window, group_box.x, group_box.y, group_box.w, group_box.h, 12.0, 0.75, color(0.07));
+            chrome::fill_round(
+                window,
+                group_box.x,
+                group_box.y,
+                group_box.w,
+                group_box.h,
+                12.0,
+                gpui::Hsla::from(gpui::rgb(0xFF_FF_FF)).opacity(0.055 * opacity),
+            );
+            chrome::stroke_round(
+                window,
+                group_box.x,
+                group_box.y,
+                group_box.w,
+                group_box.h,
+                12.0,
+                0.75,
+                gpui::Hsla::from(gpui::rgb(0xFF_FF_FF)).opacity(0.095 * opacity),
+            );
         }
     }
     for (row_pos, (i, item, raw_row)) in rows.iter().enumerate() {
         let row = Box4::new(raw_row.x + dx, raw_row.y + dy, raw_row.w, raw_row.h);
         if row_pos > 0 && !section_starts.contains(&row_pos) {
-            chrome::fill_round(window, row.x + 8.0, row.y - 2.0, row.w - 16.0, 0.75, 0.35, color(0.045));
+            chrome::fill_round(window, row.x + 8.0, row.y - 2.0, row.w - 16.0, 0.75, 0.35, color(0.065));
         }
         let value = &p.values[item.key];
         match item.control {
@@ -195,9 +230,9 @@ pub(super) fn paint_page_rows(
                 );
                 chrome::paint_slider(
                     window,
-                    row.x + 8.,
+                    row.x + 16.,
                     row.y + 34.,
-                    row.w - 16.,
+                    (row.w - 32.).max(20.),
                     ((v - min) / (max - min)) as f32,
                     chrome::accent_rgb(p.accent_hex, 0.9 * opacity),
                     color(0.18),
@@ -239,9 +274,9 @@ pub(super) fn paint_page_rows(
                     );
                     chrome::paint_slider(
                         window,
-                        row.x + 8.,
+                        row.x + 16.,
                         row.y + 34.,
-                        row.w - 16.,
+                        (row.w - 32.).max(20.),
                         ((*v - (-2000.0)) / 4000.0) as f32,
                         chrome::accent_rgb(p.accent_hex, 0.9 * opacity),
                         color(0.18),

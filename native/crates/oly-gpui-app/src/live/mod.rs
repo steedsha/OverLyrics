@@ -6,6 +6,7 @@ mod motion_worker;
 mod search_worker;
 
 pub use artwork_worker::{ArtworkInput, ArtworkWorker};
+pub(crate) use artwork_worker::cover_thumb8;
 pub use model::LiveModel;
 pub use motion_worker::{MotionAnswer, MotionWorker};
 pub use search_worker::{SearchAnswer, SearchWorker, resolve_track_artist_alias};

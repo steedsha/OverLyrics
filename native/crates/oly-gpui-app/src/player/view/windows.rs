@@ -295,7 +295,7 @@ impl PlayerView {
                             child.settings.set_scroll_immediate(child.settings.max_scroll(panel));
                             child.hot.retain(|(h,_)|!matches!(h,Hot::SettingSlider(_)|Hot::SettingChoice(_)));
                             for (i,item,row) in child.settings.rows(panel) {
-                                child.hot.push((match item.control.slider_bounds() {Some(_)=>Hot::SettingSlider(i as u8),None=>Hot::SettingChoice(i as u8)},match item.control.slider_bounds(){Some(_)=>Box4::new(row.x+8.0,row.y+26.0,row.w-16.0,27.0),None=>row}));
+                                child.hot.push((match item.control.slider_bounds() {Some(_)=>Hot::SettingSlider(i as u8),None=>Hot::SettingChoice(i as u8)},match item.control.slider_bounds(){Some(_)=>Box4::new(row.x+16.0,row.y+26.0,(row.w-32.0).max(20.0),27.0),None=>row}));
                             }
                         }
                         let (index,item,row)=child.settings.rows(panel).into_iter().find(|(_,item,_)|matches!(item.control,Control::Switch)).expect("visible switch");

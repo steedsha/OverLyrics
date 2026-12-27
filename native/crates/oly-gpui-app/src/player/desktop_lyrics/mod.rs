@@ -32,13 +32,7 @@ use super::interaction::{Feedback, state_icon_spring};
 use super::model::{Box4, Display, Row, ThemeMode};
 use super::paint::{self, LineAlign, WrapperTransform};
 use super::rows::{RowLines, Shaper};
-use super::view::{
-    MANUAL_SEARCH_HEADER, PickerEntry, VERSION_HEADER, VERSION_ROW, lyrics_picker_card_size,
-    manual_search_back_rect, manual_search_input_rect, manual_search_submit_rect,
-    paint_lyrics_picker_contents, paint_manual_search_panel_contents,
-    paint_volume_pill_panel_contents, picker_import_rect, picker_offline_folder_btn_rect,
-    picker_refresh_rect, picker_search_rect, picker_smart_btn_rect,
-};
+use super::view::{PickerEntry, paint_volume_pill_panel_contents};
 use oly_ui::win32_window::{self, LockHotkeyListener};
 
 pub const LONG_DEFAULT: f32 = 800.0;

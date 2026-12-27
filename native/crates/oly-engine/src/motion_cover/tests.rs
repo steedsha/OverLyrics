@@ -1,5 +1,7 @@
 use super::*;
-use super::resolver::{collect_amp_album_candidates, collect_amp_song_candidates};
+use super::resolver::{
+    StorefrontQuery, amp_storefront_plan, collect_amp_album_candidates, collect_amp_song_candidates,
+};
 
     use crate::net::{HttpError, HttpRequest, HttpResponse};
     use std::cell::RefCell;
@@ -167,6 +169,7 @@ use super::resolver::{collect_amp_album_candidates, collect_amp_song_candidates}
                 title: "Style".into(),
                 artist: "Taylor Swift — 1989 (Deluxe)".into(),
                 album: String::new(),
+                duration_ms: None,
             },
             true,
             500,
@@ -186,6 +189,7 @@ use super::resolver::{collect_amp_album_candidates, collect_amp_song_candidates}
                 title: "Blank Space".into(),
                 artist: "Taylor Swift".into(),
                 album: "1989 (Deluxe)".into(),
+                duration_ms: None,
             },
             true,
             500,
@@ -268,6 +272,7 @@ use super::resolver::{collect_amp_album_candidates, collect_amp_song_candidates}
                 title: "Blinding Lights".into(),
                 artist: "The Weeknd — Blinding Lights - Single".into(),
                 album: String::new(),
+                duration_ms: None,
             },
             true,
             500,
@@ -283,6 +288,7 @@ use super::resolver::{collect_amp_album_candidates, collect_amp_song_candidates}
                 title: "Blinding Lights".into(),
                 artist: "The Weeknd".into(),
                 album: String::new(),
+                duration_ms: None,
             },
             true,
             500,
@@ -438,6 +444,7 @@ use super::resolver::{collect_amp_album_candidates, collect_amp_song_candidates}
                 title: "Hotel California".into(),
                 artist: "Eagles".into(),
                 album: "Hell Freezes Over (Remaster 2018)".into(),
+                duration_ms: None,
             },
             true,
             500,
@@ -616,4 +623,332 @@ use super::resolver::{collect_amp_album_candidates, collect_amp_song_candidates}
             std_for_std > deluxe_for_std,
             "expected standard ({std_for_std}) > deluxe ({deluxe_for_std}) for standard track"
         );
+    }
+
+    #[test]
+    fn locale_routing_and_cjk_normalization_handle_chinese_players_without_loosening_guards() {
+        // CJK tracks query `us?l=zh-Hans` first (global catalog with official Simplified
+        // Chinese names) before `cn` and `jp`.
+        let zh_plan = amp_storefront_plan("太阳之子", "周杰伦", "太阳之子");
+        assert_eq!(
+            zh_plan[0],
+            StorefrontQuery {
+                country: "us",
+                locale: Some("zh-Hans"),
+            }
+        );
+        assert_eq!(
+            zh_plan[1],
+            StorefrontQuery {
+                country: "cn",
+                locale: None,
+            }
+        );
+
+        // Pure Latin tracks stay on `us` first and pass `l=en-US` on `jp` to avoid Katakana.
+        let en_plan = amp_storefront_plan("Blinding Lights", "The Weeknd", "After Hours");
+        assert_eq!(
+            en_plan,
+            vec![
+                StorefrontQuery {
+                    country: "us",
+                    locale: None,
+                },
+                StorefrontQuery {
+                    country: "jp",
+                    locale: Some("en-US"),
+                },
+            ]
+        );
+
+        // Traditional/Kanji <-> Simplified normalization.
+        assert!(title_matches("太陽之子", "太阳之子"));
+        assert!(title_matches("紅蓮華", "红莲华"));
+        assert!(same_artist_album("周杰倫", "太陽之子", "周杰伦", "太阳之子"));
+        assert!(same_artist_album("孙燕姿", "风箏", "孙燕姿", "风筝"));
+
+        // Compound/bilingual QQ artist strings and collaborator order swaps.
+        assert!(same_artist_album("邓紫棋", "启示录", "G.E.M.邓紫棋", "启示录"));
+        assert!(same_artist_album("G.E.M.", "REVELATION", "G.E.M. 邓紫棋", "REVELATION"));
+        assert!(same_artist_album("周杰伦", "太阳之子", "周杰伦 (Jay Chou)", "太阳之子"));
+        assert!(same_artist_album(
+            "Lady Gaga & Bruno Mars",
+            "Die With A Smile - Single",
+            "Bruno Mars / Lady Gaga",
+            "Die With A Smile - Single",
+        ));
+
+        // K-pop Mini Album matches Apple Music `- EP`, and non-version parenthetical subtitles match.
+        assert!(same_artist_album_for_track(
+            "aespa",
+            "Whiplash - The 5th Mini Album - EP",
+            "Whiplash",
+            "aespa",
+            "Whiplash - The 5th Mini Album",
+        ));
+        assert!(same_artist_album_for_track(
+            "陈奕迅",
+            "孤勇者 (《英雄联盟:双城之战》动画剧集中文主题曲) - Single",
+            "孤勇者",
+            "陈奕迅",
+            "孤勇者",
+        ));
+
+        // Guard rails remain strict: Spanish vs English album, cover artist, unrelated artist, and
+        // Single vs Studio LP must still be rejected.
+        assert!(!same_artist_album("邓紫棋", "Revelación", "G.E.M.邓紫棋", "REVELATION"));
+        assert!(!same_artist_album("BloggerMandolin", "YOASOBI:曼陀林精选", "YOASOBI", "THE BOOK"));
+        assert!(!same_artist_album("The Chainsmokers", "Memories", "The Weeknd", "Memories"));
+        assert!(!same_artist_album_for_track(
+            "邓紫棋",
+            "I AM GLORIA",
+            "光年之外",
+            "G.E.M.邓紫棋",
+            "光年之外",
+        ));
+    }
+
+    #[test]
+    fn cross_script_rescue_requires_physical_verification_and_rejects_fakes() {
+        let fake_jwt = format!(
+            "eyJ0eXAiOiJKV1QiLCJhbGciOiJFUzI1NiIsImtpZCI6IldlYlBsYXlLaWQifQ.{}.{}",
+            "B".repeat(40),
+            "C".repeat(40)
+        );
+        let search_url = format!(
+            "https://amp-api.music.apple.com/v1/catalog/us/search?types=albums,songs&term={}&limit=10&extend=editorialVideo&l=zh-Hans",
+            net::encode_component("太阳之子 周杰伦")
+        );
+        let amp_english_only = serde_json::json!({
+            "results": {
+                "albums": {
+                    "data": [
+                        {
+                            "id": "1834204429",
+                            "attributes": {
+                                "name": "Jay Chou: Mandolin Tribute",
+                                "artistName": "BloggerMandolin",
+                                "artwork": { "url": "https://example.com/fake/{w}x{h}bb.jpg" },
+                                "editorialVideo": {
+                                    "motionDetailSquare": {
+                                        "video": "https://example.com/fake/master.m3u8"
+                                    }
+                                }
+                            }
+                        },
+                        {
+                            "id": "1887230874",
+                            "attributes": {
+                                "name": "Children of the Sun",
+                                "artistName": "Jay Chou",
+                                "artwork": { "url": "https://example.com/real/{w}x{h}bb.jpg" },
+                                "editorialVideo": {
+                                    "motionDetailSquare": {
+                                        "video": "https://example.com/real/master.m3u8"
+                                    }
+                                }
+                            }
+                        }
+                    ]
+                },
+                "songs": {
+                    "data": [{
+                        "id": "1887230875",
+                        "attributes": {
+                            "name": "Children of the Sun",
+                            "artistName": "Jay Chou",
+                            "albumName": "Children of the Sun",
+                            "durationInMillis": 297371,
+                            "artwork": { "url": "https://example.com/real/{w}x{h}bb.jpg" },
+                            "url": "https://music.apple.com/us/album/children-of-the-sun/1887230874?i=1887230875"
+                        }
+                    }]
+                }
+            }
+        })
+        .to_string();
+
+        let mut responses = HashMap::new();
+        responses.insert(
+            "https://music.apple.com/us/browse".into(),
+            r#"<html><script type="module" src="/assets/index~abc123.js"></script></html>"#.into(),
+        );
+        responses.insert(
+            "https://music.apple.com/assets/index~abc123.js".into(),
+            format!(r#"const t="{fake_jwt}";"#),
+        );
+        responses.insert(search_url, amp_english_only);
+        responses.insert("https://example.com/real/100x100bb.jpg".into(), "REAL_COVER".into());
+        responses.insert("https://example.com/fake/100x100bb.jpg".into(), "FAKE_COVER".into());
+        responses.insert(
+            "https://example.com/real/master.m3u8".into(),
+            "#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1080x1080,CODECS=\"avc1.640028\"\n1080.m3u8\n"
+                .into(),
+        );
+        responses.insert(
+            "https://example.com/real/1080.m3u8".into(),
+            "#EXT-X-MAP:URI=\"loop.mp4\"\n".into(),
+        );
+
+        let transport = FakeTransport {
+            responses,
+            calls: std::sync::Mutex::new(Vec::new()),
+        };
+
+        let input = MotionTrackInput {
+            title: "太阳之子".into(),
+            artist: "周杰伦".into(),
+            album: "太阳之子".into(),
+            duration_ms: Some(297_000),
+        };
+
+        // 1. Wrong artwork must be rejected.
+        let mut resolver = MotionCoverResolver::new(PathBuf::from("/cache"), MemStore::new());
+        let rejected_art = resolver.resolve_with_quality_and_artwork(
+            &input,
+            true,
+            500,
+            MotionQuality::HighH264,
+            &transport,
+            Some(|_: &[u8], _| false),
+        );
+        assert!(!rejected_art.ok);
+
+        // 2. Wrong duration must be rejected even if artwork matches.
+        let mut wrong_dur_input = input.clone();
+        wrong_dur_input.duration_ms = Some(180_000);
+        let rejected_dur = resolver.resolve_with_quality_and_artwork(
+            &wrong_dur_input,
+            true,
+            500,
+            MotionQuality::HighH264,
+            &transport,
+            Some(|bytes: &[u8], strength| {
+                strength == ArtworkMatchStrength::Strict && bytes == b"REAL_COVER"
+            }),
+        );
+        assert!(!rejected_dur.ok);
+
+        // 3. Matching BOTH strict artwork and track duration succeeds and caches cleanly.
+        let ok = resolver.resolve_with_quality_and_artwork(
+            &input,
+            true,
+            500,
+            MotionQuality::HighH264,
+            &transport,
+            Some(|bytes: &[u8], strength| {
+                strength == ArtworkMatchStrength::Strict && bytes == b"REAL_COVER"
+            }),
+        );
+        assert!(ok.ok);
+        assert_eq!(ok.collection_id.as_deref(), Some("1887230874"));
+
+        // Repeat on same album hits in-memory album cache without evicting cross-script hit.
+        let cached = resolver.resolve_with_quality_and_artwork(
+            &input,
+            true,
+            500,
+            MotionQuality::HighH264,
+            &transport,
+            Some(|_: &[u8], _| false),
+        );
+        assert!(cached.ok);
+        assert!(cached.album_hit);
+    }
+
+    #[test]
+    fn normalizes_cjk_punctuation_bracket_spacing_and_preserves_edition_isolation() {
+        // Fullwidth/halfwidth punctuation & surrounding spaces.
+        assert!(same_artist_album(
+            "艾怡良",
+            "垂直活着, 水平留恋着。",
+            "艾怡良",
+            "垂直活着，水平留恋着。",
+        ));
+        assert!(same_artist_album(
+            "吴青峰",
+            "册叶一 : 一与一",
+            "吴青峰",
+            "册叶一：一与一",
+        ));
+        assert!(same_artist_album(
+            "苏打绿",
+            "秋:故事(苏打绿版)",
+            "苏打绿",
+            "秋：故事 (苏打绿版)",
+        ));
+        assert!(same_artist_album(
+            "苏打绿",
+            "夏/狂热(苏打绿版)",
+            "苏打绿",
+            "夏／狂热 (苏打绿版)",
+        ));
+        assert!(same_artist_album(
+            "苏打绿",
+            "春・日光(苏打绿版)",
+            "苏打绿",
+            "春·日光（苏打绿版）",
+        ));
+        assert!(same_artist_album(
+            "苏打绿",
+            "春・日光(苏打绿版)",
+            "苏打绿",
+            "春.日光（苏打绿版）",
+        ));
+        assert!(same_artist_album(
+            "苏打绿",
+            "冬 未了(苏打绿版)",
+            "苏打绿",
+            "冬 未了 (苏打绿版)",
+        ));
+        assert!(title_matches("痛快的哀艳(苏打绿版)", "痛快的哀艳 (苏打绿版)"));
+        // ASCII `(feat. ...)` word boundary remains intact for FEAT_TAIL_RE.
+        assert!(title_matches("你被写在我的歌里 (feat. 陈嘉桦)", "你被写在我的歌里"));
+        assert!(title_matches("Options (feat. JID)", "Options"));
+
+        // Asymmetric edition tags must never collide via >=6-char substring fallback.
+        assert!(!same_artist_album(
+            "苏打绿",
+            "你在烦恼什么",
+            "苏打绿",
+            "你在烦恼什么 (苏打绿版)",
+        ));
+        assert!(!same_artist_album(
+            "苏打绿",
+            "夏 / 狂热",
+            "苏打绿",
+            "夏 / 狂热（苏打绿版）",
+        ));
+        assert!(!same_artist_album(
+            "Doja Cat",
+            "Planet Her (Deluxe)",
+            "Doja Cat",
+            "Planet Her (Remastered)",
+        ));
+
+        // Mixed Han + Latin metadata (US-storefront Apple Music on CJK releases)
+        // routes to bare `us` right after `us?l=zh-Hans`.
+        let us_mixed = amp_storefront_plan("譯夢機", "Qing Feng Wu", "太空人");
+        assert_eq!(
+            us_mixed,
+            vec![
+                StorefrontQuery {
+                    country: "us",
+                    locale: Some("zh-Hans"),
+                },
+                StorefrontQuery {
+                    country: "us",
+                    locale: None,
+                },
+                StorefrontQuery {
+                    country: "cn",
+                    locale: None,
+                },
+                StorefrontQuery {
+                    country: "jp",
+                    locale: None,
+                },
+            ]
+        );
+        assert_eq!(primary_search_artist("吴青峰 / 欧阳娜娜"), "吴青峰");
     }

@@ -32,8 +32,8 @@ struct HdCoverState {
 const STALE_SMTC_FALLBACK_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(2500);
 
 /// Downsamples a cover RGBA image to an 8×8 average RGB fingerprint for fast
-/// anti-wrong-cover validation before swapping SMTC art with an HD lookup.
-fn cover_thumb8(cover: &crate::player::scene::Cover) -> [u8; 8 * 8 * 3] {
+/// anti-wrong-cover validation before swapping SMTC art with an HD or motion lookup.
+pub(crate) fn cover_thumb8(cover: &crate::player::scene::Cover) -> [u8; 8 * 8 * 3] {
     let mut out = [0u8; 8 * 8 * 3];
     let w = cover.width as usize;
     let h = cover.height as usize;
@@ -72,6 +72,16 @@ fn cover_thumb8(cover: &crate::player::scene::Cover) -> [u8; 8 * 8 * 3] {
 }
 
 fn thumbs_look_similar(a: &[u8; 8 * 8 * 3], b: &[u8; 8 * 8 * 3]) -> bool {
+    thumbs_look_similar_with_thresholds(a, b, 36.0, 0.72, 22.0)
+}
+
+pub(super) fn thumbs_look_similar_with_thresholds(
+    a: &[u8; 8 * 8 * 3],
+    b: &[u8; 8 * 8 * 3],
+    max_mae: f32,
+    min_corr: f32,
+    flat_max_mae: f32,
+) -> bool {
     let n = a.len() as f32;
     let mut diff_sum = 0.0f32;
     let mut sum_a = 0.0f32;
@@ -98,12 +108,12 @@ fn thumbs_look_similar(a: &[u8; 8 * 8 * 3], b: &[u8; 8 * 8 * 3]) -> bool {
     }
     // Near-flat solid covers have negligible variance; fall back to tight MAE.
     if var_a < 16.0 * n || var_b < 16.0 * n {
-        return mean_diff <= 22.0;
+        return mean_diff <= flat_max_mae;
     }
     let corr = cov / (var_a * var_b).sqrt();
     // Require both close average tone and strong spatial/color correlation so
     // distinct editions (e.g. REVELATION vs Revelación) and unrelated dark covers fail.
-    mean_diff <= 36.0 && corr >= 0.72
+    mean_diff <= max_mae && corr >= min_corr
 }
 
 /// Detects Apple Music / SMTC track-change races where a new track arrives with
@@ -445,8 +455,9 @@ impl ArtworkWorker {
                             *out.lock().unwrap_or_else(|e| e.into_inner()) =
                                 Some((generation, None, false));
                         }
-                        // Lower threshold (< 1200px) so Fusion backgrounds stay crisp when opted in.
-                        if hd_enabled && hd_min_dim < 1200 {
+                        // Upgrade low-res SMTC thumbnails (< cover_max_edge, min 1000px) so Fusion stays crisp.
+                        let hd_trigger = crate::player::scene::cover_max_edge().min(1000);
+                        if hd_enabled && hd_min_dim < hd_trigger {
                             if let (Some(hd), Some(track)) = (&hd_for_worker, track) {
                                 let allow_clear_on_miss = !had_smtc_cover;
                                 let (lock, wake) = &**hd;

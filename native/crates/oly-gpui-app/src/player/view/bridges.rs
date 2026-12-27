@@ -106,9 +106,13 @@ impl PlayerView {
         self.motion_art.fade = 0.0;
         self.glass.destroy_all(window);
         self.amll.release_gpu(window);
+        self.amll_hidden_since_ms = None;
         self.window_shadow.detach();
         self.prepare_main_window_dda_reset();
         self.shaper.clear();
+        if let Some(scene) = self.scene.as_ref() {
+            scene.flush_and_trim();
+        }
     }
 
     /// Clears WDA capture affinity and schedules a clean DDA/DWM surface teardown + 2-frame

@@ -1347,8 +1347,16 @@ float3 apply_alpha_correction3(float3 a, float3 b, float4 g) {
 }
 
 float apply_contrast_and_gamma_correction(float sample, float3 color, float enhanced_contrast_factor, float4 gamma_ratios) {
-    float enhanced_contrast = light_on_dark_contrast(enhanced_contrast_factor, color);
+    // Keep neutral dark text crisp and solid on light glass surfaces, gently damp contrast on
+    // saturated accent colors so blue labels never bloat, and keep a lift floor for white text.
     float brightness = color_brightness(color);
+    float raw_contrast = light_on_dark_contrast(enhanced_contrast_factor, color);
+    float max_ch = max(color.r, max(color.g, color.b));
+    float min_ch = min(color.r, min(color.g, color.b));
+    float chroma = max_ch - min_ch;
+    float chroma_damp = lerp(0.96f, 0.78f, saturate(chroma * 1.4f));
+    float floor_contrast = max(enhanced_contrast_factor, 0.5f) * 0.38f * smoothstep(0.45f, 0.90f, brightness);
+    float enhanced_contrast = max(raw_contrast * chroma_damp, floor_contrast);
 
     float contrasted = enhance_contrast(sample, enhanced_contrast);
     return apply_alpha_correction(contrasted, brightness, gamma_ratios);

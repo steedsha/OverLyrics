@@ -191,7 +191,7 @@ mod tests {
         let mut no_cover = config;
         no_cover["display"]["showCover"] = serde_json::json!(false);
         let no_cover = Display::from_config(&no_cover);
-        assert_eq!((no_cover.font_size, no_cover.top_offset, no_cover.trans_font_size), (100.0, 40.0, 90.0));
+        assert_eq!((no_cover.font_size, no_cover.top_offset, no_cover.trans_font_size), (100.0, 18.0, 90.0));
         assert!(!no_cover.enable_scale && no_cover.hide_passed_lines);
         let inherited = Display::from_config(&serde_json::json!({"display": {"fontFamily": "宋体", "transFontFamily": "", "playingLineTopOffset": 1}}));
         assert_eq!(inherited.font_family, "宋体");

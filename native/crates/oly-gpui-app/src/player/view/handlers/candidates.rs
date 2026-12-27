@@ -85,13 +85,18 @@ impl PlayerView {
             }
             return out;
         }
-        let qa_pool = if self.cfg.scenario.as_deref() == Some("settings-split") {
+        let qa_pool = if self.cfg.scenario.as_deref() == Some("settings-split")
+            || self.cfg.scenario.as_deref() == Some("visual-audit")
+        {
             use oly_engine::types::{Candidate, Verified};
+            let audit = self.cfg.scenario.as_deref() == Some("visual-audit");
+            let title = if audit { "Midnight Reverie" } else { "Hard Times" };
+            let artist = if audit { "Luna Echo" } else { "Paramore" };
             let c = |source: &str, id: &str, percent: Option<f64>, word: bool, trans: bool| Candidate {
                 source: source.into(),
                 id: id.into(),
-                title: "Hard Times".into(),
-                artist: Some("Paramore".into()),
+                title: title.into(),
+                artist: Some(artist.into()),
                 percent,
                 duration_sec: Some(182.),
                 verified: Some(Verified {
@@ -103,12 +108,20 @@ impl PlayerView {
                 }),
                 ..Default::default()
             };
-            Some(vec![
-                c("amlldb", "qa-amll", Some(98.4), true, true),
-                c("kugou", "qa-line", Some(70.), false, false),
-                c("qq", "qa-below", Some(69.9), true, true),
-                c("lrclib", "qa-unknown", None, false, false),
-            ])
+            if audit {
+                Some(vec![
+                    c("amlldb", "qa-amll", Some(98.4), true, true),
+                    c("qq", "qa-qq", Some(94.0), true, false),
+                    c("kugou", "qa-line", Some(82.0), false, false),
+                ])
+            } else {
+                Some(vec![
+                    c("amlldb", "qa-amll", Some(98.4), true, true),
+                    c("kugou", "qa-line", Some(70.), false, false),
+                    c("qq", "qa-below", Some(69.9), true, true),
+                    c("lrclib", "qa-unknown", None, false, false),
+                ])
+            }
         } else {
             None
         };

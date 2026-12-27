@@ -2394,7 +2394,9 @@ impl Window {
                         .log_err();
                 }
 
-                handle
+                // Skip follow-up frame scheduling when the window closed itself during draw
+                // (e.g. `window.remove_window()` inside `render()`), avoiding dangling frame wakes.
+                let window_still_open = handle
                     .update(&mut cx, |_, window, _| {
                         if window.invalidator.is_dirty()
                             || !window.next_frame_callbacks.borrow().is_empty()
@@ -2403,22 +2405,17 @@ impl Window {
                             window.platform_window.schedule_frame();
                         }
                     })
-                    .with_context(|| {
-                        format!(
-                            "scheduling follow-up frame for window {:?}",
-                            handle.window_id()
-                        )
-                    })
-                    .log_err();
+                    .is_ok();
 
                 // Platforms that stop requesting frames for idle windows only
                 // deliver another request after a wakeup. If demand remains
                 // after this frame (the window was re-invalidated mid-draw, or
                 // animations scheduled next-frame callbacks), re-arm the frame
                 // source explicitly.
-                if invalidator.is_dirty()
-                    || !next_frame_callbacks.borrow().is_empty()
-                    || scene_animation_interval.get().is_some()
+                if window_still_open
+                    && (invalidator.is_dirty()
+                        || !next_frame_callbacks.borrow().is_empty()
+                        || scene_animation_interval.get().is_some())
                 {
                     invalidator.wake_platform();
                 }
@@ -3776,6 +3773,14 @@ impl Window {
     pub fn set_background_appearance(&self, background_appearance: WindowBackgroundAppearance) {
         self.platform_window
             .set_background_appearance(background_appearance);
+    }
+
+    // [OLY-PATCH: OLY-04]
+    /// Sets the logical corner radius (in DIPs) for native blurred backdrops so glass
+    /// and non-glass windows share identical custom corner radii on Windows 11.
+    pub fn set_backdrop_corner_radius(&self, radius_dip: f32) {
+        self.platform_window
+            .set_backdrop_corner_radius(radius_dip);
     }
 
     /// Mark the window as dirty at the platform level.
@@ -5726,6 +5731,27 @@ impl Window {
         font_size: Pixels,
         color: Hsla,
     ) -> Result<()> {
+        self.paint_glyph_transformed(
+            origin,
+            font_id,
+            glyph_id,
+            font_size,
+            color,
+            TransformationMatrix::unit(),
+        )
+    }
+
+    /// Paint a single shaped glyph with a GPU [`TransformationMatrix`] so animated
+    /// text transitions can scale cached endpoint glyphs without flooding the atlas.
+    pub fn paint_glyph_transformed(
+        &mut self,
+        origin: Point<Pixels>,
+        font_id: FontId,
+        glyph_id: GlyphId,
+        font_size: Pixels,
+        color: Hsla,
+        transformation: TransformationMatrix,
+    ) -> Result<()> {
         self.invalidator.debug_assert_paint();
 
         let element_opacity = self.element_opacity();
@@ -5774,7 +5800,7 @@ impl Window {
                     content_mask,
                     color: color.opacity(element_opacity),
                     tile,
-                    transformation: TransformationMatrix::unit(),
+                    transformation,
                     // [OLY-PATCH: OLY-03]
                     #[cfg(target_os = "windows")]
                     lyric_mask: [0.0; 4],
@@ -5789,7 +5815,7 @@ impl Window {
                     content_mask,
                     color: color.opacity(element_opacity),
                     tile,
-                    transformation: TransformationMatrix::unit(),
+                    transformation,
                     // [OLY-PATCH: OLY-03]
                     #[cfg(target_os = "windows")]
                     lyric_mask: [0.0; 4],

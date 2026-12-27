@@ -268,6 +268,19 @@ impl FusionCompositor {
         Ok(())
     }
 
+    /// Grows the Fusion output target in 256px buckets during interactive resizes
+    /// or mode transitions so rapid bounds changes never reallocate every frame.
+    pub fn resize_bucketed(&mut self, width: u32, height: u32) -> Result<()> {
+        let need_w = width.max(1);
+        let need_h = height.max(1);
+        if self.output_size.0 >= need_w && self.output_size.1 >= need_h {
+            return Ok(());
+        }
+        let alloc_w = need_w.next_multiple_of(256);
+        let alloc_h = need_h.next_multiple_of(256);
+        self.resize(alloc_w, alloc_h)
+    }
+
     pub fn output_texture(&self) -> &ID3D11Texture2D {
         &self.output_tex
     }

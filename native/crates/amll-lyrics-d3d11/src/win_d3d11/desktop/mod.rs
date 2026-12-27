@@ -749,6 +749,7 @@ impl LyricSurfaceRenderer {
                 vw,
                 vh,
                 feather_px,
+                0.0,
                 false,
                 true,
             )?;
@@ -834,6 +835,7 @@ impl LyricSurfaceRenderer {
             vw,
             vh,
             feather_px,
+            0.0,
             false,
             false,
         )?;
@@ -842,6 +844,7 @@ impl LyricSurfaceRenderer {
         let mut comp_style = style.clone();
         comp_style.text_rgb = scene.text_rgb;
         comp_style.edge_feather_px = 0.0;
+        comp_style.bottom_fade_inset_px = 0.0;
         unsafe {
             self.run_composite_base_ex(&comp_style, [0.0; 4], false, has_bloom, true)?;
         }

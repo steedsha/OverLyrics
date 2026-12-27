@@ -1,6 +1,6 @@
 //! Desktop lyrics AMLL D3D11 scene assembly and surface rendering.
 
-use super::layout::DesktopLyricLayout;
+use super::layout::{DesktopLyricLayout, desktop_lyric_safe_bounds};
 use super::*;
 
 impl DesktopLyricsView {
@@ -16,7 +16,7 @@ impl DesktopLyricsView {
         font_size: f32,
         text_color: u32,
         line_fade: f32,
-        trans_right_t: f32,
+        bar_side_t: f32,
         live_pos_ms: f64,
         win_w: f32,
         win_h: f32,
@@ -46,14 +46,8 @@ impl DesktopLyricsView {
             },
             ..Default::default()
         };
-        let horiz_area_top = if is_taskbar { 2.0_f32 } else { 8.0_f32 };
-        let horiz_area_h = if is_taskbar {
-            (win_h - 4.0).max(24.0)
-        } else {
-            (win_h - 16.0).max(60.0)
-        };
-        let vert_area_left = 8.0_f32;
-        let vert_area_w = (win_w - 16.0).max(80.0);
+        let (horiz_area_top, horiz_area_h, vert_area_left, vert_area_w) =
+            desktop_lyric_safe_bounds(orient, win_w, win_h, bar_side_t);
         let weight_u32 = snap.display.weight.round().clamp(100.0, 900.0) as u32;
 
         if orient.is_horizontal_like() && !ly.amll_multi.is_empty() {
@@ -245,6 +239,7 @@ impl DesktopLyricsView {
                     col_row.word_timed && is_active,
                     live_pos_ms,
                     Some(&row_state),
+                    true,
                 ));
                 if let (Some(trans_cx), Some(m_trans)) =
                     (col.trans_cx, col.measured_trans.as_ref())
@@ -266,6 +261,7 @@ impl DesktopLyricsView {
                         false,
                         live_pos_ms,
                         None,
+                        true,
                     ));
                 }
             }
@@ -291,9 +287,7 @@ impl DesktopLyricsView {
         {
             let has_trans = show_trans && !row.translation.trim().is_empty();
             let main_cx = if has_trans {
-                let left_half_main = vert_area_left + vert_area_w * 0.34;
-                let right_half_main = vert_area_left + vert_area_w * 0.66;
-                left_half_main + (right_half_main - left_half_main) * trans_right_t
+                vert_area_left + vert_area_w * 0.64
             } else {
                 vert_area_left + vert_area_w * 0.5
             };
@@ -316,8 +310,8 @@ impl DesktopLyricsView {
             let unlit_alpha = (snap.display.unplayed.max(0.52) * line_fade).clamp(0.0, line_fade);
             scene.vert_cols.push(build_desktop_vert_col(
                 main_cx,
-                0.0,
-                win_w,
+                vert_area_left,
+                vert_area_left + vert_area_w,
                 win_h,
                 &m_measured.0,
                 &m_measured.1,
@@ -330,12 +324,10 @@ impl DesktopLyricsView {
                 row.word_timed,
                 live_pos_ms,
                 row_state.as_ref(),
+                false,
             ));
             if has_trans {
-                let left_half_trans = vert_area_left + vert_area_w * 0.72;
-                let right_half_trans = vert_area_left + vert_area_w * 0.28;
-                let trans_cx =
-                    left_half_trans + (right_half_trans - left_half_trans) * trans_right_t;
+                let trans_cx = vert_area_left + vert_area_w * 0.30;
                 let t_measured = if let Some(c) = self.vert_trans_cache.as_ref().filter(|c| {
                     c.matches(&row.translation, ly.vert_eff_trans_fs, snap.display.weight)
                 }) {
@@ -365,8 +357,8 @@ impl DesktopLyricsView {
                 let ta = (snap.display.trans_current.max(0.75) * line_fade).clamp(0.0, 1.0);
                 scene.vert_cols.push(build_desktop_vert_col(
                     trans_cx,
-                    0.0,
-                    win_w,
+                    vert_area_left,
+                    vert_area_left + vert_area_w,
                     win_h,
                     &t_measured.0,
                     &t_measured.1,
@@ -379,6 +371,7 @@ impl DesktopLyricsView {
                     false,
                     live_pos_ms,
                     None,
+                    false,
                 ));
             }
         } else if let Some(isnap) = interlude_snap {
@@ -446,8 +439,8 @@ impl DesktopLyricsView {
                         measure_vertical_steps(window, &t, fb_fs, snap.display.weight);
                     scene.vert_cols.push(build_desktop_vert_col(
                         vert_area_left + vert_area_w * 0.5,
-                        0.0,
-                        win_w,
+                        vert_area_left,
+                        vert_area_left + vert_area_w,
                         win_h,
                         &t,
                         &st,
@@ -460,6 +453,7 @@ impl DesktopLyricsView {
                         false,
                         0.0,
                         None,
+                        false,
                     ));
                 }
             }

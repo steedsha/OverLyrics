@@ -60,6 +60,8 @@ mod frame_paint;
 mod handlers;
 mod ime;
 mod live_poll;
+#[cfg(feature = "qa-capture")]
+mod qa_audit;
 mod render;
 mod render_overlays;
 mod render_sync;
@@ -157,6 +159,15 @@ pub struct PlayerView {
     motion_size: (u32, u32),
     amll: super::amll_bridge::AmllLyricsBridge,
     amll_doc_rev: u64,
+    amll_hidden_since_ms: Option<f64>,
+    amll_release_timer_pending: bool,
+    fusion_release_timer_pending: bool,
+    last_phys_size: (u32, u32),
+    last_resize_ms: f64,
+    pending_resize_settle: bool,
+    resize_settle_timer_pending: bool,
+    paced_redraw_pending: bool,
+    was_visible: bool,
 
     shaper: Shaper,
     display: Display,
@@ -172,6 +183,24 @@ pub struct PlayerView {
     always_on_top: bool,
     applied_always_on_top: Option<bool>,
     window_controls_alpha: f32,
+    mode_bar_open: bool,
+    mode_bar_expand: f32,
+    more_dock_page: super::ui_v2::more_menu::MoreDockPage,
+    more_dock_expand: f32,
+    more_dock_width_spring: oly_core::scroll::Spring,
+    more_dock_scroll_x: oly_core::scroll::Spring,
+    more_dock_max_scroll_x: f32,
+    more_dock_rect: Option<Box4>,
+    more_dock_strip_rect: Option<Box4>,
+    more_dock_strip_drag: Option<(f32, f32, bool)>,
+    cover_bar_open: bool,
+    cover_bar_anchor: (f32, f32),
+    cover_bar_rect: Option<Box4>,
+    cover_pill_alpha: f32,
+    last_cover_rect: Box4,
+    portrait_header_wake_ms: f64,
+    portrait_fusion_header_alpha: f32,
+    portrait_header_hide_pending: bool,
     pending_minimize: bool,
     pending_quit: bool,
     quitting: bool,
@@ -180,7 +209,6 @@ pub struct PlayerView {
     picker_kind: PickerKind,
     picker_locked: bool,
     cover_hover_enter_ms: Option<f64>,
-    cover_hover_leave_ms: Option<f64>,
     last_cover_sub_rect: Option<Box4>,
     hover_seek_enter_ms: Option<f64>,
     hover_seek_preview_ms: Option<f64>,
@@ -196,6 +224,7 @@ pub struct PlayerView {
     toast: Option<(String, f64)>,
     toast_alpha: f32,
     tooltip_hover: Option<(Hot, f64)>,
+    tooltip_last: Option<(String, Box4)>,
     tooltip_alpha: f32,
     tooltip_wake_pending: bool,
     browse_idle_ms: f64,
@@ -226,6 +255,10 @@ pub struct PlayerView {
     cover_vis_spring: oly_core::scroll::Spring,
     fusion_mix_spring: oly_core::scroll::Spring,
     extended_mix_spring: oly_core::scroll::Spring,
+    portrait_morph: oly_core::scroll::Spring,
+    portrait_target: f64,
+    portrait_drag: Option<PortraitDrag>,
+    cover_swipe_spring: oly_core::scroll::Spring,
     fusion_enter_alpha: f32,
     fonts: fonts::Registration,
     doc: Option<LyricDoc>,
@@ -301,6 +334,7 @@ pub struct PlayerView {
     smart_switch_fracs: std::collections::HashMap<String, f32>,
     lyric_hover: super::interaction::LyricHover,
     mode_lens: chrome::SegmentedLens,
+    cover_lens: chrome::SegmentedLens,
     glass: GlassSlots,
     sync_repeat: oly_ui::interaction::StepperRepeat,
     play_morph: oly_ui::spring::Spring,
@@ -323,7 +357,7 @@ impl PlayerView {
     pub fn new(cfg: ViewConfig, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let registration = if cfg.settings_only {
             fonts::Registration {
-                all: cx.text_system().all_font_names(),
+                all: Vec::new(),
                 bundled: Vec::new(),
             }
         } else {
@@ -338,25 +372,30 @@ impl PlayerView {
                 }
             }
         };
-        fonts::init_system_font_catalog(&registration.all);
-        let (latin, cjk) = fonts::requested_families();
-        if !fonts::has_family(&registration.all, latin) {
-            log::warn!("{latin:?} is not registered; text will fall back");
-        }
-        log::info!(
-            "fonts registered ({}): CJK {}",
-            registration.all.len(),
-            fonts::cjk_status(&registration)
-        );
-        let cjk_present = fonts::has_family(&registration.all, cjk);
-        if !cjk_present {
-            log::warn!(
-                "{cjk:?} is not registered; CJK glyphs fall back to a platform face. \
-                 The experiment records this instead of shipping a substitute."
+        if !cfg.settings_only {
+            fonts::init_system_font_catalog(&registration.all);
+            let (latin, cjk) = fonts::requested_families();
+            if !fonts::has_family(&registration.all, latin) {
+                log::warn!("{latin:?} is not registered; text will fall back");
+            }
+            log::info!(
+                "fonts registered ({}): CJK {}",
+                registration.all.len(),
+                fonts::cjk_status(&registration)
             );
+            let cjk_present = fonts::has_family(&registration.all, cjk);
+            if !cjk_present {
+                log::warn!(
+                    "{cjk:?} is not registered; CJK glyphs fall back to a platform face. \
+                     The experiment records this instead of shipping a substitute."
+                );
+            }
         }
 
-        let shaper = Shaper::new(cx.text_system().clone(), 128);
+        let shaper = Shaper::new(
+            cx.text_system().clone(),
+            if cfg.settings_only { 0 } else { 128 },
+        );
         let scenario = cfg.scenario.as_deref().and_then(Scenario::named);
         let sync=SyncState::new(cfg.source==Source::Live);
         let start_idle = cfg.source == Source::Live && !cfg.settings_only;
@@ -415,10 +454,19 @@ impl PlayerView {
             motion_size: (0, 0),
             amll: super::amll_bridge::AmllLyricsBridge::new(),
             amll_doc_rev: 0,
+            amll_hidden_since_ms: None,
+            amll_release_timer_pending: false,
+            fusion_release_timer_pending: false,
+            last_phys_size: (0, 0),
+            last_resize_ms: -10_000.0,
+            pending_resize_settle: false,
+            resize_settle_timer_pending: false,
+            paced_redraw_pending: false,
+            was_visible: true,
             shaper,
             display: Display::default(),
             settings:Settings::default(),
-            sync,pending_mode:None,active_switch_rubber:None,switch_rubbers:Vec::new(),segmented_drag:None,source_reorder_drag:None,pre_fullscreen_mode:2,last_fullscreen:false,always_on_top:false,applied_always_on_top:None,window_controls_alpha:0.0,pending_minimize:false,pending_quit:false,quitting:false,picker_scroll_spring:{let mut s=oly_core::scroll::Spring::new(0.0);s.update_params(oly_core::scroll::SpringParams::new(220.0,26.0));s},picker_capacity:4,picker_kind:PickerKind::Lyrics,picker_locked:false,cover_hover_enter_ms:None,cover_hover_leave_ms:None,last_cover_sub_rect:None,hover_seek_enter_ms:None,hover_seek_preview_ms:None,fps_window_start_ms:0.0,fps_window_frames:0,fps_display:0,manual_search:ManualSearchState::default(),chrome_wake_ms:0.,cursor_idle_ms:0.,cursor_hide_pending:false,slider_last_click:None,slider_fine_anchor:None,toast:None,toast_alpha:0.0,tooltip_hover:None,tooltip_alpha:0.0,tooltip_wake_pending:false,browse_idle_ms:0.,lyrics_user_hidden:false,lyrics_auto_hidden:start_idle,lyrics_user_force_shown:false,lyrics_center:{let mut s=oly_core::scroll::Spring::new(if start_idle {1.0} else {0.0});s.update_params(oly_core::scroll::SpringParams::new(140.0,22.0));s},lyrics_reveal_alpha:if start_idle {0.0} else {1.0},staged_mode:None,wide_size:None,last_window_bounds:None,
+            sync,pending_mode:None,active_switch_rubber:None,switch_rubbers:Vec::new(),segmented_drag:None,source_reorder_drag:None,pre_fullscreen_mode:2,last_fullscreen:false,always_on_top:false,applied_always_on_top:None,window_controls_alpha:0.0,mode_bar_open:false,mode_bar_expand:0.0,more_dock_page:super::ui_v2::more_menu::MoreDockPage::Root,more_dock_expand:0.0,more_dock_width_spring:{let mut s=oly_core::scroll::Spring::new(0.0);s.update_params(oly_core::scroll::SpringParams::new(280.0,33.5));s},more_dock_scroll_x:{let mut s=oly_core::scroll::Spring::new(0.0);s.update_params(oly_core::scroll::SpringParams::new(240.0,26.0));s},more_dock_max_scroll_x:0.0,more_dock_rect:None,more_dock_strip_rect:None,more_dock_strip_drag:None,cover_bar_open:false,cover_bar_anchor:(0.0,0.0),cover_bar_rect:None,cover_pill_alpha:0.0,last_cover_rect:Box4::default(),portrait_header_wake_ms:-10_000.0,portrait_fusion_header_alpha:0.0,portrait_header_hide_pending:false,pending_minimize:false,pending_quit:false,quitting:false,picker_scroll_spring:{let mut s=oly_core::scroll::Spring::new(0.0);s.update_params(oly_core::scroll::SpringParams::new(220.0,26.0));s},picker_capacity:4,picker_kind:PickerKind::Lyrics,picker_locked:false,cover_hover_enter_ms:None,last_cover_sub_rect:None,hover_seek_enter_ms:None,hover_seek_preview_ms:None,fps_window_start_ms:0.0,fps_window_frames:0,fps_display:0,manual_search:ManualSearchState::default(),chrome_wake_ms:0.,cursor_idle_ms:0.,cursor_hide_pending:false,slider_last_click:None,slider_fine_anchor:None,toast:None,toast_alpha:0.0,tooltip_hover:None,tooltip_last:None,tooltip_alpha:0.0,tooltip_wake_pending:false,browse_idle_ms:0.,lyrics_user_hidden:false,lyrics_auto_hidden:start_idle,lyrics_user_force_shown:false,lyrics_center:{let mut s=oly_core::scroll::Spring::new(if start_idle {1.0} else {0.0});s.update_params(oly_core::scroll::SpringParams::new(140.0,22.0));s},lyrics_reveal_alpha:if start_idle {0.0} else {1.0},staged_mode:None,wide_size:None,last_window_bounds:None,
             mode_transition:None,geometry_memory:Default::default(),
             vol_sync:VolumeSyncState::default(),
             motion_art:MotionSurfaceState::default(),cover_accent_hex:None,island_wake_ms:-10_000.0,island_drop:0.0,cover_gone_at_ms:None,compact_chrome_alpha:1.0,window_chrome_alpha:1.0,window_chrome_hide_pending:false,window_meta_glide:0.0,window_meta_hide_since:None,window_meta_wake_since:None,album_meta_alpha:1.0,
@@ -440,6 +488,18 @@ impl PlayerView {
             extended_mix_spring: {
                 let mut s = oly_core::scroll::Spring::new(0.0);
                 s.update_params(oly_core::scroll::SpringParams::new(72.0, 17.0));
+                s
+            },
+            portrait_morph: {
+                let mut s = oly_core::scroll::Spring::new(1.0);
+                s.update_params(oly_core::scroll::SpringParams::new(220.0, 26.0));
+                s
+            },
+            portrait_target: 1.0,
+            portrait_drag: None,
+            cover_swipe_spring: {
+                let mut s = oly_core::scroll::Spring::new(0.0);
+                s.update_params(oly_core::scroll::SpringParams::new(320.0, 28.0));
                 s
             },
             fusion_enter_alpha: 1.0,
@@ -508,6 +568,7 @@ impl PlayerView {
             translation_motion: Feedback { hover: 1.0, press: 0.0, ..Default::default() },
             smart_switch_fracs: std::collections::HashMap::new(),
             mode_lens: chrome::SegmentedLens::default(),
+            cover_lens: chrome::SegmentedLens::default(),
             glass: GlassSlots::default(),
             sync_repeat: oly_ui::interaction::StepperRepeat::default(),
             play_morph: {
@@ -613,7 +674,7 @@ impl PlayerView {
         if let Some(path) = this.cfg.cover.clone() {
             match decode_cover_file(&path) {
                 Ok(cover) => {
-                    this.install_cover(&cover, None, true);
+                    this.install_cover(cover, None, true);
                     if this.display.uses_fusion() {
                         this.fusion_mix_spring.set_position(1.0);
                     }
@@ -997,6 +1058,55 @@ impl PlayerView {
             && self.display.immersion_compact
             && self.display.uses_fusion()
             && self.has_any_cover()
+    }
+
+    /// Returns the currently active main lyric text for the subtle 1-line peek strip in
+    /// `Mode::Lyrics` portrait record state.
+    pub(super) fn current_active_lyric_line(&self) -> Option<String> {
+        if self.rows.is_empty() {
+            return None;
+        }
+        let pos = self.lyric_time();
+        self.rows
+            .iter()
+            .rev()
+            .find(|r| {
+                !r.is_bg
+                    && !r.text.trim().is_empty()
+                    && pos >= r.start_ms - 80.0
+                    && pos <= r.end_ms + 260.0
+            })
+            .or_else(|| {
+                self.rows
+                    .iter()
+                    .rev()
+                    .find(|r| !r.is_bg && !r.text.trim().is_empty() && r.start_ms <= pos)
+            })
+            .or_else(|| self.rows.iter().find(|r| !r.is_bg && !r.text.trim().is_empty()))
+            .map(|r| r.text.trim().to_string())
+    }
+
+    pub(super) fn set_portrait_record_state(&mut self, record: bool) {
+        self.portrait_target = if record { 0.0 } else { 1.0 };
+        self.portrait_morph.set_target_position(self.portrait_target);
+    }
+
+    pub(super) fn toggle_portrait_record_state(&mut self) {
+        let want_record = self.portrait_target >= 0.5;
+        self.set_portrait_record_state(want_record);
+    }
+
+    pub(super) fn dispatch_cover_swipe_skip(&mut self, next: bool) {
+        if self.source == Source::Live {
+            use oly_platform_win::smtc::control::Action;
+            self.live_action(if next { Action::Next } else { Action::Prev });
+        } else if next {
+            self.position_ms = (self.position_ms + 5000.0).min(self.duration_ms.max(0.0));
+            self.pending_seek = true;
+        } else {
+            self.position_ms = (self.position_ms - 5000.0).max(0.0);
+            self.pending_seek = true;
+        }
     }
 
     fn metrics_for_mode(&self, mode: Mode, window: &Window, cx: &App) -> Metrics {

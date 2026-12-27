@@ -20,8 +20,8 @@ use std::time::{Duration, Instant};
 use gpui::{
     App, Context, CursorStyle, EntityInputHandler, FocusHandle, Focusable, IntoElement,
     InteractiveElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Render, ScrollDelta, ScrollEvent, Styled, WeakEntity, Window, canvas, div,
-    point, px, size,
+    ParentElement, Render, ScrollDelta, ScrollEvent, Styled, WeakEntity, Window,
+    WindowControlArea, canvas, div, point, px, size,
 };
 use oly_contracts::LyricDoc;
 use oly_engine::export::LyricExportFormat;
@@ -39,7 +39,7 @@ const INSPECTOR_W: f32 = 376.0;
 const STAGE_ROW_H: f32 = 72.0;
 const STAGE_BG_ROW_H: f32 = 54.0;
 const STAGE_TOP_PAD: f32 = 24.0;
-const NLE_TRACK_LABEL_W: f32 = 58.0;
+const NLE_TRACK_LABEL_W: f32 = 86.0;
 
 
 /// Lightweight live playback snapshot shared from [`PlayerView`] to the editor window.
@@ -128,6 +128,9 @@ enum Hit {
     ShiftAllPlus,
     Export,
     Save,
+    WinMin,
+    WinMax,
+    WinClose,
     // Right stage
     StageRow(usize),
     StageInlineEdit(usize),

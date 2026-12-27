@@ -33,6 +33,28 @@ pub struct StaticCoverTexture {
 }
 
 impl StaticCoverTexture {
+    /// Uploads an RGBA8 cover into a BGRA8 GPU texture, swizzling R↔B in-place
+    /// on `pixels` to avoid allocating a second 9–16 MB staging buffer.
+    pub fn from_rgba_in_place(
+        device: &ID3D11Device,
+        width: u32,
+        height: u32,
+        pixels: &mut [u8],
+    ) -> Result<Self> {
+        let width = width.max(1);
+        let height = height.max(1);
+        let (avg_luma, bottom_luma) = analyze_cover_luma(pixels, width, height);
+        for px in pixels.chunks_exact_mut(4) {
+            px.swap(0, 2);
+        }
+        let res = Self::upload_bgra(device, width, height, pixels, avg_luma, bottom_luma);
+        // Restore RGBA order in case a caller inspects `pixels` afterwards (e.g. fallback path).
+        for px in pixels.chunks_exact_mut(4) {
+            px.swap(0, 2);
+        }
+        res
+    }
+
     pub fn from_rgba(device: &ID3D11Device, img: &RgbaImage) -> Result<Self> {
         let width = img.width.max(1);
         let height = img.height.max(1);
@@ -47,6 +69,17 @@ impl StaticCoverTexture {
             dst[2] = src[0];
             dst[3] = src[3];
         }
+        Self::upload_bgra(device, width, height, &bgra, avg_luma, bottom_luma)
+    }
+
+    fn upload_bgra(
+        device: &ID3D11Device,
+        width: u32,
+        height: u32,
+        bgra: &[u8],
+        avg_luma: f32,
+        bottom_luma: f32,
+    ) -> Result<Self> {
         let desc = D3D11_TEXTURE2D_DESC {
             Width: width,
             Height: height,

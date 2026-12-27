@@ -181,7 +181,8 @@ impl PlayerView {
             desktop_locked: dcfg.locked,
             wallpaper_open: self.wp.active,
         });
-        let (pw, ph) = crate::player::tray::TrayMenuPopover::window_size(desktop_open);
+        let dda = self.display.desktop_refraction;
+        let (pw, ph) = crate::player::tray::TrayMenuPopover::window_size_for(desktop_open, dda);
         let tray_sf = oly_ui::win32_window::monitor_scale_at_point(screen_x, screen_y)
             .unwrap_or(scale_factor);
         let lx = screen_x as f32 / tray_sf.max(0.5);
@@ -231,7 +232,11 @@ impl PlayerView {
                 appears_transparent: true,
                 traffic_light_position: None,
             }),
-            window_background: WindowBackgroundAppearance::Transparent,
+            window_background: if dda {
+                WindowBackgroundAppearance::Transparent
+            } else {
+                WindowBackgroundAppearance::Blurred
+            },
             is_resizable: false,
             is_minimizable: false,
             focus: true,
@@ -244,7 +249,11 @@ impl PlayerView {
         }) {
             let _ = child.update(cx, |_, w, cx| {
                 if let Some(h) = oly_ui::win32_window::hwnd_from_window(w) {
-                    oly_ui::win32_window::configure_desktop_overlay(h);
+                    if dda {
+                        oly_ui::win32_window::configure_desktop_overlay(h);
+                    } else {
+                        oly_ui::win32_window::configure_blurred_popover(h);
+                    }
                 }
                 cx.notify();
             });

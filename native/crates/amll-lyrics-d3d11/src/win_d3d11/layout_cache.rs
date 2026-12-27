@@ -52,7 +52,6 @@ pub(super) struct LayoutStyleKey {
     bg_scale_millis: u32,
     bg_trans_scale_millis: u32,
     trans_gap_tenths: u32,
-    show_translation: bool,
     show_romanization: bool,
 }
 
@@ -79,7 +78,6 @@ impl LayoutStyleKey {
             bg_scale_millis: (style.bg_scale.clamp(0.3, 1.5) * 1000.0).round() as u32,
             bg_trans_scale_millis: (style.bg_trans_scale.clamp(0.3, 1.5) * 1000.0).round() as u32,
             trans_gap_tenths: (style.trans_gap.max(0.0) * 10.0).round() as u32,
-            show_translation: style.show_translation,
             show_romanization: style.show_romanization,
         }
     }
@@ -299,6 +297,17 @@ impl CachedRowLayout {
         self.char_entries.get(&key)
     }
 
+    pub(super) fn effective_height(&self, show_translation: bool, trans_gap: f32) -> f32 {
+        let mut h = self.main_height;
+        if show_translation && self.trans_layout.is_some() {
+            h += trans_gap + self.trans_height;
+        }
+        if self.roma_layout.is_some() {
+            h += trans_gap * 0.6 + self.roma_height;
+        }
+        h
+    }
+
     pub(super) fn ensure_word_masks(&mut self, word_fade_width: f32) -> &CachedWordMasks {
         let hit = self
             .word_masks
@@ -333,6 +342,7 @@ pub(super) struct LayoutCache {
     pub(super) rows: Vec<Option<CachedRowLayout>>,
     pub(super) rebuilds: usize,
     pub(super) doc_rev_bound: Option<u64>,
+    pub(super) cached_heights_show_trans: Option<bool>,
     pub(super) cached_heights: Vec<f32>,
     pub(super) credits: Option<CachedCredits>,
     pub(super) font_collection: Option<IDWriteFontCollection>,
@@ -351,6 +361,7 @@ impl LayoutCache {
             rows: Vec::new(),
             rebuilds: 0,
             doc_rev_bound: None,
+            cached_heights_show_trans: None,
             cached_heights: Vec::new(),
             credits: None,
             font_collection,
@@ -389,6 +400,7 @@ impl LayoutCache {
             self.rows.clear();
             self.credits = None;
             self.doc_rev_bound = None;
+            self.cached_heights_show_trans = None;
             self.cached_heights.clear();
             self.style_key = Some(key);
             invalidated = true;
@@ -402,6 +414,7 @@ impl LayoutCache {
         self.formats.clear();
         self.credits = None;
         self.doc_rev_bound = None;
+        self.cached_heights_show_trans = None;
         self.cached_heights.clear();
     }
 
@@ -700,7 +713,9 @@ impl LayoutCache {
         let mut trans_tight_x1 = 0.0_f32;
         let mut trans_height = 0.0_f32;
         let mut trans_is_color = false;
-        if style.show_translation && !translation.trim().is_empty() {
+        // Always shape translation text when present so toggling `show_translation`
+        // animates smoothly without rebuilding DirectWrite layouts or flashing out.
+        if !translation.trim().is_empty() {
             let trans_scale = if is_bg { style.bg_trans_scale } else { 1.0 };
             let trans_size = (style.trans_font_size * trans_scale).max(11.0);
             let trans_fmt = self.get_or_create_format(
@@ -727,7 +742,9 @@ impl LayoutCache {
             .ceil()
             .clamp(trans_tight_x0 + 1.0, max_w);
             trans_is_color = has_color_emoji(&translation);
-            total_height += style.trans_gap + trans_height;
+            if style.show_translation {
+                total_height += style.trans_gap + trans_height;
+            }
             trans_layout = Some(tlayout);
         }
 
@@ -840,7 +857,9 @@ impl LayoutCache {
             )?;
             self.rows[index] = Some(built);
         }
-        Ok(self.rows[index].as_mut().expect("just populated"))
+        let cached = self.rows[index].as_mut().expect("just populated");
+        cached.total_height = cached.effective_height(style.show_translation, style.trans_gap);
+        Ok(cached)
     }
 
     pub(super) fn ensure_render_row(
@@ -887,7 +906,9 @@ impl LayoutCache {
             )?;
             self.rows[index] = Some(built);
         }
-        Ok(self.rows[index].as_mut().expect("just populated"))
+        let cached = self.rows[index].as_mut().expect("just populated");
+        cached.total_height = cached.effective_height(style.show_translation, style.trans_gap);
+        Ok(cached)
     }
 }
 

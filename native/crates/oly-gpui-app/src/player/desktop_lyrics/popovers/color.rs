@@ -198,7 +198,7 @@ impl Render for DesktopColorPopover {
         let hsv = self.hsv;
         let surf_a = self.host.motion.surface_alpha();
         let cont_a = self.host.motion.content_alpha();
-        let theme_mode = snap.display.theme_mode;
+        let theme_mode = snap.display.theme_mode.overlay_mode();
         let light_panel = theme_mode == ThemeMode::Light;
         let dda_enabled = self.host.dda_window && snap.display.desktop_refraction;
         let animating = just_configured
@@ -208,11 +208,12 @@ impl Render for DesktopColorPopover {
             || self.pressed_hit.is_some()
             || self.palette_drag.is_some()
             || self.panel_dragging;
+        let pop_r = crate::player::ui_v2::POPOVER_RADIUS;
         let dda_frame = self.host.prepare_and_schedule(
             window,
             cx,
             card_rect,
-            24.0,
+            pop_r,
             dda_enabled,
             oly_ui::glass::GlassRole::Popover,
             theme_mode.to_ui(),
@@ -231,7 +232,7 @@ impl Render for DesktopColorPopover {
                         this.view = ColorView::Presets;
                         cx.notify();
                     } else {
-                        this.bridge.mark_color_closed();
+                        this.bridge.clear_color_closed();
                         this.bridge.dispatch_popover(PopoverAction::CloseColorPopover, window, cx);
                         this.host.hide_window(window);
                     }
@@ -319,7 +320,7 @@ impl Render for DesktopColorPopover {
                             this.bridge.push_popover(PopoverAction::SetColor(def));
                         }
                         ColorHit::PaletteDone => {
-                            this.bridge.mark_color_closed();
+                            this.bridge.clear_color_closed();
                             this.bridge.dispatch_popover(PopoverAction::CloseColorPopover, window, cx);
                             this.host.hide_window(window);
                         }
@@ -340,7 +341,7 @@ impl Render for DesktopColorPopover {
                             window,
                             dda_frame,
                             card_rect,
-                            8.0,
+                            pop_r,
                             oly_ui::glass::GlassRole::Popover,
                             theme_mode.to_ui(),
                             surf_a,
@@ -470,7 +471,7 @@ impl Render for DesktopColorPopover {
                                 accent_hex,
                                 cont_a,
                                 chrome::MenuRowStyle {
-                                    radius: 14.0,
+                                    radius: 11.0,
                                     font_size: 12.0,
                                     icon_size: 11.0,
                                     icon_inset: 10.0,
@@ -524,7 +525,7 @@ impl Render for DesktopColorPopover {
                             accent_hex,
                             cont_a,
                             chrome::MenuRowStyle {
-                                radius: 14.0,
+                                radius: 11.0,
                                 font_size: 12.0,
                                 icon_size: 11.0,
                                 icon_inset: 10.0,

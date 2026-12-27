@@ -197,6 +197,8 @@ pub(super) struct QuadGlobals {
     pub(super) output_straight: u32,
     pub(super) mask_only: u32,
     pub(super) base_instance: u32,
+    pub(super) bottom_fade_inset_px: f32,
+    pub(super) _pad_bot: [f32; 3],
 }
 
 pub(super) const QUAD_MODE_MONO_A8: f32 = 0.0;

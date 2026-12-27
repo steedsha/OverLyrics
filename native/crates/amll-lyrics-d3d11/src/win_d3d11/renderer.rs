@@ -36,6 +36,7 @@ use super::fonts::{
 use super::layout_cache::LayoutCache;
 use super::quads::{
     TaggedQuad, emit_bloom_quads, emit_credits_quad, emit_interlude_quads, emit_row_quads,
+    row_has_word_motion,
 };
 use super::shaders::{
     BlurParams, CompositeParams, GpuPipeline, OutputAlphaMode, QuadGlobals, QuadInstance,
@@ -302,16 +303,57 @@ impl LyricSurfaceRenderer {
         let width = physical_w.max(1);
         let height = physical_h.max(1);
         let dpi_scale = dpi_scale.clamp(0.5, 4.0);
-        if let Some(t) = &self.targets
+        if let Some(t) = &mut self.targets
             && t.width == width
             && t.height == height
             && (t.dpi_scale - dpi_scale).abs() < 1e-3
         {
+            if t.active_width != width || t.active_height != height {
+                t.active_width = width;
+                t.active_height = height;
+                self.defocus_cache_key = None;
+            }
             return Ok(());
         }
         let logical_w = (width as f32 / dpi_scale).max(1.0);
         self.atlas.configure(dpi_scale, logical_w);
         self.targets = Some(SurfaceTargets::new(&self.device, width, height, dpi_scale)?);
+        self.defocus_cache_key = None;
+        Ok(())
+    }
+
+    /// Bucketed variant of [`Self::resize_scaled`] for active drag-resizes: grows backing
+    /// textures in 256px steps and updates only the logical active region when shrinking or
+    /// resizing within the current bucket, avoiding per-frame RT/blur reallocation.
+    pub fn resize_scaled_bucketed(
+        &mut self,
+        physical_w: u32,
+        physical_h: u32,
+        dpi_scale: f32,
+    ) -> Result<()> {
+        let active_w = physical_w.max(1);
+        let active_h = physical_h.max(1);
+        let dpi_scale = dpi_scale.clamp(0.5, 4.0);
+        if let Some(t) = &mut self.targets
+            && t.width >= active_w
+            && t.height >= active_h
+            && (t.dpi_scale - dpi_scale).abs() < 1e-3
+        {
+            if t.active_width != active_w || t.active_height != active_h {
+                t.active_width = active_w;
+                t.active_height = active_h;
+                self.defocus_cache_key = None;
+            }
+            return Ok(());
+        }
+        let alloc_w = active_w.next_multiple_of(256);
+        let alloc_h = active_h.next_multiple_of(256);
+        let logical_w = (alloc_w as f32 / dpi_scale).max(1.0);
+        self.atlas.configure(dpi_scale, logical_w);
+        let mut t = SurfaceTargets::new(&self.device, alloc_w, alloc_h, dpi_scale)?;
+        t.active_width = active_w;
+        t.active_height = active_h;
+        self.targets = Some(t);
         self.defocus_cache_key = None;
         Ok(())
     }
@@ -323,7 +365,12 @@ impl LyricSurfaceRenderer {
     pub fn logical_size(&self) -> (f32, f32) {
         self.targets
             .as_ref()
-            .map(|t| (t.width as f32 / t.dpi_scale, t.height as f32 / t.dpi_scale))
+            .map(|t| {
+                (
+                    t.active_width as f32 / t.dpi_scale,
+                    t.active_height as f32 / t.dpi_scale,
+                )
+            })
             .unwrap_or((0.0, 0.0))
     }
 
@@ -370,6 +417,7 @@ impl LyricSurfaceRenderer {
         }
         if doc_rev != 0
             && self.layout_cache.doc_rev_bound == Some(doc_rev)
+            && self.layout_cache.cached_heights_show_trans == Some(style.show_translation)
             && self.layout_cache.cached_heights.len() == lines.len()
         {
             return Ok(&self.layout_cache.cached_heights);
@@ -396,6 +444,7 @@ impl LyricSurfaceRenderer {
             self.defocus_cache_key = None;
         }
         self.layout_cache.cached_heights = heights;
+        self.layout_cache.cached_heights_show_trans = Some(style.show_translation);
         self.layout_cache.doc_rev_bound = if doc_rev != 0 { Some(doc_rev) } else { None };
         Ok(&self.layout_cache.cached_heights)
     }
@@ -454,8 +503,10 @@ impl LyricSurfaceRenderer {
         motion: &MotionConfig,
         clear_rgba: [f32; 4],
     ) -> Result<()> {
-        let Some((vw, vh, phys_w, phys_h)) = self.targets.as_ref().map(|t| {
+        let Some((vw, vh, rt_vw, rt_vh, phys_w, phys_h)) = self.targets.as_ref().map(|t| {
             (
+                t.active_width as f32 / t.dpi_scale,
+                t.active_height as f32 / t.dpi_scale,
                 t.width as f32 / t.dpi_scale,
                 t.height as f32 / t.dpi_scale,
                 t.width,
@@ -464,6 +515,7 @@ impl LyricSurfaceRenderer {
         }) else {
             return Ok(());
         };
+        let bucket_bot_pad = (rt_vh - vh).max(0.0);
 
         let style_invalidated = self.layout_cache.sync_style(&self.dwrite_factory, style, vw);
         if style_invalidated {
@@ -555,6 +607,7 @@ impl LyricSurfaceRenderer {
                 self.layout_cache.rebuilds as u64,
                 blur_max,
                 style.roman_alpha,
+                frame.trans_reveal,
                 &self.defocus_indices,
                 &frame.rows,
             );
@@ -571,7 +624,7 @@ impl LyricSurfaceRenderer {
 
         // Pass 1: Defocus LUT + R8 instanced render + 5-pass Dual Kawase (ONLY when blur is active & dirty).
         if has_defocus && defocus_dirty {
-            fill_blur_lut(vh, &self.blur_bands, &mut self.blur_lut_scratch);
+            fill_blur_lut(rt_vh, &self.blur_bands, &mut self.blur_lut_scratch);
             let blur_rtv_and_size = {
                 let targets = self.targets.as_mut().expect("checked");
                 let blur = targets.ensure_blur(&self.device)?;
@@ -590,6 +643,7 @@ impl LyricSurfaceRenderer {
                     &mut self.quad_scratch,
                     frame.playhead_ms,
                     &frame.rows[ri],
+                    frame.trans_reveal,
                     style,
                     motion,
                     vw,
@@ -606,8 +660,9 @@ impl LyricSurfaceRenderer {
                 &blur_rtv_and_size.0,
                 blur_rtv_and_size.1,
                 blur_rtv_and_size.2,
-                vw,
-                vh,
+                rt_vw,
+                rt_vh,
+                0.0,
                 0.0,
                 false,
                 true,
@@ -651,8 +706,9 @@ impl LyricSurfaceRenderer {
                 &bloom_rtv_and_size.0,
                 bloom_rtv_and_size.1,
                 bloom_rtv_and_size.2,
-                vw,
-                vh,
+                rt_vw,
+                rt_vh,
+                0.0,
                 0.0,
                 false,
                 true,
@@ -697,6 +753,7 @@ impl LyricSurfaceRenderer {
                 &mut self.quad_scratch,
                 frame.playhead_ms,
                 &frame.rows[ri],
+                frame.trans_reveal,
                 style,
                 motion,
                 vw,
@@ -719,9 +776,10 @@ impl LyricSurfaceRenderer {
             &present_rtv,
             phys_w,
             phys_h,
-            vw,
-            vh,
+            rt_vw,
+            rt_vh,
             style.edge_feather_px.max(0.0),
+            style.bottom_fade_inset_px.max(0.0) + bucket_bot_pad,
             straight,
             false,
         )?;
@@ -755,7 +813,7 @@ impl LyricSurfaceRenderer {
                 style,
                 vw,
             )?;
-            if row.word_timed && (row.is_active || row.words.iter().any(|w| w.glow_alpha > 0.005)) {
+            if row.word_timed && (row.is_active || row_has_word_motion(row)) {
                 if cached.word_geoms.len() == row.words.len() {
                     for wi in 0..row.words.len() {
                         let word = &row.words[wi];
@@ -914,6 +972,7 @@ impl LyricSurfaceRenderer {
         vw: f32,
         vh: f32,
         edge_feather_px: f32,
+        bottom_fade_inset_px: f32,
         output_straight: bool,
         mask_only: bool,
     ) -> Result<()> {
@@ -989,6 +1048,8 @@ impl LyricSurfaceRenderer {
                 output_straight: u32::from(output_straight),
                 mask_only: u32::from(mask_only),
                 base_instance: i as u32,
+                bottom_fade_inset_px,
+                _pad_bot: [0.0; 3],
             };
             let atlas_srv = cur_page.and_then(|p| self.atlas.page_srv(p).cloned());
             let ps_srvs = [atlas_srv];
@@ -1062,15 +1123,23 @@ impl LyricSurfaceRenderer {
             + 0.0722 * style.text_rgb[2])
             .clamp(0.0, 1.0);
         let bloom_strength = 1.05 * (0.35 + 0.65 * luma);
+        let rt_vh = targets.height as f32 / targets.dpi_scale;
+        let active_vh = targets.active_height as f32 / targets.dpi_scale;
+        let bucket_bot_pad = (rt_vh - active_vh).max(0.0);
         let comp = CompositeParams {
             viewport_size: [
                 targets.width as f32 / targets.dpi_scale,
-                targets.height as f32 / targets.dpi_scale,
+                rt_vh,
             ],
             edge_feather_px: style.edge_feather_px.max(0.0),
             bloom_strength,
             clear_rgba,
-            text_rgb_pad: [style.text_rgb[0], style.text_rgb[1], style.text_rgb[2], 0.0],
+            text_rgb_pad: [
+                style.text_rgb[0],
+                style.text_rgb[1],
+                style.text_rgb[2],
+                style.bottom_fade_inset_px.max(0.0) + bucket_bot_pad,
+            ],
             enable_blur: u32::from(has_defocus),
             has_bloom: u32::from(has_bloom),
             output_straight_alpha: u32::from(self.output_alpha_mode == OutputAlphaMode::Straight),
@@ -1199,6 +1268,7 @@ fn defocus_signature(
     layout_rebuilds: u64,
     blur_max: f32,
     roman_alpha: f32,
+    trans_reveal: f32,
     indices: &[usize],
     rows: &[RowRenderState],
 ) -> u64 {
@@ -1213,6 +1283,7 @@ fn defocus_signature(
     mix(layout_rebuilds);
     mix((blur_max * 64.0).round() as i32 as u32 as u64);
     mix((roman_alpha * 512.0).round() as i32 as u32 as u64);
+    mix((trans_reveal * 512.0).round() as i32 as u32 as u64);
     mix(indices.len() as u64);
     for &ri in indices {
         let r = &rows[ri];
@@ -1226,6 +1297,18 @@ fn defocus_signature(
         mix((r.blur_px * 64.0).round() as i32 as u32 as u64);
         mix((r.bg_expand * 512.0).round() as i32 as u32 as u64);
         mix(u64::from(r.is_active));
+        if row_has_word_motion(r) {
+            mix(1);
+            for w in &r.words {
+                mix((w.lift_em * 512.0).round() as i32 as u32 as u64);
+                mix((w.scale * 512.0).round() as i32 as u32 as u64);
+                mix(w.char_emphasis.len() as u64);
+                for ce in &w.char_emphasis {
+                    mix((ce.lift_em * 256.0).round() as i32 as u32 as u64);
+                    mix((ce.scale * 256.0).round() as i32 as u32 as u64);
+                }
+            }
+        }
     }
     h
 }

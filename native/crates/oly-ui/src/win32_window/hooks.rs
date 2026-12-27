@@ -121,9 +121,16 @@ unsafe extern "system" fn aspect_sizing_proc(
     };
     use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
-        WM_NCDESTROY, WM_SIZING, WMSZ_BOTTOM, WMSZ_BOTTOMLEFT, WMSZ_BOTTOMRIGHT, WMSZ_LEFT,
-        WMSZ_RIGHT, WMSZ_TOP, WMSZ_TOPLEFT, WMSZ_TOPRIGHT,
+        SC_MAXIMIZE, WM_NCDESTROY, WM_NCLBUTTONDBLCLK, WM_SIZING, WM_SYSCOMMAND, WMSZ_BOTTOM,
+        WMSZ_BOTTOMLEFT, WMSZ_BOTTOMRIGHT, WMSZ_LEFT, WMSZ_RIGHT, WMSZ_TOP, WMSZ_TOPLEFT,
+        WMSZ_TOPRIGHT,
     };
+
+    if msg == WM_NCLBUTTONDBLCLK
+        || (msg == WM_SYSCOMMAND && (wparam.0 & 0xFFF0) == SC_MAXIMIZE as usize)
+    {
+        return LRESULT(0);
+    }
 
     if msg == WM_NCDESTROY {
         if let Ok(mut map) = aspect_lock_map().lock() {

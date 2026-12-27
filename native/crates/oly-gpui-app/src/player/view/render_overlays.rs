@@ -16,6 +16,7 @@ impl PlayerView {
         &mut self,
         render_mode: Mode,
         chrome: &Chrome,
+        dock_candidates: &[PickerEntry],
         now: f64,
         dt: f64,
     ) -> FrameOverlays {
@@ -81,24 +82,56 @@ impl PlayerView {
             None
         };
 
-        // Main-window icon-only button hover tooltip (450ms delay, smooth fade)
+        // Unified icon-only / secondary-hint hover tooltip (450ms dwell delay + smooth fade
+        // so quick sweeps across buttons never flicker).
+        let dock_tip_mode = self.tool.panels().more_open
+            && !self.manual_search.open
+            && !self.settings.open
+            && self.more_dock_expand > 0.85
+            && self.more_dock_strip_drag.is_none();
         let tip_hit = if !self.wp.active
             && self.settings_host.is_none()
             && !self.settings.open
-            && !self.tool.panels().any_open()
             && self.pressed.is_none()
+            && (!self.tool.panels().any_open() || dock_tip_mode)
         {
             self.cursor
                 .and_then(|(mx, my)| pointer_hit(&self.hot, &self.panel_bounds, mx, my))
                 .filter(|h| {
-                    matches!(
-                        h,
-                        Hot::WindowPin
-                            | Hot::AlbumReturn
-                            | Hot::TranslateToggle
-                            | Hot::LyricsToggle
-                            | Hot::Fold
-                    )
+                    if dock_tip_mode {
+                        match h {
+                            Hot::PickerSearchOpen
+                            | Hot::PickerImport
+                            | Hot::PickerRefresh
+                            | Hot::SyncReset => true,
+                            Hot::Candidate(i) => {
+                                let is_media = self.more_dock_page
+                                    == crate::player::ui_v2::more_menu::MoreDockPage::Media;
+                                dock_candidates
+                                    .get(*i)
+                                    .and_then(|e| {
+                                        crate::player::ui_v2::more_menu::entry_tooltip_text(
+                                            e, is_media,
+                                        )
+                                    })
+                                    .is_some()
+                            }
+                            _ => false,
+                        }
+                    } else {
+                        matches!(
+                            h,
+                            Hot::WindowModeToggle
+                                | Hot::WindowModeDesktop
+                                | Hot::WindowModeWallpaper
+                                | Hot::WindowPin
+                                | Hot::AlbumReturn
+                                | Hot::TranslateToggle
+                                | Hot::LyricsToggle
+                                | Hot::IslandCoverRestore
+                                | Hot::Fold
+                        )
+                    }
                 })
         } else {
             None
@@ -111,6 +144,7 @@ impl PlayerView {
                     _ => {
                         self.tooltip_hover = Some((h, now));
                         self.tooltip_alpha = 0.0;
+                        self.tooltip_last = None;
                         now
                     }
                 };
@@ -135,14 +169,20 @@ impl PlayerView {
             if tip_target > 0.5 { 140.0 } else { 100.0 },
             false,
         );
+        if self.tooltip_alpha <= 0.008 && !tip_ready {
+            self.tooltip_last = None;
+        }
         let tooltip_animating = (self.tooltip_alpha - tip_target).abs() > 0.005;
-        let tooltip = if self.tooltip_alpha > 0.01 {
-            tip_hit.and_then(|h| {
-                let rect = self.hot.iter().find(|(k, _)| *k == h).map(|(_, r)| *r)?;
-                let label = match h {
-                    Hot::WindowPin => if self.always_on_top { "取消置顶" } else { "窗口置顶" },
-                    Hot::AlbumReturn => "回到迷你",
-                    Hot::TranslateToggle => {
+        if let Some(h) = tip_hit.filter(|_| tip_ready) {
+            if let Some(rect) = self.hot.iter().find(|(k, _)| *k == h).map(|(_, r)| *r) {
+                let label: Option<String> = match h {
+                    Hot::WindowModeToggle => Some(if self.mode_bar_open { "收起形态条" } else { "窗口形态" }.into()),
+                    Hot::WindowModeDesktop => Some(if self.children.desktop_child.is_some() { "关闭桌面歌词" } else { "开启桌面歌词" }.into()),
+                    Hot::WindowModeWallpaper => Some(if self.wp.active { "退出壁纸模式" } else { "进入壁纸模式" }.into()),
+                    Hot::WindowPin => Some(if self.always_on_top { "取消置顶" } else { "窗口置顶" }.into()),
+                    Hot::AlbumReturn => Some("回到迷你".into()),
+                    Hot::IslandCoverRestore => Some("显示封面".into()),
+                    Hot::TranslateToggle => Some(
                         if !self.has_any_translation() {
                             "当前歌词暂无译文"
                         } else if self.display.show_translation {
@@ -150,13 +190,32 @@ impl PlayerView {
                         } else {
                             "显示译文"
                         }
+                        .into(),
+                    ),
+                    Hot::LyricsToggle => Some(if self.lyrics_hidden() { "显示歌词" } else { "隐藏歌词" }.into()),
+                    Hot::Fold => Some(if render_mode == Mode::Mini { "展开歌词" } else { "收起为迷你模式" }.into()),
+                    Hot::PickerSearchOpen => Some("手动搜索歌词".into()),
+                    Hot::PickerImport => Some("导入本地歌词".into()),
+                    Hot::PickerRefresh => Some("重新匹配词源".into()),
+                    Hot::SyncReset => Some("点击归零".into()),
+                    Hot::Candidate(i) => {
+                        let is_media = self.more_dock_page
+                            == crate::player::ui_v2::more_menu::MoreDockPage::Media;
+                        dock_candidates.get(i).and_then(|e| {
+                            crate::player::ui_v2::more_menu::entry_tooltip_text(e, is_media)
+                        })
                     }
-                    Hot::LyricsToggle => if self.lyrics_hidden() { "显示歌词" } else { "隐藏歌词" },
-                    Hot::Fold => if render_mode == Mode::Mini { "展开歌词" } else { "收起为迷你模式" },
-                    _ => return None,
+                    _ => None,
                 };
-                Some((label.to_string(), rect, self.tooltip_alpha))
-            })
+                if let Some(lbl) = label {
+                    self.tooltip_last = Some((lbl, rect));
+                }
+            }
+        }
+        let tooltip = if self.tooltip_alpha > 0.01 {
+            self.tooltip_last
+                .as_ref()
+                .map(|(lbl, rect)| (lbl.clone(), *rect, self.tooltip_alpha))
         } else {
             None
         };

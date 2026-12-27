@@ -269,6 +269,7 @@ impl DirectWriteState {
                         font,
                         font_collection,
                         &components.factory,
+                        &this.custom_font_collection,
                         &this.system_font_collection,
                         &components.system_ui_font_name,
                     )
@@ -365,6 +366,7 @@ impl DirectWriteState {
     fn generate_font_fallbacks(
         fallbacks: &FontFallbacks,
         factory: &IDWriteFactory5,
+        custom_font_collection: &IDWriteFontCollection1,
         system_font_collection: &IDWriteFontCollection1,
     ) -> Result<Option<IDWriteFontFallback>> {
         let fallback_list = fallbacks.fallback_list();
@@ -373,25 +375,53 @@ impl DirectWriteState {
         }
         unsafe {
             let builder = factory.CreateFontFallbackBuilder()?;
-            let font_set = &system_font_collection.GetFontSet()?;
+            let custom_font_set = custom_font_collection.GetFontSet().ok();
+            let custom_collection_base = custom_font_collection.cast::<IDWriteFontCollection>().ok();
+            let system_font_set = system_font_collection.GetFontSet()?;
             let mut unicode_ranges = Vec::new();
             for family_name in fallback_list {
                 let family_name = HSTRING::from(family_name);
-                let Some(fonts) = font_set
-                    .GetMatchingFonts(
-                        &family_name,
-                        DWRITE_FONT_WEIGHT_NORMAL,
-                        DWRITE_FONT_STRETCH_NORMAL,
-                        DWRITE_FONT_STYLE_NORMAL,
-                    )
-                    .log_err()
-                else {
+                // Prefer bundled/custom faces (e.g. 檎风黑体 CHS) before falling back to system fonts.
+                let mut matched: Option<(IDWriteFontFace3, Option<&IDWriteFontCollection>)> = None;
+                if let (Some(cset), Some(ccol)) =
+                    (custom_font_set.as_ref(), custom_collection_base.as_ref())
+                {
+                    if let Some(fonts) = cset
+                        .GetMatchingFonts(
+                            &family_name,
+                            DWRITE_FONT_WEIGHT_NORMAL,
+                            DWRITE_FONT_STRETCH_NORMAL,
+                            DWRITE_FONT_STYLE_NORMAL,
+                        )
+                        .log_err()
+                    {
+                        if let Ok(font_face) = fonts.GetFontFaceReference(0) {
+                            if let Ok(face) = font_face.CreateFontFace() {
+                                matched = Some((face, Some(ccol)));
+                            }
+                        }
+                    }
+                }
+                if matched.is_none() {
+                    if let Some(fonts) = system_font_set
+                        .GetMatchingFonts(
+                            &family_name,
+                            DWRITE_FONT_WEIGHT_NORMAL,
+                            DWRITE_FONT_STRETCH_NORMAL,
+                            DWRITE_FONT_STYLE_NORMAL,
+                        )
+                        .log_err()
+                    {
+                        if let Ok(font_face) = fonts.GetFontFaceReference(0) {
+                            if let Ok(face) = font_face.CreateFontFace() {
+                                matched = Some((face, None));
+                            }
+                        }
+                    }
+                }
+                let Some((font, mapping_collection)) = matched else {
                     continue;
                 };
-                let Ok(font_face) = fonts.GetFontFaceReference(0) else {
-                    continue;
-                };
-                let font = font_face.CreateFontFace()?;
                 let mut count = 0;
                 font.GetUnicodeRanges(None, &mut count).ok();
                 if count == 0 {
@@ -408,7 +438,7 @@ impl DirectWriteState {
                 builder.AddMapping(
                     &unicode_ranges,
                     &[family_name.as_ptr()],
-                    None,
+                    mapping_collection,
                     None,
                     None,
                     1.0,
@@ -439,6 +469,7 @@ impl DirectWriteState {
         }: &Font,
         collection: &IDWriteFontCollection1,
         factory: &IDWriteFactory5,
+        custom_font_collection: &IDWriteFontCollection1,
         system_font_collection: &IDWriteFontCollection1,
         system_ui_font_name: &SharedString,
     ) -> Option<FontInfo> {
@@ -468,9 +499,14 @@ impl DirectWriteState {
                 let direct_write_features =
                     unsafe { Self::generate_font_features(factory, features).log_err()? };
                 let fallbacks = fallbacks.as_ref().and_then(|fallbacks| {
-                    Self::generate_font_fallbacks(fallbacks, factory, system_font_collection)
-                        .log_err()
-                        .flatten()
+                    Self::generate_font_fallbacks(
+                        fallbacks,
+                        factory,
+                        custom_font_collection,
+                        system_font_collection,
+                    )
+                    .log_err()
+                    .flatten()
                 });
                 let font_info = FontInfo {
                     font_family_h: font_family_h.clone(),
@@ -506,6 +542,10 @@ impl DirectWriteState {
                     let advance = self.get_advance(first_run.font_id, space)?.width;
                     let units_per_em = self.font_metrics(first_run.font_id).units_per_em;
                     let interval = font_size * (4.0 * advance / units_per_em as f32);
+                    // Cap cache so animated/resized font sizes never grow unboundedly.
+                    if self.tab_intervals.len() >= 256 {
+                        self.tab_intervals.clear();
+                    }
                     self.tab_intervals.insert(key, interval);
                     interval
                 }
@@ -788,10 +828,18 @@ impl DirectWriteState {
                 &mut grid_fit_mode,
             )?;
         }
+        let phys_size = params.font_size.as_f32() * params.scale_factor;
         // We rasterize into bitmaps, which outline rendering can't produce.
-        let rendering_mode = match rendering_mode {
-            DWRITE_RENDERING_MODE1_OUTLINE => DWRITE_RENDERING_MODE1_NATURAL_SYMMETRIC,
-            mode => mode,
+        // For small grayscale UI chrome text (transparent/blurred windows), use vertical
+        // grid-fitted NATURAL mode instead of NATURAL_SYMMETRIC so CJK horizontals stay razor sharp.
+        let (rendering_mode, grid_fit_mode) = if !params.subpixel_rendering && phys_size <= 22.0 {
+            (DWRITE_RENDERING_MODE1_NATURAL, DWRITE_GRID_FIT_MODE_ENABLED)
+        } else {
+            let mode = match rendering_mode {
+                DWRITE_RENDERING_MODE1_OUTLINE => DWRITE_RENDERING_MODE1_NATURAL_SYMMETRIC,
+                mode => mode,
+            };
+            (mode, grid_fit_mode)
         };
         Ok((rendering_mode, grid_fit_mode))
     }

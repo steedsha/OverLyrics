@@ -8,6 +8,19 @@ use oly_render::video_gpu::VideoRenderer;
 
 use super::{FusionFrame, MOTION_LEAD_MS, PlayerScene, can_blend_static_under_motion};
 
+/// Quantization step for breath/beat sampling values so sub-LSB float drift
+/// never busts `BackgroundRenderer::last_present` or `FusionCacheKey` between 60 Hz ticks.
+const BEAT_QUANTIZE_STEP: f32 = 0.002;
+/// Minimum interval (ms) between beat/breath samples (60 Hz ceiling).
+const BEAT_STEP_INTERVAL_MS: f64 = 1000.0 / 60.0 - 0.5;
+/// Grace period (ms) before dropping an unused `FusionCompositor` while immersion stays on.
+const FUSION_RELEASE_GRACE_MS: f64 = 1500.0;
+
+#[inline]
+pub(super) fn quantize_beat_value(v: f32) -> f32 {
+    (v / BEAT_QUANTIZE_STEP).round() * BEAT_QUANTIZE_STEP
+}
+
 impl PlayerScene {
     /// Advance every pass to `now_ms`.
     ///
@@ -77,39 +90,54 @@ impl PlayerScene {
             self.bg_texture_gen = self.bg_texture_gen.wrapping_add(1);
         }
         let sim_clock = self.sim_clock_ms.get_or_insert(now_ms);
-
         let is_paused = !playing;
-        let (bass, beat_flash, beat_wobble) = match (&self.audio, !is_paused && self.beat.enabled) {
-            (Some(monitor), true) => (
-                monitor.bass_level(),
-                monitor.beat_pulse().powf(1.10) * self.beat.flash_strength,
-                monitor.beat_wobble() * self.beat.wobble_strength,
-            ),
-            _ => (0.0, 0.0, 0.0),
-        };
-        let target_speed = if is_paused {
-            0.0
-        } else {
-            1.0 + (bass as f64) * 0.45
-        };
-        let target_breath = if is_paused { 0.92 } else { 1.0 + bass * 0.06 };
-        let ease = (dt_ms / 240.0).clamp(0.02, 0.25);
-        self.sim_speed += (target_speed - self.sim_speed) * ease;
-        if is_paused && self.sim_speed < 0.004 {
-            self.sim_speed = 0.0;
-        }
-        self.breath_smooth += (target_breath - self.breath_smooth) * (ease as f32);
-        if (is_paused && (self.breath_smooth - target_breath).abs() < 0.004)
-            || (!is_paused && (self.breath_smooth - target_breath).abs() < 0.001)
-        {
-            self.breath_smooth = target_breath;
+        let step_beat = self.last_beat_step_ms.is_none()
+            || self.last_beat_playing != playing
+            || now_ms - self.last_beat_step_ms.unwrap_or(now_ms) >= BEAT_STEP_INTERVAL_MS;
+
+        if step_beat {
+            let beat_dt = self
+                .last_beat_step_ms
+                .map_or(dt_ms, |prev| (now_ms - prev).clamp(0.0, 100.0));
+            self.last_beat_step_ms = Some(now_ms);
+            self.last_beat_playing = playing;
+
+            let (bass, beat_flash, beat_wobble) =
+                match (&self.audio, !is_paused && self.beat.enabled) {
+                    (Some(monitor), true) => (
+                        monitor.bass_level(),
+                        monitor.beat_pulse().powf(1.10) * self.beat.flash_strength,
+                        monitor.beat_wobble() * self.beat.wobble_strength,
+                    ),
+                    _ => (0.0, 0.0, 0.0),
+                };
+            let target_speed = if is_paused {
+                0.0
+            } else {
+                1.0 + (bass as f64) * 0.45
+            };
+            let target_breath = if is_paused { 0.92 } else { 1.0 + bass * 0.06 };
+            let ease = (beat_dt / 240.0).clamp(0.02, 0.25);
+            self.sim_speed += (target_speed - self.sim_speed) * ease;
+            if is_paused && self.sim_speed < 0.004 {
+                self.sim_speed = 0.0;
+            }
+            self.breath_smooth += (target_breath - self.breath_smooth) * (ease as f32);
+            if (is_paused && (self.breath_smooth - target_breath).abs() < 0.004)
+                || (!is_paused && (self.breath_smooth - target_breath).abs() < 0.001)
+            {
+                self.breath_smooth = target_breath;
+            }
+            self.quantized_breath = quantize_beat_value(self.breath_smooth);
+            self.quantized_beat_flash = quantize_beat_value(beat_flash);
+            self.quantized_beat_wobble = quantize_beat_value(beat_wobble);
         }
         *sim_clock += dt_ms * self.sim_speed;
 
         let sampling = Sampling {
-            breath: self.breath_smooth,
-            beat_flash,
-            beat_wobble,
+            breath: self.quantized_breath,
+            beat_flash: self.quantized_beat_flash,
+            beat_wobble: self.quantized_beat_wobble,
             ..self.sampling
         };
         let times = if self.sim_speed > 0.0 {
@@ -126,7 +154,7 @@ impl PlayerScene {
             background.tick(&[], now_ms, sampling)?;
             extra_bursts += 1;
         }
-        Ok((beat_flash, beat_wobble))
+        Ok((self.quantized_beat_flash, self.quantized_beat_wobble))
     }
 
     fn tick_motion(
@@ -296,12 +324,18 @@ impl PlayerScene {
     ) -> Result<()> {
         if !fusion_cfg.enabled {
             self.last_fusion_key = None;
-            // Keep the compiled FusionCompositor alive while immersion background
-            // stays active so Classic <-> Fusion toggles never hitch rebuilding
-            // D3D11 pipelines or full-res render targets; reclaim only when
-            // immersion background itself turns off.
             if !render_background {
-                self.fusion = None;
+                self.fusion_disabled_since_ms = None;
+                if self.fusion.take().is_some() {
+                    self.flush_and_trim();
+                }
+            } else if self.fusion.is_some() {
+                let since = *self.fusion_disabled_since_ms.get_or_insert(now_ms);
+                if now_ms - since >= FUSION_RELEASE_GRACE_MS {
+                    self.fusion = None;
+                    self.fusion_disabled_since_ms = None;
+                    self.flush_and_trim();
+                }
             }
             if self.fusion_active_output {
                 self.fusion_active_output = false;
@@ -309,6 +343,7 @@ impl PlayerScene {
             }
             return Ok(());
         }
+        self.fusion_disabled_since_ms = None;
 
         let live_motion_ready = self.video.as_ref().is_some_and(|v| v.frame_rendered);
         let has_poster = live_motion_ready || self.fusion_static_cover.is_some();
@@ -338,7 +373,13 @@ impl PlayerScene {
                 }
             }
         } else if let Some(comp) = self.fusion.as_mut() {
-            if comp.output_size() != (out_w, out_h) && comp.resize(out_w, out_h).is_ok() {
+            let prev_size = comp.output_size();
+            let resize_ok = if fusion_cfg.bucket_resize {
+                comp.resize_bucketed(out_w, out_h).is_ok()
+            } else {
+                comp.resize(out_w, out_h).is_ok()
+            };
+            if resize_ok && comp.output_size() != prev_size {
                 resized_or_new = true;
             }
         }

@@ -1,5 +1,6 @@
 use super::EditorLayout;
 use super::super::*;
+use crate::player::icons::{self, Icon};
 use crate::player::lyric_editor::model::EditorRow;
 
 fn role_color(role: EditorRole) -> u32 {
@@ -42,6 +43,7 @@ fn draw_btn(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn paint_editor(
     window: &mut Window,
+    cx: &mut App,
     l: &EditorLayout,
     play: &EditorPlayState,
     rows_snap: &[EditorRow],
@@ -70,11 +72,11 @@ pub(super) fn paint_editor(
     status_msg: &str,
     title_label: &str,
 ) {
-    // 1. Base surfaces
-    draw_rect(window, Box4::new(0.0, 0.0, l.vw, l.vh), 0.0, 0x101319, 1.0);
-    draw_rect(window, l.insp_rect, 0.0, 0x141720, 1.0);
-    draw_rect(window, l.stage_rect, 0.0, 0x0e1118, 1.0);
-    draw_rect(window, l.nle_rect, 0.0, 0x13161f, 1.0);
+    // 1. Base surfaces (Apple Pro App neutral obsidian graphite scale)
+    draw_rect(window, Box4::new(0.0, 0.0, l.vw, l.vh), 0.0, 0x161618, 1.0);
+    draw_rect(window, l.insp_rect, 0.0, 0x1c1c1f, 1.0);
+    draw_rect(window, l.stage_rect, 0.0, 0x131315, 1.0);
+    draw_rect(window, l.nle_rect, 0.0, 0x19191c, 1.0);
 
     paint_stage(
         window,
@@ -131,6 +133,7 @@ pub(super) fn paint_editor(
     );
     paint_chrome(
         window,
+        cx,
         l,
         play,
         rows_snap,
@@ -641,16 +644,16 @@ fn paint_nle(
         window,
         Box4::new(0.0, l.ruler_y, NLE_TRACK_LABEL_W, l.nle_h - l.nle_bar_h),
         0.0,
-        0x161a24,
+        0x1d1d21,
         1.0,
     );
     draw_label_centered(
         window,
         Box4::new(0.0, l.lead_track_y, NLE_TRACK_LABEL_W, l.lead_track_h),
-        "主唱/对",
+        "主唱 / 对唱",
         10.5,
         0x93c5fd,
-        0.9,
+        0.92,
         true,
     );
     draw_label_centered(
@@ -659,16 +662,16 @@ fn paint_nle(
         "和声轨",
         10.5,
         0xc4b5fd,
-        0.9,
+        0.92,
         true,
     );
     draw_label_centered(
         window,
         Box4::new(0.0, l.detail_rect.y, NLE_TRACK_LABEL_W, l.detail_rect.h),
-        "逐字\n精修",
+        "逐字精修",
         10.5,
         0x9ca3af,
-        0.9,
+        0.92,
         true,
     );
 
@@ -678,19 +681,19 @@ fn paint_nle(
         l.nle_track_w,
         (l.bg_track_y + l.bg_track_h) - l.ruler_y + 2.0,
     );
-    draw_rect(window, l.nle_ruler_rect, 0.0, 0x11141c, 1.0);
+    draw_rect(window, l.nle_ruler_rect, 0.0, 0x151518, 1.0);
     draw_rect(
         window,
         Box4::new(l.nle_track_x, l.lead_track_y, l.nle_track_w, l.lead_track_h),
         4.0,
-        0x0d1017,
+        0x121215,
         1.0,
     );
     draw_rect(
         window,
         Box4::new(l.nle_track_x, l.bg_track_y, l.nle_track_w, l.bg_track_h),
         4.0,
-        0x0d1017,
+        0x121215,
         1.0,
     );
 
@@ -718,17 +721,19 @@ fn paint_nle(
                     0xffffff,
                     0.05,
                 );
-                draw_label(
-                    window,
-                    tx + 3.0,
-                    l.ruler_y + 2.0,
-                    56.0,
-                    &fmt_ruler_short(t),
-                    10.0,
-                    0x9ca3af,
-                    0.9,
-                    false,
-                );
+                if tx + 46.0 <= l.nle_ruler_rect.right() {
+                    draw_label(
+                        window,
+                        tx + 3.0,
+                        l.ruler_y + 2.0,
+                        56.0,
+                        &fmt_ruler_short(t),
+                        10.0,
+                        0x9ca3af,
+                        0.9,
+                        false,
+                    );
+                }
             } else {
                 draw_rect(window, Box4::new(tx, l.ruler_y + 15.0, 1.0, 7.0), 0.0, 0xffffff, 0.12);
             }
@@ -857,18 +862,9 @@ fn paint_detail_strip(
         let inner_x = l.detail_rect.x + 10.0;
         let inner_w = (l.detail_rect.w - 20.0).max(80.0);
 
-        let px_per_100ms = (100.0 / span) * inner_w;
-        let major_step: i64 = if px_per_100ms >= 44.0 {
-            100
-        } else if px_per_100ms * 2.0 >= 44.0 {
-            200
-        } else if px_per_100ms * 5.0 >= 44.0 {
-            500
-        } else {
-            1000
-        };
-        let minor_step: i64 = if major_step == 100 { 50 } else { major_step / 2 };
+        let (major_step, minor_step) = choose_detail_ruler_step_ms(span, inner_w);
         let mut t = (t0 / minor_step) * minor_step;
+        let mut last_label_right = f32::NEG_INFINITY;
         while t <= t1 {
             if t >= t0 {
                 let tx = inner_x + ((t - t0) as f32 / span) * inner_w;
@@ -886,8 +882,21 @@ fn paint_detail_strip(
                     if is_major { 0.08 } else { 0.035 },
                 );
                 if is_major {
-                    let lx_t = (tx - 24.0).clamp(l.detail_rect.x + 4.0, l.detail_rect.right() - 56.0);
-                    draw_label(window, lx_t, l.detail_rect.y + 3.0, 56.0, &fmt_ms(t), 9.5, 0x6b7280, 0.9, false);
+                    let lx_t = (tx - 26.0).clamp(l.detail_rect.x + 4.0, l.detail_rect.right() - 60.0);
+                    if lx_t >= last_label_right + 8.0 {
+                        draw_label(
+                            window,
+                            lx_t,
+                            l.detail_rect.y + 3.0,
+                            58.0,
+                            &fmt_ms(t),
+                            9.5,
+                            0x6b7280,
+                            0.9,
+                            false,
+                        );
+                        last_label_right = lx_t + 58.0;
+                    }
                 }
             }
             t += minor_step;
@@ -1004,9 +1013,23 @@ fn paint_detail_strip(
     draw_border(window, l.detail_rect, 8.0, 0xffffff, 0.10, 1.0);
 }
 
+fn choose_detail_ruler_step_ms(span_ms: f32, inner_w: f32) -> (i64, i64) {
+    let min_px = 72.0_f32;
+    let span = span_ms.max(1.0);
+    let w = inner_w.max(1.0);
+    for major in [100_i64, 200, 500, 1000, 2000, 5000, 10_000] {
+        if (major as f32 / span) * w >= min_px {
+            let minor = if major == 100 { 50 } else { (major / 2).max(50) };
+            return (major, minor);
+        }
+    }
+    (10_000, 5_000)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn paint_chrome(
     window: &mut Window,
+    cx: &mut App,
     l: &EditorLayout,
     play: &EditorPlayState,
     rows_snap: &[EditorRow],
@@ -1016,7 +1039,7 @@ fn paint_chrome(
     dirty: bool,
     status_msg: &str,
 ) {
-    draw_rect(window, Box4::new(0.0, 0.0, l.vw, TOOLBAR_H), 0.0, 0x181b24, 1.0);
+    draw_rect(window, Box4::new(0.0, 0.0, l.vw, TOOLBAR_H), 0.0, 0x1f1f23, 1.0);
     draw_rect(window, Box4::new(0.0, TOOLBAR_H - 1.0, l.vw, 1.0), 0.0, 0xffffff, 0.08);
     draw_btn(
         window,
@@ -1030,12 +1053,17 @@ fn paint_chrome(
     );
     draw_btn(window, hovered_hit, l.b_back, "-2s", Hit::SeekBack, None, true, 12.0);
     draw_btn(window, hovered_hit, l.b_fwd, "+2s", Hit::SeekFwd, None, true, 12.0);
+    let display_pos_ms = if rows_snap.is_empty() && !play.playing {
+        0_i64
+    } else {
+        play.position_ms.round() as i64
+    };
     draw_label(
         window,
         l.b_fwd.right() + 10.0,
         l.tb_y + 5.0,
         86.0,
-        &fmt_ms(play.position_ms.round() as i64),
+        &fmt_ms(display_pos_ms),
         13.0,
         0x60a5fa,
         0.96,
@@ -1085,6 +1113,46 @@ fn paint_chrome(
         12.0,
     );
 
+    // Subtle divider + borderless window controls (Minimize / Maximize / Close)
+    draw_rect(
+        window,
+        Box4::new(l.b_win_min.x - 8.5, l.tb_y + 5.0, 1.0, 18.0),
+        0.0,
+        0xffffff,
+        0.10,
+    );
+    let win_btns = [
+        (Hit::WinMin, l.b_win_min, Icon::Minimize, false),
+        (
+            Hit::WinMax,
+            l.b_win_max,
+            if l.is_maximized { Icon::FullscreenExit } else { Icon::Fullscreen },
+            false,
+        ),
+        (Hit::WinClose, l.b_win_close, Icon::Close, true),
+    ];
+    for (hit, rect, icon, is_close) in win_btns {
+        let hov = hovered_hit == Some(hit);
+        if hov {
+            draw_rect(
+                window,
+                rect,
+                6.0,
+                if is_close { 0xe53935 } else { 0xffffff },
+                if is_close { 0.88 } else { 0.14 },
+            );
+        }
+        let (bcx, bcy) = rect.centre();
+        let icon_d = 12.5_f32;
+        icons::paint(
+            window,
+            cx,
+            icon,
+            Box4::new(bcx - icon_d * 0.5, bcy - icon_d * 0.5, icon_d, icon_d),
+            hex_hsla(0xffffff, if hov { 0.98 } else { 0.72 }),
+        );
+    }
+
     draw_rect(window, Box4::new(l.insp_w, TOOLBAR_H, 1.0, l.upper_h), 0.0, 0xffffff, 0.08);
     draw_rect(window, Box4::new(0.0, l.nle_y, l.vw, 1.0), 0.0, 0xffffff, 0.10);
     draw_rect(
@@ -1095,7 +1163,7 @@ fn paint_chrome(
         0.06,
     );
 
-    draw_rect(window, Box4::new(0.0, l.vh - STATUS_H, l.vw, STATUS_H), 0.0, 0x181b24, 1.0);
+    draw_rect(window, Box4::new(0.0, l.vh - STATUS_H, l.vw, STATUS_H), 0.0, 0x1f1f23, 1.0);
     draw_rect(window, Box4::new(0.0, l.vh - STATUS_H, l.vw, 1.0), 0.0, 0xffffff, 0.08);
     chrome::paint_text_fitted_vcentred(
         window,
@@ -1117,4 +1185,21 @@ fn paint_chrome(
         400.0,
         hex_hsla(0x6b7280, 0.92),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::choose_detail_ruler_step_ms;
+
+    #[test]
+    fn detail_ruler_step_prevents_label_collision() {
+        let (major, minor) = choose_detail_ruler_step_ms(400.0, 900.0);
+        assert_eq!(major, 100);
+        assert_eq!(minor, 50);
+        assert!((major as f32 / 400.0) * 900.0 >= 72.0);
+
+        // Tight span / narrow track must step up so adjacent labels stay >= 72px apart.
+        let (major2, _) = choose_detail_ruler_step_ms(4000.0, 600.0);
+        assert!((major2 as f32 / 4000.0) * 600.0 >= 72.0);
+    }
 }

@@ -38,26 +38,64 @@ impl PlayerView {
                     }
                     return;
                 }
-                if this.tool.panels().more_open && !this.picker_open && this.sync.enabled() {
-                    if let Some(more_r) = this.panel_bounds.first().copied().filter(|r| r.contains(px_f, py_f)) {
-                        let sync_hit = this
-                            .hot
-                            .iter()
-                            .find(|(h, _)| *h == Hot::SyncMinus)
-                            .is_some_and(|(_, sr)| py_f >= sr.y - 6.0 && py_f <= sr.bottom() + 6.0 && px_f >= more_r.x && px_f <= more_r.right());
-                        if sync_hit {
-                            let dy = match ev.delta {
-                                ScrollDelta::Lines(d) => d.y,
-                                ScrollDelta::Pixels(d) => f32::from(d.y) / 24.0,
-                            };
-                            if dy.abs() >= 0.01 {
-                                let mult = if oly_ui::win32_window::is_shift_down() { 10 } else { 1 };
-                                let dir = if dy > 0.0 { 1 } else { -1 };
-                                this.nudge_sync(dir * mult * 200);
-                                cx.notify();
-                            }
-                            return;
+                // Direct scroll wheel on the main window Volume icon adjusts volume with Toast feedback.
+                if !this.tool.panels().any_open()
+                    && !this.settings.open
+                    && this
+                        .hot
+                        .iter()
+                        .any(|(h, r)| *h == Hot::Volume && r.contains(px_f, py_f))
+                {
+                    let dy = match ev.delta {
+                        ScrollDelta::Lines(d) => d.y,
+                        ScrollDelta::Pixels(d) => f32::from(d.y) / 24.0,
+                    };
+                    if dy.abs() >= 0.01 {
+                        let step = if oly_ui::win32_window::is_shift_down() { 1.0 } else { 5.0 };
+                        let dir = if dy > 0.0 { 1.0 } else { -1.0 };
+                        this.nudge_volume(dir * step, true);
+                        cx.notify();
+                    }
+                    return;
+                }
+                if this.tool.panels().more_open
+                    && !this.picker_open
+                    && this.more_dock_rect.is_some_and(|r| r.contains(px_f, py_f))
+                {
+                    use crate::player::ui_v2::more_menu::MoreDockPage;
+                    let dy = match ev.delta {
+                        ScrollDelta::Lines(d) => d.y,
+                        ScrollDelta::Pixels(d) => f32::from(d.y) / 24.0,
+                    };
+                    if this.more_dock_page == MoreDockPage::Sync && this.sync.enabled() {
+                        if dy.abs() >= 0.01 {
+                            let mult = if oly_ui::win32_window::is_shift_down() { 10 } else { 1 };
+                            let dir = if dy > 0.0 { 1 } else { -1 };
+                            this.nudge_sync(dir * mult * 200);
+                            cx.notify();
                         }
+                        return;
+                    }
+                    if matches!(this.more_dock_page, MoreDockPage::Lyrics | MoreDockPage::Media)
+                        && this.more_dock_max_scroll_x > 0.5
+                    {
+                        let delta_px = match ev.delta {
+                            ScrollDelta::Pixels(d) => {
+                                let dx = f32::from(d.x);
+                                if dx.abs() > 0.5 { -dx } else { -f32::from(d.y) }
+                            }
+                            ScrollDelta::Lines(d) => {
+                                let dx = d.x;
+                                if dx.abs() > 0.01 { -dx * 54.0 } else { -d.y * 54.0 }
+                            }
+                        };
+                        if delta_px.abs() >= 0.5 {
+                            let next = (this.more_dock_scroll_x.target() as f32 + delta_px)
+                                .clamp(0.0, this.more_dock_max_scroll_x);
+                            this.more_dock_scroll_x.set_target_position(next as f64);
+                            cx.notify();
+                        }
+                        return;
                     }
                 }
                 if this.picker_open && this.panel_bounds.iter().any(|r|r.contains(p.x.into(),p.y.into())) {
@@ -67,9 +105,10 @@ impl PlayerView {
                         if this.panel_bounds.get(1).is_some_and(|r| r.contains(px_f, py_f))
                             || this.panel_bounds.first().is_some_and(|r| r.contains(px_f, py_f))
                         {
-                            let delta=match ev.delta{ScrollDelta::Pixels(d)=>f32::from(d.y),ScrollDelta::Lines(d)=>d.y*VERSION_ROW*0.85};
+                            let row_h = crate::player::ui_v2::more_menu::COMPACT_SEARCH_ROW_H;
+                            let delta=match ev.delta{ScrollDelta::Pixels(d)=>f32::from(d.y),ScrollDelta::Lines(d)=>d.y*row_h*0.85};
                             let cap = 4usize;
-                            let max_px=this.manual_search.candidates.len().saturating_sub(cap) as f32 * VERSION_ROW;
+                            let max_px=this.manual_search.candidates.len().saturating_sub(cap) as f32 * row_h;
                             let next=((this.manual_search.scroll_spring.target() as f32) - delta).clamp(0.0, max_px);
                             this.manual_search.scroll_spring.set_target_position(next as f64);
                             cx.notify();return;
@@ -105,6 +144,7 @@ impl PlayerView {
                 let x=f32::from(p.x);let y=f32::from(p.y);
                 let viewport=this.metrics(_window,cx).lyric_viewport;
                 if this.tool.mode()==Some(Mode::Mini)
+                    || (this.tool.mode()==Some(Mode::Lyrics) && this.portrait_target < 0.5)
                     || (this.tool.mode()==Some(Mode::Window) && this.lyrics_hidden())
                     || !viewport.contains(x,y)
                     || this.panel_bounds.iter().any(|r|r.contains(x,y))
@@ -131,6 +171,26 @@ impl PlayerView {
                     window.focus(&this.focus, cx);
                     let mx: f32 = ev.position.x.into();
                     let my: f32 = ev.position.y.into();
+                    // Intercept all OS caption double-clicks so compact/other modes never maximize,
+                    // and Mode::Window toggles true GPUI fullscreen (matching F11) on blank drag areas.
+                    if ev.click_count >= 2 {
+                        cx.stop_propagation();
+                        if this.settings_host.is_none()
+                            && !this.wp.active
+                            && this.tool.mode() == Some(Mode::Window)
+                            && !this.tool.panels().any_open()
+                            && !this.settings.open
+                            && !this.picker_open
+                            && !this.panel_bounds.iter().any(|r| r.contains(mx, my))
+                            && pointer_hit(&this.hot, &this.panel_bounds, mx, my).is_none()
+                            && (this.lyrics_hidden()
+                                || !this.metrics(window, cx).lyric_viewport.contains(mx, my))
+                        {
+                            this.activate(Some(Hot::WindowFullscreen), mx, my);
+                            cx.notify();
+                            return;
+                        }
+                    }
                     this.on_down(mx, my, window.is_window_active());
                     if this.manual_search.open && this.picker_open && this.picker_kind == PickerKind::Lyrics {
                         if let Some((_, rect)) = this.hot.iter().find(|(h, _)| *h == Hot::ManualSearchInput).copied() {
@@ -237,8 +297,10 @@ impl PlayerView {
                         } else {
                             44.0 * s
                         }
-                    } else {
+                    } else if this.window_chrome_alpha > 0.08 {
                         190.0
+                    } else {
+                        82.0
                     };
                     if next_pos.1 > vp_h - wake_band {
                         this.chrome_wake_ms = now;

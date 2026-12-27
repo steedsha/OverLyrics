@@ -36,10 +36,7 @@ impl Render for WallpaperControlBar {
             }
         }
 
-        let _ = (
-            self.cover_open_flag.load(Ordering::Relaxed),
-            self.picker_open_flag.load(Ordering::Relaxed),
-        );
+        let _ = self.picker_open_flag.load(Ordering::Relaxed);
         if self.pending_picker_close {
             self.pending_picker_close = false;
             self.pending_picker_resize = None;
@@ -96,9 +93,16 @@ impl Render for WallpaperControlBar {
                     && my >= zone.y - hy
                     && my <= zone.bottom() + hy
             });
-        let popover_open = self.any_popover_alive(cx);
+        let (popover_open, volume_open, more_open) = self.any_popover_alive(cx);
         let raw_active = cursor_in_zone || popover_open || self.drag.is_some() || self.seek_dragging;
-        let want_expanded = if raw_active {
+        #[cfg(feature = "qa-capture")]
+        let force_expand = self.qa_force_expand;
+        #[cfg(not(feature = "qa-capture"))]
+        let force_expand: Option<bool> = None;
+        let want_expanded = if let Some(forced) = force_expand {
+            self.hover_leave_ms = None;
+            forced
+        } else if raw_active {
             self.hover_leave_ms = None;
             true
         } else {
@@ -235,9 +239,9 @@ impl Render for WallpaperControlBar {
                 .push((*b, Box4::new(cx_b - sz * 0.5, cy_b - sz * 0.5, sz, sz)));
         }
         let progress_rect = Box4::new(
-            full_pill.x + 22.0,
+            full_pill.x + 30.0,
             full_pill.bottom() - 18.0,
-            (full_pill.w - 44.0).max(20.0),
+            (full_pill.w - 60.0).max(20.0),
             16.0,
         );
         self.progress_rect = progress_rect;
@@ -324,7 +328,7 @@ impl Render for WallpaperControlBar {
 
         let hits = self.hits.clone();
         let feedback = self.feedback.clone();
-        let theme_mode = snap.display.theme_mode;
+        let theme_mode = snap.display.theme_mode.overlay_mode();
         let accent_hex = snap.display.accent_hex;
         let light_panel = theme_mode == ThemeMode::Light;
         let pinned = self.pinned;
@@ -465,6 +469,8 @@ impl Render for WallpaperControlBar {
                                 accent_hex,
                                 light_panel,
                                 pinned,
+                                volume_open,
+                                more_open,
                                 win_w,
                                 win_h,
                                 seek_preview_tip.as_ref(),
@@ -495,6 +501,8 @@ fn paint_bar_canvas(
     accent_hex: u32,
     light_panel: bool,
     pinned: bool,
+    volume_open: bool,
+    more_open: bool,
     win_w: f32,
     win_h: f32,
     seek_preview_tip: Option<&(String, Box4, f32)>,
@@ -502,6 +510,12 @@ fn paint_bar_canvas(
     if let Some(frame) = dda_frame {
         ui_v2::paint_sidecar_dda_glass(window, frame);
     } else {
+        window.paint_drop_shadows(
+            bounds(point(px(pill.x), px(pill.y)), size(px(pill.w), px(pill.h))),
+            Corners::all(px(pill.h * 0.5)),
+            &[BoxShadow::new(px(0.0), px(2.0), Hsla::from(rgb(0x00_00_00)).opacity(0.24))
+                .blur_radius(px(6.0))],
+        );
         chrome::paint_sidecar_glass_frame(window, pill, pill.h * 0.5, theme_mode.to_ui(), 1.0);
     }
 
@@ -516,7 +530,10 @@ fn paint_bar_canvas(
         let filled = (track_w * progress_frac).clamp(0.0, track_w);
         if filled > 0.5 {
             let (fill_start, fill_end) = if light_panel {
-                (chrome::text(0.45 * prog_alpha), chrome::text(0.88 * prog_alpha))
+                (
+                    chrome::accent_rgb(accent_hex, 0.72 * prog_alpha),
+                    chrome::accent_rgb(accent_hex, 0.96 * prog_alpha),
+                )
             } else {
                 (chrome::text(0.42 * prog_alpha), chrome::text(prog_alpha))
             };
@@ -533,6 +550,11 @@ fn paint_bar_canvas(
                 BorderStyle::Solid,
             ));
             let glow_w = 24.0_f32.min(filled);
+            let glow_rgb = if light_panel {
+                Hsla::from(rgb(0xFF_FF_FF))
+            } else {
+                chrome::text(1.0)
+            };
             window.paint_quad(quad(
                 bounds(
                     point(px(track_x + filled - glow_w), px(track_y)),
@@ -541,22 +563,24 @@ fn paint_bar_canvas(
                 Corners::all(px(track_h * 0.5)),
                 linear_gradient(
                     90.0,
-                    linear_color_stop(chrome::text(0.0), 0.0),
-                    linear_color_stop(chrome::text(0.72 * prog_alpha), 1.0),
+                    linear_color_stop(glow_rgb.opacity(0.0), 0.0),
+                    linear_color_stop(glow_rgb.opacity((if light_panel { 0.45 } else { 0.72 }) * prog_alpha), 1.0),
                 ),
                 Edges::default(),
                 Hsla::default(),
                 BorderStyle::Solid,
             ));
-            window.paint_drop_shadows(
-                bounds(
-                    point(px(track_x + filled - glow_w), px(track_y)),
-                    size(px(glow_w), px(track_h)),
-                ),
-                Corners::all(px(track_h * 0.5)),
-                &[BoxShadow::new(px(0.0), px(0.0), chrome::text(0.32 * prog_alpha))
-                    .blur_radius(px(5.0))],
-            );
+            if !light_panel {
+                window.paint_drop_shadows(
+                    bounds(
+                        point(px(track_x + filled - glow_w), px(track_y)),
+                        size(px(glow_w), px(track_h)),
+                    ),
+                    Corners::all(px(track_h * 0.5)),
+                    &[BoxShadow::new(px(0.0), px(0.0), chrome::text(0.32 * prog_alpha))
+                        .blur_radius(px(5.0))],
+                );
+            }
         }
     }
 
@@ -581,13 +605,53 @@ fn paint_bar_canvas(
                         pill_cy + (progress_rect.y + 5.0 - pill_cy) * (0.45 + 0.55 * pos_t);
                     let rail_w = progress_rect.w * (0.55 + 0.45 * pos_t);
                     let rail_box = Box4::new(pill_cx - rail_w * 0.5, rail_y, rail_w, 5.0);
-                    chrome::progress_rail_interactive_alpha(
-                        window,
-                        rail_box,
-                        progress_frac,
-                        progress_fb,
-                        rail_alpha,
-                    );
+                    if light_panel {
+                        let press = progress_fb.press.max(0.0);
+                        let h = 4.5 * (1.0 + 0.30 * press + 0.08 * progress_fb.hover);
+                        let y = rail_box.y + rail_box.h * 0.5 - h * 0.5;
+                        chrome::fill_round(
+                            window,
+                            rail_box.x,
+                            y,
+                            rail_box.w,
+                            h,
+                            h * 0.5,
+                            Hsla::from(rgb(0x14_18_1F)).opacity((0.12 + 0.05 * progress_fb.hover) * rail_alpha),
+                        );
+                        let filled = rail_box.w * progress_frac.clamp(0.0, 1.0);
+                        if filled > 0.5 {
+                            window.paint_quad(quad(
+                                bounds(point(px(rail_box.x), px(y)), size(px(filled), px(h))),
+                                Corners::all(px(h * 0.5)),
+                                linear_gradient(
+                                    90.0,
+                                    linear_color_stop(chrome::accent_rgb(accent_hex, 0.72 * rail_alpha), 0.0),
+                                    linear_color_stop(chrome::accent_rgb(accent_hex, 0.96 * rail_alpha), 1.0),
+                                ),
+                                Edges::default(),
+                                Hsla::default(),
+                                BorderStyle::Solid,
+                            ));
+                        }
+                        let reveal = (progress_fb.hover + press).clamp(0.0, 1.0) * rail_alpha;
+                        if reveal > 0.01 {
+                            let d = 10.5 + 4.0 * press;
+                            let kx = (rail_box.x + filled).clamp(rail_box.x + d * 0.5, rail_box.right() - d * 0.5);
+                            let ky = y + h * 0.5;
+                            let kr = Box4::new(kx - d * 0.5, ky - d * 0.5, d, d);
+                            chrome::elevation(window, kr, d * 0.5, 0.45 * reveal);
+                            chrome::fill_round(window, kr.x, kr.y, kr.w, kr.h, d * 0.5, Hsla::from(rgb(0xFF_FF_FF)).opacity(0.98 * reveal));
+                            chrome::stroke_round(window, kr.x, kr.y, kr.w, kr.h, d * 0.5, 0.9, Hsla::from(rgb(0x14_18_1F)).opacity(0.18 * reveal));
+                        }
+                    } else {
+                        chrome::progress_rail_interactive_alpha(
+                            window,
+                            rail_box,
+                            progress_frac,
+                            progress_fb,
+                            rail_alpha,
+                        );
+                    }
                 }
                 if btn_alpha > 0.01 {
                     for (btn, rect) in hits {
@@ -601,17 +665,20 @@ fn paint_bar_canvas(
                             rect.w * icon_scale,
                             rect.h * icon_scale,
                         );
-                        let swell = (fb.hover * 0.35 + fb.press * 0.65).clamp(0.0, 1.0);
-                        if swell > 0.01 {
-                            chrome::paint_segmented_lens(
-                                window,
-                                drawn_rect,
-                                drawn_rect.h * 0.5,
-                                swell,
-                                fb,
-                                btn_alpha,
-                            );
-                        }
+                        let active_toggle = (*btn == BarBtn::Volume && volume_open)
+                            || (*btn == BarBtn::More && more_open)
+                            || (*btn == BarBtn::Pin && pinned);
+                        let is_danger = *btn == BarBtn::Close;
+                        crate::player::ui_v2::more_menu::paint_liquid_bubble_shell(
+                            window,
+                            drawn_rect,
+                            fb,
+                            active_toggle,
+                            is_danger,
+                            light_panel,
+                            accent_hex,
+                            btn_alpha,
+                        );
                         let tone = chrome::text((0.86 + 0.12 * fb.hover) * btn_alpha);
                         match btn {
                             BarBtn::Pin => {
@@ -666,13 +733,18 @@ fn paint_bar_canvas(
                                     BarBtn::Next => Icon::Next,
                                     _ => Icon::More,
                                 };
+                                let btn_tone = if active_toggle {
+                                    chrome::segmented_active_text(accent_hex, 0.98 * btn_alpha)
+                                } else {
+                                    tone
+                                };
                                 let d = 16.0 * icon_scale;
                                 icons::paint_elastic(
                                     window,
                                     cx,
                                     icon,
                                     Box4::new(bx - d * 0.5, by - d * 0.5, d, d),
-                                    tone,
+                                    btn_tone,
                                     fb,
                                 );
                             }

@@ -62,6 +62,60 @@ pub(super) struct DesktopLyricLayout {
     pub(super) vert_multi_cols: Vec<VertMultiCol>,
 }
 
+/// Chooses the target `bar_side_t` (`0.0` = top/left, `1.0` = bottom/right) so the floating
+/// toolbar always faces toward the center of the monitor:
+/// - Horizontal in upper half of screen -> `1.0` (toolbar below lyrics)
+/// - Horizontal in lower half of screen -> `0.0` (toolbar above lyrics)
+/// - Vertical in left half of screen -> `1.0` (toolbar on right)
+/// - Vertical in right half of screen -> `0.0` (toolbar on left)
+#[inline]
+pub(super) fn desktop_toolbar_side_target(
+    orient: DesktopOrientation,
+    in_top_half: bool,
+    in_right_half: bool,
+) -> f32 {
+    match orient {
+        DesktopOrientation::Horizontal | DesktopOrientation::Taskbar => {
+            if in_top_half { 1.0 } else { 0.0 }
+        }
+        DesktopOrientation::Vertical => {
+            if !in_right_half { 1.0 } else { 0.0 }
+        }
+    }
+}
+
+/// Reserves a dedicated toolbar lane on the active `bar_side_t` edge so the 7-button
+/// frosted capsule never collides with lyrics in either Horizontal or Vertical mode.
+/// Returns `(horiz_top, horiz_h, vert_left, vert_w)`.
+pub(super) fn desktop_lyric_safe_bounds(
+    orient: DesktopOrientation,
+    win_w: f32,
+    win_h: f32,
+    bar_side_t: f32,
+) -> (f32, f32, f32, f32) {
+    let t = bar_side_t.clamp(0.0, 1.0);
+    match orient {
+        DesktopOrientation::Taskbar => (
+            2.0,
+            (win_h - 4.0).max(24.0),
+            8.0,
+            (win_w - 16.0).max(80.0),
+        ),
+        DesktopOrientation::Horizontal => {
+            // Toolbar occupies y = 8..40 when bar_side_t == 0 (top), or (win_h-40)..(win_h-8) when 1 (bottom).
+            let top = 44.0 + (8.0 - 44.0) * t;
+            let h = (win_h - 52.0).max(52.0);
+            (top, h, 8.0, (win_w - 16.0).max(80.0))
+        }
+        DesktopOrientation::Vertical => {
+            // Toolbar occupies x = 8..40 when bar_side_t == 0 (left), or (win_w-40)..(win_w-8) when 1 (right).
+            let left = 44.0 + (8.0 - 44.0) * t;
+            let w = (win_w - 52.0).max(60.0);
+            (8.0, (win_h - 16.0).max(60.0), left, w)
+        }
+    }
+}
+
 impl DesktopLyricsView {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn compute_desktop_lyric_layout(
@@ -74,7 +128,7 @@ impl DesktopLyricsView {
         font_size: f32,
         win_w: f32,
         win_h: f32,
-        trans_right_t: f32,
+        bar_side_t: f32,
         live_pos_ms: f64,
         dt: f64,
         amll_snap_instant: bool,
@@ -99,12 +153,8 @@ impl DesktopLyricsView {
             None
         };
         let amll_has_duet = snap.rows.iter().any(|r| r.is_duet);
-        let amll_area_top = if is_taskbar { 2.0_f32 } else { 8.0_f32 };
-        let amll_area_h = if is_taskbar {
-            (win_h - 4.0).max(24.0)
-        } else {
-            (win_h - 16.0).max(52.0)
-        };
+        let (amll_area_top, amll_area_h, v_safe_left, v_safe_w) =
+            desktop_lyric_safe_bounds(orient, win_w, win_h, bar_side_t);
 
         let mut amll_inline_interlude_y: Option<f32> = None;
         let in_interlude = interlude_snap.is_some() || snap.interlude_range.is_some();
@@ -496,8 +546,9 @@ impl DesktopLyricsView {
                     self.vert_main_scroll = 0.0;
                     vert_main_scroll = 0.0;
                     if main_total > vis_h && main_total > 1.0 {
+                        let min_fs = 12.0_f32.min(font_size);
                         vert_eff_main_fs =
-                            (font_size * (vis_h / main_total) * 0.96).clamp(12.0, font_size);
+                            (font_size * (vis_h / main_total) * 0.96).clamp(min_fs, font_size);
                     }
                 }
             }
@@ -592,10 +643,9 @@ impl DesktopLyricsView {
             } else {
                 select_amll_multi_indices(&snap.rows, snap.active_row_index, live_pos_ms, max_lines)
             };
-            let v_area_left = 8.0_f32;
-            let v_area_w = (win_w - 16.0).max(80.0);
+            let v_area_left = v_safe_left;
+            let v_area_w = v_safe_w;
             let slot_w = (v_area_w / max_lines as f32).max(28.0);
-            let on_right_half = trans_right_t >= 0.5;
             let col_fs = (font_size.min(slot_w * if show_trans { 0.42 } else { 0.64 }))
                 .clamp(13.0, MAX_FONT);
             let col_tfs = (col_fs * 0.58).clamp(11.0, 24.0);
@@ -603,11 +653,8 @@ impl DesktopLyricsView {
             let vis_h = (win_h - 36.0).max(60.0);
             let prev_first_idx = self.vert_prev_cols.first().map(|(i, ..)| *i);
             let first_new_idx = v_indices.first().copied().unwrap_or(0);
-            let first_slot_cx = if on_right_half {
-                v_area_left + slot_w * 0.5
-            } else {
-                v_area_left + v_area_w - slot_w * 0.5
-            };
+            // Traditional vertical CJK typography reads strictly right-to-left: column 0 sits rightmost.
+            let first_slot_cx = v_area_left + v_area_w - slot_w * 0.5;
             if !amll_snap_instant && snap.display.enable_spring {
                 let prev = std::mem::take(&mut self.vert_prev_cols);
                 for (p_idx, p_fs, p_tfs, p_scroll, p_sw, p_alpha, p_measured) in prev {
@@ -616,12 +663,7 @@ impl DesktopLyricsView {
                     {
                         if let Some(p_row) = snap.rows.get(p_idx) {
                             let exit_x = if p_idx < first_new_idx {
-                                first_slot_cx
-                                    + if on_right_half {
-                                        -p_sw * 0.42
-                                    } else {
-                                        p_sw * 0.42
-                                    }
+                                first_slot_cx + p_sw * 0.42
                             } else {
                                 self.vert_col_springs
                                     .get(&p_idx)
@@ -704,20 +746,16 @@ impl DesktopLyricsView {
                 } else {
                     snap.display.bg_opacity.max(0.54).clamp(0.54, 0.72)
                 }) * fade_in;
-                let slot_left = if on_right_half {
-                    v_area_left + k as f32 * slot_w
-                } else {
-                    v_area_left + v_area_w - (k + 1) as f32 * slot_w
-                };
+                let slot_left = v_area_left + v_area_w - (k + 1) as f32 * slot_w;
                 let target_cx = slot_left + slot_w * 0.5;
                 if interlude_snap.is_some()
                     && vert_inline_interlude_x.is_none()
                     && r.start_ms > live_pos_ms
                 {
                     vert_inline_interlude_x = Some(if k == 0 {
-                        target_cx + if on_right_half { -slot_w * 0.42 } else { slot_w * 0.42 }
+                        target_cx + slot_w * 0.42
                     } else {
-                        target_cx + if on_right_half { -slot_w * 0.5 } else { slot_w * 0.5 }
+                        target_cx + slot_w * 0.5
                     });
                 }
                 let sp = self.vert_col_springs.entry(v_idx).or_insert_with(|| {
@@ -726,11 +764,11 @@ impl DesktopLyricsView {
                     } else {
                         let from_leading = prev_first_idx.is_some_and(|pf| v_idx < pf);
                         let delta = if from_leading {
-                            -slot_w * 0.42
-                        } else {
                             slot_w * 0.42
+                        } else {
+                            -slot_w * 0.42
                         };
-                        (target_cx + if on_right_half { delta } else { -delta }) as f64
+                        (target_cx + delta) as f64
                     };
                     crate::player::model::RowMotion::new(start_x)
                 });
@@ -739,11 +777,7 @@ impl DesktopLyricsView {
                 let has_trans = show_trans && !r.translation.trim().is_empty() && slot_w >= 46.0;
                 let (main_cx, trans_cx) = if has_trans {
                     let sep = (slot_w * 0.21).max(col_fs * 0.62).min(slot_w * 0.30);
-                    if on_right_half {
-                        (cur_cx - sep * 0.85, Some(cur_cx + sep * 0.95))
-                    } else {
-                        (cur_cx + sep * 0.85, Some(cur_cx - sep * 0.95))
-                    }
+                    (cur_cx + sep * 0.85, Some(cur_cx - sep * 0.95))
                 } else {
                     (cur_cx, None)
                 };
@@ -871,5 +905,41 @@ impl DesktopLyricsView {
             vert_inline_interlude_x,
             vert_multi_cols,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DesktopOrientation, desktop_lyric_safe_bounds, desktop_toolbar_side_target};
+
+    #[test]
+    fn desktop_safe_bounds_never_collide_with_toolbar_lane() {
+        let (ht0, hh0, _, _) =
+            desktop_lyric_safe_bounds(DesktopOrientation::Horizontal, 800.0, 144.0, 0.0);
+        assert!(ht0 >= 40.0, "top toolbar (y=8..40) must not overlap lyrics");
+        assert!(ht0 + hh0 <= 144.0);
+
+        let (ht1, hh1, _, _) =
+            desktop_lyric_safe_bounds(DesktopOrientation::Horizontal, 800.0, 144.0, 1.0);
+        assert!(ht1 + hh1 <= 144.0 - 40.0, "bottom toolbar must not overlap lyrics");
+
+        let (_, _, vl0, vw0) =
+            desktop_lyric_safe_bounds(DesktopOrientation::Vertical, 144.0, 800.0, 0.0);
+        assert!(vl0 >= 40.0, "left toolbar (x=8..40) must not overlap vertical columns");
+        assert!(vl0 + vw0 <= 144.0);
+
+        let (_, _, vl1, vw1) =
+            desktop_lyric_safe_bounds(DesktopOrientation::Vertical, 144.0, 800.0, 1.0);
+        assert!(vl1 + vw1 <= 144.0 - 40.0, "right toolbar must not overlap vertical columns");
+    }
+
+    #[test]
+    fn desktop_toolbar_side_faces_screen_interior() {
+        // Horizontal: upper half -> bottom (1.0), lower half -> top (0.0).
+        assert_eq!(desktop_toolbar_side_target(DesktopOrientation::Horizontal, true, false), 1.0);
+        assert_eq!(desktop_toolbar_side_target(DesktopOrientation::Horizontal, false, true), 0.0);
+        // Vertical: left half -> right (1.0), right half -> left (0.0).
+        assert_eq!(desktop_toolbar_side_target(DesktopOrientation::Vertical, false, false), 1.0);
+        assert_eq!(desktop_toolbar_side_target(DesktopOrientation::Vertical, true, true), 0.0);
     }
 }

@@ -11,6 +11,9 @@ mod schedule;
 
 use super::render_sync::DdaStepResult;
 use super::*;
+pub(super) use layout::PORTRAIT_RECORD_META_AUX_RESERVE;
+#[cfg(test)]
+pub(super) use layout::portrait_lyrics_controls;
 use schedule::RedrawInputs;
 
 #[cfg(feature = "qa-capture")]
@@ -65,6 +68,7 @@ impl PlayerView {
         dt: f64,
         scale: f32,
         phys: (u32, u32),
+        is_resizing: bool,
         window: &mut Window,
     ) -> (bool, bool, bool, f32) {
         let motion_path = self.motion_art.pending_path.take().and_then(|(generation, path)| {
@@ -82,10 +86,10 @@ impl PlayerView {
         } else {
             self.playing
         };
-        let immersion = self.wp.active
+        let immersion_cfg = self.wp.active
             || (self.display.immersion_background
                 && (matches!(render_mode, Mode::Window) || self.display.immersion_compact));
-        let render_bg = immersion && self.settings_host.is_none();
+        let render_bg = immersion_cfg && self.settings_host.is_none();
         // Advance cover crossfade & motion fade BEFORE `scene.tick` so Fusion and
         // Classic surfaces stay on the exact same frame with zero 1-frame lag pops.
         self.sync_cover_surface(window, dt);
@@ -110,7 +114,7 @@ impl PlayerView {
         } else if self.motion_surface.is_some()
             && self.motion_art.fade > 0.0
             && window.is_visible()
-            && !self.wp.sleeping
+            && !self.wp.should_release_gpu()
             && self.cover_vis_spring.position() > 0.001
         {
             self.motion_art.fade = (self.motion_art.fade - (dt_s as f32) / 0.36).max(0.0);
@@ -149,6 +153,7 @@ impl PlayerView {
             && render_bg
             && fusion_mix_raw > 0.001
             && fusion_enter_t > 0.001;
+        let transition_morph_hidden = self.mode_transition.is_some() && content_alpha <= 0.005;
         let mut hevc_open_failed_path: Option<PathBuf> = None;
         if let Some(scene) = self.scene.as_mut() {
             if let Some((path_gen, path)) = motion_path {
@@ -180,56 +185,59 @@ impl PlayerView {
                 wobble_threshold: self.display.beat_wobble_threshold,
                 wobble_strength: self.display.beat_wobble_strength,
             });
-            if render_bg && window.is_visible() && !self.wp.sleeping {
-                // Cap BackgroundRenderer at 1280px only when Fusion consumes it as a
-                // soft 16F backdrop; in Classic mode render at native physical pixels
-                // so 1-LSB TPDF dither stays 1:1 without bilinear upscaling blur.
-                let (bg_w, bg_h) = if fusion_active_now {
-                    let max_edge = phys.0.max(phys.1);
-                    if max_edge > 1280 {
-                        let s = 1280.0 / max_edge as f32;
-                        (
-                            ((phys.0 as f32 * s).round() as u32).max(1),
-                            ((phys.1 as f32 * s).round() as u32).max(1),
-                        )
+            if !transition_morph_hidden {
+                if render_bg && window.is_visible() && !self.wp.should_release_gpu() {
+                    // Cap BackgroundRenderer at 1280px only when Fusion consumes it as a
+                    // soft 16F backdrop; in Classic mode render at native physical pixels
+                    // so 1-LSB TPDF dither stays 1:1 without bilinear upscaling blur.
+                    let (bg_w, bg_h) = if fusion_active_now {
+                        let max_edge = phys.0.max(phys.1);
+                        if max_edge > 1280 {
+                            let s = 1280.0 / max_edge as f32;
+                            (
+                                ((phys.0 as f32 * s).round() as u32).max(1),
+                                ((phys.1 as f32 * s).round() as u32).max(1),
+                            )
+                        } else {
+                            phys
+                        }
                     } else {
                         phys
+                    };
+                    scene.resize_with_bucketing(bg_w, bg_h, is_resizing);
+                } else if scene.background_size() != (1, 1) {
+                    scene.resize(1, 1);
+                }
+                if window.is_visible() && !self.wp.should_release_gpu() {
+                    let fusion_cfg = crate::player::scene::FusionFrame {
+                        enabled: fusion_active_now,
+                        bucket_resize: is_resizing,
+                        output_size: phys,
+                        fusion_mix: fusion_mix_raw,
+                        extended_mix: if lyrics_fusion {
+                            1.0
+                        } else {
+                            self.extended_mix_spring.position().clamp(0.0, 1.0) as f32
+                        },
+                        enter_alpha: fusion_enter_t,
+                        pump_motion: motion_visible_in_mode && !self.motion_art.frozen_for_switch,
+                        lyrics_x_norm: (m.lyric_viewport.x / m.win_w.max(1.0)).clamp(0.42, 0.65),
+                        vertical_split_y: lyrics_fusion.then_some(
+                            (m.lyrics.y / m.win_h.max(1.0)).clamp(0.35, 0.65),
+                        ),
+                        center_t: if lyrics_fusion { 0.0 } else { center_t },
+                        poster_beat_wobble: self.display.poster_beat_wobble,
+                        cover_fade: self.motion_art.cover_fade,
+                        motion_alpha,
+                    };
+                    if let Err(error) =
+                        scene.tick(now, self.position_ms, tick_playing, render_bg, fusion_cfg)
+                    {
+                        log::warn!("scene tick: {error:#}");
                     }
                 } else {
-                    phys
-                };
-                scene.resize(bg_w, bg_h);
-            } else if scene.background_size() != (1, 1) {
-                scene.resize(1, 1);
-            }
-            if window.is_visible() && !self.wp.sleeping {
-                let fusion_cfg = crate::player::scene::FusionFrame {
-                    enabled: fusion_active_now,
-                    output_size: phys,
-                    fusion_mix: fusion_mix_raw,
-                    extended_mix: if lyrics_fusion {
-                        1.0
-                    } else {
-                        self.extended_mix_spring.position().clamp(0.0, 1.0) as f32
-                    },
-                    enter_alpha: fusion_enter_t,
-                    pump_motion: motion_visible_in_mode && !self.motion_art.frozen_for_switch,
-                    lyrics_x_norm: (m.lyric_viewport.x / m.win_w.max(1.0)).clamp(0.42, 0.65),
-                    vertical_split_y: lyrics_fusion.then_some(
-                        (m.lyrics.y / m.win_h.max(1.0)).clamp(0.35, 0.65),
-                    ),
-                    center_t: if lyrics_fusion { 0.0 } else { center_t },
-                    poster_beat_wobble: self.display.poster_beat_wobble,
-                    cover_fade: self.motion_art.cover_fade,
-                    motion_alpha,
-                };
-                if let Err(error) =
-                    scene.tick(now, self.position_ms, tick_playing, render_bg, fusion_cfg)
-                {
-                    log::warn!("scene tick: {error:#}");
+                    scene.reclaim_fusion_output();
                 }
-            } else {
-                scene.reclaim_fusion_output();
             }
         }
         if let Some(bad_hevc) = hevc_open_failed_path {
@@ -240,23 +248,42 @@ impl PlayerView {
             self.show_toast("系统缺少 HEVC 解码扩展，已自动回退高清 H.264");
         }
         self.sync_background(window, scale, render_bg && window.is_visible());
+        // Fall back to translucent DWM/DDA frosted glass whenever immersion has no artwork yet
+        // so idle / no-cover states never present a heavy opaque black rectangle.
+        let immersion = self.wp.active
+            || (immersion_cfg
+                && (self.has_any_cover()
+                    || self.scene.as_ref().is_some_and(PlayerScene::has_background)));
+        let eff_win_radius = if render_fullscreen || self.wp.active {
+            0.0
+        } else if self.settings_host.is_some() {
+            crate::player::ui_v2::settings_corner_radius(self.display.corner_radius)
+        } else {
+            self.display.corner_radius
+        };
         if self.settings_host.is_none() && self.native_background != Some(immersion) {
+            window.set_backdrop_corner_radius(eff_win_radius);
             window.set_background_appearance(if immersion {
                 WindowBackgroundAppearance::Transparent
             } else {
                 WindowBackgroundAppearance::Blurred
             });
             self.native_background = Some(immersion);
+        } else if !immersion || self.settings_host.is_some() {
+            window.set_backdrop_corner_radius(eff_win_radius);
         }
-        if self.settings_host.is_none() {
-            let want_window_shadow = render_mode == Mode::Window
-                && immersion
-                && !render_fullscreen
+        {
+            let want_window_shadow = !render_fullscreen
                 && !self.wp.active
                 && self.mode_transition.is_none()
                 && window.is_visible()
                 && !window.is_maximized()
-                && self.cfg.capture_rgba.is_none();
+                && self.cfg.capture_rgba.is_none()
+                && if self.settings_host.is_some() {
+                    !self.display.desktop_refraction && (eff_win_radius - 8.0).abs() > 0.5
+                } else {
+                    immersion || (eff_win_radius - 8.0).abs() > 0.5
+                };
             if let Some(hwnd) = self
                 .main_hwnd
                 .or_else(|| oly_ui::win32_window::hwnd_from_window(window))
@@ -264,7 +291,7 @@ impl PlayerView {
                 self.window_shadow.sync(
                     hwnd,
                     want_window_shadow,
-                    self.display.corner_radius,
+                    eff_win_radius,
                     scale,
                 );
             }
@@ -393,6 +420,8 @@ impl Render for PlayerView {
             fusion_mix_raw,
             center_t,
             lyrics_alpha,
+            portrait_morph,
+            cover_swipe_x,
         } = self.step_cover_and_fusion_springs(render_mode, dt, window, cx);
 
         let scale = window.scale_factor();
@@ -400,6 +429,27 @@ impl Render for PlayerView {
             (m.win_w * scale).round().max(1.0) as u32,
             (m.win_h * scale).round().max(1.0) as u32,
         );
+        if self.settings_host.is_none() {
+            crate::player::scene::set_cover_max_edge(phys.0.min(phys.1));
+        }
+        if self.last_phys_size != (0, 0) && self.last_phys_size != phys {
+            self.last_resize_ms = now;
+            self.pending_resize_settle = true;
+        }
+        self.last_phys_size = phys;
+        let is_resizing = self.mode_transition.is_some()
+            || (self.pending_resize_settle && now - self.last_resize_ms < 300.0);
+        let mut need_gpu_trim = false;
+        if self.pending_resize_settle && !is_resizing {
+            self.pending_resize_settle = false;
+            need_gpu_trim = true;
+        }
+        let is_visible = window.is_visible();
+        if self.was_visible && !is_visible {
+            need_gpu_trim = true;
+        }
+        self.was_visible = is_visible;
+
         let (tick_playing, immersion, render_bg, motion_alpha) = self.step_scene_and_background(
             &m,
             render_mode,
@@ -412,6 +462,7 @@ impl Render for PlayerView {
             dt,
             scale,
             phys,
+            is_resizing,
             window,
         );
 
@@ -420,10 +471,12 @@ impl Render for PlayerView {
         let amll_render_allowed = use_amll
             && !matches!(render_mode, Mode::Mini | Mode::Album)
             && content_alpha > 0.005
+            && chrome_alpha > 0.005
             && lyrics_alpha > 0.005
-            && window.is_visible()
-            && !self.wp.sleeping;
+            && is_visible
+            && !self.wp.should_release_gpu();
         let amll_out = if amll_render_allowed {
+            self.amll_hidden_since_ms = None;
             let chrome_vis_est = !self.wp.active
                 && (!matches!(render_mode, Mode::Lyrics | Mode::Album)
                     || self.compact_chrome_alpha > 0.005);
@@ -461,6 +514,7 @@ impl Render for PlayerView {
                     self.display.desktop_refraction && !immersion,
                     self.wp.active,
                     chrome_vis_est,
+                    self.compact_chrome_alpha,
                     scale,
                     playhead_ms,
                     now,
@@ -469,6 +523,7 @@ impl Render for PlayerView {
                     force_seek,
                     self.cursor,
                     pointer_blocked,
+                    is_resizing,
                 )
             } else {
                 None
@@ -476,13 +531,31 @@ impl Render for PlayerView {
         } else {
             if !use_amll
                 || matches!(render_mode, Mode::Mini | Mode::Album)
-                || !window.is_visible()
-                || self.wp.sleeping
+                || !is_visible
+                || self.wp.should_release_gpu()
             {
-                self.amll.release_gpu(window);
+                self.amll_hidden_since_ms = None;
+                if self.amll.release_gpu(window) {
+                    need_gpu_trim = true;
+                }
+            } else if self.amll.has_gpu_resources() {
+                let since = *self.amll_hidden_since_ms.get_or_insert(now);
+                if now - since >= 1500.0 {
+                    self.amll_hidden_since_ms = None;
+                    if self.amll.release_gpu(window) {
+                        need_gpu_trim = true;
+                    }
+                }
+            } else {
+                self.amll_hidden_since_ms = None;
             }
             None
         };
+        if need_gpu_trim {
+            if let Some(scene) = self.scene.as_ref() {
+                scene.flush_and_trim();
+            }
+        }
         let amll_animating = amll_out.as_ref().is_some_and(|o| o.is_animating);
 
         let (mut plan_rows, mut plan_interlude, mut plan_bottom) =
@@ -492,7 +565,7 @@ impl Render for PlayerView {
                 || content_alpha <= 0.005
                 || lyrics_alpha <= 0.005
                 || !window.is_visible()
-                || self.wp.sleeping
+                || self.wp.should_release_gpu()
             {
                 (Vec::new(), None, None)
             } else {
@@ -528,6 +601,7 @@ impl Render for PlayerView {
             cover_vis,
             center_t,
             lyrics_alpha,
+            portrait_morph,
             scroll_tuple,
             now,
             dt,
@@ -550,6 +624,7 @@ impl Render for PlayerView {
         let mut pf = self.build_frame_panels(
             &m,
             &cl.chrome,
+            cl.island_plan,
             render_mode,
             render_fullscreen,
             overlay_uses_gpu_glass,
@@ -716,7 +791,7 @@ impl Render for PlayerView {
                             panel,
                             PanelKind::Island,
                             immersion,
-                            self.display.theme_mode,
+                            self.display.theme_mode.overlay_mode(),
                         );
                         panel.set_radius(18.0 * scale as f64);
                         panel.set_liquid(scale, eased, (1.0 - eased).abs().min(1.0));
@@ -735,19 +810,90 @@ impl Render for PlayerView {
                                 surface: panel.surface(),
                                 snapshot: panel.snapshot(),
                                 hook: panel.hook(),
+                                backing_size: None,
                             }),
                         });
                     }
                 }
             }
         }
+        let mut mode_bar_glass = None;
+        if cl.mode_bar.expand > 0.01 && !self.wp.active && self.settings_host.is_none() {
+            let bar = cl.mode_bar.bar;
+            let bar_a = (self.window_controls_alpha * (cl.mode_bar.expand * 1.8).clamp(0.0, 1.0))
+                .clamp(0.0, 1.0);
+            if overlay_uses_gpu_glass && bar_a > 0.01 && bar.w >= 16.0 && bar.h >= 16.0 {
+                if let Some(g) = crate::player::ui_v2::ensure_overlay_glass_bucketed(
+                    &mut self.glass.mode_bar,
+                    window,
+                    bar.w,
+                    bar.h,
+                    286.0_f32.max(bar.w),
+                    bar.h,
+                    bar.h * 0.5,
+                    scale,
+                    oly_ui::glass::GlassRole::Popover,
+                    self.display.theme_mode.overlay_mode().to_ui(),
+                    bar_a,
+                ) {
+                    mode_bar_glass = Some(PlanPanel {
+                        content_alpha: bar_a,
+                        surface_alpha: bar_a,
+                        kind: PanelKind::ModeBar,
+                        rect: GlassRect {
+                            left: bar.x as f64,
+                            top: bar.y as f64,
+                            width: bar.w as f64,
+                            height: bar.h as f64,
+                        },
+                        glass: Some(g),
+                    });
+                }
+            }
+        }
+        let mut cover_bar_glass = None;
+        if let Some(g_bar) = cl.cover_quick_pill {
+            if !self.wp.active && self.settings_host.is_none() {
+                let pa = crate::player::transition::quintic(self.cover_pill_alpha.clamp(0.0, 1.0));
+                if overlay_uses_gpu_glass && pa > 0.01 && g_bar.pill.w >= 16.0 && g_bar.pill.h >= 16.0 {
+                    if let Some(g) = crate::player::ui_v2::ensure_overlay_glass(
+                        &mut self.glass.cover_bar,
+                        window,
+                        g_bar.pill.w,
+                        g_bar.pill.h,
+                        g_bar.pill.h * 0.5,
+                        scale,
+                        oly_ui::glass::GlassRole::Popover,
+                        self.display.theme_mode.overlay_mode().to_ui(),
+                        pa,
+                    ) {
+                        cover_bar_glass = Some(PlanPanel {
+                            content_alpha: pa,
+                            surface_alpha: pa,
+                            kind: PanelKind::CoverBar,
+                            rect: GlassRect {
+                                left: g_bar.pill.x as f64,
+                                top: g_bar.pill.y as f64,
+                                width: g_bar.pill.w as f64,
+                                height: g_bar.pill.h as f64,
+                            },
+                            glass: Some(g),
+                        });
+                    }
+                }
+            }
+        }
+        let seg_lens_active = lf.mode_bar_lens.as_ref().is_some_and(|(_, _, g)| g.is_some())
+            || lf.cover_bar_lens.as_ref().is_some_and(|(_, _, g)| g.is_some());
         self.reclaim_unused_glass_slots(
             window,
             island_glass_panel.as_ref(),
+            mode_bar_glass.as_ref(),
+            cover_bar_glass.as_ref(),
             cl.scroll_glass.as_ref(),
             lf.slider_lens.as_ref(),
             lf.button_lens.as_ref(),
-            lf.mode_lens_glass.as_ref(),
+            seg_lens_active,
             pf.settings_paint.as_ref(),
         );
         self.last_fullscreen = window.is_fullscreen();
@@ -758,7 +904,7 @@ impl Render for PlayerView {
             tooltip_wait_ms,
             tooltip_animating,
             toast_animating,
-        } = self.compute_frame_overlays(render_mode, &cl.chrome, now, dt);
+        } = self.compute_frame_overlays(render_mode, &cl.chrome, &candidates, now, dt);
 
         let fps_value = self.sample_fps(now, dt);
         let track_title = self
@@ -786,42 +932,69 @@ impl Render for PlayerView {
                 if render_mode == Mode::Album {
                     let mw = (m.win_w - 32.0).max(1.0);
                     (16.0, m.cover_meta_top, mw, 18.0, 650.0, 16.0, m.cover_meta_top + 24.0, mw, 13.0, 500.0, 40.0, 44.0)
-                } else if lyrics_fusion {
+                } else if render_mode == Mode::Lyrics {
                     let s = m.ui_scale;
-                    let x = m.wide_left;
-                    let title_mw = (m.column - 106.0 * self.window_controls_alpha).max(60.0);
-                    let artist_mw = m.column.max(1.0);
+                    let pm = portrait_morph.clamp(0.0, 1.0);
+                    let lyrics_x = if lyrics_fusion {
+                        m.wide_left
+                    } else {
+                        m.cover.x + m.art_height + if m.art_height > 0.0 { 13.0 * s } else { 0.0 }
+                    };
+                    let x = m.wide_left + (lyrics_x - m.wide_left) * pm;
+                    let rec_mw = (m.column - PORTRAIT_RECORD_META_AUX_RESERVE * s).max(60.0);
+                    let lyrics_mw = if lyrics_fusion {
+                        m.column
+                    } else {
+                        (m.win_w - lyrics_x - 16.0 * s).max(1.0)
+                    };
+                    let base_mw = rec_mw + (lyrics_mw - rec_mw) * pm;
+                    let title_mw = if lyrics_fusion {
+                        (base_mw - 106.0 * self.window_controls_alpha * pm).max(60.0)
+                    } else {
+                        base_mw
+                    };
+                    let ts = 20.5 * s
+                        + ((if lyrics_fusion { 17.5 * s } else { 19.0 * s }) - 20.5 * s) * pm;
+                    let asz = 13.5 * s
+                        + ((if lyrics_fusion { 12.5 * s } else { 13.5 * s }) - 13.5 * s) * pm;
+                    let ay = (m.cover_meta_top + 28.0 * s)
+                        + ((if lyrics_fusion {
+                            m.cover_meta_top + 23.0 * s
+                        } else {
+                            m.cover_meta_top + 28.0 * s
+                        }) - (m.cover_meta_top + 28.0 * s))
+                            * pm;
+                    let t_wt = if lyrics_fusion && pm > 0.5 { 680.0 } else { 650.0 };
                     (
                         x,
                         m.cover_meta_top,
                         title_mw,
-                        17.5 * s,
-                        680.0,
+                        ts,
+                        t_wt,
                         x,
-                        m.cover_meta_top + 23.0 * s,
-                        artist_mw,
-                        12.5 * s,
+                        ay,
+                        base_mw,
+                        asz,
                         500.0,
                         40.0 * s,
                         44.0 * s.clamp(0.85, 1.25),
                     )
-                } else if matches!(render_mode, Mode::Mini | Mode::Lyrics) {
-                    let s = if render_mode == Mode::Lyrics { m.ui_scale } else { 1.0 };
-                    let x = m.cover.x + m.art_height + if m.art_height > 0.0 { 13.0 * s } else { 0.0 };
-                    let mw = (m.win_w - x - 16.0 * s).max(1.0);
+                } else if render_mode == Mode::Mini {
+                    let x = m.cover.x + m.art_height + if m.art_height > 0.0 { 13.0 } else { 0.0 };
+                    let mw = (m.win_w - x - 16.0).max(1.0);
                     (
                         x,
                         m.cover_meta_top,
                         mw,
-                        19.0 * s,
+                        19.0,
                         650.0,
                         x,
-                        m.cover_meta_top + 28.0 * s,
+                        m.cover_meta_top + 28.0,
                         mw,
-                        13.5 * s,
+                        13.5,
                         500.0,
-                        40.0 * s,
-                        44.0 * s.clamp(0.85, 1.25),
+                        40.0,
+                        44.0,
                     )
                 } else {
                     let ws = m.ui_scale;
@@ -864,8 +1037,22 @@ impl Render for PlayerView {
                 && self.cursor.is_some_and(|(mx, my)| title_box.contains(mx, my));
             let artist_hov = meta_hover_allowed
                 && self.cursor.is_some_and(|(mx, my)| artist_box.contains(mx, my));
-            let title_w = chrome::measure(window, &track_title, ts, t_wt).0;
-            let artist_w = chrome::measure(window, &track_artist, asz, a_wt).0;
+            // During portrait_morph measure at endpoint font sizes and scale the width so
+            // DirectWrite `tab_intervals` and GPUI glyph caches never churn intermediate sizes.
+            let (title_w, artist_w) =
+                if render_mode == Mode::Lyrics && portrait_morph > 0.005 && portrait_morph < 0.995 {
+                    let base_ts = 20.5 * m.ui_scale;
+                    let base_asz = 13.5 * m.ui_scale;
+                    (
+                        chrome::measure(window, &track_title, base_ts, t_wt).0 * (ts / base_ts),
+                        chrome::measure(window, &track_artist, base_asz, a_wt).0 * (asz / base_asz),
+                    )
+                } else {
+                    (
+                        chrome::measure(window, &track_title, ts, t_wt).0,
+                        chrome::measure(window, &track_artist, asz, a_wt).0,
+                    )
+                };
             let (to, tp, ta) = self
                 .title_marquee
                 .step(&track_title, title_w, tw, gap, spd, title_hov, dt);
@@ -876,6 +1063,16 @@ impl Render for PlayerView {
         } else {
             ((0.0, 0.0), (0.0, 0.0), false)
         };
+        let portrait_peek_line = if render_mode == Mode::Lyrics && portrait_morph < 0.6 {
+            self.current_active_lyric_line()
+                .map(|line| (line, model::portrait_lyric_peek_rect(m.win_w, m.win_h)))
+        } else {
+            None
+        };
+        let more_dock_media_active = self
+            .live
+            .as_ref()
+            .is_some_and(|l| l.pinned_media_app.is_some());
         let plan = Plan {
             settings_only: self.settings_host.is_some(),
             immersion,
@@ -930,7 +1127,12 @@ impl Render for PlayerView {
             volume_enabled: self.volume.status().is_editable(),
             lyric_position_ms: self.lyric_time(),
             sync_enabled: self.sync.enabled(),
+            sync_offset_ms: self.sync.offset_ms(),
             sync_label: crate::player::model::offset_label(self.sync.offset_ms()),
+            more_dock: pf.more_dock,
+            compact_search: pf.compact_search,
+            more_dock_expand: self.more_dock_expand,
+            more_dock_media_active,
             volume_label,
             volume_available,
             always_on_top: self.always_on_top,
@@ -943,6 +1145,9 @@ impl Render for PlayerView {
             album_meta_alpha: self.album_meta_alpha,
             cover_scale,
             cover_vis,
+            portrait_morph,
+            cover_swipe_x,
+            portrait_peek_line,
             picker_scroll_px: self.picker_scroll_spring.position().max(0.0) as f32,
             picker_kind: self.picker_kind,
             manual_search_open: self.manual_search.open,
@@ -954,13 +1159,7 @@ impl Render for PlayerView {
             manual_search_submitted: self.manual_search.submitted,
             manual_search_scroll_px: self.manual_search.scroll_spring.position().max(0.0) as f32,
             manual_search_candidates: pf.manual_search_entries,
-            more_has_tiles: pf.more_has_tiles,
             desktop_lyrics_active: self.children.desktop_child.is_some(),
-            more_lyrics_summary: pf.more_lyrics_summary,
-            more_cover_summary: pf.more_cover_summary,
-            show_cover_row: pf.show_cover_row,
-            show_media_row: pf.show_media,
-            show_wallpaper_row: pf.show_wallpaper,
             wallpaper_mode: self.wp.active,
             picker_refresh_angle: self.picker_refresh_angle,
             mode: render_mode,
@@ -995,11 +1194,36 @@ impl Render for PlayerView {
             } else {
                 self.window_controls_alpha
             },
-            mode_well_rect: pf.mode_well_rect,
-            mode_lens_rect: pf.mode_lens_rect,
-            mode_swell: pf.mode_swell,
-            mode_lens_glass: lf.mode_lens_glass,
-            active_mode: pf.active_mode_u8,
+            mode_bar: cl.mode_bar,
+            mode_bar_glass: if self.wp.active { None } else { mode_bar_glass },
+            mode_bar_lens: if self.wp.active { None } else { lf.mode_bar_lens },
+            cover_quick_pill: if self.wp.active {
+                None
+            } else {
+                cl.cover_quick_pill
+            },
+            cover_bar_glass: if self.wp.active { None } else { cover_bar_glass },
+            cover_bar_lens: if self.wp.active { None } else { lf.cover_bar_lens },
+            cover_bar_active: if let Some(Hot::CoverQuickSeg(k)) = self.pressed {
+                k
+            } else if !self.display.show_cover && render_mode == Mode::Window {
+                2
+            } else if self.display.cover_layout == model::CoverLayout::Classic {
+                0
+            } else {
+                1
+            },
+            cover_pill_alpha: if self.wp.active {
+                0.0
+            } else {
+                self.cover_pill_alpha
+            },
+            active_mode: if let Some(Hot::WindowModeItem(k)) = self.pressed {
+                Some(k)
+            } else {
+                pf.active_mode_u8
+            },
+            portrait_fusion_header_alpha: self.portrait_fusion_header_alpha,
         };
 
         let picked = self.picked;
@@ -1011,10 +1235,13 @@ impl Render for PlayerView {
                 immersion,
                 use_amll,
                 amll_animating,
+                lyrics_visible: !matches!(render_mode, Mode::Mini | Mode::Album)
+                    && content_alpha > 0.005
+                    && lyrics_alpha > 0.005,
                 tooltip_animating,
                 toast_animating,
                 marquee_animating,
-                hover_wait_cover: pf.hover_wait_cover,
+                hover_wait_cover: false,
                 nocover_island: cl.nocover_island,
                 smart_switch_pending,
                 feedback_pending: lf.feedback_pending,
@@ -1044,6 +1271,8 @@ impl Render for PlayerView {
             cl.island_plan,
             cl.cap_allowed,
             cl.cap_rects,
+            cl.mode_bar,
+            cl.cover_quick_pill,
         );
         let drag_view = cx.entity().downgrade();
         let input_entity = cx.entity();

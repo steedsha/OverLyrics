@@ -8,7 +8,7 @@
 //! directly behind the owner HWND and keeps it locked in sync via `WM_WINDOWPOSCHANGED`.
 
 /// Shadow padding in logical DIPs on each side of the owner window.
-const SHADOW_PAD_DIP: f32 = 28.0;
+const SHADOW_PAD_DIP: f32 = 22.0;
 
 /// Computes the physical pixel padding for the layered shadow window.
 pub fn shadow_pad_px(dpi_scale: f32) -> u32 {
@@ -35,6 +35,18 @@ fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// 1D Gaussian edge integral `0.5 * erfc(d / (sqrt(2) * sigma))` (Abramowitz & Stegun 7.1.25).
+/// Models a blurred window edge cleanly instead of leaving a flat dark plateau around `d = 0`.
+#[inline]
+fn gaussian_edge_falloff(d: f32, inv_sqrt2_sigma: f32) -> f32 {
+    let x = d * inv_sqrt2_sigma;
+    let ax = x.abs();
+    let p = 1.0 + ax * (0.278393 + ax * (0.230389 + ax * (0.000972 + ax * 0.078108)));
+    let p2 = p * p;
+    let half_erfc = 0.5 / (p2 * p2);
+    if x >= 0.0 { half_erfc } else { 1.0 - half_erfc }
+}
+
 /// Rasterizes a top-down premultiplied BGRA outer shadow matching an arbitrary rounded window.
 ///
 /// Pixels strictly inside the owner's rounded rectangle remain fully transparent (`alpha = 0`)
@@ -50,8 +62,29 @@ pub fn rasterize_rounded_shadow(
     let total_w = win_w.saturating_add(pad.saturating_mul(2));
     let total_h = win_h.saturating_add(pad.saturating_mul(2));
     let mut buf = vec![0u8; (total_w as usize) * (total_h as usize) * 4];
-    if win_w == 0 || win_h == 0 || pad == 0 {
-        return (total_w, total_h, buf);
+    rasterize_rounded_shadow_into(win_w, win_h, pad, radius_px, dpi_scale, active, &mut buf);
+    (total_w, total_h, buf)
+}
+
+/// 9-slice direct-into-buffer shadow rasterizer (zero heap `Vec` allocation on live resize):
+/// computes exact SDF+Gaussian shading for the 4 corners and 1D edge profiles, then fills
+/// the straight top/bottom/left/right edge spans directly into a zero-initialized BGRA buffer.
+pub fn rasterize_rounded_shadow_into(
+    win_w: u32,
+    win_h: u32,
+    pad: u32,
+    radius_px: f32,
+    dpi_scale: f32,
+    active: bool,
+    buf: &mut [u8],
+) {
+    let total_w = win_w.saturating_add(pad.saturating_mul(2));
+    let total_h = win_h.saturating_add(pad.saturating_mul(2));
+    let expected = (total_w as usize)
+        .saturating_mul(total_h as usize)
+        .saturating_mul(4);
+    if win_w == 0 || win_h == 0 || pad == 0 || buf.len() < expected {
+        return;
     }
 
     let scale = dpi_scale.clamp(0.75, 4.0);
@@ -62,67 +95,127 @@ pub fn rasterize_rounded_shadow(
     let cy = pad_f + hh;
     let r = radius_px.clamp(0.0, hw.min(hh));
 
-    let amb_off_y = 5.0 * scale;
-    let con_off_y = 1.2 * scale;
-    let sigma_amb = 11.5 * scale;
-    let sigma_con = 2.8 * scale;
-    let inv_2s_amb = 1.0 / (2.0 * sigma_amb * sigma_amb);
-    let inv_2s_con = 1.0 / (2.0 * sigma_con * sigma_con);
+    let amb_off_y = 4.0 * scale;
+    let con_off_y = 1.0 * scale;
+    let inv_s_amb = 1.0 / (std::f32::consts::SQRT_2 * 7.5 * scale);
+    let inv_s_con = 1.0 / (std::f32::consts::SQRT_2 * 1.8 * scale);
     let (amb_peak, con_peak) = if active {
-        (0.28_f32, 0.22_f32)
+        (0.24_f32, 0.14_f32)
     } else {
-        (0.16_f32, 0.12_f32)
+        (0.13_f32, 0.08_f32)
     };
 
-    // Skip the opaque/interior rectangle where `d_win <= 0` is guaranteed.
     let r_ceil = r.ceil() as u32 + 1;
     let inner_x0 = (pad + r_ceil).min(total_w);
-    let inner_x1 = pad.saturating_add(win_w.saturating_sub(r_ceil)).max(inner_x0).min(total_w);
+    let inner_x1 = pad
+        .saturating_add(win_w.saturating_sub(r_ceil))
+        .max(inner_x0)
+        .min(total_w);
     let inner_y0 = (pad + r_ceil).min(total_h);
-    let inner_y1 = pad.saturating_add(win_h.saturating_sub(r_ceil)).max(inner_y0).min(total_h);
+    let inner_y1 = pad
+        .saturating_add(win_h.saturating_sub(r_ceil))
+        .max(inner_y0)
+        .min(total_h);
 
     let fade_start = pad_f * 0.72;
-    let mut shade_pixel = |x: u32, y: u32| {
+    let eval_alpha = |x: u32, y: u32| -> u8 {
         let px = x as f32 + 0.5 - cx;
         let py = y as f32 + 0.5 - cy;
         let d_win = sd_rounded_box(px, py, hw, hh, r);
         if d_win <= 0.0 || d_win >= pad_f {
-            return;
+            return 0;
         }
         let edge_fade = 1.0 - smoothstep(fade_start, pad_f, d_win);
         if edge_fade <= 1e-4 {
-            return;
+            return 0;
         }
         // Soft 1px outer ramp so the boundary against the window's 1px edge stays crisp.
         let inner_ramp = smoothstep(0.0, 0.75, d_win);
-        let d_amb = sd_rounded_box(px, py - amb_off_y, hw, hh, r).max(0.0);
-        let d_con = sd_rounded_box(px, py - con_off_y, hw, hh, r).max(0.0);
-        let a_amb = amb_peak * (-(d_amb * d_amb) * inv_2s_amb).exp();
-        let a_con = con_peak * (-(d_con * d_con) * inv_2s_con).exp();
+        let d_amb = sd_rounded_box(px, py - amb_off_y, hw, hh, r);
+        let d_con = sd_rounded_box(px, py - con_off_y, hw, hh, r);
+        let a_amb = amb_peak * gaussian_edge_falloff(d_amb, inv_s_amb);
+        let a_con = con_peak * gaussian_edge_falloff(d_con, inv_s_con);
         let alpha = (1.0 - (1.0 - a_amb) * (1.0 - a_con)) * edge_fade * inner_ramp;
-        let a = (alpha * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
+        (alpha * 255.0 + 0.5).clamp(0.0, 255.0) as u8
+    };
+
+    let row_bytes = (total_w as usize) * 4;
+    let write_px = |buf: &mut [u8], x: u32, y: u32| {
+        let a = eval_alpha(x, y);
         if a > 0 {
-            let idx = ((y as usize) * (total_w as usize) + (x as usize)) * 4;
+            let idx = (y as usize) * row_bytes + (x as usize) * 4;
             // Pure black premultiplied BGRA is `(0, 0, 0, a)`.
             buf[idx + 3] = a;
         }
     };
 
-    for y in 0..total_h {
-        if y >= inner_y0 && y < inner_y1 {
-            for x in 0..inner_x0 {
-                shade_pixel(x, y);
+    // 1. Top & bottom bands: exact 4 corners + 1D constant horizontal edge fills.
+    let mid_x = total_w / 2;
+    for y in (0..inner_y0).chain(inner_y1..total_h) {
+        for x in 0..inner_x0 {
+            write_px(buf, x, y);
+        }
+        if inner_x1 > inner_x0 {
+            let edge_a = eval_alpha(mid_x, y);
+            if edge_a > 0 {
+                let row_start = (y as usize) * row_bytes;
+                for x in inner_x0..inner_x1 {
+                    buf[row_start + (x as usize) * 4 + 3] = edge_a;
+                }
             }
-            for x in inner_x1..total_w {
-                shade_pixel(x, y);
+        }
+        for x in inner_x1..total_w {
+            write_px(buf, x, y);
+        }
+    }
+
+    // 2. Left & right straight vertical strips: evaluate 1 representative row (when tall
+    // enough that vertical light offset no longer bends the straight vertical edge) and
+    // copy directly into each row; fall back to exact eval near the vertical light seam.
+    let safe_y0 = inner_y0.saturating_add(amb_off_y.ceil() as u32 + 2).min(inner_y1);
+    let safe_y1 = inner_y1.saturating_sub(amb_off_y.ceil() as u32 + 2).max(safe_y0);
+    for y in inner_y0..safe_y0 {
+        for x in 0..inner_x0 {
+            write_px(buf, x, y);
+        }
+        for x in inner_x1..total_w {
+            write_px(buf, x, y);
+        }
+    }
+    if safe_y1 > safe_y0 {
+        // Compute one reference row inside the vertical straight span, then memcpy it.
+        let ref_y = safe_y0;
+        for x in 0..inner_x0 {
+            write_px(buf, x, ref_y);
+        }
+        for x in inner_x1..total_w {
+            write_px(buf, x, ref_y);
+        }
+        let ref_row_start = (ref_y as usize) * row_bytes;
+        let left_bytes = (inner_x0 as usize) * 4;
+        let right_off = (inner_x1 as usize) * 4;
+        let right_bytes = row_bytes.saturating_sub(right_off);
+        for y in (safe_y0 + 1)..safe_y1 {
+            let dst_row_start = (y as usize) * row_bytes;
+            if left_bytes > 0 {
+                buf.copy_within(ref_row_start..ref_row_start + left_bytes, dst_row_start);
             }
-        } else {
-            for x in 0..total_w {
-                shade_pixel(x, y);
+            if right_bytes > 0 {
+                buf.copy_within(
+                    ref_row_start + right_off..ref_row_start + right_off + right_bytes,
+                    dst_row_start + right_off,
+                );
             }
         }
     }
-    (total_w, total_h, buf)
+    for y in safe_y1..inner_y1 {
+        for x in 0..inner_x0 {
+            write_px(buf, x, y);
+        }
+        for x in inner_x1..total_w {
+            write_px(buf, x, y);
+        }
+    }
 }
 
 /// Manages a click-through layered outer drop shadow attached to a single owner HWND.
@@ -203,7 +296,7 @@ mod win {
     };
     use windows::core::PCWSTR;
 
-    use super::{WindowShadow, rasterize_rounded_shadow, shadow_pad_px};
+    use super::{WindowShadow, rasterize_rounded_shadow_into, shadow_pad_px};
 
     static SHADOW_CLASS_UTF16: &[u16] = &[
         b'O' as u16, b'l' as u16, b'y' as u16, b'W' as u16, b'i' as u16, b'n' as u16,
@@ -363,19 +456,21 @@ mod win {
             }
             if had_surface {
                 // Shrink DWM's layered redirection surface from full-window (5-16 MB) to 1x1.
-                let _ = upload_layered_bitmap(sh, 0, 0, 1, 1, &[0, 0, 0, 0], false);
+                let _ = upload_layered_with(sh, 0, 0, 1, 1, false, |buf| {
+                    buf[..4].copy_from_slice(&[0, 0, 0, 0]);
+                });
             }
         }
     }
 
-    fn upload_layered_bitmap(
+    fn upload_layered_with(
         shadow_hwnd: HWND,
         dst_x: i32,
         dst_y: i32,
         total_w: u32,
         total_h: u32,
-        bgra: &[u8],
         active: bool,
+        fill_dib: impl FnOnce(&mut [u8]),
     ) -> bool {
         unsafe {
             let mem_dc = CreateCompatibleDC(None);
@@ -405,7 +500,11 @@ mod win {
                 let _ = DeleteDC(mem_dc);
                 return false;
             }
-            core::ptr::copy_nonoverlapping(bgra.as_ptr(), bits.cast::<u8>(), bgra.len());
+            let byte_len = (total_w as usize)
+                .saturating_mul(total_h as usize)
+                .saturating_mul(4);
+            let dib_slice = core::slice::from_raw_parts_mut(bits.cast::<u8>(), byte_len);
+            fill_dib(dib_slice);
             let old = SelectObject(mem_dc, hbm.into());
             let dst_pt = POINT { x: dst_x, y: dst_y };
             let wnd_size = SIZE {
@@ -488,15 +587,19 @@ mod win {
             || st.rendered_radius_q != radius_q;
 
         if needs_redraw {
-            let (bw, bh, bgra) = rasterize_rounded_shadow(
-                w as u32,
-                h as u32,
-                pad as u32,
-                radius_px,
-                st.dpi_scale,
-                true,
-            );
-            if upload_layered_bitmap(shadow, dst_x, dst_y, bw, bh, &bgra, st.active) {
+            let bw = (w as u32).saturating_add((pad as u32).saturating_mul(2));
+            let bh = (h as u32).saturating_add((pad as u32).saturating_mul(2));
+            if upload_layered_with(shadow, dst_x, dst_y, bw, bh, st.active, |dib| {
+                rasterize_rounded_shadow_into(
+                    w as u32,
+                    h as u32,
+                    pad as u32,
+                    radius_px,
+                    st.dpi_scale,
+                    true,
+                    dib,
+                );
+            }) {
                 let mut map = hooks().lock().unwrap_or_else(|p| p.into_inner());
                 if let Some(entry) = map.get_mut(&owner_key) {
                     entry.rendered_w = w;
@@ -727,5 +830,25 @@ mod tests {
         let inactive_bottom =
             inactive[((pad + 83) as usize * (tw as usize) + (pad + 60) as usize) * 4 + 3];
         assert!(inactive_bottom > 0 && inactive_bottom < bottom_near);
+    }
+
+    #[test]
+    fn nine_slice_shadow_matches_symmetric_straight_edges() {
+        let pad = shadow_pad_px(1.5);
+        let (tw, th, bgra) = rasterize_rounded_shadow(320, 540, pad, 24.0, 1.5, true);
+        let alpha_at = |x: u32, y: u32| -> u8 {
+            bgra[((y as usize) * (tw as usize) + (x as usize)) * 4 + 3]
+        };
+        // Straight horizontal edge pixels along top/bottom must be uniform across the span.
+        let mid_top_a = alpha_at(tw / 2, pad - 4);
+        assert_eq!(alpha_at(tw / 2 - 40, pad - 4), mid_top_a);
+        assert_eq!(alpha_at(tw / 2 + 40, pad - 4), mid_top_a);
+        // Straight vertical edge pixels along left/right must be uniform and symmetric.
+        let mid_left_a = alpha_at(pad - 4, th / 2);
+        let mid_right_a = alpha_at(tw - pad + 3, th / 2);
+        assert!(mid_left_a > 10);
+        assert_eq!(mid_left_a, mid_right_a);
+        assert_eq!(alpha_at(pad - 4, th / 2 - 80), mid_left_a);
+        assert_eq!(alpha_at(pad - 4, th / 2 + 80), mid_left_a);
     }
 }

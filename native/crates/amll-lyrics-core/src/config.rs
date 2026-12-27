@@ -136,6 +136,9 @@ pub struct LyricStyle {
     pub duet_width_fraction: f32,
     pub padding_x: f32,
     pub edge_feather_px: f32,
+    /// Bottom fade-out inset (DIPs) applied in shader space without resizing layout viewport
+    /// (used when compact fusion bottom controls rise over lyrics).
+    pub bottom_fade_inset_px: f32,
     pub show_translation: bool,
     pub show_romanization: bool,
     /// Romanization / phonetic sub-line size as a multiple of `font_size`.
@@ -189,6 +192,7 @@ impl Default for LyricStyle {
             duet_width_fraction: 0.82,
             padding_x: 56.0,
             edge_feather_px: 48.0,
+            bottom_fade_inset_px: 0.0,
             show_translation: true,
             show_romanization: false,
             roman_font_scale: 0.45,

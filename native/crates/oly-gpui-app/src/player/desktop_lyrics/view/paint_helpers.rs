@@ -50,7 +50,8 @@ impl DesktopLyricsView {
             if natural_w <= max_w || fs <= 14.0 {
                 return Some(probe);
             }
-            fs = (fs * (max_w / natural_w) * 0.96).clamp(14.0, fs - 1.0);
+            let upper = (fs - 1.0).max(14.0);
+            fs = (fs * (max_w / natural_w) * 0.96).clamp(14.0, upper);
         }
         let mut m = crate::player::model::metrics(HORIZ_W, HORIZ_H, (1920.0, 1080.0), false, &d);
         m.font = fs;
@@ -200,6 +201,7 @@ fn cached_vertical_shape(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn paint_vertical_text_column(
     window: &mut Window,
     col_cx: f32,
@@ -214,6 +216,7 @@ pub(super) fn paint_vertical_text_column(
     fade: f32,
     scroll_y: f32,
     premeasured: Option<&(Vec<VerticalToken>, Vec<f32>, f32)>,
+    top_aligned: bool,
 ) {
     let owned_measured;
     let (tokens, steps, total_h): (&[VerticalToken], &[f32], f32) = if let Some((t, s, h)) = premeasured {
@@ -238,6 +241,8 @@ pub(super) fn paint_vertical_text_column(
     let overflowing = total_h > vis_h;
     let mut cur_y = if overflowing {
         vis_top - scroll_y.clamp(0.0, (total_h - vis_h).max(0.0))
+    } else if top_aligned {
+        vis_top
     } else {
         vis_top + (vis_h - total_h) * 0.5
     };

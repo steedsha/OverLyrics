@@ -335,6 +335,7 @@ impl PlayerView {
                 manual_search_entries,
                 manual_search_searching: self.manual_search.searching,
                 manual_search_submitted: self.manual_search.submitted,
+                desktop_lyrics_active: self.children.desktop_child.is_some(),
             });
     }
 }

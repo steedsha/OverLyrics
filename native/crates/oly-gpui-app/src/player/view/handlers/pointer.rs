@@ -22,6 +22,40 @@ impl PlayerView {
             }
         }
         let hit = pointer_hit(&self.hot,&self.panel_bounds,x,y);
+        if self.cover_bar_open
+            && !matches!(hit, Some(Hot::CoverQuickSeg(_) | Hot::CoverQuickMotion))
+            && !self.cover_bar_rect.is_some_and(|r| r.contains(x, y))
+        {
+            self.cover_bar_open = false;
+            // Dismissing the cover quick-bar via an outside click must not also trigger
+            // portrait cover morphing, cover swipe, or an unintended lyric row seek.
+            if hit.is_none()
+                || matches!(
+                    hit,
+                    Some(
+                        Hot::PortraitCover
+                            | Hot::PortraitLyricPeek
+                            | Hot::WideCover
+                            | Hot::LyricRow(_)
+                    )
+                )
+            {
+                return;
+            }
+        }
+        if self.mode_bar_open
+            && !matches!(
+                hit,
+                Some(
+                    Hot::WindowModeToggle
+                        | Hot::WindowModeItem(_)
+                        | Hot::WindowModeDesktop
+                        | Hot::WindowModeWallpaper
+                )
+            )
+        {
+            self.mode_bar_open = false;
+        }
         let editing_same = if let Some(Hot::SettingChoice(i))=hit {
             self.settings.items().get(i as usize).is_some_and(|item|Some(item.key)==self.settings.editing_key && matches!(item.control,Control::Text{..}))
         } else {false};
@@ -120,6 +154,18 @@ impl PlayerView {
             }
             return;
         }
+        if matches!(hit, Some(Hot::WindowModeItem(_))) {
+            if let Some((tx, tw)) = self.mode_bar_track() {
+                self.mode_lens.update_drag(x, tx, tw, 3, 1.5);
+            }
+            return;
+        }
+        if matches!(hit, Some(Hot::CoverQuickSeg(_))) {
+            if let Some((tx, tw, cnt)) = self.cover_bar_track() {
+                self.cover_lens.update_drag(x, tx, tw, cnt, 1.5);
+            }
+            return;
+        }
         if matches!(hit, Some(Hot::SettingsPage(_))) {
             if let Some((vertical, origin, span)) = self.settings_page_axis() {
                 let pos = if vertical { y } else { x };
@@ -161,9 +207,60 @@ impl PlayerView {
             self.slider_last_click = Some((index, now));
             self.slider_fine_anchor = None;
         }
+        if matches!(hit, Some(Hot::PortraitCover | Hot::PortraitLyricPeek | Hot::WideCover)) {
+            let from_peek = hit == Some(Hot::PortraitLyricPeek);
+            let wide_cover = hit == Some(Hot::WideCover);
+            let cover_w = self.last_cover_rect.w.max(200.0);
+            self.portrait_drag = Some(PortraitDrag {
+                origin_x: x,
+                origin_y: y,
+                down_ms: self.now_ms(),
+                max_travel: 0.0,
+                cover_w,
+                axis: PortraitDragAxis::Undecided,
+                from_peek,
+                wide_cover,
+            });
+            return;
+        }
+        if self.tool.panels().more_open
+            && !self.picker_open
+            && self.more_dock_max_scroll_x > 0.5
+            && !matches!(hit, Some(Hot::MoreDockScrollPrev | Hot::MoreDockScrollNext))
+            && self.more_dock_strip_rect.is_some_and(|r| r.contains(x, y))
+        {
+            self.more_dock_strip_drag =
+                Some((x, self.more_dock_scroll_x.position() as f32, false));
+        }
         if hit.is_none() || matches!(hit,Some(Hot::Progress | Hot::VolumeTrack | Hot::Thumb | Hot::SettingSlider(_))) {self.activate(hit,x,y);}
     }
     pub(in crate::player::view) fn on_up(&mut self,x:f32,y:f32) {
+        if let Some(drag) = self.portrait_drag.take() {
+            let dx = x - drag.origin_x;
+            let dy = y - drag.origin_y;
+            match drag.axis {
+                PortraitDragAxis::HorizontalSwipe => {
+                    if let Some(is_next) = evaluate_cover_swipe_release(dx, drag.cover_w) {
+                        self.dispatch_cover_swipe_skip(is_next);
+                    }
+                    self.cover_swipe_spring.set_target_position(0.0);
+                }
+                PortraitDragAxis::Undecided => {
+                    let held_ms = self.now_ms() - drag.down_ms;
+                    let travel = drag.max_travel.max(dx.hypot(dy));
+                    let clean_tap = travel <= 6.0 && held_ms <= 360.0;
+                    if clean_tap {
+                        if drag.from_peek {
+                            self.set_portrait_record_state(false);
+                        } else if !drag.wide_cover && self.tool.mode() == Some(Mode::Lyrics) {
+                            self.toggle_portrait_record_state();
+                        }
+                    }
+                }
+            }
+            self.cancel_press();
+            return;
+        }
         if self.dropdown_scroll_drag.take().is_some() {
             self.cancel_press();
             return;
@@ -195,6 +292,12 @@ impl PlayerView {
             self.cancel_press();
             return;
         }
+        if let Some((_, _, dragged)) = self.more_dock_strip_drag.take() {
+            if dragged {
+                self.cancel_press();
+                return;
+            }
+        }
         self.press_gesture.update(x,y);
         let hit=self.pressed;
         if let Some(Hot::MenuMode(initial)) = hit {
@@ -205,6 +308,28 @@ impl PlayerView {
             };
             self.mode_lens.end_drag();
             self.staged_mode = Some(slot);
+            self.cancel_press();
+            return;
+        }
+        if let Some(Hot::WindowModeItem(initial)) = hit {
+            let slot = if let Some((tx, tw)) = self.mode_bar_track() {
+                self.mode_lens.slot_at_release(tx, tw, 3, x) as u8
+            } else {
+                initial
+            };
+            self.mode_lens.end_drag();
+            self.activate(Some(Hot::WindowModeItem(slot)), x, y);
+            self.cancel_press();
+            return;
+        }
+        if let Some(Hot::CoverQuickSeg(initial)) = hit {
+            let slot = if let Some((tx, tw, cnt)) = self.cover_bar_track() {
+                self.cover_lens.slot_at_release(tx, tw, cnt, x) as u8
+            } else {
+                initial
+            };
+            self.cover_lens.end_drag();
+            self.activate(Some(Hot::CoverQuickSeg(slot)), x, y);
             self.cancel_press();
             return;
         }
@@ -270,8 +395,12 @@ impl PlayerView {
         self.press_gesture.cancel();
         self.drag_thumb=None;
         self.dropdown_scroll_drag = None;
+        self.portrait_drag = None;
+        self.more_dock_strip_drag = None;
+        self.cover_swipe_spring.set_target_position(0.0);
         self.lyric_set_thumb_held(false, self.now_ms());
         self.mode_lens.end_drag();
+        self.cover_lens.end_drag();
         self.settings.tab_lens.end_drag();
     }
     pub(in crate::player::view) fn click_at(&mut self,x:f32,y:f32) {self.on_down(x,y,true);self.on_up(x,y);}
@@ -299,6 +428,8 @@ impl PlayerView {
             }
             Some(Hot::More) => {
                 let _open = self.tool.toggle_more();
+                self.mode_bar_open = false;
+                self.cover_bar_open = false;
                 self.picker_open = false;
                 self.picker_locked = false;
                 self.close_manual_search_page();
@@ -338,6 +469,8 @@ impl PlayerView {
             }
             Some(Hot::Fold)=>{self.pending_mode=Some(if self.tool.mode()==Some(Mode::Mini){1}else{0});}
             Some(Hot::Volume) => {
+                self.mode_bar_open = false;
+                self.cover_bar_open = false;
                 self.settings.close_choice();
                 self.settings.open=false;
                 self.picker_open = false;
@@ -400,6 +533,91 @@ impl PlayerView {
                 }
             }
             Some(Hot::MenuMode(mode))=>{self.pending_mode=Some(mode);},
+            Some(Hot::MoreDockClose) => {
+                self.tool.set_more_open(false);
+                self.picker_open = false;
+                self.picker_locked = false;
+                self.close_manual_search_page();
+            }
+            Some(Hot::MoreDockBack) => {
+                self.more_dock_page = crate::player::ui_v2::more_menu::MoreDockPage::Root;
+                self.close_manual_search_page();
+                self.picker_open = false;
+                self.picker_locked = false;
+                self.more_dock_scroll_x.set_position(0.0);
+                self.more_dock_scroll_x.set_target_position(0.0);
+            }
+            Some(Hot::MoreDockItem(id)) => match id {
+                0 => {
+                    if self.sync.enabled() {
+                        self.more_dock_page = crate::player::ui_v2::more_menu::MoreDockPage::Sync;
+                    }
+                }
+                1 => {
+                    self.picker_kind = PickerKind::Lyrics;
+                    self.more_dock_page = crate::player::ui_v2::more_menu::MoreDockPage::Lyrics;
+                    self.close_manual_search_page();
+                    self.picker_open = false;
+                    self.more_dock_scroll_x.set_position(0.0);
+                    self.more_dock_scroll_x.set_target_position(0.0);
+                }
+                2 => {
+                    if self.has_multiple_media_sessions() {
+                        self.picker_kind = PickerKind::Media;
+                        self.more_dock_page = crate::player::ui_v2::more_menu::MoreDockPage::Media;
+                        self.close_manual_search_page();
+                        self.picker_open = false;
+                        self.more_dock_scroll_x.set_position(0.0);
+                        self.more_dock_scroll_x.set_target_position(0.0);
+                    }
+                }
+                _ => {
+                    self.settings.set_kind(settings::SettingsKind::Application);
+                    self.settings.set_scroll_immediate(0.0);
+                    self.settings.close_choice();
+                    if matches!(self.tool.mode(), Some(Mode::Mini | Mode::Lyrics | Mode::Album))
+                        && self.settings_host.is_none()
+                    {
+                        self.settings.open = false;
+                        self.children.pending_settings_window = Some(0);
+                    } else {
+                        self.settings_sheet_offset = [0.0, 0.0];
+                        self.settings_sheet_drag = None;
+                        self.settings.open = true;
+                    }
+                    self.tool.set_more_open(false);
+                    self.picker_open = false;
+                    self.picker_locked = false;
+                    self.close_manual_search_page();
+                }
+            },
+            Some(Hot::MoreDockScrollPrev) => {
+                let next = (self.more_dock_scroll_x.target() as f32 - 172.0)
+                    .clamp(0.0, self.more_dock_max_scroll_x);
+                self.more_dock_scroll_x.set_target_position(next as f64);
+            }
+            Some(Hot::MoreDockScrollNext) => {
+                let next = (self.more_dock_scroll_x.target() as f32 + 172.0)
+                    .clamp(0.0, self.more_dock_max_scroll_x);
+                self.more_dock_scroll_x.set_target_position(next as f64);
+            }
+            Some(Hot::SyncReset) => {
+                let cur = self.sync.offset_ms();
+                if cur != 0 {
+                    self.nudge_sync(-cur);
+                }
+            }
+            Some(Hot::DockAiTranslate) => {
+                self.picker_kind = PickerKind::Lyrics;
+                let list = self.candidates_for(PickerKind::Lyrics);
+                if let Some((idx, entry)) = list.iter().enumerate().find(|(_, e)| e.selected) {
+                    if entry.has_translation {
+                        self.show_toast("当前词源已自带原生翻译");
+                    } else if !entry.smart_translation_key.is_empty() {
+                        self.toggle_smart_translation_at(idx);
+                    }
+                }
+            }
             Some(Hot::MoreRow(1)) => {
                 if self.picker_open && self.picker_kind == PickerKind::Lyrics && self.picker_locked {
                     self.picker_open = false;
@@ -414,87 +632,11 @@ impl PlayerView {
                     self.picker_open = true;
                 }
             }
-            Some(Hot::MoreTile(idx)) => {
-                if idx == 0 && self.settings_host.is_none() {
-                    self.children.pending_desktop_lyrics = true;
-                } else if idx == 1 && self.settings_host.is_none() {
-                    if self.wp.active {
-                        self.wp.pending_exit = true;
-                    } else {
-                        self.wp.pending_enter = true;
-                    }
-                }
-                self.tool.set_more_open(false);
-                self.picker_open = false;
-                self.picker_locked = false;
-                self.close_manual_search_page();
-            }
             Some(Hot::MoreRow(i)) => {
-                let show_cover = self.tool.mode() != Some(Mode::Album);
-                let show_wallpaper = self.settings_host.is_none()
-                    && (self.tool.mode() == Some(Mode::Window) || self.last_fullscreen);
-                let has_tiles = show_wallpaper
-                    && self.hot.iter().any(|(h, _)| matches!(h, Hot::MoreTile(_)));
                 let has_media = self.has_multiple_media_sessions();
-                let mut cur = 2u8;
-                let cover_idx = if show_cover {
-                    let idx = cur;
-                    cur += 1;
-                    Some(idx)
-                } else {
-                    None
-                };
-                let desktop_idx = if !has_tiles {
-                    let idx = cur;
-                    cur += 1;
-                    Some(idx)
-                } else {
-                    None
-                };
-                let wallpaper_idx = if show_wallpaper && !has_tiles {
-                    let idx = cur;
-                    cur += 1;
-                    Some(idx)
-                } else {
-                    None
-                };
-                let media_idx = if has_media {
-                    let idx = cur;
-                    cur += 1;
-                    Some(idx)
-                } else {
-                    None
-                };
-                let settings_idx = cur;
-                if Some(i) == cover_idx {
-                    if self.picker_open && self.picker_kind == PickerKind::Cover && self.picker_locked {
-                        self.picker_open = false;
-                        self.picker_locked = false;
-                    } else {
-                        self.picker_kind = PickerKind::Cover;
-                        self.picker_locked = true;
-                        self.close_manual_search_page();
-                        self.picker_scroll_spring.set_position(0.0);
-                        self.picker_scroll_spring.set_target_position(0.0);
-                        self.picker_open = true;
-                    }
-                } else if Some(i) == desktop_idx && self.settings_host.is_none() {
-                    self.children.pending_desktop_lyrics = true;
-                    self.tool.set_more_open(false);
-                    self.picker_open = false;
-                    self.picker_locked = false;
-                    self.close_manual_search_page();
-                } else if Some(i) == wallpaper_idx {
-                    if self.wp.active {
-                        self.wp.pending_exit = true;
-                    } else {
-                        self.wp.pending_enter = true;
-                    }
-                    self.tool.set_more_open(false);
-                    self.picker_open = false;
-                    self.picker_locked = false;
-                    self.close_manual_search_page();
-                } else if Some(i) == media_idx {
+                let media_idx = has_media.then_some(2u8);
+                let settings_idx = if has_media { 3u8 } else { 2u8 };
+                if Some(i) == media_idx {
                     self.picker_kind = PickerKind::Media;
                     self.picker_locked = true;
                     self.close_manual_search_page();
@@ -518,6 +660,78 @@ impl PlayerView {
                     self.picker_locked = false;
                     self.close_manual_search_page();
                 }
+            }
+            Some(Hot::WindowModeToggle) => {
+                self.mode_bar_open = !self.mode_bar_open;
+                if self.mode_bar_open {
+                    self.cover_bar_open = false;
+                    self.tool.set_more_open(false);
+                    self.picker_open = false;
+                    self.picker_locked = false;
+                    self.close_manual_search_page();
+                    self.close_volume_panel();
+                    self.settings.close_choice();
+                    self.settings.open = false;
+                }
+            }
+            Some(Hot::WindowModeItem(slot)) => {
+                self.mode_bar_open = false;
+                let mode_u8 = match slot {
+                    0 => 0, // Mini
+                    1 => 1, // Lyrics (Portrait)
+                    _ => 2, // Window (Wide)
+                };
+                self.pending_mode = Some(mode_u8);
+            }
+            Some(Hot::WindowModeDesktop) => {
+                self.mode_bar_open = false;
+                if self.settings_host.is_none() {
+                    self.children.pending_desktop_lyrics = true;
+                }
+            }
+            Some(Hot::WindowModeWallpaper) => {
+                self.mode_bar_open = false;
+                if self.settings_host.is_none() {
+                    if self.wp.active {
+                        self.wp.pending_exit = true;
+                    } else {
+                        self.wp.pending_enter = true;
+                    }
+                }
+            }
+            Some(Hot::CoverQuickSeg(slot)) => match slot {
+                0 => {
+                    self.change_setting("coverLayout", serde_json::json!("classic"));
+                    if !self.display.show_cover {
+                        self.change_setting("showCover", serde_json::json!(true));
+                    }
+                }
+                1 => {
+                    self.change_setting("coverLayout", serde_json::json!("fusion"));
+                    if !self.display.show_cover {
+                        self.change_setting("showCover", serde_json::json!(true));
+                    }
+                }
+                _ => {
+                    // Mutual-exclusion guard: never leave Wide mode with both cover and lyrics hidden.
+                    if self.tool.mode() == Some(Mode::Window) && self.lyrics_hidden() {
+                        self.lyrics_user_hidden = false;
+                        if self.lyrics_auto_hidden {
+                            self.lyrics_user_force_shown = true;
+                        }
+                        self.show_toast("已自动恢复歌词");
+                    }
+                    self.cover_bar_open = false;
+                    self.change_setting("showCover", serde_json::json!(false));
+                    self.island_wake_ms = self.now_ms();
+                }
+            },
+            Some(Hot::CoverQuickMotion) => {
+                let next = !self.display.motion_cover;
+                self.change_setting("motionCover", serde_json::json!(next));
+            }
+            Some(Hot::IslandCoverRestore) => {
+                self.change_setting("showCover", serde_json::json!(true));
             }
             Some(Hot::SettingsClose)=>{self.settings.finish_edit(self.now_ms(),true);self.settings.close_choice();self.settings.open=false;}
             Some(Hot::SettingsPage(page))=>{self.settings.finish_edit(self.now_ms(),true);self.settings.set_page(page as usize);}
@@ -631,10 +845,18 @@ impl PlayerView {
                 }
             }
             Some(Hot::PickerSearchOpen) => {
-                self.open_manual_search_page();
+                if self.manual_search.open && self.picker_open {
+                    self.close_manual_search_page();
+                    self.picker_open = false;
+                } else {
+                    self.picker_kind = PickerKind::Lyrics;
+                    self.open_manual_search_page();
+                    self.picker_open = true;
+                }
             }
             Some(Hot::ManualSearchBack) => {
                 self.close_manual_search_page();
+                self.picker_open = false;
             }
             Some(Hot::ManualSearchInput) => {
                 self.manual_search.focused = true;
@@ -659,10 +881,13 @@ impl PlayerView {
             }
             Some(Hot::Candidate(i)) => {
                 self.tool.set_more_open(true);
-                self.picker_open = true;
                 self.pick_lyric_candidate_at(i);
             }
+            Some(Hot::PortraitCover | Hot::PortraitLyricPeek | Hot::WideCover) => {}
             None => {
+                if self.mode_bar_open {
+                    self.mode_bar_open = false;
+                }
                 if self.settings.open && !self.panel_bounds.last().is_some_and(|r|r.contains(x,y)) {self.settings.close_choice();self.settings.open=false;}
                 // A pointer down outside both panels closes them, exactly like
                 // the legacy capture-phase listener.
@@ -731,6 +956,55 @@ impl PlayerView {
         }
     }
     pub(in crate::player::view) fn on_drag(&mut self, x: f32, y: f32) {
+        if let Some((origin_x, start_scroll, mut dragged)) = self.more_dock_strip_drag {
+            let dx = x - origin_x;
+            if !dragged && dx.abs() > 5.0 {
+                dragged = true;
+                self.pressed = None;
+                self.pressed_candidate = None;
+            }
+            if dragged {
+                let next = (start_scroll - dx).clamp(0.0, self.more_dock_max_scroll_x);
+                self.more_dock_scroll_x.set_position(next as f64);
+                self.more_dock_scroll_x.set_target_position(next as f64);
+                self.more_dock_strip_drag = Some((origin_x, start_scroll, true));
+                return;
+            }
+            self.more_dock_strip_drag = Some((origin_x, start_scroll, false));
+        }
+        if let Some(mut drag) = self.portrait_drag {
+            let dx = x - drag.origin_x;
+            let dy = y - drag.origin_y;
+            let travel = dx.hypot(dy);
+            drag.max_travel = drag.max_travel.max(travel);
+            if drag.wide_cover {
+                if drag.axis == PortraitDragAxis::Undecided
+                    && dx.abs() > 18.0
+                    && dx.abs() > dy.abs() * 1.25
+                {
+                    drag.axis = PortraitDragAxis::HorizontalSwipe;
+                }
+                if drag.axis == PortraitDragAxis::HorizontalSwipe {
+                    let damped = (dx * 0.55).clamp(-140.0, 140.0) as f64;
+                    self.cover_swipe_spring.set_position(damped);
+                    self.cover_swipe_spring.set_target_position(damped);
+                }
+                self.portrait_drag = Some(drag);
+                return;
+            }
+            if travel > 5.0 {
+                self.portrait_drag = None;
+                self.cancel_press();
+                if !self.last_fullscreen {
+                    if let Some(hwnd) = self.main_hwnd {
+                        oly_ui::win32_window::start_window_drag(hwnd);
+                    }
+                }
+                return;
+            }
+            self.portrait_drag = Some(drag);
+            return;
+        }
         if let Some(key) = self.active_switch_rubber {
             if let Some((_, r)) = self.switch_rubbers.iter_mut().find(|(h, _)| *h == key) {
                 r.update(x, y);
@@ -794,6 +1068,22 @@ impl PlayerView {
                 self.mode_lens.update_drag(x, tx, tw, 4, 1.0);
                 let slot = self.mode_lens.slot_at(tx, tw, 4, x) as u8;
                 self.pressed = Some(Hot::MenuMode(slot));
+            }
+            return;
+        }
+        if matches!(self.pressed, Some(Hot::WindowModeItem(_))) {
+            if let Some((tx, tw)) = self.mode_bar_track() {
+                self.mode_lens.update_drag(x, tx, tw, 3, 1.5);
+                let slot = self.mode_lens.slot_at(tx, tw, 3, x) as u8;
+                self.pressed = Some(Hot::WindowModeItem(slot));
+            }
+            return;
+        }
+        if matches!(self.pressed, Some(Hot::CoverQuickSeg(_))) {
+            if let Some((tx, tw, cnt)) = self.cover_bar_track() {
+                self.cover_lens.update_drag(x, tx, tw, cnt, 1.5);
+                let slot = self.cover_lens.slot_at(tx, tw, cnt, x) as u8;
+                self.pressed = Some(Hot::CoverQuickSeg(slot));
             }
             return;
         }
@@ -872,5 +1162,35 @@ impl PlayerView {
             self.settings_sheet_offset = [start[0] + (x - gx), start[1] + (y - gy)];
             return;
         }
+    }
+}
+
+/// Evaluates a horizontal cover swipe release delta (logical px) relative to cover width:
+/// `Some(true)` = Next track (swiped left), `Some(false)` = Prev track (swiped right),
+/// `None` = below threshold (snap back).
+pub(in crate::player::view) fn evaluate_cover_swipe_release(dx: f32, cover_w: f32) -> Option<bool> {
+    let threshold = (cover_w * 0.34).clamp(112.0, 145.0);
+    if dx <= -threshold {
+        Some(true)
+    } else if dx >= threshold {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod portrait_gesture_tests {
+    use super::evaluate_cover_swipe_release;
+
+    #[test]
+    fn cover_swipe_threshold_distinguishes_left_right_and_deadzone() {
+        assert_eq!(evaluate_cover_swipe_release(0.0, 340.0), None);
+        assert_eq!(evaluate_cover_swipe_release(-115.0, 340.0), None);
+        assert_eq!(evaluate_cover_swipe_release(115.0, 340.0), None);
+        assert_eq!(evaluate_cover_swipe_release(-116.0, 340.0), Some(true));
+        assert_eq!(evaluate_cover_swipe_release(116.0, 340.0), Some(false));
+        assert_eq!(evaluate_cover_swipe_release(-144.0, 500.0), None);
+        assert_eq!(evaluate_cover_swipe_release(-146.0, 500.0), Some(true));
     }
 }

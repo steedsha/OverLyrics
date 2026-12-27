@@ -13,6 +13,8 @@
 pub mod background;
 #[cfg(windows)]
 pub(crate) mod d3d;
+#[cfg(windows)]
+pub use d3d::flush_and_trim;
 pub mod emphasis;
 pub mod frame;
 pub mod layout;

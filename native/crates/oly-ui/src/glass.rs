@@ -64,6 +64,7 @@ struct HookState {
     /// panel whose counter stays at zero never reached the compositor.
     calls: u64,
     last_box: [u32; 4],
+    last_hook_at: Option<std::time::Instant>,
 }
 
 /// One glass panel: the texture the surface composites, the scratch copy of the
@@ -134,6 +135,7 @@ impl GlassPanel {
             error: None,
             calls: 0,
             last_box: [0; 4],
+            last_hook_at: None,
         });
 
         Ok(Self {
@@ -252,6 +254,23 @@ impl GlassPanel {
         }
     }
     pub fn pixels(&self) -> (u32, u32) { self.pixels }
+
+    /// Releases the panel's RGBA16F blur scratch targets if the paint hook has been
+    /// idle for at least `max_idle`, keeping the BGRA8 backing surface ready for reuse.
+    pub fn maybe_release_idle_scratch(&mut self, max_idle: std::time::Duration) -> bool {
+        self.assert_owner_thread();
+        if self.state.is_null() {
+            return false;
+        }
+        unsafe {
+            let st = &mut *self.state;
+            if st.last_hook_at.is_some_and(|t| t.elapsed() >= max_idle) {
+                st.renderer.release_scratch()
+            } else {
+                false
+            }
+        }
+    }
 
     /// The handle the element tree composites.
     pub fn surface(&self) -> CustomSurfaceHandle {
@@ -467,6 +486,7 @@ unsafe fn run_hook(user_data: *mut c_void, ctx: *mut HookContext) {
 
     state.calls += 1;
     state.last_box = [left, top, right, bottom];
+    state.last_hook_at = Some(std::time::Instant::now());
 
     let copy = D3D11_BOX {
         left,

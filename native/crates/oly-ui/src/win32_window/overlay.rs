@@ -94,14 +94,14 @@ pub fn configure_desktop_overlay_zorder(hwnd: isize, topmost: bool) {
 
 /// Configures a GPUI `WindowBackgroundAppearance::Blurred` floating popover or sidecar window:
 /// hides it from the taskbar (`WS_EX_TOOLWINDOW`), suppresses the default DWM border stroke,
-/// and preserves `DWMWCP_ROUND` so Windows 11 native `HostBackdropBrush` rounded blur stays active.
+/// and disables Win11's fixed 8px corner mask so `HostBackdropBrush`'s custom rounded clip matches.
 pub fn configure_blurred_popover(hwnd: isize) {
-    configure_overlay_impl(hwnd, true, true);
+    configure_overlay_impl(hwnd, true, false);
 }
 
 /// Like [`configure_blurred_popover`] with configurable Z-order (e.g. Settings sidecar).
 pub fn configure_blurred_popover_zorder(hwnd: isize, topmost: bool) {
-    configure_overlay_impl(hwnd, topmost, true);
+    configure_overlay_impl(hwnd, topmost, false);
 }
 
 /// Excludes or re-includes a top-level window from desktop capture (DDA / WGC / screenshots).

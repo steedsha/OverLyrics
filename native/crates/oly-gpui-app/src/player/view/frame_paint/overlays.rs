@@ -1,9 +1,6 @@
 //! Floating glass panels, slider lens, window contour, tooltip, toast, and FPS badge.
 
-use super::panels::{
-    paint_lyrics_picker_contents, paint_manual_search_panel_contents,
-    paint_volume_pill_panel_contents,
-};
+use super::panels::paint_volume_pill_panel_contents;
 use super::super::*;
 
 #[allow(clippy::too_many_arguments)]
@@ -16,11 +13,22 @@ pub(super) fn paint_panels(
     panel_radius: f32,
     light_panel: bool,
     panel_theme: oly_ui::theme::ThemeMode,
+    overlay_theme: oly_ui::theme::ThemeMode,
     feedback: impl Fn(Hot) -> Feedback,
 ) {
     let m = &plan.metrics;
-    chrome::with_theme_mode(panel_theme, || {
-        for panel in &plan.panels {
+    for panel in &plan.panels {
+        let eff_theme = if panel.kind == PanelKind::Settings {
+            panel_theme
+        } else {
+            overlay_theme
+        };
+        let eff_light = if panel.kind == PanelKind::Settings {
+            panel_theme == oly_ui::theme::ThemeMode::Light
+        } else {
+            light_panel
+        };
+        chrome::with_theme_mode(eff_theme, || {
             let panel_box = Box4::new(
                 panel.rect.left as f32,
                 panel.rect.top as f32,
@@ -43,7 +51,7 @@ pub(super) fn paint_panels(
                             origin: point(px(0.0), px(0.0)),
                             size: gpui::size(px(m.win_w), px(m.win_h)),
                         },
-                        px(8.0),
+                        px(panel_radius),
                         dda,
                     );
                 }
@@ -51,22 +59,57 @@ pub(super) fn paint_panels(
             if let Some(glass) = panel.glass {
                 if plan.settings_only && panel.kind == PanelKind::Settings {
                     window.paint_custom_surface_with_scene(bounds, glass.surface, glass.snapshot, glass.hook);
-                } else if matches!(panel.kind, PanelKind::More | PanelKind::Volume | PanelKind::Picker | PanelKind::Settings) {
+                } else if matches!(
+                    panel.kind,
+                    PanelKind::More
+                        | PanelKind::MoreTools
+                        | PanelKind::Volume
+                        | PanelKind::Picker
+                        | PanelKind::Settings
+                ) {
                     crate::player::ui_v2::paint_overlay_glass(window, panel_box, glass);
                 } else {
                     window.paint_custom_surface_with_scene(bounds, glass.surface, glass.snapshot, glass.hook);
                 }
             } else if plan.settings_only && panel.kind == PanelKind::Settings {
-                crate::player::ui_v2::paint_dwm_surface(window, panel_box, 8.0, role, panel_theme, panel.surface_alpha);
+                crate::player::ui_v2::paint_dwm_surface(window, panel_box, panel_radius, role, eff_theme, panel.surface_alpha);
             } else {
-                let card_radius = if matches!(panel.kind, PanelKind::More | PanelKind::Volume | PanelKind::Picker) {
-                    (panel_box.h * 0.45).min(24.0)
+                let card_radius = if matches!(panel.kind, PanelKind::More | PanelKind::MoreTools) {
+                    panel_box.h * 0.5
+                } else if panel.kind == PanelKind::Picker {
+                    plan.compact_search
+                        .map(|cs| cs.radius)
+                        .unwrap_or_else(|| {
+                            crate::player::ui_v2::popover_radius_for_height(
+                                panel_box.h,
+                                crate::player::ui_v2::MAIN_POPOVER_RADIUS,
+                            )
+                        })
+                } else if panel.kind == PanelKind::Volume {
+                    crate::player::ui_v2::popover_radius_for_height(
+                        panel_box.h,
+                        crate::player::ui_v2::MAIN_POPOVER_RADIUS,
+                    )
                 } else {
                     panel_radius
                 };
-                crate::player::ui_v2::paint_embedded_dwm_card(window, panel_box, card_radius, role, panel_theme, panel.surface_alpha);
+                crate::player::ui_v2::paint_embedded_dwm_card(window, panel_box, card_radius, role, eff_theme, panel.surface_alpha);
             }
-            let text = |alpha: f32| chrome::text(alpha * panel.content_alpha);
+            if panel.glass.is_none()
+                && matches!(panel.kind, PanelKind::More | PanelKind::MoreTools)
+            {
+                chrome::stroke_round(
+                    window,
+                    panel_box.x,
+                    panel_box.y,
+                    panel_box.w,
+                    panel_box.h,
+                    panel_box.h * 0.5,
+                    0.85,
+                    chrome::text(0.14 * panel.surface_alpha),
+                );
+            }
+            let _ = panel.content_alpha;
             match panel.kind {
                 PanelKind::Thumb
                 | PanelKind::SliderLens
@@ -74,7 +117,9 @@ pub(super) fn paint_panels(
                 | PanelKind::SegmentedLens
                 | PanelKind::TabLens
                 | PanelKind::Dropdown
-                | PanelKind::Island => {}
+                | PanelKind::Island
+                | PanelKind::ModeBar
+                | PanelKind::CoverBar => {}
                 PanelKind::Settings => {
                     if let Some(s) = &plan.settings_paint {
                         settings::paint(
@@ -91,45 +136,87 @@ pub(super) fn paint_panels(
                         );
                     }
                 }
-                PanelKind::More => {
-                    use crate::player::ui_v2::more_menu::{
-                        paint_more_menu, ModeLensGlass, MoreMenuProps, MoreMenuTarget,
-                    };
-                    let props = MoreMenuProps {
-                        rect: panel_box,
-                        content_alpha: panel.content_alpha,
-                        accent_hex: plan.display.accent_hex,
-                        mode_well_rect: plan.mode_well_rect,
-                        mode_lens_rect: plan.mode_lens_rect,
-                        mode_swell: plan.mode_swell,
-                        active_mode: plan.active_mode,
-                        mode_lens_glass: plan.mode_lens_glass.as_ref().and_then(|p| {
-                            let g = p.glass?;
-                            Some(ModeLensGlass {
-                                rect: p.rect,
-                                surface: g.surface,
-                                snapshot: g.snapshot,
-                                hook: g.hook,
-                            })
-                        }),
-                        has_tiles: plan.more_has_tiles,
-                        desktop_active: plan.desktop_lyrics_active,
-                        wallpaper_active: plan.wallpaper_mode,
-                        show_cover_row: plan.show_cover_row,
-                        show_wallpaper_row: plan.show_wallpaper_row,
-                        show_media_row: plan.show_media_row,
-                        sync_label: &plan.sync_label,
-                        sync_enabled: plan.sync_enabled,
-                        lyrics_summary: &plan.more_lyrics_summary,
-                        cover_summary: &plan.more_cover_summary,
-                    };
-                    paint_more_menu(window, cx, &props, |target| match target {
-                        MoreMenuTarget::Mode(i) => feedback(Hot::MenuMode(i)),
-                        MoreMenuTarget::Tile(i) => feedback(Hot::MoreTile(i)),
-                        MoreMenuTarget::Row(i) => feedback(Hot::MoreRow(i)),
-                        MoreMenuTarget::SyncMinus => feedback(Hot::SyncMinus),
-                        MoreMenuTarget::SyncPlus => feedback(Hot::SyncPlus),
-                    });
+                PanelKind::More | PanelKind::MoreTools => {
+                    if let Some(dock) = &plan.more_dock {
+                        use crate::player::ui_v2::more_menu::{
+                            paint_more_dock, paint_more_dock_tools, MoreDockPaintProps,
+                            MoreDockTarget,
+                        };
+                        let props = MoreDockPaintProps {
+                            layout: dock,
+                            expand: plan.more_dock_expand,
+                            content_alpha: panel.content_alpha,
+                            accent_hex: plan.display.accent_hex,
+                            light_panel: eff_light,
+                            sync_offset_ms: plan.sync_offset_ms,
+                            sync_label: &plan.sync_label,
+                            sync_enabled: plan.sync_enabled,
+                            candidates,
+                            media_pinned: plan.more_dock_media_active,
+                            manual_search_open: plan.manual_search_open,
+                            refresh_angle: plan.picker_refresh_angle,
+                        };
+                        let fb = |target: MoreDockTarget| match target {
+                            MoreDockTarget::Close => feedback(Hot::MoreDockClose),
+                            MoreDockTarget::Back => feedback(Hot::MoreDockBack),
+                            MoreDockTarget::RootItem(id) => feedback(Hot::MoreDockItem(id)),
+                            MoreDockTarget::SyncMinus => feedback(Hot::SyncMinus),
+                            MoreDockTarget::SyncPlus => feedback(Hot::SyncPlus),
+                            MoreDockTarget::SyncReset => feedback(Hot::SyncReset),
+                            MoreDockTarget::Candidate(i) => feedback(Hot::Candidate(i)),
+                            MoreDockTarget::ScrollPrev => feedback(Hot::MoreDockScrollPrev),
+                            MoreDockTarget::ScrollNext => feedback(Hot::MoreDockScrollNext),
+                            MoreDockTarget::AiTranslate => feedback(Hot::DockAiTranslate),
+                            MoreDockTarget::Search => feedback(Hot::PickerSearchOpen),
+                            MoreDockTarget::Import => feedback(Hot::PickerImport),
+                            MoreDockTarget::Refresh => feedback(Hot::PickerRefresh),
+                            MoreDockTarget::PickFolder => feedback(Hot::PickerPickFolder),
+                        };
+                        if let Some((hot, lens_panel, lens_box, _)) = &plan.button_lens {
+                            let in_this_panel = panel_box.contains(lens_box.centre().0, lens_box.centre().1)
+                                && matches!(
+                                    hot,
+                                    Hot::MoreDockClose
+                                        | Hot::MoreDockBack
+                                        | Hot::MoreDockItem(_)
+                                        | Hot::Candidate(_)
+                                        | Hot::SyncMinus
+                                        | Hot::SyncPlus
+                                        | Hot::SyncReset
+                                        | Hot::MoreDockScrollPrev
+                                        | Hot::MoreDockScrollNext
+                                        | Hot::DockAiTranslate
+                                        | Hot::PickerPickFolder
+                                        | Hot::PickerSearchOpen
+                                        | Hot::PickerImport
+                                        | Hot::PickerRefresh
+                                );
+                            if in_this_panel {
+                                if let Some(g) = lens_panel.glass {
+                                    window.paint_custom_surface_with_scene(
+                                        gpui::Bounds {
+                                            origin: point(
+                                                px(lens_panel.rect.left as f32),
+                                                px(lens_panel.rect.top as f32),
+                                            ),
+                                            size: gpui::size(
+                                                px(lens_panel.rect.width as f32),
+                                                px(lens_panel.rect.height as f32),
+                                            ),
+                                        },
+                                        g.surface,
+                                        g.snapshot,
+                                        g.hook,
+                                    );
+                                }
+                            }
+                        }
+                        if panel.kind == PanelKind::More {
+                            paint_more_dock(window, cx, &props, fb);
+                        } else {
+                            paint_more_dock_tools(window, cx, &props, fb);
+                        }
+                    }
                 }
                 PanelKind::Volume => {
                     paint_volume_pill_panel_contents(
@@ -141,80 +228,17 @@ pub(super) fn paint_panels(
                         plan.status.as_str(),
                         plan.volume_label.as_str(),
                         plan.display.accent_hex,
-                        light_panel,
+                        eff_light,
                         feedback(Hot::VolumeTrack),
                         panel.content_alpha,
                     );
                 }
                 PanelKind::Picker => {
-                    let picker_title = match plan.picker_kind {
-                        PickerKind::Media => "媒体",
-                        PickerKind::Cover => "封面状态",
-                        PickerKind::Lyrics => "歌词版本",
-                    };
-                    if plan.picker_kind == PickerKind::Cover {
-                        let cover_rows = [
-                            ("显示封面", Icon::CoverArt, plan.display.show_cover, plan.cover_switch_fractions[0]),
-                            ("动态封面", Icon::MotionCover, plan.display.motion_cover, plan.cover_switch_fractions[1]),
-                            ("融合封面", Icon::FusionCover, plan.display.cover_layout != model::CoverLayout::Classic, plan.cover_switch_fractions[2]),
-                        ];
-                        for (idx, (label, icon, on, frac)) in cover_rows.into_iter().enumerate() {
-                            let r = cover_switch_row_rect(
-                                panel.rect.left as f32,
-                                panel.rect.top as f32,
-                                panel.rect.width as f32,
-                                idx as u8,
-                            );
-                            let f = feedback(Hot::CoverSwitch(idx as u8));
-                            if f.hover > 0.01 {
-                                chrome::fill_round(window, r.x, r.y, r.w, r.h, 16.0, text(0.055 * f.hover));
-                            }
-                            icons::paint(
-                                window,
-                                cx,
-                                icon,
-                                Box4::new(r.x + 8.0, r.y + (r.h - 16.0) * 0.5, 16.0, 16.0),
-                                text(if on { 0.78 + 0.16 * f.hover } else { 0.50 + 0.24 * f.hover }),
-                            );
-                            chrome::paint_text_vcentred(
-                                window,
-                                label,
-                                r.x + 32.0,
-                                r.centre().1,
-                                12.5,
-                                500.0,
-                                text(if on { 0.94 } else { 0.78 + 0.14 * f.hover }),
-                            );
-                            let track = cover_switch_track_rect(r);
-                            let sw_w = (track.w * (1.0 + f.squeeze[0])).max(22.0);
-                            let sw_h = (track.h * (1.0 + f.squeeze[1])).max(14.0);
-                            let sw_box = Box4::new(
-                                track.x + (track.w - sw_w) * 0.5 + f.pull[0],
-                                track.y + (track.h - sw_h) * 0.5 + f.pull[1],
-                                sw_w,
-                                sw_h,
-                            );
-                            let sw_fb = Feedback { pull: [0.0, 0.0], squeeze: [0.0, 0.0], ..f };
-                            chrome::paint_pseudo3d_shadow(window, sw_box, sw_box.h * 0.5, f.pull, panel.content_alpha);
-                            chrome::paint_switch_with_accent(
-                                window,
-                                sw_box.x,
-                                sw_box.y,
-                                sw_box.w,
-                                sw_box.h,
-                                on,
-                                frac,
-                                sw_fb,
-                                plan.display.accent_hex,
-                                panel.content_alpha,
-                            );
-                            chrome::paint_pseudo3d_tilt_sheen(window, sw_box, sw_box.h * 0.5, f.pull, panel.content_alpha);
-                        }
-                    } else if plan.picker_kind == PickerKind::Lyrics && plan.manual_search_open {
-                        paint_manual_search_panel_contents(
+                    if let Some(cs) = plan.compact_search {
+                        crate::player::ui_v2::more_menu::paint_compact_search_panel(
                             window,
                             cx,
-                            panel.rect,
+                            cs,
                             plan.manual_search_text.as_str(),
                             plan.manual_search_caret,
                             plan.manual_search_selection,
@@ -224,38 +248,16 @@ pub(super) fn paint_panels(
                             &plan.manual_search_candidates,
                             plan.manual_search_scroll_px,
                             plan.display.accent_hex,
-                            light_panel,
+                            eff_light,
                             panel.content_alpha,
-                            feedback(Hot::ManualSearchBack),
                             feedback(Hot::ManualSearchSubmit),
                             |i| feedback(Hot::ManualSearchCandidate(i)),
-                        );
-                    } else {
-                        paint_lyrics_picker_contents(
-                            window,
-                            cx,
-                            panel.rect,
-                            picker_title,
-                            plan.picker_kind == PickerKind::Lyrics,
-                            candidates,
-                            plan.picker_scroll_px,
-                            &plan.smart_switch_fractions,
-                            plan.picker_refresh_angle,
-                            plan.display.accent_hex,
-                            light_panel,
-                            panel.content_alpha,
-                            plan.track_title.as_str(),
-                            Some(feedback(Hot::PickerSearchOpen)),
-                            feedback(Hot::PickerImport),
-                            feedback(Hot::PickerRefresh),
-                            |i| feedback(Hot::Candidate(i)),
-                            |i| feedback(Hot::SmartTranslation(i)),
                         );
                     }
                 }
             }
-        }
-    });
+        });
+    }
 }
 
 pub(super) fn paint_overlays_and_hud(
@@ -311,7 +313,7 @@ pub(super) fn paint_overlays_and_hud(
         } else {
             0xFF453A
         };
-        chrome::fill_round(window, px_x, py_y, pw, ph, ph * 0.5, Hsla::from(rgb(0x14161A)).opacity(0.62));
+        chrome::fill_round(window, px_x, py_y, pw, ph, ph * 0.5, Hsla::from(rgb(0x1C1C1F)).opacity(0.76));
         chrome::stroke_round(window, px_x, py_y, pw, ph, ph * 0.5, 1.0, Hsla::from(rgb(0xFFFFFF)).opacity(0.16));
         let cy = py_y + ph * 0.5;
         let dot_x = px_x + 9.0;

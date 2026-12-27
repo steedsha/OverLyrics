@@ -95,13 +95,112 @@ pub struct WindowsWindowState {
     pub tracking_flags: Cell<u32>,
     // [OLY-PATCH: OLY-04]
     pub(crate) backdrop: RefCell<Option<HostBackdropState>>,
+    pub(crate) backdrop_radius: Cell<f32>,
+}
+
+// [OLY-PATCH: OLY-04] Minimal D2D1 GaussianBlur effect wrapper for WinRT Compositor
+// so `HostBackdropBrush` renders smooth frosted glass clipped to any custom corner radius.
+#[implement(
+    windows::Graphics::Effects::IGraphicsEffect,
+    windows::Graphics::Effects::IGraphicsEffectSource,
+    windows::Win32::System::WinRT::Graphics::Direct2D::IGraphicsEffectD2D1Interop
+)]
+struct HostBlurEffect {
+    blur_sigma: f32,
+    source: windows::Graphics::Effects::IGraphicsEffectSource,
+}
+
+impl windows::Graphics::Effects::IGraphicsEffectSource_Impl for HostBlurEffect_Impl {}
+
+impl windows::Graphics::Effects::IGraphicsEffect_Impl for HostBlurEffect_Impl {
+    fn Name(&self) -> windows_core::Result<windows_core::HSTRING> {
+        Ok(windows_core::HSTRING::from("HostBlur"))
+    }
+    fn SetName(&self, _name: &windows_core::HSTRING) -> windows_core::Result<()> {
+        Ok(())
+    }
+}
+
+impl windows::Win32::System::WinRT::Graphics::Direct2D::IGraphicsEffectD2D1Interop_Impl
+    for HostBlurEffect_Impl
+{
+    fn GetEffectId(&self) -> windows_core::Result<windows_core::GUID> {
+        // CLSID_D2D1GaussianBlur
+        Ok(windows_core::GUID::from_u128(
+            0x1feb6d69_2fe6_4ac9_8c58_1d7f93e7a6a5,
+        ))
+    }
+
+    fn GetNamedPropertyMapping(
+        &self,
+        _name: &windows_core::PCWSTR,
+        _index: *mut u32,
+        _mapping: *mut windows::Win32::System::WinRT::Graphics::Direct2D::GRAPHICS_EFFECT_PROPERTY_MAPPING,
+    ) -> windows_core::Result<()> {
+        Err(windows_core::Error::from(E_INVALIDARG))
+    }
+
+    fn GetPropertyCount(&self) -> windows_core::Result<u32> {
+        Ok(3)
+    }
+
+    fn GetProperty(
+        &self,
+        index: u32,
+    ) -> windows_core::Result<windows::Foundation::IPropertyValue> {
+        use windows::Foundation::{IPropertyValue, PropertyValue};
+        let val = match index {
+            // D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION
+            0 => PropertyValue::CreateSingle(self.blur_sigma)?,
+            // D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION = BALANCED (1)
+            1 => PropertyValue::CreateUInt32(1)?,
+            // D2D1_GAUSSIANBLUR_PROP_BORDER_MODE = HARD (1)
+            2 => PropertyValue::CreateUInt32(1)?,
+            _ => return Err(windows_core::Error::from(E_INVALIDARG)),
+        };
+        val.cast::<IPropertyValue>()
+    }
+
+    fn GetSource(
+        &self,
+        index: u32,
+    ) -> windows_core::Result<windows::Graphics::Effects::IGraphicsEffectSource> {
+        if index == 0 {
+            Ok(self.source.clone())
+        } else {
+            Err(windows_core::Error::from(E_INVALIDARG))
+        }
+    }
+
+    fn GetSourceCount(&self) -> windows_core::Result<u32> {
+        Ok(1)
+    }
+}
+
+fn build_blurred_host_backdrop_brush(
+    compositor: &windows::UI::Composition::Compositor,
+    host_brush: &windows::UI::Composition::CompositionBackdropBrush,
+    blur_sigma: f32,
+) -> windows_core::Result<windows::UI::Composition::CompositionBrush> {
+    use windows::Graphics::Effects::{IGraphicsEffect, IGraphicsEffectSource};
+    use windows::UI::Composition::CompositionEffectSourceParameter;
+    let src_param = CompositionEffectSourceParameter::Create(&HSTRING::from("Backdrop"))?;
+    let effect: IGraphicsEffect = HostBlurEffect {
+        blur_sigma,
+        source: src_param.cast::<IGraphicsEffectSource>()?,
+    }
+    .into();
+    let factory = compositor.CreateEffectFactory(&effect)?;
+    let effect_brush = factory.CreateBrush()?;
+    effect_brush.SetSourceParameter(&HSTRING::from("Backdrop"), host_brush)?;
+    effect_brush.cast()
 }
 
 // [OLY-PATCH: OLY-04]
 struct SharedHostBackdrop {
     _queue: Option<windows::System::DispatcherQueueController>,
     compositor: windows::UI::Composition::Compositor,
-    brush: windows::UI::Composition::CompositionBackdropBrush,
+    brush: windows::UI::Composition::CompositionBrush,
 }
 
 thread_local! {
@@ -154,7 +253,14 @@ impl HostBackdropState {
                         })
                     };
                     let compositor = Compositor::new()?;
-                    let brush = compositor.CreateHostBackdropBrush()?;
+                    let host_brush = compositor.CreateHostBackdropBrush()?;
+                    let brush = match build_blurred_host_backdrop_brush(&compositor, &host_brush, 22.0) {
+                        Ok(b) => b,
+                        Err(err) => {
+                            log::warn!("[backdrop] GaussianBlur effect fallback: {err:?}");
+                            host_brush.cast()?
+                        }
+                    };
                     *shared = Some(SharedHostBackdrop {
                         _queue: queue,
                         compositor,
@@ -300,6 +406,7 @@ impl WindowsWindowState {
             tracking_flags: Cell::new(0),
             // [OLY-PATCH: OLY-04]
             backdrop: RefCell::new(None),
+            backdrop_radius: Cell::new(8.0),
         })
     }
 
@@ -311,7 +418,7 @@ impl WindowsWindowState {
                 self.hwnd,
                 device_size.width.0 as f32,
                 device_size.height.0 as f32,
-                8.0 * scale_factor,
+                self.backdrop_radius.get().max(0.0) * scale_factor,
             );
         }
     }
@@ -1203,11 +1310,16 @@ impl PlatformWindow for WindowsWindow {
                     );
                 }
                 set_window_composition_attribute(hwnd, build_number, None, 5);
-                if HostBackdropState::apply(&self.state.backdrop, hwnd, w_px, h_px, 8.0 * scale)
+                let radius_dip = self.state.backdrop_radius.get().max(0.0);
+                if HostBackdropState::apply(&self.state.backdrop, hwnd, w_px, h_px, radius_dip * scale)
                     .is_ok()
                 {
                     dwm_set_window_composition_attribute(hwnd, build_number, 1);
-                    let preference = DWMWCP_ROUND;
+                    let preference = if (radius_dip - 8.0).abs() <= 0.5 {
+                        DWMWCP_ROUND
+                    } else {
+                        DWMWCP_DONOTROUND
+                    };
                     unsafe {
                         DwmSetWindowAttribute(
                             hwnd,
@@ -1217,7 +1329,7 @@ impl PlatformWindow for WindowsWindow {
                         )
                     }
                     .log_err();
-                    log::info!("[backdrop] HostBackdropBrush active with rounded clip");
+                    log::info!("[backdrop] HostBackdropBrush active with rounded clip (r={radius_dip:.1})");
                 } else {
                     let use_host = BOOL(0);
                     unsafe {
@@ -1259,6 +1371,53 @@ impl PlatformWindow for WindowsWindow {
             WindowBackgroundAppearance::MicaAltBackdrop => {
                 // DWMSBT_TABBEDWINDOW => MicaAlt
                 dwm_set_window_composition_attribute(hwnd, build_number, 4);
+            }
+        }
+    }
+
+    // [OLY-PATCH: OLY-04]
+    fn set_backdrop_corner_radius(&self, radius_dip: f32) {
+        let radius_dip = radius_dip.max(0.0);
+        let prev = self.state.backdrop_radius.get();
+        if (prev - radius_dip).abs() < 0.05 {
+            return;
+        }
+        self.state.backdrop_radius.set(radius_dip);
+        if self.state.backdrop.borrow().is_some() {
+            let scale = self.state.scale_factor.get();
+            let hwnd = self.inner.hwnd;
+            let mut rect = RECT::default();
+            let (w_px, h_px) = if unsafe { GetClientRect(hwnd, &mut rect) }.is_ok()
+                && rect.right > rect.left
+                && rect.bottom > rect.top
+            {
+                (
+                    (rect.right - rect.left) as f32,
+                    (rect.bottom - rect.top) as f32,
+                )
+            } else {
+                let s = self.state.logical_size.get().to_device_pixels(scale);
+                (s.width.0 as f32, s.height.0 as f32)
+            };
+            let _ = HostBackdropState::apply(
+                &self.state.backdrop,
+                hwnd,
+                w_px,
+                h_px,
+                radius_dip * scale,
+            );
+            let preference = if (radius_dip - 8.0).abs() <= 0.5 {
+                DWMWCP_ROUND
+            } else {
+                DWMWCP_DONOTROUND
+            };
+            unsafe {
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_WINDOW_CORNER_PREFERENCE,
+                    &preference as *const _ as _,
+                    std::mem::size_of_val(&preference) as u32,
+                );
             }
         }
     }

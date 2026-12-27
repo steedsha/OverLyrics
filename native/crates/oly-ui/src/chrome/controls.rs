@@ -75,12 +75,22 @@ pub fn paint_slider(
     }
     let kr = slider_knob_rect(x, y, width, fraction, response);
     let radius = kr.w.min(kr.h) * 0.5;
-    elevation(window, kr, radius, (0.55 + 0.22 * press + 0.08 * response.hover) * opacity);
     if is_light_theme() {
-        let body_a = (0.97 - press.clamp(0.0, 1.0) * 0.14) * opacity;
+        let s_str = (1.0 + 0.25 * press + 0.12 * response.hover) * opacity;
+        window.paint_drop_shadows(
+            bounds(point(px(kr.x), px(kr.y)), size(px(kr.w), px(kr.h))),
+            Corners::all(px(radius)),
+            &[
+                BoxShadow::new(px(0.0), px(4.0), Hsla::from(rgb(0x0F_17_2A)).opacity(0.12 * s_str))
+                    .blur_radius(px(10.0)),
+                BoxShadow::new(px(0.0), px(1.5), Hsla::from(rgb(0x0F_17_2A)).opacity(0.18 * s_str))
+                    .blur_radius(px(4.0)),
+            ],
+        );
+        let body_a = (0.99 - press.clamp(0.0, 1.0) * 0.12) * opacity;
         let top = Hsla::from(rgb(0xFF_FF_FF)).opacity(body_a);
-        let bot = Hsla::from(rgb(0xF1_F4_F9)).opacity(body_a);
-        let rim = Hsla::from(rgb(0x14_18_1F)).opacity((0.12 + 0.08 * response.hover + 0.08 * press) * opacity);
+        let bot = Hsla::from(rgb(0xF3_F5_F9)).opacity(body_a);
+        let rim = Hsla::from(rgb(0x14_18_1F)).opacity((0.22 + 0.08 * response.hover + 0.08 * press) * opacity);
         window.paint_quad(quad(
             bounds(point(px(kr.x), px(kr.y)), size(px(kr.w), px(kr.h))),
             Corners::all(px(radius)),
@@ -89,11 +99,12 @@ pub fn paint_slider(
                 linear_color_stop(top, 0.0),
                 linear_color_stop(bot, 1.0),
             ),
-            Edges::all(px(0.85)),
+            Edges::all(px(1.0)),
             rim,
             BorderStyle::Solid,
         ));
     } else {
+        elevation(window, kr, radius, (0.55 + 0.22 * press + 0.08 * response.hover) * opacity);
         let body_alpha = (0.88 * (1.0 - press.clamp(0.0, 1.0) * 0.72) + 0.06 * response.flash) * opacity;
         let rim_alpha = (0.78 + 0.18 * press + 0.10 * response.hover) * opacity;
         window.paint_quad(quad(
@@ -229,11 +240,12 @@ pub fn paint_switch_with_accent(
     let r_on = ((accent_hex >> 16) & 0xff) as f32 / 255.0;
     let g_on = ((accent_hex >> 8) & 0xff) as f32 / 255.0;
     let b_on = (accent_hex & 0xff) as f32 / 255.0;
-    let off_r = 0.16;
-    let off_g = 0.18;
-    let off_b = 0.22;
-    let off_a = (0.68 + 0.10 * f.hover).clamp(0.0, 0.90);
-    let on_a = (0.86 + 0.08 * f.hover).clamp(0.0, 1.0);
+    // Neutral Apple dark switch OFF track (#787880 @ ~34%) smoothly blending into accent.
+    let off_r = 0.47;
+    let off_g = 0.47;
+    let off_b = 0.50;
+    let off_a = (0.34 + 0.08 * f.hover).clamp(0.0, 0.52);
+    let on_a = (0.88 + 0.08 * f.hover).clamp(0.0, 1.0);
     let track_col = Hsla::from(Rgba {
         r: off_r + (r_on - off_r) * fraction,
         g: off_g + (g_on - off_g) * fraction,
@@ -241,7 +253,7 @@ pub fn paint_switch_with_accent(
         a: (off_a + (on_a - off_a) * fraction) * opacity,
     });
     let rim_col = Hsla::from(rgb(0xFF_FF_FF))
-        .opacity((0.16 + 0.14 * fraction + 0.10 * f.hover + 0.06 * press) * opacity);
+        .opacity((0.12 + 0.12 * fraction + 0.08 * f.hover + 0.06 * press) * opacity);
     window.paint_quad(quad(
         bounds(point(px(tx), px(ty)), size(px(tw), px(th))),
         Corners::all(px(th * 0.5)),
@@ -252,11 +264,11 @@ pub fn paint_switch_with_accent(
     ));
     let kr = crate::details::switch_knob(crate::geometry::Box4::new(tx, ty, tw, th), fraction, press);
     let kh = kr.h;
-    elevation(window, kr, kh * 0.5, (0.55 + 0.22 * press) * opacity);
-    let body_a = (0.96 - press.clamp(0.0, 1.0) * 0.10) * opacity;
+    elevation(window, kr, kh * 0.5, (0.48 + 0.20 * press) * opacity);
+    let body_a = (0.98 - press.clamp(0.0, 1.0) * 0.08) * opacity;
     let top = Hsla::from(rgb(0xFF_FF_FF)).opacity(body_a);
-    let bot = Hsla::from(rgb(0xE8_EE_F6)).opacity(body_a);
-    let knob_rim = Hsla::from(rgb(0xFF_FF_FF)).opacity((0.62 + 0.20 * f.hover) * opacity);
+    let bot = Hsla::from(rgb(0xF0_F0_F4)).opacity(body_a);
+    let knob_rim = Hsla::from(rgb(0xFF_FF_FF)).opacity((0.55 + 0.18 * f.hover) * opacity);
     window.paint_quad(quad(
         bounds(point(px(kr.x), px(kr.y)), size(px(kr.w), px(kr.h))),
         Corners::all(px(kh * 0.5)),
@@ -499,9 +511,9 @@ pub fn button_surface_alpha(
     let y = r.y + (r.h - h) * 0.5 + f.pull[1] * 0.55;
     let radius = w.min(h) * 0.5;
     let vis = (hover * 0.85 + press * 0.15).clamp(0.0, 1.0) * alpha;
-    let top_stop = Hsla::from(rgb(0xFF_FF_FF)).opacity((0.14 + 0.08 * press) * vis);
-    let bot_stop = Hsla::from(rgb(0xB8_C2_D8)).opacity((0.07 + 0.05 * press) * vis);
-    let rim_alpha = ((0.20 + 0.16 * press) * vis).clamp(0.0, 0.55);
+    let top_stop = Hsla::from(rgb(0xFF_FF_FF)).opacity((0.13 + 0.08 * press) * vis);
+    let bot_stop = Hsla::from(rgb(0xE8_E8_ED)).opacity((0.06 + 0.04 * press) * vis);
+    let rim_alpha = ((0.16 + 0.14 * press) * vis).clamp(0.0, 0.48);
     window.paint_quad(quad(
         bounds(point(px(x), px(y)), size(px(w), px(h))),
         Corners::all(px(radius)),
@@ -600,7 +612,7 @@ pub fn progress_rail_interactive_alpha(
     let rail_bg = if is_light_theme() {
         Hsla::from(rgb(0x14_18_1F)).opacity((0.12 + 0.05 * f.hover) * alpha)
     } else {
-        Hsla::from(rgb(0xCD_D3_EB)).opacity((0.22 + 0.06 * f.hover) * alpha)
+        Hsla::from(rgb(0xFF_FF_FF)).opacity((0.20 + 0.06 * f.hover) * alpha)
     };
     fill_round(
         window,

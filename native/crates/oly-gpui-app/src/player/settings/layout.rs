@@ -201,7 +201,7 @@ impl Settings {
     pub fn max_scroll(&self, rect: Box4) -> f32 {
         let c = self.content_box(rect);
         let rects = self.row_rects_for(self.page, rect, 0.0);
-        let total_bottom = rects.last().map(|(_, _, r)| r.bottom() + 8.0).unwrap_or(c.y);
+        let total_bottom = rects.last().map(|(_, _, r)| r.bottom() + 18.0).unwrap_or(c.y);
         (total_bottom - c.y - c.h).max(0.0)
     }
     pub fn rows(&self, rect: Box4) -> Vec<(usize, Item, Box4)> {

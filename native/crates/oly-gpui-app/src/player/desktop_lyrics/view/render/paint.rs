@@ -1,6 +1,6 @@
 //! Desktop lyrics canvas paint pass (hover frame, toolbar, AMLL/classic lyrics, toast, tooltip).
 
-use super::layout::DesktopLyricLayout;
+use super::layout::{DesktopLyricLayout, desktop_lyric_safe_bounds};
 use super::*;
 use crate::player::paint;
 
@@ -11,6 +11,8 @@ pub(super) struct DesktopPaintArgs {
     pub(super) orient: DesktopOrientation,
     pub(super) is_taskbar: bool,
     pub(super) show_trans: bool,
+    pub(super) volume_open: bool,
+    pub(super) more_open: bool,
     pub(super) auto_scroll: bool,
     pub(super) font_size: f32,
     pub(super) text_color: u32,
@@ -21,6 +23,8 @@ pub(super) struct DesktopPaintArgs {
     pub(super) tb_slide_y: f32,
     pub(super) win_w: f32,
     pub(super) win_h: f32,
+    pub(super) bar_rect: Box4,
+    pub(super) bar_side_t: f32,
     pub(super) btn_specs: [(Btn, Icon); Btn::COUNT],
     pub(super) buttons: Vec<(Btn, Box4)>,
     pub(super) btn_feedback: [Feedback; Btn::COUNT],
@@ -29,7 +33,6 @@ pub(super) struct DesktopPaintArgs {
     pub(super) snap_guide_y: bool,
     pub(super) live_pos_ms: f64,
     pub(super) line_fade: f32,
-    pub(super) trans_right_t: f32,
     pub(super) interlude_snap: Option<oly_core::interlude::InterludeSnapshot>,
     pub(super) toast_info: Option<(String, f32)>,
     pub(super) btn_tooltip: Option<(&'static str, Box4, f32)>,
@@ -40,104 +43,141 @@ pub(super) fn paint_desktop_canvas(
     window: &mut Window,
     cx: &mut App,
 ) {
-    chrome::set_light_theme(false);
+    let ui_theme = a.snap.display.theme_mode.overlay_mode().to_ui();
+    let is_light = ui_theme == oly_ui::theme::ThemeMode::Light;
 
-    // 0. Pure transparent hover/drag/resize outline around the lyrics window
-    if a.hover_alpha > 0.01 && a.tb_vis > 0.01 {
-        let fr = a.hover_fr;
-        let border_a = if a.hover_resize_edges.is_some_and(|e| e.any()) {
-            0.44
-        } else {
-            0.16
-        };
-        if a.is_taskbar {
-            chrome::fill_round(
+    // 0. Restrained hover/drag/resize outline + frosted 7-button toolbar capsule honoring `themeMode`
+    chrome::with_theme_mode(ui_theme, || {
+        if a.hover_alpha > 0.01 && a.tb_vis > 0.01 {
+            let fr = a.hover_fr;
+            let border_a = if a.hover_resize_edges.is_some_and(|e| e.any()) {
+                0.44
+            } else {
+                0.20
+            };
+            let border_col = if is_light {
+                Hsla::from(gpui::rgb(0x0F_17_2A)).opacity(border_a * 0.72 * a.hover_alpha * a.tb_vis)
+            } else {
+                Hsla::from(gpui::rgb(0xFFFFFF)).opacity(border_a * a.hover_alpha * a.tb_vis)
+            };
+            if a.is_taskbar {
+                let fill = if is_light {
+                    Hsla::from(gpui::rgb(0x0F_17_2A)).opacity(0.06 * a.hover_alpha * a.tb_vis)
+                } else {
+                    Hsla::from(gpui::rgb(0xFFFFFF)).opacity(0.06 * a.hover_alpha * a.tb_vis)
+                };
+                chrome::fill_round(window, fr.x, fr.y + a.tb_slide_y, fr.w, fr.h, 8.0, fill);
+            }
+            chrome::stroke_round(
                 window,
                 fr.x,
                 fr.y + a.tb_slide_y,
                 fr.w,
                 fr.h,
-                8.0,
-                Hsla::from(gpui::rgb(0xFFFFFF)).opacity(0.06 * a.hover_alpha * a.tb_vis),
+                if a.is_taskbar { 8.0 } else { 18.0 },
+                1.0,
+                border_col,
             );
         }
-        chrome::stroke_round(
-            window,
-            fr.x,
-            fr.y + a.tb_slide_y,
-            fr.w,
-            fr.h,
-            if a.is_taskbar { 8.0 } else { 15.0 },
-            1.0,
-            Hsla::from(gpui::rgb(0xFFFFFF)).opacity(border_a * a.hover_alpha * a.tb_vis),
-        );
-    }
 
-    // 1. Borderless 7-button elastic hover bar (omitted in Taskbar mode; right-click opens More)
-    if a.hover_alpha > 0.01 && !a.is_taskbar {
-        for ((btn, icon), (_, rect)) in a.btn_specs.iter().zip(a.buttons.iter()) {
-            let fb = a.btn_feedback[btn.index()];
-            let swell = (fb.press * 0.95 + fb.hover * 0.22).clamp(0.0, 1.15);
-            if swell > 0.01 {
-                let sx = (1.0 + fb.squeeze[0] * 0.45).max(0.75);
-                let sy = (1.0 + fb.squeeze[1] * 0.45).max(0.75);
-                let lw = rect.w * sx;
-                let lh = rect.h * sy;
-                let (rcx, rcy) = rect.centre();
-                let lens_r = Box4::new(
-                    rcx - lw * 0.5 + fb.pull[0] * 0.65,
-                    rcy - lh * 0.5 + fb.pull[1] * 0.65,
-                    lw,
-                    lh,
-                );
-                chrome::paint_segmented_lens(
+        // 1. Borderless floating 7-button toolbar (no backdrop capsule; liquid bubble appears on hover/press/active)
+        if a.hover_alpha > 0.01 && !a.is_taskbar && a.bar_rect.w > 1.0 && a.bar_rect.h > 1.0 {
+            let br = a.bar_rect;
+            let div_shadow = if is_light {
+                Hsla::from(gpui::rgb(0xFF_FF_FF)).opacity(0.48 * a.hover_alpha)
+            } else {
+                Hsla::from(gpui::rgb(0x00_00_00)).opacity(0.38 * a.hover_alpha)
+            };
+            let div_col = chrome::text((if is_light { 0.24 } else { 0.30 }) * a.hover_alpha);
+
+            if a.buttons.len() == Btn::COUNT {
+                for &(left_i, right_i) in &[(1usize, 2usize), (4usize, 5usize)] {
+                    let r1 = a.buttons[left_i].1;
+                    let r2 = a.buttons[right_i].1;
+                    if a.orient == DesktopOrientation::Vertical {
+                        let dy = (r1.bottom() + r2.y) * 0.5;
+                        let dx = br.x + (br.w - 14.0) * 0.5;
+                        chrome::fill_round(window, dx, dy + 1.0, 14.0, 1.0, 0.5, div_shadow);
+                        chrome::fill_round(window, dx, dy, 14.0, 0.85, 0.4, div_col);
+                    } else {
+                        let dx = (r1.right() + r2.x) * 0.5;
+                        let dy = br.y + (br.h - 14.0) * 0.5;
+                        chrome::fill_round(window, dx + 0.8, dy + 0.8, 1.0, 14.0, 0.5, div_shadow);
+                        chrome::fill_round(window, dx, dy, 0.85, 14.0, 0.4, div_col);
+                    }
+                }
+            }
+
+            for ((btn, icon), (_, rect)) in a.btn_specs.iter().zip(a.buttons.iter()) {
+                let fb = a.btn_feedback[btn.index()];
+                let active_toggle = (*btn == Btn::Volume && a.volume_open)
+                    || (*btn == Btn::More && a.more_open);
+                crate::player::ui_v2::more_menu::paint_liquid_bubble_shell(
                     window,
-                    lens_r,
-                    lens_r.w.min(lens_r.h) * 0.5,
-                    swell,
+                    *rect,
                     fb,
+                    active_toggle,
+                    false,
+                    is_light,
+                    a.snap.display.accent_hex,
                     a.hover_alpha,
                 );
-            }
-            let (bcx, bcy) = rect.centre();
-            let d = if *btn == Btn::Play { 16.0 } else { 15.0 };
-            let icon_box = Box4::new(bcx - d * 0.5, bcy - d * 0.5, d, d);
-            let base_op = if *btn == Btn::Translate && !a.show_trans {
-                0.58
-            } else {
-                0.84
-            };
-            let icon_col = Hsla::from(gpui::rgb(0xFFFFFF))
-                .opacity(((base_op + 0.16 * fb.hover).min(1.0)) * a.hover_alpha);
-            let shadow_box = Box4::new(icon_box.x, icon_box.y + 1.0, icon_box.w, icon_box.h);
-            let shadow_col = Hsla::from(gpui::rgb(0x000000)).opacity(0.45 * a.hover_alpha);
-            if *btn == Btn::Play {
-                icons::paint_toggle(
-                    window,
-                    cx,
-                    Icon::Play,
-                    Icon::Pause,
-                    shadow_box,
-                    shadow_col,
-                    fb,
-                    a.play_morph,
-                );
-                icons::paint_toggle(
-                    window,
-                    cx,
-                    Icon::Play,
-                    Icon::Pause,
-                    icon_box,
-                    icon_col,
-                    fb,
-                    a.play_morph,
-                );
-            } else {
-                icons::paint_elastic(window, cx, *icon, shadow_box, shadow_col, fb);
-                icons::paint_elastic(window, cx, *icon, icon_box, icon_col, fb);
+                let (bcx, bcy) = rect.centre();
+                let d = if *btn == Btn::Play { 16.0 } else { 15.0 };
+                let icon_box = Box4::new(bcx - d * 0.5, bcy - d * 0.5, d, d);
+                let shadow_box = Box4::new(icon_box.x, icon_box.y + 1.0, icon_box.w, icon_box.h);
+                let base_op = if *btn == Btn::Translate && !a.show_trans {
+                    0.56
+                } else {
+                    0.94
+                };
+                let shadow_a = if is_light { 0.58 } else { 0.56 }
+                    * if *btn == Btn::Translate && !a.show_trans {
+                        0.68
+                    } else {
+                        1.0
+                    }
+                    * a.hover_alpha;
+                let shadow_col = if is_light {
+                    Hsla::from(gpui::rgb(0xFF_FF_FF)).opacity(shadow_a)
+                } else {
+                    Hsla::from(gpui::rgb(0x00_00_00)).opacity(shadow_a)
+                };
+                let icon_col = if active_toggle {
+                    chrome::segmented_active_text(a.snap.display.accent_hex, 0.98 * a.hover_alpha)
+                } else {
+                    chrome::text(((base_op + 0.06 * fb.hover).min(1.0)) * a.hover_alpha)
+                };
+                if *btn == Btn::Play {
+                    icons::paint_toggle(
+                        window,
+                        cx,
+                        Icon::Play,
+                        Icon::Pause,
+                        shadow_box,
+                        shadow_col,
+                        fb,
+                        a.play_morph,
+                    );
+                    icons::paint_toggle(
+                        window,
+                        cx,
+                        Icon::Play,
+                        Icon::Pause,
+                        icon_box,
+                        icon_col,
+                        fb,
+                        a.play_morph,
+                    );
+                } else {
+                    icons::paint_elastic(window, cx, *icon, shadow_box, shadow_col, fb);
+                    icons::paint_elastic(window, cx, *icon, icon_box, icon_col, fb);
+                }
             }
         }
-    }
+    });
+
+    chrome::set_light_theme(false);
 
     // Centerline magnetic snap guides while dragging
     if a.snap_guide_x {
@@ -163,14 +203,8 @@ pub(super) fn paint_desktop_canvas(
         );
     }
 
-    let horiz_area_top = if a.is_taskbar { 2.0_f32 } else { 8.0_f32 };
-    let horiz_area_h = if a.is_taskbar {
-        (a.win_h - 4.0).max(24.0)
-    } else {
-        (a.win_h - 16.0).max(60.0)
-    };
-    let vert_area_left = 8.0_f32;
-    let vert_area_w = (a.win_w - 16.0).max(80.0);
+    let (horiz_area_top, horiz_area_h, vert_area_left, vert_area_w) =
+        desktop_lyric_safe_bounds(a.orient, a.win_w, a.win_h, a.bar_side_t);
 
     // 2. Native AMLL D3D11 surface OR classic GPUI lyrics + InterludeDots / fallback
     let render_horiz_multi = a.orient.is_horizontal_like() && !a.ly.amll_multi.is_empty();
@@ -435,6 +469,7 @@ pub(super) fn paint_desktop_canvas(
                     1.0,
                     col.scroll_y,
                     Some(col.measured_main.as_ref()),
+                    true,
                 );
                 if let Some(trans_cx) = col.trans_cx {
                     let trans_row = Row {
@@ -463,6 +498,7 @@ pub(super) fn paint_desktop_canvas(
                         1.0,
                         col.scroll_y,
                         col.measured_trans.as_deref(),
+                        true,
                     );
                 }
             });
@@ -496,10 +532,9 @@ pub(super) fn paint_desktop_canvas(
     {
         if a.orient == DesktopOrientation::Vertical {
             let has_trans = a.show_trans && !row.translation.trim().is_empty();
+            // Traditional right-to-left vertical pairing: lead line on right, translation on left.
             let main_cx = if has_trans {
-                let left_half_main = vert_area_left + vert_area_w * 0.34;
-                let right_half_main = vert_area_left + vert_area_w * 0.66;
-                left_half_main + (right_half_main - left_half_main) * a.trans_right_t
+                vert_area_left + vert_area_w * 0.64
             } else {
                 vert_area_left + vert_area_w * 0.5
             };
@@ -517,12 +552,10 @@ pub(super) fn paint_desktop_canvas(
                 a.line_fade,
                 a.ly.vert_main_scroll,
                 None,
+                false,
             );
             if has_trans {
-                let left_half_trans = vert_area_left + vert_area_w * 0.72;
-                let right_half_trans = vert_area_left + vert_area_w * 0.28;
-                let trans_cx =
-                    left_half_trans + (right_half_trans - left_half_trans) * a.trans_right_t;
+                let trans_cx = vert_area_left + vert_area_w * 0.30;
                 let trans_row = Row {
                     group: row.group,
                     text: row.translation.clone(),
@@ -549,6 +582,7 @@ pub(super) fn paint_desktop_canvas(
                     a.line_fade,
                     a.ly.vert_trans_scroll,
                     None,
+                    false,
                 );
             }
         }
@@ -637,6 +671,7 @@ pub(super) fn paint_desktop_canvas(
                     1.0,
                     0.0,
                     None,
+                    false,
                 );
             }
         }
@@ -644,11 +679,16 @@ pub(super) fn paint_desktop_canvas(
 
     // 3. Brief lock/unlock toast & button tooltip
     if let Some((msg, ta)) = a.toast_info.as_ref() {
+        let toast_y = if a.orient == DesktopOrientation::Horizontal && a.bar_side_t >= 0.5 {
+            (a.win_h - 38.0).max(8.0)
+        } else {
+            8.0
+        };
         chrome::with_theme_mode(a.snap.display.theme_mode.to_ui(), || {
             chrome::paint_toast_pill_at(
                 window,
                 a.win_w * 0.5,
-                8.0,
+                toast_y,
                 (a.win_w - 24.0).max(120.0),
                 msg,
                 a.snap.display.accent_hex,

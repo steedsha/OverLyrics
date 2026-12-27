@@ -58,6 +58,15 @@ impl PlayerView {
                     };
                     self.change_setting("display.coverLayout", serde_json::json!(next));
                 }
+                crate::player::wallpaper::WallpaperCommand::SetCoverMode { show_cover, fusion } => {
+                    if show_cover {
+                        let layout = if fusion { "fusion" } else { "classic" };
+                        self.change_setting("display.coverLayout", serde_json::json!(layout));
+                    }
+                    if self.display.show_cover != show_cover {
+                        self.change_setting("display.showCover", serde_json::json!(show_cover));
+                    }
+                }
                 crate::player::wallpaper::WallpaperCommand::SaveBarPos(bx, by) => {
                     if bx.is_finite() && by.is_finite() {
                         let pos = serde_json::json!({ "x": bx.round(), "y": by.round() });
@@ -134,6 +143,7 @@ impl PlayerView {
         self.wp.paused_since_ms = None;
         self.wp.last_occlusion_ms = -1000.0;
         self.wp.occluded = false;
+        self.wp.pause_idle = false;
         self.wp.sleeping = false;
         self.sync_profile_display();
         self.children.wallpaper_bridge.register_hwnd(hwnd);
@@ -277,6 +287,7 @@ impl PlayerView {
         self.wp.attach_seq = self.wp.attach_seq.wrapping_add(1);
         self.wp.active = false;
         self.wp.sleeping = false;
+        self.wp.pause_idle = false;
         self.wp.occluded = false;
         self.wp.paused_since_ms = None;
         self.sync_profile_display();

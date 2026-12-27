@@ -98,7 +98,9 @@ impl PlayerView {
                 let this = cx.entity().downgrade();
                 window.defer(cx, move |w, cx| {
                     let _ = this.update(cx, |pv, cx| {
-                        pv.open_desktop_lyrics_window_cx(w.scale_factor().max(0.5), cx);
+                        if !pv.close_desktop_child(cx) {
+                            pv.open_desktop_lyrics_window_cx(w.scale_factor().max(0.5), cx);
+                        }
                     });
                 });
             }
@@ -132,6 +134,8 @@ impl PlayerView {
             });
         }
         if self.settings_host.is_some() && !self.settings.open && !self.panel_motion[3].visible() {
+            self.glass.destroy_all(window);
+            self.window_shadow.detach();
             window.remove_window();
             return true;
         }
@@ -209,17 +213,30 @@ impl PlayerView {
                         )
                     });
                     self.close_volume_panel();
+                    self.mode_bar_open = false;
+                    self.cover_bar_open = false;
                     self.tool.set_more_open(false);
                     self.picker_open = false;
                     self.settings.open = false;
                     self.settings.close_choice();
+                    let now_ms = self.now_ms();
                     self.chrome_wake_ms = if target_shape == crate::player::transition::WindowShape::Lyrics {
                         -10_000.0
                     } else {
-                        self.now_ms()
+                        now_ms
                     };
-                    self.cursor_idle_ms = self.now_ms();
+                    if target_shape == crate::player::transition::WindowShape::Lyrics {
+                        self.portrait_header_wake_ms = now_ms;
+                    }
+                    self.cursor_idle_ms = now_ms;
                     self.tool.on_mode_changed(target_shape.to_mode());
+                    // Entering portrait Lyrics mode always starts in Lyrics state (1.0).
+                    self.portrait_target = 1.0;
+                    self.portrait_morph.set_position(1.0);
+                    self.portrait_morph.set_target_position(1.0);
+                    self.portrait_drag = None;
+                    self.cover_swipe_spring.set_position(0.0);
+                    self.cover_swipe_spring.set_target_position(0.0);
                     self.sync_profile_display();
                     let from_shape = self
                         .mode_transition
@@ -416,7 +433,7 @@ impl PlayerView {
         cx: &mut Context<Self>,
     ) -> (f64, f64, f64) {
         let bounds=window.window_bounds();
-        if Some(bounds)!=self.last_window_bounds {log::info!("[window-input] bounds={bounds:?}");self.last_window_bounds=Some(bounds);}
+        if Some(bounds)!=self.last_window_bounds {log::debug!("[window-input] bounds={bounds:?}");self.last_window_bounds=Some(bounds);}
         if let Some(at) = self.cfg.freeze_ms {
             self.playing = false;
             self.position_ms = at;
@@ -711,7 +728,7 @@ impl PlayerView {
                 let win_r = if render_fullscreen || self.wp.active {
                     0.0
                 } else {
-                    8.0
+                    self.display.corner_radius
                 };
                 crate::player::ui_v2::ensure_window_glass_spec(
                     &mut self.glass.dda_window,

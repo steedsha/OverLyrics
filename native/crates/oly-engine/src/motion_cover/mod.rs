@@ -35,8 +35,6 @@ const MOTION_UA: (&str, &str) = (
 );
 
 static WS_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\s\u3000]+").expect("ws regex"));
-static BRACKETS_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"[「」【】\[\]（）()]").expect("bracket regex"));
 static SINGLE_EP_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\s*[-–—]\s*(single|ep)\s*$").expect("single ep regex"));
 static EDITION_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -64,6 +62,22 @@ static SMTC_SPLIT_RE: LazyLock<Regex> =
 static LATIN_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[A-Za-z]").expect("latin regex"));
 static CJK_HANGUL_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]").expect("cjk regex"));
+static HAN_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[\u3400-\u4dbf\u4e00-\u9fff]").expect("han regex"));
+static KANA_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[\u3040-\u30ff]").expect("kana regex"));
+static HANGUL_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[\uac00-\ud7af\u1100-\u11ff]").expect("hangul regex"));
+static MINI_ALBUM_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\bmini\s+album\b").expect("mini album regex"));
+static ALBUM_EDITION_TAG_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(live|remix|remixes|acoustic|instrumental|karaoke|cover|demo|sped\s+up|slowed|deluxe|remaster(?:ed)?|anniversary|expanded|complete|special|edition|version|plus|tribute|mandolin|lullaby|music\s+box|8-?bit|piano|orchestra)\b|现场|現場|版|重制|重製|重生|精选|精選|翻唱|伴奏|纯音乐|純音樂|演唱会|演唱會")
+        .expect("album edition tag regex")
+});
+static CROSS_SCRIPT_REJECT_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(live|remix|remixes|acoustic|instrumental|karaoke|cover|demo|tribute|mandolin|lullaby|music\s+box|8-?bit|piano|orchestra|dj\s+mix|mixed|soundtrack|ost|greatest\s+hits|best\s+of|anthology|collection|highlights|essential)\b|演唱会|現場|现场|精选|精選|原声|原聲|翻唱|伴奏|纯音乐|純音樂|曼陀林")
+        .expect("cross script reject regex")
+});
 static MOTION_M3U8_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?s)"motionDetailSquare".{0,1200}?"video":"([^"]+\.m3u8)""#).expect("motion regex")
 });
@@ -107,11 +121,22 @@ impl MotionQuality {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Visual fingerprint strictness when verifying a candidate album's static artwork
+/// against the player's currently displayed cover.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArtworkMatchStrength {
+    /// Cross-script artist rescue (title and album already match strictly).
+    Standard,
+    /// Cross-script title/album rescue (requires tighter visual similarity).
+    Strict,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MotionTrackInput {
     pub title: String,
     pub artist: String,
     pub album: String,
+    pub duration_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

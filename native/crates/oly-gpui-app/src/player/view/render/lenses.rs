@@ -11,7 +11,8 @@ pub(super) struct LensFrameState {
     pub(super) scroll_line: Option<(Box4, f32)>,
     pub(super) button_lens: Option<(Hot, PlanPanel, Box4, Feedback)>,
     pub(super) slider_lens: Option<PlanPanel>,
-    pub(super) mode_lens_glass: Option<PlanPanel>,
+    pub(super) mode_bar_lens: Option<(Box4, f32, Option<PlanPanel>)>,
+    pub(super) cover_bar_lens: Option<(Box4, f32, Option<PlanPanel>)>,
 }
 
 impl PlayerView {
@@ -133,9 +134,12 @@ impl PlayerView {
                 }
             }
         }
+        let portrait_record_vis = render_mode == Mode::Lyrics
+            && (1.0 - self.portrait_morph.position().clamp(0.0, 1.0) as f32) > 0.005;
         let chrome_visible = !self.wp.active
             && (!matches!(render_mode, Mode::Lyrics | Mode::Album)
-                || self.compact_chrome_alpha > 0.005);
+                || self.compact_chrome_alpha > 0.005
+                || portrait_record_vis);
         let lyrics_fusion = self.is_lyrics_fusion(render_mode);
         let hover_bottom = if render_mode == Mode::Lyrics && chrome_visible {
             if lyrics_fusion {
@@ -300,7 +304,14 @@ impl PlayerView {
             btn_candidates.push((Hot::WindowMinimize, cap_min, fb_of(Hot::WindowMinimize)));
             btn_candidates.push((Hot::WindowFullscreen, cap_fs, fb_of(Hot::WindowFullscreen)));
             btn_candidates.push((Hot::WindowClose, cap_close, fb_of(Hot::WindowClose)));
-            if render_mode == Mode::Album {
+            if cl.mode_bar.expand <= 0.05 {
+                btn_candidates.push((
+                    Hot::WindowModeToggle,
+                    cl.mode_bar.toggle,
+                    fb_of(Hot::WindowModeToggle),
+                ));
+            }
+            if render_mode == Mode::Album && !self.mode_bar_open {
                 btn_candidates.push((Hot::AlbumReturn, cl.album_ret, fb_of(Hot::AlbumReturn)));
             }
         }
@@ -323,9 +334,9 @@ impl PlayerView {
                         let v = sp.values[item.key].as_f64().unwrap_or(min);
                         let frac = ((v - min) / (max - min)).clamp(0.0, 1.0) as f32;
                         let kr = chrome::slider_knob_rect(
-                            row.x + 8.0,
+                            row.x + 16.0,
                             row.y + 34.0,
-                            row.w - 16.0,
+                            (row.w - 32.0).max(20.0),
                             frac,
                             sf,
                         );
@@ -335,7 +346,6 @@ impl PlayerView {
                 }
             }
         }
-        let active_mode_fb = fb_of(Hot::MenuMode(pf.active_mode_u8));
         let active_page_fb = pf
             .settings_paint
             .as_ref()
@@ -346,26 +356,103 @@ impl PlayerView {
             && active_btn.is_none()
             && self.window_controls_alpha > 0.02
             && (close_fb.hover > 0.01 || close_fb.press > 0.01);
+        let more_dock_gpu = self.settings_host.is_none()
+            && self.more_dock_expand > 0.85
+            && pf
+                .panels
+                .iter()
+                .any(|p| p.kind == PanelKind::More && p.glass.is_some());
+        let capsule_hover_lens = (active_btn.is_none() && !close_hover_lens && self.settings_host.is_none())
+            .then(|| {
+                let mode_bar_gpu = cl.mode_bar.expand > 0.85 && self.glass.mode_bar.is_some();
+                let cover_bar_gpu =
+                    self.cover_pill_alpha > 0.85 && self.glass.cover_bar.is_some();
+                self.hot
+                    .iter()
+                    .filter_map(|&(hk, r)| {
+                        let eligible = (more_dock_gpu
+                            && matches!(
+                                hk,
+                                Hot::MoreDockClose
+                                    | Hot::MoreDockBack
+                                    | Hot::MoreDockItem(_)
+                                    | Hot::Candidate(_)
+                                    | Hot::SyncMinus
+                                    | Hot::SyncPlus
+                                    | Hot::SyncReset
+                                    | Hot::MoreDockScrollPrev
+                                    | Hot::MoreDockScrollNext
+                                    | Hot::DockAiTranslate
+                                    | Hot::PickerPickFolder
+                                    | Hot::PickerSearchOpen
+                                    | Hot::PickerImport
+                                    | Hot::PickerRefresh
+                            ))
+                            || (mode_bar_gpu
+                                && matches!(
+                                    hk,
+                                    Hot::WindowModeToggle
+                                        | Hot::WindowModeDesktop
+                                        | Hot::WindowModeWallpaper
+                                ))
+                            || (cover_bar_gpu && matches!(hk, Hot::CoverQuickMotion));
+                        if !eligible || r.w <= 0.0 || r.h <= 0.0 {
+                            return None;
+                        }
+                        let fb = fb_of(hk);
+                        let level = fb.hover.max(fb.press);
+                        (level > 0.01).then_some((hk, r, fb, level))
+                    })
+                    .max_by(|a, b| a.3.total_cmp(&b.3))
+                    .map(|(hk, r, fb, _)| (hk, r, fb))
+            })
+            .flatten();
         let mut button_lens: Option<(Hot, PlanPanel, Box4, Feedback)> = None;
         let lens_target = active_btn
-            .or_else(|| close_hover_lens.then_some((Hot::WindowClose, cap_close, close_fb)));
+            .or_else(|| close_hover_lens.then_some((Hot::WindowClose, cap_close, close_fb)))
+            .or(capsule_hover_lens);
         if let Some((hot_key, r, bf)) = lens_target {
             let is_close_btn = hot_key == Hot::WindowClose;
+            let is_more_dock_btn = matches!(
+                hot_key,
+                Hot::MoreDockClose
+                    | Hot::MoreDockBack
+                    | Hot::MoreDockItem(_)
+                    | Hot::Candidate(_)
+                    | Hot::SyncMinus
+                    | Hot::SyncPlus
+                    | Hot::SyncReset
+                    | Hot::MoreDockScrollPrev
+                    | Hot::MoreDockScrollNext
+                    | Hot::DockAiTranslate
+                    | Hot::PickerPickFolder
+                    | Hot::PickerSearchOpen
+                    | Hot::PickerImport
+                    | Hot::PickerRefresh
+                    | Hot::WindowModeDesktop
+                    | Hot::WindowModeWallpaper
+                    | Hot::CoverQuickMotion
+            ) || (hot_key == Hot::WindowModeToggle && cl.mode_bar.expand > 0.05);
             let press = bf.press.clamp(0.0, 1.0);
             let scale_btn = if is_close_btn && press <= 0.02 {
                 1.0 + 0.06 * bf.hover
+            } else if is_more_dock_btn {
+                1.0 + 0.03 * bf.hover + 0.045 * press
             } else {
                 (0.90 + 0.14 * press).max(0.85)
             };
-            let lw = r.w * scale_btn * (1.0 + bf.squeeze[0] * 0.72);
-            let lh = r.h * scale_btn * (1.0 + bf.squeeze[1] * 0.72);
-            let cx_b = r.x + r.w * 0.5 + bf.pull[0] * 0.55;
-            let cy_b = r.y + r.h * 0.5 + bf.pull[1] * 0.55;
+            let squeeze_k = if is_more_dock_btn { 0.45 } else { 0.72 };
+            let pull_k = if is_more_dock_btn { 0.35 } else { 0.55 };
+            let lw = r.w * scale_btn * (1.0 + bf.squeeze[0] * squeeze_k);
+            let lh = r.h * scale_btn * (1.0 + bf.squeeze[1] * squeeze_k);
+            let cx_b = r.x + r.w * 0.5 + bf.pull[0] * pull_k;
+            let cy_b = r.y + r.h * 0.5 + bf.pull[1] * pull_k;
             let lens_box = Box4::new(cx_b - lw * 0.5, cy_b - lh * 0.5, lw, lh);
-            let backing_dim = (lw.max(lh) + 32.0)
-                .max(r.w.max(r.h) * 1.5 + 28.0)
-                .ceil()
-                .max(64.0);
+            // Size the reusable ButtonLens from the button's static bounds quantized to
+            // 32px buckets (min 128px) instead of elastic `lw`/`lh`, avoiding per-hover
+            // destruction/recreation of the lens textures.
+            let base_dim = (r.w.max(r.h) * 1.65 + 32.0).ceil().max(128.0);
+            let backing_dim = ((base_dim as u32).next_multiple_of(32)) as f32;
             let lens_size = (backing_dim as f64, backing_dim as f64);
             if self.ensure_glass(window, PanelKind::ButtonLens, lens_size, scale) {
                 let left = (cx_b - backing_dim * 0.5)
@@ -389,7 +476,7 @@ impl PlayerView {
                         },
                         radius,
                     );
-                    if is_close_btn {
+                    let lens_alpha = if is_close_btn {
                         let ht = (bf.hover * 0.85 + press * 0.15).clamp(0.0, 1.0);
                         panel.set_tint(
                             [0.90, 0.17, 0.22],
@@ -402,6 +489,31 @@ impl PlayerView {
                             * (0.90 * bf.hover).max(press * 1.15))
                         .clamp(0.0, 0.96);
                         panel.set_lens_liquid(scale, lens_alpha, swell_c, false);
+                        lens_alpha
+                    } else if is_more_dock_btn {
+                        let light_overlay =
+                            self.display.theme_mode.overlay_mode() == model::ThemeMode::Light;
+                        panel.set_tint(
+                            [0.98, 0.99, 1.0],
+                            if light_overlay { 0.10 } else { 0.04 },
+                            [1.0, 1.0, 1.0, 0.46],
+                            [0.72, 0.80, 0.94, 0.16],
+                        );
+                        let swell_m = (bf.hover * 0.52 + press * 0.48).clamp(0.0, 1.0);
+                        let owner_alpha = match hot_key {
+                            Hot::WindowModeToggle
+                            | Hot::WindowModeDesktop
+                            | Hot::WindowModeWallpaper => {
+                                self.window_controls_alpha * cl.mode_bar.expand
+                            }
+                            Hot::CoverQuickMotion => self.cover_pill_alpha,
+                            _ => self.more_dock_expand,
+                        };
+                        let lens_alpha = (owner_alpha
+                            * (bf.hover * 0.88).max(press * 1.10))
+                        .clamp(0.0, 0.94);
+                        panel.set_lens_liquid(scale, lens_alpha, swell_m, false);
+                        lens_alpha
                     } else {
                         panel.set_tint(
                             [0.97, 0.985, 1.0],
@@ -412,21 +524,18 @@ impl PlayerView {
                         let swell_b = (press * 0.85).clamp(0.0, 1.0);
                         let lens_alpha = (press * 1.15).clamp(0.0, 0.96);
                         panel.set_lens_liquid(scale, lens_alpha, swell_b, false);
-                    }
+                        lens_alpha
+                    };
                     panel.set_light([(0.38 + bf.focus[0] * 0.25).clamp(0.0, 1.0), 0.16, 0.92]);
                     let btn_glass = crate::player::ui_v2::OverlayGlassHandle {
                         surface: panel.surface(),
                         snapshot: panel.snapshot(),
                         hook: panel.hook(),
+                        backing_size: None,
                     };
                     let p = PlanPanel {
                         content_alpha: 1.0,
-                        surface_alpha: if is_close_btn {
-                            (self.window_controls_alpha * (0.90 * bf.hover).max(press * 1.15))
-                                .clamp(0.0, 0.96)
-                        } else {
-                            (press * 1.15).clamp(0.0, 0.96)
-                        },
+                        surface_alpha: lens_alpha,
                         kind: PanelKind::ButtonLens,
                         rect: GlassRect {
                             left: left as f64,
@@ -490,25 +599,141 @@ impl PlayerView {
                             surface: panel.surface(),
                             snapshot: panel.snapshot(),
                             hook: panel.hook(),
+                            backing_size: None,
                         }),
                     });
                 }
             }
         }
 
-        let mut mode_lens_glass = None;
-        if self.panel_motion[0].visible() {
-            mode_lens_glass = self.build_segmented_lens_glass(
-                window,
-                PanelKind::SegmentedLens,
-                pf.mode_lens_rect,
-                pf.mode_swell,
-                pf.mode_content_alpha,
-                active_mode_fb,
-                scale,
-                false,
-            );
-        } else if let Some(sp) = pf.settings_paint.as_mut() {
+        let mut mode_bar_lens = None;
+        if cl.mode_bar.expand > 0.01 && !self.wp.active && self.settings_host.is_none() {
+            let track = cl.mode_bar.seg_well;
+            let cell_w = track.w / 3.0;
+            let pad = 1.5_f32;
+            let slot_w = (cell_w - 2.0 * pad).max(16.0);
+            let slot_idx = pf.active_mode_u8.unwrap_or(0) as usize;
+            let slot_x = pad + slot_idx as f32 * cell_w;
+            let held = matches!(self.pressed, Some(Hot::WindowModeItem(_)));
+            if pf.active_mode_u8.is_some() || held || self.mode_lens.is_dragging() {
+                self.mode_lens.step(slot_x, slot_w, held, dt);
+                let mode_hot = if let Some(Hot::WindowModeItem(k)) = self.pressed {
+                    Some(Hot::WindowModeItem(k))
+                } else {
+                    pf.active_mode_u8.map(Hot::WindowModeItem)
+                };
+                let mode_fb = mode_hot
+                    .and_then(|key| self.feedback.iter().find(|(h, _)| *h == key).map(|(_, f)| *f))
+                    .unwrap_or_default();
+                // SegmentedLens tracks cursor_x directly; zeroing elastic pull/squeeze prevents
+                // off-axis cursor drags from yanking the droplet out of the capsule or over the divider.
+                let lens_fb = Feedback {
+                    pull: [0.0, 0.0],
+                    squeeze: [0.0, 0.0],
+                    ..mode_fb
+                };
+                let raw_rect = self.mode_lens.rect(
+                    track.x,
+                    track.y + pad,
+                    (track.h - 2.0 * pad).max(12.0),
+                    lens_fb,
+                );
+                let lens_rect = chrome::SegmentedLens::clamp_horizontal_lens(
+                    raw_rect,
+                    track,
+                    slot_w,
+                    cl.mode_bar.bar.x - 4.0,
+                    cl.mode_bar.desktop.x - 1.0,
+                    cl.mode_bar.bar.h + 6.0,
+                );
+                let swell = self.mode_lens.swell();
+                let lens_alpha = (self.window_controls_alpha
+                    * ((cl.mode_bar.expand - 0.14) / 0.86).clamp(0.0, 1.0))
+                .clamp(0.0, 1.0);
+                let glass = if swell > 0.005 && lens_alpha > 0.05 {
+                    self.build_segmented_lens_glass(
+                        window,
+                        PanelKind::SegmentedLens,
+                        lens_rect,
+                        swell,
+                        lens_alpha,
+                        lens_fb,
+                        scale,
+                        false,
+                    )
+                } else {
+                    None
+                };
+                mode_bar_lens = Some((lens_rect, swell, glass));
+            }
+        }
+        let mut cover_bar_lens = None;
+        if let Some(g) = cl.cover_quick_pill {
+            if !self.wp.active && self.settings_host.is_none() {
+                let track = g.seg_well;
+                let cell_w = track.w / g.seg_count.max(1) as f32;
+                let pad = 1.5_f32;
+                let slot_w = (cell_w - 2.0 * pad).max(16.0);
+                let active_slot: usize = if !self.display.show_cover && g.seg_count >= 3 {
+                    2
+                } else if self.display.cover_layout == model::CoverLayout::Classic {
+                    0
+                } else {
+                    1
+                };
+                let slot_x = pad + active_slot as f32 * cell_w;
+                let held = matches!(self.pressed, Some(Hot::CoverQuickSeg(_)));
+                self.cover_lens.step(slot_x, slot_w, held, dt);
+                let cover_hot = if let Some(Hot::CoverQuickSeg(k)) = self.pressed {
+                    Hot::CoverQuickSeg(k)
+                } else {
+                    Hot::CoverQuickSeg(active_slot as u8)
+                };
+                let cover_fb = self
+                    .feedback
+                    .iter()
+                    .find(|(h, _)| *h == cover_hot)
+                    .map(|(_, f)| *f)
+                    .unwrap_or_default();
+                let lens_fb = Feedback {
+                    pull: [0.0, 0.0],
+                    squeeze: [0.0, 0.0],
+                    ..cover_fb
+                };
+                let raw_rect = self.cover_lens.rect(
+                    track.x,
+                    track.y + pad,
+                    (track.h - 2.0 * pad).max(12.0),
+                    lens_fb,
+                );
+                let lens_rect = chrome::SegmentedLens::clamp_horizontal_lens(
+                    raw_rect,
+                    track,
+                    slot_w,
+                    g.pill.x - 4.0,
+                    g.motion.x - 1.0,
+                    g.pill.h + 6.0,
+                );
+                let swell = self.cover_lens.swell();
+                let lens_alpha = crate::player::transition::quintic(self.cover_pill_alpha.clamp(0.0, 1.0));
+                let glass = if swell > 0.005 && lens_alpha > 0.05 && mode_bar_lens.as_ref().is_none_or(|(_, _, g)| g.is_none()) {
+                    self.build_segmented_lens_glass(
+                        window,
+                        PanelKind::SegmentedLens,
+                        lens_rect,
+                        swell,
+                        lens_alpha,
+                        lens_fb,
+                        scale,
+                        false,
+                    )
+                } else {
+                    None
+                };
+                cover_bar_lens = Some((lens_rect, swell, glass));
+            }
+        }
+        if let Some(sp) = pf.settings_paint.as_mut() {
             let settings_alpha = self.panel_motion[3].content_alpha();
             if sp.tab_swell > 0.005 {
                 let vertical = sp.kind == settings::SettingsKind::Application;
@@ -572,7 +797,8 @@ impl PlayerView {
             scroll_line,
             button_lens,
             slider_lens,
-            mode_lens_glass,
+            mode_bar_lens,
+            cover_bar_lens,
         }
     }
 
@@ -581,14 +807,25 @@ impl PlayerView {
         &mut self,
         window: &mut Window,
         island_glass_panel: Option<&PlanPanel>,
+        mode_bar_glass: Option<&PlanPanel>,
+        cover_bar_glass: Option<&PlanPanel>,
         scroll_glass: Option<&PlanPanel>,
         slider_lens: Option<&PlanPanel>,
         button_lens: Option<&(Hot, PlanPanel, Box4, Feedback)>,
-        mode_lens_glass: Option<&PlanPanel>,
+        seg_lens_active: bool,
         settings_paint: Option<&settings::Presentation>,
     ) {
-        if !self.panel_motion[0].visible() {
+        if !self.panel_motion[0].visible() && self.more_dock_expand <= 0.01 {
             if let Some(mut old) = self.glass.more.take() {
+                old.destroy(window);
+            }
+            if let Some(mut old) = self.glass.more_tools.take() {
+                old.destroy(window);
+            }
+        } else if self.more_dock_page != crate::player::ui_v2::more_menu::MoreDockPage::Lyrics
+            || self.manual_search.open
+        {
+            if let Some(mut old) = self.glass.more_tools.take() {
                 old.destroy(window);
             }
         }
@@ -619,6 +856,16 @@ impl PlayerView {
                 old.destroy(window);
             }
         }
+        if mode_bar_glass.is_none() {
+            if let Some(mut old) = self.glass.mode_bar.take() {
+                old.destroy(window);
+            }
+        }
+        if cover_bar_glass.is_none() {
+            if let Some(mut old) = self.glass.cover_bar.take() {
+                old.destroy(window);
+            }
+        }
         if scroll_glass.is_none() {
             if let Some(mut old) = self.glass.thumb.take() {
                 old.destroy(window);
@@ -629,13 +876,16 @@ impl PlayerView {
                 old.destroy(window);
             }
         }
+        let idle_scratch_ttl = std::time::Duration::from_secs(2);
         let close_lens_used = settings_paint.is_some_and(|sp| sp.close_lens.is_some());
         if button_lens.is_none() && !close_lens_used {
-            if let Some(mut old) = self.glass.button_lens.take() {
-                old.destroy(window);
+            // Keep the compact bucketed ButtonLens BGRA8 surface reusable across button
+            // hovers and release its RGBA16F blur scratch once idle for >2s.
+            if let Some(panel) = self.glass.button_lens.as_mut() {
+                panel.maybe_release_idle_scratch(idle_scratch_ttl);
             }
         }
-        let seg_lens_used = mode_lens_glass.is_some()
+        let seg_lens_used = seg_lens_active
             || self.panel_motion[0].visible()
             || self.panel_motion[3].visible()
             || settings_paint.is_some_and(|sp| sp.segmented.values().any(|s| s.glass.is_some()));
@@ -643,6 +893,8 @@ impl PlayerView {
             if let Some(mut old) = self.glass.segmented_lens.take() {
                 old.destroy(window);
             }
+        } else if let Some(panel) = self.glass.segmented_lens.as_mut() {
+            panel.maybe_release_idle_scratch(idle_scratch_ttl);
         }
         let tab_lens_used = self.panel_motion[3].visible()
             || settings_paint.is_some_and(|sp| sp.tab_lens_glass.is_some());
@@ -650,6 +902,8 @@ impl PlayerView {
             if let Some(mut old) = self.glass.tab_lens.take() {
                 old.destroy(window);
             }
+        } else if let Some(panel) = self.glass.tab_lens.as_mut() {
+            panel.maybe_release_idle_scratch(idle_scratch_ttl);
         }
     }
 }

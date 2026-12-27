@@ -37,9 +37,32 @@ fn is_dedicated_size(size: Size<DevicePixels>) -> bool {
 
 // [OLY-PATCH: OLY-03]
 const MAX_BLURRED_GLYPH_TILES: usize = 2048;
+const MAX_GLYPH_TILES: usize = 4096;
+const MAX_SVG_TILES: usize = 512;
+
+#[derive(Default)]
+struct AtlasEvictionQueues {
+    blurred_glyphs: VecDeque<AtlasKey>,
+    glyphs: VecDeque<AtlasKey>,
+    svgs: VecDeque<AtlasKey>,
+}
+
+impl AtlasEvictionQueues {
+    fn clear(&mut self) {
+        self.blurred_glyphs.clear();
+        self.glyphs.clear();
+        self.svgs.clear();
+    }
+
+    fn retain(&mut self, predicate: &mut dyn FnMut(&AtlasKey) -> bool) {
+        self.blurred_glyphs.retain(|k| !predicate(k));
+        self.glyphs.retain(|k| !predicate(k));
+        self.svgs.retain(|k| !predicate(k));
+    }
+}
 
 pub(crate) struct DirectXAtlas {
-    state: Mutex<(AtlasState<DirectXAtlasTextures>, VecDeque<AtlasKey>)>,
+    state: Mutex<(AtlasState<DirectXAtlasTextures>, AtlasEvictionQueues)>,
     glyphs_invalidated: AtlasInvalidationFlag,
 }
 
@@ -74,7 +97,7 @@ impl DirectXAtlas {
         });
         let glyphs_invalidated = state.glyphs_invalidated_flag();
         DirectXAtlas {
-            state: Mutex::new((state, VecDeque::new())),
+            state: Mutex::new((state, AtlasEvictionQueues::default())),
             glyphs_invalidated,
         }
     }
@@ -118,19 +141,40 @@ impl PlatformAtlas for DirectXAtlas {
         >,
     ) -> anyhow::Result<Option<AtlasTile>> {
         // [OLY-PATCH: OLY-03]
-        let is_blurred = matches!(key, AtlasKey::BlurredGlyph(..));
+        enum QueueKind {
+            BlurredGlyph,
+            Glyph,
+            Svg,
+            Other,
+        }
+        let kind = match &key {
+            AtlasKey::BlurredGlyph(..) => QueueKind::BlurredGlyph,
+            AtlasKey::Glyph(..) => QueueKind::Glyph,
+            AtlasKey::Svg(..) => QueueKind::Svg,
+            _ => QueueKind::Other,
+        };
         let mut lock = self.state.lock();
         let mut built = false;
         let result = lock.0.get_or_insert_with(key.clone(), &mut || {
             built = true;
             build()
         });
-        if is_blurred && built && result.as_ref().is_ok_and(Option::is_some) {
-            lock.1.push_back(key);
-            while lock.1.len() > MAX_BLURRED_GLYPH_TILES {
-                if let Some(oldest) = lock.1.pop_front() {
-                    lock.0.remove(&oldest);
+        if built && result.as_ref().is_ok_and(Option::is_some) {
+            let (queue, limit) = match kind {
+                QueueKind::BlurredGlyph => (&mut lock.1.blurred_glyphs, MAX_BLURRED_GLYPH_TILES),
+                QueueKind::Glyph => (&mut lock.1.glyphs, MAX_GLYPH_TILES),
+                QueueKind::Svg => (&mut lock.1.svgs, MAX_SVG_TILES),
+                QueueKind::Other => return result,
+            };
+            queue.push_back(key);
+            let mut to_remove = Vec::new();
+            while queue.len() > limit {
+                if let Some(oldest) = queue.pop_front() {
+                    to_remove.push(oldest);
                 }
+            }
+            for oldest in to_remove {
+                lock.0.remove(&oldest);
             }
         }
         result
@@ -143,7 +187,7 @@ impl PlatformAtlas for DirectXAtlas {
     fn remove_where(&self, predicate: &mut dyn FnMut(&AtlasKey) -> bool) {
         let mut lock = self.state.lock();
         lock.0.remove_where(&mut *predicate);
-        lock.1.retain(|key| !predicate(key));
+        lock.1.retain(predicate);
     }
 
     fn texture_bytes(&self, texture_id: AtlasTextureId) -> usize {

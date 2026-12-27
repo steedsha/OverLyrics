@@ -11,7 +11,6 @@ use std::sync::{
 };
 
 pub mod control_bar;
-mod cover_popover;
 mod more_popover;
 pub mod win32_workerw;
 
@@ -22,6 +21,7 @@ pub enum WallpaperCommand {
     ToggleShowCover,
     ToggleMotionCover,
     ToggleFusionCover,
+    SetCoverMode { show_cover: bool, fusion: bool },
     SaveBarPos(f32, f32),
     ExitWallpaper,
 }

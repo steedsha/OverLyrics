@@ -200,6 +200,8 @@ impl BloomTargets {
 pub(super) struct SurfaceTargets {
     pub(super) width: u32,
     pub(super) height: u32,
+    pub(super) active_width: u32,
+    pub(super) active_height: u32,
     pub(super) dpi_scale: f32,
     pub(super) present: TexTarget,
     pub(super) sharp_premul: Option<TexTarget>,
@@ -213,6 +215,8 @@ impl SurfaceTargets {
         Ok(Self {
             width,
             height,
+            active_width: width,
+            active_height: height,
             dpi_scale,
             present,
             sharp_premul: None,

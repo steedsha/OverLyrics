@@ -21,6 +21,15 @@ pub(super) struct TaggedQuad {
     pub inst: QuadInstance,
 }
 
+pub(super) fn row_has_word_motion(row: &RowRenderState) -> bool {
+    row.words.iter().any(|w| {
+        !w.char_emphasis.is_empty()
+            || w.lift_em.abs() > 0.0005
+            || (w.scale - 1.0).abs() > 0.0005
+            || w.glow_alpha > 0.005
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn emit_row_quads(
     layout_cache: &LayoutCache,
@@ -28,6 +37,7 @@ pub(super) fn emit_row_quads(
     quads: &mut Vec<TaggedQuad>,
     playhead_ms: f64,
     row: &RowRenderState,
+    trans_reveal: f32,
     style: &LyricStyle,
     _motion: &MotionConfig,
     vw: f32,
@@ -120,16 +130,27 @@ pub(super) fn emit_row_quads(
         } else {
             QUAD_MODE_MONO_A8
         };
-        if row.is_active
+        let per_word_active = row.is_active || row_has_word_motion(row);
+        if per_word_active
             && row.word_timed
             && !cached.word_geoms.is_empty()
             && cached.word_geoms.len() == row.words.len()
             && let Some(masks) = &cached.word_masks
         {
-            let line_offset = ((playhead_ms - cached.line_start_ms) / cached.line_duration_ms)
-                .clamp(0.0, 1.0) as f32;
-            let lit_rgb = tint_rgb(style.text_rgb, [1.0, 1.0, 1.0]);
-            let unlit_a = if row.is_bg {
+            let line_offset = if !row.is_active && row.is_passed {
+                1.0_f32
+            } else {
+                ((playhead_ms - cached.line_start_ms) / cached.line_duration_ms).clamp(0.0, 1.0)
+                    as f32
+            };
+            let lit_rgb = if row.is_active {
+                tint_rgb(style.text_rgb, [1.0, 1.0, 1.0])
+            } else {
+                tint_rgb(style.text_rgb, [0.97, 0.98, 1.0])
+            };
+            let unlit_a = if !row.is_active && row.is_passed {
+                base_alpha
+            } else if row.is_bg {
                 (style.bg_unlit_alpha() * bg_alpha_vis)
                     .min(base_alpha)
                     .clamp(0.0, 1.0)
@@ -433,10 +454,10 @@ pub(super) fn emit_row_quads(
         }
     }
 
-    // Translation sub-line (1 quad).
+    // Translation sub-line (1 quad), smoothly revealed/hidden by `trans_reveal`.
+    let tr = trans_reveal.clamp(0.0, 1.0);
     let mut sub_y = row.y + cached.main_height;
     if cached.trans_layout.is_some() {
-        sub_y += style.trans_gap;
         let ta = (row.trans_alpha * bg_alpha_vis).clamp(0.0, 1.0);
         if ta > 0.005
             && let Some(tslot) = atlas.get(&AtlasKey::RowTrans(row.index)).copied()
@@ -447,12 +468,13 @@ pub(super) fn emit_row_quads(
             } else {
                 QUAD_MODE_MONO_A8
             };
+            let trans_glide = -(1.0 - tr) * (cached.trans_height * 0.25).min(6.0);
             quads.push(TaggedQuad {
                 page_idx: Some(tslot.page_idx),
                 inst: QuadInstance {
                     dst_rect: [
                         col_origin_x + tslot.dip_x0,
-                        sub_y + tslot.dip_y0,
+                        sub_y + style.trans_gap + trans_glide + tslot.dip_y0,
                         tslot.dip_w,
                         tslot.dip_h,
                     ],
@@ -465,7 +487,7 @@ pub(super) fn emit_row_quads(
                 },
             });
         }
-        sub_y += cached.trans_height;
+        sub_y += (style.trans_gap + cached.trans_height) * tr;
     }
 
     // Romanization sub-line (1 quad).

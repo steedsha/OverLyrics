@@ -112,6 +112,30 @@ mod window_lyrics_toggle_tests {
     }
 
     #[::std::prelude::v1::test]
+    fn portrait_record_places_aux_beside_meta_and_enlarges_transport() {
+        let d = Display::default();
+        for (w, h) in [(380.0_f32, 650.0_f32), (380.0, 540.0), (460.0, 760.0)] {
+            let m_rec = model::compact_lyrics_record_metrics(w, h, &d);
+            let (vol, prev, play, next, more) = render::portrait_lyrics_controls(&m_rec, 0.0);
+            assert!(vol.right() < more.x, "volume must sit left of more at {w}x{h}");
+            assert!((more.right() - (m_rec.cover.right() + 6.0 * m_rec.ui_scale)).abs() < 0.5);
+            assert!(more.right() <= w - 12.0, "more optical shift must stay inside window at {w}x{h}");
+            assert!(vol.bottom() < m_rec.progress.y && more.bottom() < m_rec.progress.y);
+            let text_right = m_rec.wide_left
+                + (m_rec.column - render::PORTRAIT_RECORD_META_AUX_RESERVE * m_rec.ui_scale);
+            assert!(text_right <= vol.x + 0.01, "title/artist text must clear volume at {w}x{h}");
+            assert!(prev.right() < play.x && play.right() < next.x);
+            assert!((play.centre().0 - m_rec.cover.centre().0).abs() < 0.5);
+
+            let m_lyr = model::compact_metrics(w, h, true, &d);
+            let (l_vol, l_prev, l_play, l_next, l_more) =
+                render::portrait_lyrics_controls(&m_lyr, 1.0);
+            assert!(l_vol.x < l_prev.x && l_prev.x < l_play.x && l_play.x < l_next.x && l_next.x < l_more.x);
+            assert!(play.w > l_play.w && prev.w > l_prev.w, "record transport must be enlarged");
+        }
+    }
+
+    #[::std::prelude::v1::test]
     fn lyric_source_enabled_helper_detects_all_disabled() {
         assert!(any_lyric_source_enabled(&serde_json::json!({})));
         assert!(any_lyric_source_enabled(&serde_json::json!({
@@ -159,5 +183,184 @@ mod window_lyrics_toggle_tests {
             settings::APPLICATION_PAGES[6], "关于",
             "index 6 is 实验; update notification must resolve 关于 dynamically"
         );
+    }
+
+    #[::std::prelude::v1::test]
+    fn mode_bar_expands_strictly_leftward_without_overlapping_system_buttons() {
+        let (_, [w_pin, ..]) = window_caption_rects(1280.0, false);
+        let wide_rest = mode_bar_layout(1280.0, false, 0.0);
+        let wide_open = mode_bar_layout(1280.0, false, 1.0);
+        assert!(wide_rest.toggle.right() < w_pin.x);
+        assert!(wide_open.bar.x >= 6.0 && wide_open.bar.right() < w_pin.x);
+        for pair in wide_open.mode_rects.windows(2) {
+            assert!(pair[0].right() <= pair[1].x + 0.01);
+        }
+        assert!(wide_open.mode_rects[2].right() < wide_open.desktop.x);
+        assert!(wide_open.desktop.right() < wide_open.wallpaper.x);
+        assert!(wide_open.wallpaper.right() < wide_open.toggle.x);
+
+        let (_, [c_pin, ..]) = window_caption_rects(380.0, true);
+        let narrow_open = mode_bar_layout(380.0, true, 1.0);
+        assert!(narrow_open.narrow);
+        assert!(narrow_open.bar.x >= 6.0 && narrow_open.bar.right() < c_pin.x);
+        assert!(narrow_open.wallpaper.right() < narrow_open.toggle.x);
+    }
+
+    #[::std::prelude::v1::test]
+    fn cover_right_click_bar_clamps_to_window_and_omits_hide_in_portrait() {
+        let wide = cover_quick_pill_layout((20.0, 12.0), 1280.0, 840.0, true);
+        assert_eq!(wide.seg_count, 3);
+        assert!(wide.pill.x >= 8.0 && wide.pill.y >= 8.0 && wide.pill.right() <= 1272.0);
+        assert!(wide.seg_rects[0].right() <= wide.seg_rects[1].x + 0.01);
+        assert!(wide.seg_rects[1].right() <= wide.seg_rects[2].x + 0.01);
+        assert!(wide.seg_rects[2].right() < wide.motion.x);
+        assert!(wide.motion.right() <= wide.pill.right());
+
+        let portrait = cover_quick_pill_layout((370.0, 640.0), 380.0, 650.0, false);
+        assert_eq!(portrait.seg_count, 2);
+        assert!(portrait.pill.x >= 8.0 && portrait.pill.right() <= 372.0 && portrait.pill.bottom() <= 642.0);
+        assert!(portrait.seg_rects[0].right() <= portrait.seg_rects[1].x + 0.01);
+        assert!(portrait.seg_rects[1].right() < portrait.motion.x);
+    }
+
+    #[::std::prelude::v1::test]
+    fn more_dock_expands_directionally_and_splits_tools_in_narrow_windows() {
+        use crate::player::ui_v2::more_menu::{
+            compute_compact_search_layout, compute_more_dock_layout, MoreDockPage,
+            COMPACT_SEARCH_BAR_H,
+        };
+
+        // Wide: left-side More button floats above and expands rightward, Lyrics tools stay inline.
+        let wide_anchor = Box4::new(108.0, 720.0, 36.0, 36.0);
+        let wide_root = compute_more_dock_layout(
+            MoreDockPage::Root,
+            wide_anchor,
+            1280.0,
+            840.0,
+            1.0,
+            None,
+            true,
+            4,
+            true,
+            false,
+            false,
+            0.0,
+        );
+        assert!(wide_root.expand_right);
+        assert!(wide_root.bar.bottom() <= wide_anchor.y);
+        assert_eq!(wide_root.root_items.len(), 4);
+        assert!(wide_root.close_or_back.right() < wide_root.root_items[0].1.x);
+
+        // When active lyric already has native translation (`show_ai_btn = false`), AI button is omitted.
+        let wide_lyrics_native = compute_more_dock_layout(
+            MoreDockPage::Lyrics,
+            wide_anchor,
+            1280.0,
+            840.0,
+            1.0,
+            None,
+            false,
+            4,
+            true,
+            false,
+            false,
+            0.0,
+        );
+        assert!(!wide_lyrics_native.narrow_split);
+        assert!(wide_lyrics_native.tools_bar.is_none());
+        assert!(wide_lyrics_native.ai_btn.is_none() && wide_lyrics_native.search_btn.is_some());
+
+        // Mid-expansion animated width on a 5-candidate dock that fits at target width must NOT
+        // spawn temporary scroll chevrons or scrollbar (prevents final-frame snap).
+        let mid_anim = compute_more_dock_layout(
+            MoreDockPage::Lyrics,
+            wide_anchor,
+            1280.0,
+            840.0,
+            1.0,
+            Some(280.0),
+            false,
+            5,
+            true,
+            false,
+            false,
+            0.0,
+        );
+        assert!(mid_anim.scroll_prev_btn.is_none() && mid_anim.scroll_next_btn.is_none());
+        assert_eq!(mid_anim.max_scroll_x, 0.0);
+
+        // When active lyric lacks native translation (`show_ai_btn = true`), AI button is shown.
+        let wide_lyrics_ai = compute_more_dock_layout(
+            MoreDockPage::Lyrics,
+            wide_anchor,
+            1280.0,
+            840.0,
+            1.0,
+            None,
+            false,
+            4,
+            true,
+            true,
+            false,
+            0.0,
+        );
+        assert!(wide_lyrics_ai.ai_btn.is_some());
+        assert!(wide_lyrics_ai.full_width > wide_lyrics_native.full_width);
+
+        // Portrait: right-side More button floats above and expands leftward, Lyrics tools split above.
+        let port_anchor = Box4::new(334.0, 420.0, 34.0, 34.0);
+        let port_root = compute_more_dock_layout(
+            MoreDockPage::Root,
+            port_anchor,
+            380.0,
+            650.0,
+            1.0,
+            None,
+            false,
+            4,
+            true,
+            false,
+            false,
+            0.0,
+        );
+        assert!(!port_root.expand_right);
+        assert!(port_root.bar.bottom() <= port_anchor.y);
+        assert_eq!(port_root.root_items.len(), 3);
+        assert!(port_root.bar.x >= 8.0 && port_root.bar.right() <= 376.0);
+        assert!(port_root.root_items.last().unwrap().1.right() < port_root.close_or_back.x);
+
+        let port_lyrics = compute_more_dock_layout(
+            MoreDockPage::Lyrics,
+            port_anchor,
+            380.0,
+            650.0,
+            1.0,
+            None,
+            false,
+            7,
+            true,
+            false,
+            false,
+            0.0,
+        );
+        assert!(port_lyrics.narrow_split);
+        let tb = port_lyrics.tools_bar.expect("narrow Lyrics dock splits tools above");
+        assert!(tb.bottom() <= port_lyrics.bar.y);
+        assert!(tb.x >= 8.0 && tb.right() <= 372.0);
+        assert!(port_lyrics.ai_btn.is_none());
+        assert!(port_lyrics.max_scroll_x > 0.0);
+        assert!(port_lyrics.scroll_next_btn.is_some() && port_lyrics.can_scroll_next);
+        assert!(port_lyrics.scroll_prev_btn.is_some() && !port_lyrics.can_scroll_prev);
+        // Strip clip stays well inside the right R=31px capsule end-cap (inset >= 16px).
+        assert!(port_lyrics.bar.right() - port_lyrics.strip_clip.right() >= 16.0);
+
+        // Compact search starts as a single 46px full-pill capsule and expands only when results arrive.
+        let cs_idle = compute_compact_search_layout(port_lyrics.bar, false, 380.0, 650.0, 0, false, false);
+        assert_eq!(cs_idle.rect.h, COMPACT_SEARCH_BAR_H);
+        assert_eq!(cs_idle.radius, COMPACT_SEARCH_BAR_H * 0.5);
+        assert!(cs_idle.list_rect.is_none());
+        let cs_results = compute_compact_search_layout(port_lyrics.bar, false, 380.0, 650.0, 3, false, true);
+        assert!(cs_results.rect.h > COMPACT_SEARCH_BAR_H + 120.0);
+        assert!(cs_results.list_rect.is_some());
     }
 }

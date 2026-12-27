@@ -43,23 +43,24 @@ fn control_surface_shape(
         fill_round(window, x, y, w, h, radius, neutral.opacity(fill_a.min(0.14)));
         return;
     }
-    let base=if selected {0.13} else {0.0};
-    let alpha=(base+f.hover*0.09+press*0.045+f.flash*0.08)*opacity;
-    let gleam=(f.hover*0.11+press*0.05+f.flash*0.10)*opacity;
-    let rim=((if selected {0.20} else {0.0})+f.hover*0.22+press*0.12+f.flash*0.16)*opacity;
+    let base = if selected { 0.12 } else { 0.0 };
+    let alpha = (base + f.hover * 0.085 + press * 0.04 + f.flash * 0.07) * opacity;
+    let gleam = (f.hover * 0.06 + press * 0.03 + f.flash * 0.06) * opacity;
+    let rim = ((if selected { 0.14 } else { 0.0 }) + f.hover * 0.13 + press * 0.08 + f.flash * 0.10) * opacity;
     if alpha <= 0.001 && rim <= 0.001 {
         return;
     }
+    let white = Hsla::from(rgb(0xFF_FF_FF));
     window.paint_quad(quad(
         bounds(point(px(x), px(y)), size(px(w), px(h))),
         Corners::all(px(radius)),
         linear_gradient(
             180.0,
-            linear_color_stop(text((alpha + gleam).min(1.0)), 0.0),
-            linear_color_stop(text((alpha * 0.62).min(1.0)), 1.0),
+            linear_color_stop(white.opacity((alpha + gleam).min(1.0)), 0.0),
+            linear_color_stop(white.opacity((alpha * 0.72).min(1.0)), 1.0),
         ),
         Edges::all(px(0.8)),
-        text(rim.min(1.0)),
+        white.opacity(rim.min(1.0)),
         BorderStyle::Solid,
     ));
 }
@@ -117,9 +118,9 @@ impl SegmentedLens {
         let max_x = (track_w - slot_w - pad).max(min_x);
         let raw = cursor_x - track_x - slot_w * 0.5;
         let clamped = if raw < min_x {
-            min_x - (min_x - raw).min(44.0) * 0.34
+            min_x - (min_x - raw).min(18.0) * 0.20
         } else if raw > max_x {
-            max_x + (raw - max_x).min(44.0) * 0.34
+            max_x + (raw - max_x).min(18.0) * 0.20
         } else {
             raw
         };
@@ -287,14 +288,42 @@ impl SegmentedLens {
         let base_x = track_x + head + tail_left;
         let tailed_w = base_w + (tail_right - tail_left);
         let tail_thin = ((tail_delta.abs() / base_w.max(1.0)) * 0.14).min(0.12);
-        let sx = (1.0 + 0.36 * swell) * (1.0 + jelly * 0.65) * (1.0 + f.squeeze[0] * 0.35);
-        let squash = (0.18 * jelly + 0.28 * tail_thin).min(0.30 * swell.max(0.0));
-        let sy = (1.0 + 0.66 * swell) * (1.0 - squash) * (1.0 + f.squeeze[1] * 0.35);
+        let sx = (1.0 + 0.22 * swell) * (1.0 + jelly * 0.55) * (1.0 + f.squeeze[0] * 0.30);
+        let squash = (0.16 * jelly + 0.24 * tail_thin).min(0.24 * swell.max(0.0));
+        let sy = (1.0 + 0.42 * swell) * (1.0 - squash) * (1.0 + f.squeeze[1] * 0.30);
         let w = tailed_w * sx;
         let h = track_h * sy;
         let x = base_x + (tailed_w - w) * 0.5 + f.pull[0] * 0.35;
         let y = track_y + (track_h - h) * 0.5 + f.pull[1] * 0.25;
         crate::geometry::Box4::new(x, y, w, h)
+    }
+
+    /// Clamps a horizontal swollen lens box so its center still reaches both outer slots
+    /// smoothly while keeping its expanded edges bounded within `[left_limit, right_limit]`.
+    pub fn clamp_horizontal_lens(
+        raw_rect: crate::geometry::Box4,
+        track: crate::geometry::Box4,
+        slot_w: f32,
+        left_limit: f32,
+        right_limit: f32,
+        max_h: f32,
+    ) -> crate::geometry::Box4 {
+        let span_limit = (right_limit - left_limit).max(16.0);
+        let w = raw_rect.w.min(track.w + 16.0).min(span_limit);
+        let h = raw_rect.h.min(max_h);
+        // Allow symmetric overhang proportional to swell growth plus subtle rubber travel so
+        // the lens center reaches the first and last segment centers without being pinched.
+        let overhang = ((w - slot_w).max(0.0) * 0.5 + 4.0).min(14.0);
+        let min_x = (track.x - overhang).max(left_limit);
+        let max_right = (track.right() + overhang).min(right_limit);
+        let max_x = (max_right - w).max(min_x);
+        let centered_x = raw_rect.x + (raw_rect.w - w) * 0.5;
+        crate::geometry::Box4::new(
+            centered_x.clamp(min_x, max_x),
+            track.centre().1 - h * 0.5,
+            w,
+            h,
+        )
     }
 
     /// Computes a vertical sliding/jelly selection box for vertical segmented rails.
@@ -397,10 +426,11 @@ pub fn paint_segmented_well(window: &mut Window, r: crate::geometry::Box4, radiu
         ));
         return;
     }
-    elevation(window, r, radius, 0.34 * opacity);
-    let top = Hsla::from(rgb(0x1E_22_2B)).opacity(0.84 * opacity);
-    let bot = Hsla::from(rgb(0x16_19_20)).opacity(0.80 * opacity);
-    let rim = Hsla::from(rgb(0xFF_FF_FF)).opacity(0.11 * opacity);
+    // Apple Dark Mode recessed neutral track: subtly darker than the surrounding graphite card
+    // instead of an opaque blue-black cutout.
+    let top = Hsla::from(rgb(0x00_00_00)).opacity(0.30 * opacity);
+    let bot = Hsla::from(rgb(0x00_00_00)).opacity(0.22 * opacity);
+    let rim = Hsla::from(rgb(0xFF_FF_FF)).opacity(0.09 * opacity);
     window.paint_quad(quad(
         bounds(point(px(r.x), px(r.y)), size(px(r.w), px(r.h))),
         Corners::all(px(radius)),
@@ -441,45 +471,128 @@ pub fn paint_segmented_rest_pill(
         ));
         return;
     }
-    let col = if is_light_theme() {
-        Hsla::from(rgb(0x14_18_1F)).opacity(0.065 * a)
-    } else {
-        Hsla::from(rgb(0xFF_FF_FF)).opacity(0.11 * a)
-    };
-    fill_round_subpixel(window, r.x, r.y, r.w, r.h, r_pill, col);
+    if is_light_theme() {
+        let col = Hsla::from(rgb(0x14_18_1F)).opacity(0.065 * a);
+        fill_round_subpixel(window, r.x, r.y, r.w, r.h, r_pill, col);
+        return;
+    }
+    // Apple Dark Mode elevated neutral graphite selection cap with crisp subtle hairline.
+    let top = Hsla::from(rgb(0xFF_FF_FF)).opacity(0.18 * a);
+    let bot = Hsla::from(rgb(0xFF_FF_FF)).opacity(0.12 * a);
+    let rim = Hsla::from(rgb(0xFF_FF_FF)).opacity(0.13 * a);
+    window.paint_subpixel_quad(quad(
+        bounds(point(px(r.x), px(r.y)), size(px(r.w), px(r.h))),
+        Corners::all(px(r_pill)),
+        linear_gradient(
+            180.0,
+            linear_color_stop(top, 0.0),
+            linear_color_stop(bot, 1.0),
+        ),
+        Edges::all(px(0.8)),
+        rim,
+        BorderStyle::Solid,
+    ));
 }
 
-/// Paints the subtle specular shell of the `.lg-selection-lens` droplet only while sliding/dragging.
-pub fn paint_segmented_lens(
+/// Paints the liquid glass shell of the `.lg-selection-lens` droplet while sliding/dragging.
+/// When `has_gpu_refraction` is false (e.g. DWM non-DDA popovers), renders a self-contained
+/// luminous liquid-glass rim & meniscus so the droplet stays crisp instead of a faint grey smudge.
+pub fn paint_segmented_lens_styled(
     window: &mut Window,
     r: crate::geometry::Box4,
     _radius: f32,
     swell: f32,
     f: crate::interaction::Feedback,
     opacity: f32,
+    has_gpu_refraction: bool,
 ) {
     let swell = swell.clamp(0.0, 1.25);
     if swell <= 0.001 {
         return;
     }
     let (_, strength) = segmented_crossfade(swell);
+    let vis = (swell * strength * opacity).clamp(0.0, 1.0);
+    if vis <= 0.005 {
+        return;
+    }
     let r_pill = r.h * 0.5;
-    let elev = if is_light_theme() { 0.34 } else { 0.22 };
-    elevation(window, r, r_pill, (elev * swell * strength) * opacity);
-    let top_alpha = (0.03 * swell + 0.018 * f.hover) * strength * opacity;
-    let bot_alpha = (0.008 * swell + 0.006 * f.hover) * strength * opacity;
+    let light = is_light_theme();
+    let elev = if light { 0.34 } else { 0.24 };
+    elevation(window, r, r_pill, elev * vis);
+    if has_gpu_refraction {
+        let top_alpha = (0.03 * swell + 0.018 * f.hover) * strength * opacity;
+        let bot_alpha = (0.008 * swell + 0.006 * f.hover) * strength * opacity;
+        window.paint_subpixel_quad(quad(
+            bounds(point(px(r.x), px(r.y)), size(px(r.w), px(r.h))),
+            Corners::all(px(r_pill)),
+            linear_gradient(
+                150.0 + f.focus[0] * 35.0,
+                linear_color_stop(text(top_alpha.min(1.0)), 0.0),
+                linear_color_stop(text(bot_alpha.min(1.0)), 1.0),
+            ),
+            Edges::default(),
+            gpui::transparent_black(),
+            BorderStyle::Solid,
+        ));
+        return;
+    }
+    // High-clarity 2D Liquid Glass droplet fallback when no GPU refraction pass sits beneath it.
+    let (top_fill, bot_fill, rim, sheen) = if light {
+        (
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.64 * vis),
+            Hsla::from(rgb(0xF0_F5_FC)).opacity(0.28 * vis),
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.88 * vis),
+            0.52 * vis,
+        )
+    } else {
+        (
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.22 * vis),
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.07 * vis),
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.42 * vis),
+            0.26 * vis,
+        )
+    };
     window.paint_subpixel_quad(quad(
         bounds(point(px(r.x), px(r.y)), size(px(r.w), px(r.h))),
         Corners::all(px(r_pill)),
         linear_gradient(
-            150.0 + f.focus[0] * 35.0,
-            linear_color_stop(text(top_alpha.min(1.0)), 0.0),
-            linear_color_stop(text(bot_alpha.min(1.0)), 1.0),
+            155.0 + f.focus[0] * 28.0,
+            linear_color_stop(top_fill, 0.0),
+            linear_color_stop(bot_fill, 1.0),
         ),
-        Edges::default(),
-        gpui::transparent_black(),
+        Edges::all(px(1.0)),
+        rim,
         BorderStyle::Solid,
     ));
+    if r.w > 8.0 && r.h > 8.0 {
+        window.paint_subpixel_quad(quad(
+            bounds(
+                point(px(r.x + 1.0), px(r.y + 1.0)),
+                size(px((r.w - 2.0).max(0.0)), px((r.h - 2.0).max(0.0))),
+            ),
+            Corners::all(px((r_pill - 1.0).max(0.0))),
+            linear_gradient(
+                170.0 + f.focus[0] * 24.0,
+                linear_color_stop(Hsla::from(rgb(0xFF_FF_FF)).opacity(sheen), 0.0),
+                linear_color_stop(Hsla::from(rgb(0xFF_FF_FF)).opacity(0.0), 0.48),
+            ),
+            Edges::default(),
+            gpui::transparent_black(),
+            BorderStyle::Solid,
+        ));
+    }
+}
+
+/// Paints the subtle specular shell of the `.lg-selection-lens` droplet only while sliding/dragging.
+pub fn paint_segmented_lens(
+    window: &mut Window,
+    r: crate::geometry::Box4,
+    radius: f32,
+    swell: f32,
+    f: crate::interaction::Feedback,
+    opacity: f32,
+) {
+    paint_segmented_lens_styled(window, r, radius, swell, f, opacity, true);
 }
 
 /// Paints an integrated `.lg-stepper` capsule well and its left/right `-` / `+` buttons.
@@ -508,12 +621,9 @@ pub fn paint_stepper(
     } else if light {
         Hsla::from(rgb(0x14_18_1F)).opacity(0.058 * opacity)
     } else {
-        Hsla::from(rgb(0x09_0A_0D)).opacity(0.28 * opacity)
+        Hsla::from(rgb(0x00_00_00)).opacity(0.28 * opacity)
     };
     fill_round(window, well.x, well.y, well.w, well.h, r, step_bg);
-    if !light {
-        fill_round(window, well.x, well.y, well.w, well.h, r, text(0.07 * opacity));
-    }
     stroke_round(
         window,
         well.x,
@@ -525,7 +635,7 @@ pub fn paint_stepper(
         if clear {
             Hsla::from(rgb(0xFF_FF_FF)).opacity(0.28 * opacity)
         } else {
-            text((if light { 0.09 } else { 0.14 }) * opacity)
+            text((if light { 0.09 } else { 0.11 }) * opacity)
         },
     );
     for (b, f, sym) in [(minus_rect, minus_feedback, "−"), (plus_rect, plus_feedback, "+")] {
@@ -710,5 +820,29 @@ pub fn paint_choice_pill_with_arrow(
         ChoiceArrow::Up => chevron_vertical(window, x + w - 18.0, cy - 2.5 + 0.8 * press, true, arrow_col),
         ChoiceArrow::Right => chevron_horizontal(window, x + w - 16.0, cy - 4.0 + 0.6 * press, true, arrow_col),
         ChoiceArrow::Left => chevron_horizontal(window, x + w - 16.0, cy - 4.0 + 0.6 * press, false, arrow_col),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SegmentedLens;
+    use crate::geometry::Box4;
+
+    #[test]
+    fn clamp_horizontal_lens_reaches_outer_segment_centers() {
+        // Track holds 3 equal 54px slots across [100, 262]
+        let track = Box4::new(100.0, 20.0, 162.0, 28.0);
+        let slot_w = 54.0;
+        // Swollen lens (1.22x wide) centered on first slot (cx = 127) and last slot (cx = 235)
+        let left_raw = Box4::new(127.0 - 33.0, 14.0, 66.0, 40.0);
+        let right_raw = Box4::new(235.0 - 33.0, 14.0, 66.0, 40.0);
+
+        let left = SegmentedLens::clamp_horizontal_lens(left_raw, track, slot_w, 84.0, 278.0, 38.0);
+        let right = SegmentedLens::clamp_horizontal_lens(right_raw, track, slot_w, 84.0, 278.0, 38.0);
+
+        assert!((left.centre().0 - 127.0).abs() < 0.01);
+        assert!((right.centre().0 - 235.0).abs() < 0.01);
+        assert!(left.x >= 84.0 && right.right() <= 278.0);
+        assert!((left.h - 38.0).abs() < 0.01);
     }
 }

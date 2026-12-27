@@ -59,13 +59,13 @@ pub fn paint_menu_row(
     paint_icon: impl FnOnce(&mut Window, crate::geometry::Box4, Hsla),
 ) {
     let clear = is_clear_glass();
-    let red_hover = style.danger && f.hover > 0.05;
+    let danger_rgb = if is_light_theme() { 0xD7_28_20 } else { 0xFF_45_3A };
     if style.interactive {
         if style.danger && (f.hover > 0.01 || f.press > 0.01) {
-            let hover_bg = Hsla::from(rgb(0xFF3B30))
-                .opacity((0.12 * f.hover + 0.06 * f.press) * opacity);
-            let hover_rim = Hsla::from(rgb(0xFF3B30))
-                .opacity((0.36 * f.hover + 0.16 * f.press) * opacity);
+            let hover_bg = Hsla::from(rgb(danger_rgb))
+                .opacity((0.14 * f.hover + 0.07 * f.press) * opacity);
+            let hover_rim = Hsla::from(rgb(danger_rgb))
+                .opacity((0.38 * f.hover + 0.16 * f.press) * opacity);
             window.paint_quad(quad(
                 bounds(point(px(r.x), px(r.y)), size(px(r.w), px(r.h))),
                 Corners::all(px(style.radius)),
@@ -93,8 +93,8 @@ pub fn paint_menu_row(
         }
     }
     if style.icon_size > 0.0 {
-        let icon_col = if red_hover {
-            Hsla::from(rgb(0xFF3B30)).opacity((0.90 + 0.08 * f.hover) * opacity)
+        let icon_col = if style.danger {
+            Hsla::from(rgb(danger_rgb)).opacity((0.86 + 0.12 * f.hover) * opacity)
         } else if style.selected && style.trailing == MenuRowTrailing::Checkmark {
             accent_rgb(accent_hex, 0.95 * opacity)
         } else {
@@ -108,8 +108,8 @@ pub fn paint_menu_row(
         );
         paint_icon(window, icon_rect, icon_col);
     }
-    let label_col = if red_hover {
-        Hsla::from(rgb(0xFF3B30)).opacity((0.92 + 0.06 * f.hover) * opacity)
+    let label_col = if style.danger {
+        Hsla::from(rgb(danger_rgb)).opacity((0.92 + 0.06 * f.hover) * opacity)
     } else if style.selected {
         text(0.96 * opacity)
     } else {
@@ -288,11 +288,11 @@ pub fn paint_glass_input_selectable(
             Hsla::from(rgb(0xF3_F6_FB)).opacity(bot_a * opacity),
         )
     } else {
-        let a_top = if active { 0.16 } else { 0.09 };
-        let a_bot = if active { 0.10 } else { 0.05 };
+        let a_top = if active { 0.34 } else { 0.26 };
+        let a_bot = if active { 0.26 } else { 0.18 };
         (
-            Hsla::from(rgb(0x0A_0C_10)).opacity(a_top * 2.2 * opacity),
-            text(a_bot * opacity),
+            Hsla::from(rgb(0x00_00_00)).opacity(a_top * opacity),
+            Hsla::from(rgb(0x00_00_00)).opacity(a_bot * opacity),
         )
     };
     let border_col = if active {
@@ -410,18 +410,18 @@ pub fn paint_sidecar_glass_frame(
     }
     let (bg, rim, sheen_top) = match mode {
         crate::theme::ThemeMode::Light => (
-            Hsla::from(rgb(0xFA_FC_FF)).opacity(0.76 * a),
-            Hsla::from(rgb(0x00_00_00)).opacity(0.12 * a),
-            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.24 * a),
+            Hsla::from(rgb(0xF6_F9_FD)).opacity(0.60 * a),
+            Hsla::from(rgb(0x0F_17_2A)).opacity(0.13 * a),
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.28 * a),
         ),
         crate::theme::ThemeMode::Dark => (
-            Hsla::from(rgb(0x14_16_1C)).opacity(0.58 * a),
-            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.18 * a),
-            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.10 * a),
+            Hsla::from(rgb(0x1A_1C_22)).opacity(0.52 * a),
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.20 * a),
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.13 * a),
         ),
         crate::theme::ThemeMode::Clear => (
-            Hsla::from(rgb(0x12_14_1A)).opacity(0.32 * a),
-            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.22 * a),
+            Hsla::from(rgb(0x1B_1D_22)).opacity(0.32 * a),
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.24 * a),
             Hsla::from(rgb(0xFF_FF_FF)).opacity(0.12 * a),
         ),
     };
@@ -556,19 +556,19 @@ pub fn paint_toast_pill_at(
         )
     } else if is_clear_glass() {
         (
-            Hsla::from(rgb(0x18_1C_24)).opacity(0.74 * a),
-            Hsla::from(rgb(0x0E_11_17)).opacity(0.66 * a),
-            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.24 * a),
-            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.32 * a),
-            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.96 * a),
+            Hsla::from(rgb(0x1E_1E_22)).opacity(0.78 * a),
+            Hsla::from(rgb(0x16_16_19)).opacity(0.72 * a),
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.22 * a),
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.28 * a),
+            Hsla::from(rgb(0xF5_F5_F7)).opacity(0.96 * a),
         )
     } else {
         (
-            Hsla::from(rgb(0x20_23_2B)).opacity(0.94 * a),
-            Hsla::from(rgb(0x14_16_1C)).opacity(0.92 * a),
-            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.17 * a),
-            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.22 * a),
-            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.95 * a),
+            Hsla::from(rgb(0x26_26_2A)).opacity(0.95 * a),
+            Hsla::from(rgb(0x1C_1C_1F)).opacity(0.94 * a),
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.14 * a),
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.18 * a),
+            Hsla::from(rgb(0xF5_F5_F7)).opacity(0.96 * a),
         )
     };
 
@@ -733,17 +733,17 @@ pub fn paint_tooltip_pill_sized(
         )
     } else if is_clear_glass() {
         (
-            Hsla::from(rgb(0x16_1A_22)).opacity(0.78 * a),
-            Hsla::from(rgb(0x0D1016)).opacity(0.70 * a),
-            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.24 * a),
-            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.96 * a),
+            Hsla::from(rgb(0x1E_1E_22)).opacity(0.80 * a),
+            Hsla::from(rgb(0x16_16_19)).opacity(0.74 * a),
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.22 * a),
+            Hsla::from(rgb(0xF5_F5_F7)).opacity(0.96 * a),
         )
     } else {
         (
-            Hsla::from(rgb(0x20_23_2B)).opacity(0.94 * a),
-            Hsla::from(rgb(0x13_15_1B)).opacity(0.92 * a),
-            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.18 * a),
-            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.95 * a),
+            Hsla::from(rgb(0x26_26_2A)).opacity(0.95 * a),
+            Hsla::from(rgb(0x1C_1C_1F)).opacity(0.94 * a),
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.14 * a),
+            Hsla::from(rgb(0xF5_F5_F7)).opacity(0.96 * a),
         )
     };
 

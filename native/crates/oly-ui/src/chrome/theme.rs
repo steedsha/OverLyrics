@@ -2,8 +2,8 @@ use gpui::*;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// The body text colour (`--text` in the shipped stylesheet).
-pub const TEXT_HEX: u32 = 0xF4_F6_F8;
+/// The body text colour (Apple neutral off-white for dark surfaces).
+pub const TEXT_HEX: u32 = 0xF5_F5_F7;
 /// Light theme body text colour (crisp deep slate for sharp readability on frosted porcelain).
 pub const LIGHT_TEXT_HEX: u32 = 0x15_18_1E;
 /// The default UI accent colour (Liquid Blue).
@@ -85,9 +85,9 @@ pub fn lyric_text_rgb() -> u32 {
     if is_light_theme() { LIGHT_TEXT_HEX } else { TEXT_HEX }
 }
 
-/// Frosted panel surface colour (shallow dark in dark mode, bright snow-white in light mode).
+/// Frosted panel surface colour (neutral dark obsidian in dark mode, bright snow-white in light mode).
 pub fn themed_surface(alpha: f32) -> Hsla {
-    let hex = if is_light_theme() { 0xFA_FC_FF } else { 0x16_18_1D };
+    let hex = if is_light_theme() { 0xFA_FC_FF } else { 0x1C_1C_1F };
     Hsla::from(rgb(hex)).opacity(alpha)
 }
 
@@ -113,14 +113,16 @@ pub fn accent_rgb(hex: u32, alpha: f32) -> Hsla {
     Hsla::from(rgb(hex)).opacity(alpha)
 }
 
-/// High-contrast label for active segments: keep the active theme text colour in light mode
-/// so bright or custom accents never swallow the selected label, and crisp white in dark/glass mode.
-pub fn accent_contrast_text(_accent_hex: u32, alpha: f32) -> Hsla {
-    if is_light_theme() {
-        text(alpha.clamp(0.0, 1.0))
-    } else {
-        Hsla::from(rgb(0xFFFFFF)).opacity(alpha.clamp(0.0, 1.0))
-    }
+/// High-contrast label for accent-filled controls: chooses crisp white on saturated/dark
+/// accents (including default Liquid Blue `0x0A84FF` in Light mode) and switches to dark
+/// ink only when the accent colour itself has high perceived luminance.
+pub fn accent_contrast_text(accent_hex: u32, alpha: f32) -> Hsla {
+    let r = ((accent_hex >> 16) & 0xFF) as f32 / 255.0;
+    let g = ((accent_hex >> 8) & 0xFF) as f32 / 255.0;
+    let b = (accent_hex & 0xFF) as f32 / 255.0;
+    let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    let hex = if luma > 0.62 { LIGHT_TEXT_HEX } else { 0xFF_FF_FF };
+    Hsla::from(rgb(hex)).opacity(alpha.clamp(0.0, 1.0))
 }
 
 /// Brightens the default Liquid Blue accent on Dark and Clear glass so active segment labels
@@ -128,7 +130,7 @@ pub fn accent_contrast_text(_accent_hex: u32, alpha: f32) -> Hsla {
 #[inline]
 pub(super) fn segmented_accent_hex(accent_hex: u32) -> u32 {
     if !is_light_theme() && accent_hex == ACCENT_HEX {
-        0x40_9C_FF
+        0x4D_A6_FF
     } else {
         accent_hex
     }
@@ -154,4 +156,19 @@ pub fn segmented_crossfade(swell: f32) -> (f32, f32) {
 /// Smoothly keeps active segment labels crisp in the active accent colour across rest and glass states.
 pub fn segmented_active_text_blended(accent_hex: u32, _rest_alpha: f32, alpha: f32) -> Hsla {
     accent_rgb(segmented_accent_hex(accent_hex), alpha.clamp(0.0, 1.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ACCENT_HEX, accent_contrast_text, with_theme_mode};
+
+    #[test]
+    fn accent_contrast_text_uses_white_on_liquid_blue_even_in_light_mode() {
+        with_theme_mode(crate::theme::ThemeMode::Light, || {
+            let on_blue = accent_contrast_text(ACCENT_HEX, 0.98);
+            assert!(on_blue.l > 0.9, "blue button must get white text in light mode");
+            let on_yellow = accent_contrast_text(0xFF_EB_3B, 0.98);
+            assert!(on_yellow.l < 0.2, "very bright accent must get dark text");
+        });
+    }
 }

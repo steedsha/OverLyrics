@@ -471,6 +471,9 @@ impl LyricEditorView {
             }
             Hit::Export => self.trigger_export(),
             Hit::Save => self.save_to_local_store(cx),
+            Hit::WinMin => window.minimize_window(),
+            Hit::WinMax => window.zoom_window(),
+            Hit::WinClose => window.remove_window(),
 
             Hit::StageRow(i) => {
                 let now = Instant::now();

@@ -99,7 +99,7 @@ impl Render for DesktopVolumePopover {
         let track_fb = self.track_fb;
         let surf_a = self.host.motion.surface_alpha();
         let cont_a = self.host.motion.content_alpha();
-        let theme_mode = snap.display.theme_mode;
+        let theme_mode = snap.display.theme_mode.overlay_mode();
         let light_panel = theme_mode == ThemeMode::Light;
         let dda_enabled = self.host.dda_window && snap.display.desktop_refraction;
         let animating = just_configured
@@ -107,11 +107,15 @@ impl Render for DesktopVolumePopover {
             || fb_pending
             || self.dragging
             || self.panel_dragging;
+        let pop_r = crate::player::ui_v2::popover_radius_for_height(
+            card.h,
+            crate::player::ui_v2::POPOVER_RADIUS,
+        );
         let dda_frame = self.host.prepare_and_schedule(
             window,
             cx,
             card,
-            (card.h * 0.45).min(24.0),
+            pop_r,
             dda_enabled,
             oly_ui::glass::GlassRole::Popover,
             theme_mode.to_ui(),
@@ -137,7 +141,7 @@ impl Render for DesktopVolumePopover {
             .bg(gpui::transparent_black())
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key.as_str() == "escape" {
-                    this.bridge.mark_volume_closed();
+                    this.bridge.clear_volume_closed();
                     this.host.hide_window(window);
                     cx.stop_propagation();
                 }
@@ -204,7 +208,7 @@ impl Render for DesktopVolumePopover {
                                 window,
                                 dda_frame,
                                 card,
-                                8.0,
+                                pop_r,
                                 oly_ui::glass::GlassRole::Popover,
                                 theme_mode.to_ui(),
                                 surf_a,

@@ -26,11 +26,32 @@ pub const OVERLAY_PAD_X: f32 = 24.0;
 pub const OVERLAY_PAD_TOP: f32 = 16.0;
 pub const OVERLAY_PAD_BOT: f32 = 34.0;
 
+/// Unified Apple HIG concentric corner radii shared identically across Immersion,
+/// native DWM Glass (`HostBackdropBrush`), and experimental DDA refraction.
+pub const POPOVER_RADIUS: f32 = 18.0;
+pub const MAIN_POPOVER_RADIUS: f32 = 20.0;
+pub const DIALOG_RADIUS: f32 = 18.0;
+pub const TRAY_MENU_RADIUS: f32 = 16.0;
+
+/// Computes a height-clamped popover corner radius that stays concentric on compact cards.
+#[inline]
+pub fn popover_radius_for_height(h: f32, max_r: f32) -> f32 {
+    (h * 0.45).min(max_r)
+}
+
+/// Computes the unified Settings window/sheet corner radius matching `"窗口与面板圆角"`.
+#[inline]
+pub fn settings_corner_radius(corner_radius: f32) -> f32 {
+    corner_radius.clamp(14.0, 22.0)
+}
+
 #[derive(Clone, Copy)]
 pub struct OverlayGlassHandle {
     pub surface: CustomSurfaceHandle,
     pub snapshot: CustomSurfaceHandle,
     pub hook: PaintHook,
+    /// Logical size of the underlying texture when bucketed larger than the drawn rect.
+    pub backing_size: Option<(f32, f32)>,
 }
 
 /// Allocates or reuses a fixed-size D3D11 `GlassPanel` configured with the unified
@@ -69,6 +90,10 @@ pub fn ensure_overlay_glass(
     let panel = slot.as_mut()?;
     let mut spec = FigmaGlassSpec::for_role(role, theme_mode);
     spec.corner_radius = radius;
+    // Full-pill capsules must use the true Euclidean pill SDF so corners stay circular and never bulge.
+    if radius >= h * 0.45 {
+        spec.corner_smoothing = 0.0;
+    }
     spec.opacity = opacity.clamp(0.0, 1.0);
     panel.set_figma_glass(Some(spec), scale);
     panel.set_shape(
@@ -85,18 +110,89 @@ pub fn ensure_overlay_glass(
         surface: panel.surface(),
         snapshot: panel.snapshot(),
         hook: panel.hook(),
+        backing_size: None,
+    })
+}
+
+/// Allocates or reuses a bucketed `GlassPanel` overlay so width/height animations
+/// (e.g. `MoreDock`, `ModeBar`, `CompactSearch`) never reallocate D3D11 textures per frame.
+#[allow(clippy::too_many_arguments)]
+pub fn ensure_overlay_glass_bucketed(
+    slot: &mut Option<GlassPanel>,
+    window: &Window,
+    w: f32,
+    h: f32,
+    hint_w: f32,
+    hint_h: f32,
+    radius: f32,
+    scale: f32,
+    role: GlassRole,
+    theme_mode: UiThemeMode,
+    opacity: f32,
+) -> Option<OverlayGlassHandle> {
+    let need_pw = ((w + OVERLAY_PAD_X * 2.0) * scale).ceil().max(1.0) as u32;
+    let need_ph = ((h + OVERLAY_PAD_TOP + OVERLAY_PAD_BOT) * scale).ceil().max(1.0) as u32;
+    let alloc_pw = (((hint_w.max(w) + OVERLAY_PAD_X * 2.0) * scale).ceil().max(1.0) as u32)
+        .next_multiple_of(256);
+    let alloc_ph = (((hint_h.max(h) + OVERLAY_PAD_TOP + OVERLAY_PAD_BOT) * scale)
+        .ceil()
+        .max(1.0) as u32)
+        .next_multiple_of(128);
+
+    let needs_new = match slot {
+        Some(p) => {
+            let (cur_w, cur_h) = p.pixels();
+            cur_w < need_pw || cur_h < need_ph
+        }
+        None => true,
+    };
+    if needs_new {
+        if let Some(mut old) = slot.take() {
+            old.destroy(window);
+        }
+        let mat = Material::popover_clear();
+        if let Ok(panel) = GlassPanel::create(window, alloc_pw, alloc_ph, mat, scale as f64) {
+            *slot = Some(panel);
+        }
+    }
+
+    let panel = slot.as_mut()?;
+    let (cur_pw, cur_ph) = panel.pixels();
+    let mut spec = FigmaGlassSpec::for_role(role, theme_mode);
+    spec.corner_radius = radius;
+    if radius >= h * 0.45 {
+        spec.corner_smoothing = 0.0;
+    }
+    spec.opacity = opacity.clamp(0.0, 1.0);
+    panel.set_figma_glass(Some(spec), scale);
+    panel.set_shape(
+        GlassRect {
+            left: (OVERLAY_PAD_X * scale) as f64,
+            top: (OVERLAY_PAD_TOP * scale) as f64,
+            width: (w * scale) as f64,
+            height: (h * scale) as f64,
+        },
+        (radius * scale) as f64,
+    );
+
+    Some(OverlayGlassHandle {
+        surface: panel.surface(),
+        snapshot: panel.snapshot(),
+        hook: panel.hook(),
+        backing_size: Some((cur_pw as f32 / scale, cur_ph as f32 / scale)),
     })
 }
 
 /// Composites a `GlassPanel` overlay surface with its outer shadow padding.
 pub fn paint_overlay_glass(window: &mut Window, rect: Box4, handle: OverlayGlassHandle) {
+    let (bw, bh) = handle.backing_size.unwrap_or((
+        rect.w + OVERLAY_PAD_X * 2.0,
+        rect.h + OVERLAY_PAD_TOP + OVERLAY_PAD_BOT,
+    ));
     window.paint_custom_surface_with_scene(
         Bounds {
             origin: point(px(rect.x - OVERLAY_PAD_X), px(rect.y - OVERLAY_PAD_TOP)),
-            size: size(
-                px(rect.w + OVERLAY_PAD_X * 2.0),
-                px(rect.h + OVERLAY_PAD_TOP + OVERLAY_PAD_BOT),
-            ),
+            size: size(px(bw), px(bh)),
         },
         handle.surface,
         handle.snapshot,
@@ -196,6 +292,7 @@ pub fn ensure_window_glass_spec(
             surface: panel.surface(),
             snapshot: panel.snapshot(),
             hook: panel.hook(),
+            backing_size: None,
         },
         cur_pw as f32 / scale,
         cur_ph as f32 / scale,
@@ -274,6 +371,7 @@ pub fn ensure_pill_glass(
         surface: panel.surface(),
         snapshot: panel.snapshot(),
         hook: panel.hook(),
+        backing_size: None,
     })
 }
 
@@ -312,19 +410,19 @@ pub fn paint_embedded_dwm_card(
 
     let (tint, rim, sheen_top) = match theme_mode {
         UiThemeMode::Light => (
-            Hsla::from(rgb(0xF8_FA_FD)).opacity((if is_modal { 0.94 } else { 0.90 }) * a),
-            Hsla::from(rgb(0x0F_17_2A)).opacity(0.13 * a),
-            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.18 * a),
+            Hsla::from(rgb(0xF4_F7_FB)).opacity((if is_modal { 0.92 } else { 0.82 }) * a),
+            Hsla::from(rgb(0x0F_17_2A)).opacity(0.14 * a),
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.32 * a),
         ),
         UiThemeMode::Dark => (
-            Hsla::from(rgb(0x16_19_20)).opacity((if is_modal { 0.90 } else { 0.86 }) * a),
-            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.15 * a),
-            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.08 * a),
+            Hsla::from(rgb(0x1C_1E_24)).opacity((if is_modal { 0.86 } else { 0.66 }) * a),
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.20 * a),
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.13 * a),
         ),
         UiThemeMode::Clear => (
-            Hsla::from(rgb(0x14_17_1E)).opacity((if is_modal { 0.82 } else { 0.76 }) * a),
-            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.20 * a),
-            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.10 * a),
+            Hsla::from(rgb(0x1E_20_26)).opacity((if is_modal { 0.80 } else { 0.54 }) * a),
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.26 * a),
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.14 * a),
         ),
     };
     paint_frosted_shell(window, rect, radius, tint, rim, sheen_top);
@@ -348,19 +446,19 @@ pub fn paint_dwm_surface(
     let is_modal = role == GlassRole::Modal;
     let (tint, rim, sheen_top) = match theme_mode {
         UiThemeMode::Light => (
-            Hsla::from(rgb(0xF7_F9_FC)).opacity((if is_modal { 0.86 } else { 0.82 }) * a),
+            Hsla::from(rgb(0xF6_F9_FD)).opacity((if is_modal { 0.76 } else { 0.60 }) * a),
             Hsla::from(rgb(0x0F_17_2A)).opacity(0.13 * a),
-            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.14 * a),
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.26 * a),
         ),
         UiThemeMode::Dark => (
-            Hsla::from(rgb(0x14_16_1C)).opacity((if is_modal { 0.66 } else { 0.58 }) * a),
-            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.16 * a),
-            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.08 * a),
+            Hsla::from(rgb(0x1A_1C_22)).opacity((if is_modal { 0.72 } else { 0.52 }) * a),
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.20 * a),
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.13 * a),
         ),
         UiThemeMode::Clear => (
-            Hsla::from(rgb(0x14_18_20)).opacity((if is_modal { 0.44 } else { 0.36 }) * a),
-            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.22 * a),
-            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.10 * a),
+            Hsla::from(rgb(0x1B_1D_22)).opacity((if is_modal { 0.46 } else { 0.32 }) * a),
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.24 * a),
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.12 * a),
         ),
     };
     paint_frosted_shell(window, rect, radius, tint, rim, sheen_top);

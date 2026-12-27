@@ -1,0 +1,1890 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>OverLyrics — 桌面歌词 & 壁纸模式 统一液态玻璃胶囊设计 Demo</title>
+<style>
+  :root {
+    --accent: #007AFF;
+    --accent-soft: rgba(0, 122, 255, 0.14);
+    --accent-border: rgba(0, 122, 255, 0.45);
+    --spring: cubic-bezier(0.22, 1, 0.36, 1);
+    --glass-bg: rgba(246, 248, 252, 0.86);
+    --glass-bg-hover: rgba(20, 24, 31, 0.065);
+    --glass-bg-active: rgba(20, 24, 31, 0.09);
+    --glass-rim: rgba(15, 23, 42, 0.12);
+    --glass-sheen: rgba(255, 255, 255, 0.65);
+    --glass-shadow: 0 12px 32px rgba(0, 0, 0, 0.22), 0 2px 6px rgba(0, 0, 0, 0.10);
+    --well-bg: rgba(20, 24, 31, 0.065);
+    --well-rim: rgba(255, 255, 255, 0.72);
+    --seg-pill-bg: rgba(255, 255, 255, 0.92);
+    --seg-pill-shadow: 0 2px 8px rgba(0, 0, 0, 0.10), 0 0.5px 1px rgba(0, 0, 0, 0.08);
+    --fg: rgba(15, 23, 42, 0.92);
+    --fg-sub: rgba(15, 23, 42, 0.56);
+    --fg-muted: rgba(15, 23, 42, 0.40);
+    --div: rgba(15, 23, 42, 0.11);
+    --blue-tag: #007AFF;
+    --green-tag: #15803D;
+    --input-bg: rgba(15, 23, 42, 0.055);
+  }
+
+  [data-theme="dark"] {
+    --accent: #3898FF;
+    --accent-soft: rgba(56, 152, 255, 0.22);
+    --accent-border: rgba(56, 152, 255, 0.55);
+    --glass-bg: rgba(30, 31, 36, 0.84);
+    --glass-bg-hover: rgba(255, 255, 255, 0.10);
+    --glass-bg-active: rgba(255, 255, 255, 0.16);
+    --glass-rim: rgba(255, 255, 255, 0.16);
+    --glass-sheen: rgba(255, 255, 255, 0.10);
+    --glass-shadow: 0 14px 36px rgba(0, 0, 0, 0.46), 0 2px 8px rgba(0, 0, 0, 0.26);
+    --well-bg: rgba(0, 0, 0, 0.30);
+    --well-rim: rgba(255, 255, 255, 0.09);
+    --seg-pill-bg: rgba(255, 255, 255, 0.16);
+    --seg-pill-shadow: 0 2px 10px rgba(0, 0, 0, 0.30);
+    --fg: rgba(255, 255, 255, 0.94);
+    --fg-sub: rgba(255, 255, 255, 0.62);
+    --fg-muted: rgba(255, 255, 255, 0.44);
+    --div: rgba(255, 255, 255, 0.12);
+    --blue-tag: #60A5FA;
+    --green-tag: #4ADE80;
+    --input-bg: rgba(255, 255, 255, 0.08);
+  }
+
+  [data-theme="clear"] {
+    --accent: #4DA3FF;
+    --accent-soft: rgba(77, 163, 255, 0.24);
+    --accent-border: rgba(255, 255, 255, 0.36);
+    --glass-bg: rgba(28, 30, 38, 0.46);
+    --glass-bg-hover: rgba(255, 255, 255, 0.13);
+    --glass-bg-active: rgba(255, 255, 255, 0.20);
+    --glass-rim: rgba(255, 255, 255, 0.28);
+    --glass-sheen: rgba(255, 255, 255, 0.18);
+    --glass-shadow: 0 16px 40px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+    --well-bg: rgba(255, 255, 255, 0.10);
+    --well-rim: rgba(255, 255, 255, 0.22);
+    --seg-pill-bg: rgba(255, 255, 255, 0.22);
+    --seg-pill-shadow: 0 2px 10px rgba(0, 0, 0, 0.24);
+    --fg: rgba(255, 255, 255, 0.96);
+    --fg-sub: rgba(255, 255, 255, 0.72);
+    --fg-muted: rgba(255, 255, 255, 0.50);
+    --div: rgba(255, 255, 255, 0.18);
+    --blue-tag: #7CC4FF;
+    --green-tag: #6EE7B7;
+    --input-bg: rgba(255, 255, 255, 0.12);
+  }
+
+  * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+    background: #0d1117;
+    color: #e6edf3;
+    display: flex;
+    flex-direction: column;
+  }
+
+  /* Top Demo Control Bar */
+  .demo-header {
+    position: sticky;
+    top: 0;
+    z-index: 100;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 12px 24px;
+    background: rgba(13, 17, 23, 0.88);
+    backdrop-filter: blur(18px);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    flex-wrap: wrap;
+  }
+  .demo-brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .demo-brand h1 {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 650;
+    letter-spacing: -0.01em;
+    color: #fff;
+  }
+  .demo-brand span {
+    font-size: 11px;
+    padding: 2px 8px;
+    border-radius: 99px;
+    background: rgba(0, 122, 255, 0.18);
+    color: #60A5FA;
+    font-weight: 600;
+  }
+  .demo-controls {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .demo-tabs {
+    display: flex;
+    background: rgba(255, 255, 255, 0.07);
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    padding: 3px;
+    border-radius: 99px;
+    gap: 2px;
+  }
+  .demo-tab {
+    border: none;
+    background: transparent;
+    color: rgba(255, 255, 255, 0.68);
+    font-size: 12px;
+    font-weight: 550;
+    padding: 5px 14px;
+    border-radius: 99px;
+    cursor: pointer;
+    transition: all 0.22s var(--spring);
+  }
+  .demo-tab.active {
+    background: #fff;
+    color: #111827;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+  }
+  .demo-tab:hover:not(.active) {
+    color: #fff;
+    background: rgba(255, 255, 255, 0.08);
+  }
+
+  /* Main Stage */
+  .stage-wrap {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    padding: 20px 24px 32px;
+    gap: 20px;
+    max-width: 1320px;
+    width: 100%;
+    margin: 0 auto;
+  }
+
+  .scene {
+    display: none;
+    flex-direction: column;
+    gap: 16px;
+  }
+  .scene.active { display: flex; }
+
+  .canvas-frame {
+    position: relative;
+    width: 100%;
+    height: 540px;
+    border-radius: 22px;
+    overflow: hidden;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+  }
+
+  /* Desktop Scene Backdrop */
+  .desktop-bg {
+    background:
+      radial-gradient(circle at 22% 28%, rgba(46, 134, 171, 0.52), transparent 46%),
+      radial-gradient(circle at 78% 68%, rgba(28, 78, 96, 0.68), transparent 52%),
+      radial-gradient(circle at 52% 16%, rgba(16, 44, 62, 0.90), transparent 60%),
+      linear-gradient(145deg, #0b1822 0%, #102430 42%, #09131a 100%);
+  }
+  .desktop-bg::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background:
+      linear-gradient(180deg, rgba(255,255,255,0.03) 0%, transparent 18%),
+      repeating-linear-gradient(90deg, rgba(255,255,255,0.015) 0 1px, transparent 1px 120px);
+    pointer-events: none;
+  }
+  /* Simulated light desktop app window behind desktop lyrics */
+  .mock-app-window {
+    position: absolute;
+    left: 44px;
+    top: 38px;
+    width: 390px;
+    height: 250px;
+    border-radius: 14px;
+    background: rgba(248, 250, 252, 0.94);
+    box-shadow: 0 18px 42px rgba(0, 0, 0, 0.34);
+    padding: 14px 16px;
+    color: #1e293b;
+    pointer-events: none;
+    opacity: 0.92;
+  }
+  .mock-app-dots { display: flex; gap: 6px; margin-bottom: 14px; }
+  .mock-app-dots i { width: 9px; height: 9px; border-radius: 50%; display: block; background: #cbd5e1; }
+  .mock-app-line { height: 10px; border-radius: 5px; background: #e2e8f0; margin-bottom: 10px; }
+  .mock-app-line.w70 { width: 70%; }
+  .mock-app-line.w90 { width: 90%; }
+  .mock-app-line.w50 { width: 50%; }
+
+  /* Simulated Windows Taskbar */
+  .mock-taskbar {
+    position: absolute;
+    left: 0; right: 0; bottom: 0;
+    height: 44px;
+    background: rgba(18, 22, 28, 0.78);
+    backdrop-filter: blur(22px);
+    border-top: 1px solid rgba(255, 255, 255, 0.10);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    padding: 0 18px;
+    z-index: 20;
+  }
+  .tb-icon {
+    width: 26px; height: 26px; border-radius: 7px;
+    background: rgba(255,255,255,0.12);
+    border: 1px solid rgba(255,255,255,0.08);
+  }
+  .tb-icon.accent { background: linear-gradient(135deg, #38bdf8, #2563eb); }
+  .tb-lyric-slot {
+    position: absolute;
+    right: 18px;
+    height: 32px;
+    padding: 0 12px;
+    border-radius: 8px;
+    display: none;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+    transition: background 0.18s;
+  }
+  .tb-lyric-slot.show { display: flex; }
+  .tb-lyric-slot:hover { background: rgba(255, 255, 255, 0.10); }
+  .tb-lyric-slot .t1 { font-size: 12px; font-weight: 600; color: #fff; }
+  .tb-lyric-slot .t2 { font-size: 10.5px; color: rgba(255,255,255,0.58); }
+
+  /* Desktop Lyrics Overlay Widget */
+  .dl-widget {
+    position: absolute;
+    left: 50%;
+    top: 40%;
+    transform: translate(-50%, -50%);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    z-index: 30;
+    transition: all 0.32s var(--spring);
+  }
+  .dl-widget.vertical {
+    flex-direction: row;
+    top: 46%;
+    gap: 18px;
+  }
+  .dl-widget.taskbar-mode {
+    display: none;
+  }
+  .dl-lyric-box {
+    padding: 14px 28px;
+    border-radius: 20px;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    text-align: center;
+    transition: all 0.26s var(--spring);
+    min-width: 520px;
+  }
+  .dl-widget.vertical .dl-lyric-box {
+    min-width: 110px;
+    min-height: 300px;
+    padding: 20px 18px;
+    display: flex;
+    flex-direction: row-reverse;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+  }
+  .dl-main-line {
+    font-weight: 760;
+    letter-spacing: -0.02em;
+    line-height: 1.24;
+    text-shadow: 0 2px 14px rgba(0, 0, 0, 0.45);
+    white-space: nowrap;
+  }
+  .dl-widget.vertical .dl-main-line {
+    writing-mode: vertical-rl;
+    text-orientation: upright;
+    letter-spacing: 0.08em;
+    line-height: 1.25;
+  }
+  .dl-main-line .sung {
+    opacity: 1;
+  }
+  .dl-main-line .unsung {
+    opacity: 0.42;
+  }
+  .dl-trans-line {
+    margin-top: 4px;
+    font-weight: 520;
+    opacity: 0.78;
+    text-shadow: 0 1px 10px rgba(0, 0, 0, 0.42);
+  }
+  .dl-widget.vertical .dl-trans-line {
+    writing-mode: vertical-rl;
+    margin-top: 0;
+  }
+  .dl-sub-line {
+    margin-top: 6px;
+    opacity: 0.46;
+    font-weight: 600;
+    text-shadow: 0 1px 8px rgba(0, 0, 0, 0.35);
+  }
+  .dl-widget.vertical .dl-sub-line {
+    writing-mode: vertical-rl;
+    margin-top: 0;
+  }
+
+  /* Unified Liquid Glass Capsule Primitive */
+  .lg-capsule {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    background: var(--glass-bg);
+    backdrop-filter: blur(26px) saturate(1.75);
+    -webkit-backdrop-filter: blur(26px) saturate(1.75);
+    border: 1px solid var(--glass-rim);
+    box-shadow: var(--glass-shadow);
+    color: var(--fg);
+    border-radius: 999px;
+    transition: width 0.34s var(--spring), height 0.28s var(--spring), transform 0.28s var(--spring), opacity 0.22s ease, background 0.22s ease;
+  }
+  .lg-capsule::before {
+    content: "";
+    position: absolute;
+    inset: 1px;
+    border-radius: inherit;
+    background: linear-gradient(180deg, var(--glass-sheen) 0%, transparent 42%);
+    pointer-events: none;
+  }
+  .lg-card {
+    border-radius: 20px;
+  }
+
+  /* Icon buttons inside capsules */
+  .ic-btn {
+    position: relative;
+    z-index: 1;
+    border: none;
+    background: transparent;
+    color: var(--fg);
+    width: 34px;
+    height: 34px;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: background 0.16s ease, color 0.16s ease, transform 0.16s var(--spring);
+    padding: 0;
+    flex-shrink: 0;
+  }
+  .ic-btn:hover { background: var(--glass-bg-hover); }
+  .ic-btn:active { transform: scale(0.92); }
+  .ic-btn.active { color: var(--accent); background: var(--accent-soft); }
+  .ic-btn.danger:hover { color: #FF453A; background: rgba(255, 69, 58, 0.14); }
+  .ic-btn svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+  .ic-btn.sm { width: 28px; height: 28px; }
+  .ic-btn.sm svg { width: 14px; height: 14px; }
+
+  .v-div {
+    width: 1px;
+    height: 18px;
+    background: var(--div);
+    margin: 0 5px;
+    flex-shrink: 0;
+    position: relative;
+    z-index: 1;
+  }
+
+  /* Toolbar Capsule */
+  .toolbar-pill {
+    height: 40px;
+    padding: 0 6px;
+    gap: 2px;
+  }
+
+  /* Concentric Morphing Dock (Shared by Main Window, Desktop Lyrics & Wallpaper Mode!) */
+  .dock-anchor-wrap {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+  }
+  .more-dock {
+    padding: 4px 6px;
+    gap: 2px;
+    min-height: 46px;
+    opacity: 0;
+    transform: translateY(-6px) scale(0.94);
+    pointer-events: none;
+    transition: opacity 0.22s ease, transform 0.30s var(--spring), padding 0.25s var(--spring);
+  }
+  .more-dock.open {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    pointer-events: auto;
+  }
+  .more-dock.h-54 { height: 54px; }
+  .more-dock.h-46 { height: 46px; }
+  .more-dock.h-62 { height: 62px; }
+
+  /* Root / Brand Tile inside MoreDock */
+  .dock-tile {
+    position: relative;
+    z-index: 1;
+    border: none;
+    background: transparent;
+    color: var(--fg);
+    min-width: 56px;
+    height: 46px;
+    padding: 4px 6px;
+    border-radius: 22px;
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    cursor: pointer;
+    transition: background 0.16s ease, color 0.16s ease, transform 0.16s var(--spring);
+  }
+  .dock-tile:hover { background: var(--glass-bg-hover); }
+  .dock-tile:active { transform: scale(0.95); }
+  .dock-tile.active { background: var(--glass-bg-active); color: var(--accent); }
+  .dock-tile.danger:hover { color: #FF453A; background: rgba(255, 69, 58, 0.12); }
+  .dock-tile svg { width: 17px; height: 17px; stroke: currentColor; fill: none; stroke-width: 1.85; stroke-linecap: round; stroke-linejoin: round; }
+  .dock-tile .lbl { font-size: 10.5px; font-weight: 560; line-height: 1.1; }
+  .dock-tile .sub { font-size: 8.5px; color: var(--fg-muted); line-height: 1; }
+  .dock-tile.active .sub { color: var(--accent); opacity: 0.85; }
+
+  /* Lyric Source Brand Tile (matches Main Window MoreDockPage::Lyrics) */
+  .src-tile {
+    position: relative;
+    z-index: 1;
+    border: none;
+    background: transparent;
+    color: var(--fg);
+    width: 56px;
+    height: 54px;
+    border-radius: 22px;
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    cursor: pointer;
+    transition: background 0.16s ease, transform 0.16s var(--spring);
+  }
+  .src-tile:hover { background: var(--glass-bg-hover); }
+  .src-tile.selected { background: var(--glass-bg-active); }
+  .brand-sq {
+    width: 22px; height: 22px; border-radius: 6.5px;
+    display: flex; align-items: center; justify-content: center;
+    color: #fff; font-size: 11px; font-weight: 750;
+    box-shadow: inset 0 0 0 0.6px rgba(255,255,255,0.28);
+  }
+  .src-tile .name { font-size: 10px; font-weight: 560; line-height: 1.1; color: var(--fg); }
+  .src-tile.selected .name { color: var(--accent); font-weight: 650; }
+  .src-tile .caps { font-size: 8.5px; font-weight: 600; line-height: 1; display: flex; gap: 1.5px; }
+  .c-blue { color: var(--blue-tag); }
+  .c-green { color: var(--green-tag); }
+  .c-accent { color: var(--accent); }
+  .c-dot { color: var(--fg-muted); }
+
+  /* AI Translate Pill */
+  .ai-pill {
+    position: relative;
+    z-index: 1;
+    border: none;
+    height: 30px;
+    padding: 0 10px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 620;
+    cursor: pointer;
+    background: var(--accent-soft);
+    color: var(--accent);
+    transition: all 0.18s var(--spring);
+    margin-right: 4px;
+  }
+  .ai-pill.on {
+    background: var(--accent);
+    color: #fff;
+  }
+
+  /* Inline SegmentedLens Control */
+  .seg-well {
+    position: relative;
+    z-index: 1;
+    display: inline-flex;
+    align-items: center;
+    height: 32px;
+    padding: 2px;
+    border-radius: 999px;
+    background: var(--well-bg);
+    border: 0.85px solid var(--well-rim);
+  }
+  .seg-thumb {
+    position: absolute;
+    top: 2px;
+    bottom: 2px;
+    border-radius: 999px;
+    background: var(--seg-pill-bg);
+    box-shadow: var(--seg-pill-shadow);
+    transition: left 0.28s var(--spring), width 0.28s var(--spring), transform 0.2s var(--spring);
+    pointer-events: none;
+  }
+  .seg-opt {
+    position: relative;
+    z-index: 1;
+    border: none;
+    background: transparent;
+    color: var(--fg-sub);
+    font-size: 11.5px;
+    font-weight: 540;
+    padding: 0 12px;
+    height: 28px;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: color 0.16s ease;
+    white-space: nowrap;
+  }
+  .seg-opt.active { color: var(--accent); font-weight: 640; }
+  .seg-opt.compact { padding: 0 9px; font-size: 11px; }
+
+  /* Inline Stepper Well */
+  .stepper-well {
+    position: relative;
+    z-index: 1;
+    display: inline-flex;
+    align-items: center;
+    height: 32px;
+    padding: 2px;
+    border-radius: 999px;
+    background: var(--well-bg);
+    border: 0.85px solid var(--well-rim);
+    gap: 2px;
+  }
+  .step-btn {
+    border: none;
+    background: var(--seg-pill-bg);
+    color: var(--fg);
+    width: 26px;
+    height: 26px;
+    border-radius: 999px;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.08);
+    transition: transform 0.14s var(--spring);
+  }
+  .step-btn:active { transform: scale(0.90); }
+  .step-val {
+    min-width: 52px;
+    text-align: center;
+    font-size: 11.5px;
+    font-weight: 620;
+    color: var(--fg);
+    cursor: pointer;
+    padding: 0 6px;
+  }
+  .step-val.nonzero { color: var(--accent); }
+
+  /* Mini Pill Toggle (e.g. 动态 / 长句滚动) */
+  .pill-toggle {
+    position: relative;
+    z-index: 1;
+    border: 0.85px solid transparent;
+    background: transparent;
+    color: var(--fg-sub);
+    height: 30px;
+    padding: 0 11px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 560;
+    cursor: pointer;
+    transition: all 0.18s var(--spring);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+  }
+  .pill-toggle:hover { background: var(--glass-bg-hover); color: var(--fg); }
+  .pill-toggle.on {
+    background: var(--accent-soft);
+    border-color: var(--accent-border);
+    color: var(--accent);
+    font-weight: 620;
+  }
+
+  /* Color Swatch Trigger + Floating Swatch Pill */
+  .color-trigger {
+    position: relative;
+    z-index: 1;
+    border: 0.85px solid var(--div);
+    background: var(--well-bg);
+    height: 30px;
+    padding: 0 9px 0 6px;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+    color: var(--fg);
+    font-size: 11px;
+    font-weight: 560;
+  }
+  .color-dot {
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    border: 1.5px solid rgba(255,255,255,0.85);
+    box-shadow: 0 1px 4px rgba(0,0,0,0.28);
+  }
+  .swatch-pill {
+    padding: 5px 8px;
+    gap: 6px;
+    height: 40px;
+    display: none;
+    animation: popIn 0.22s var(--spring);
+  }
+  .swatch-pill.open { display: inline-flex; }
+  .swatch-btn {
+    position: relative;
+    z-index: 1;
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    border: 2px solid rgba(255,255,255,0.75);
+    cursor: pointer;
+    transition: transform 0.18s var(--spring), box-shadow 0.18s ease;
+    box-shadow: 0 2px 6px rgba(0,0,0,0.22);
+  }
+  .swatch-btn:hover { transform: scale(1.14); }
+  .swatch-btn.active { box-shadow: 0 0 0 2.5px var(--accent), 0 2px 8px rgba(0,0,0,0.25); transform: scale(1.08); }
+
+  /* Compact Search Capsule (46px pill -> grows when results appear) */
+  .search-capsule {
+    width: 356px;
+    flex-direction: column;
+    align-items: stretch;
+    padding: 6px;
+    border-radius: 23px;
+    display: none;
+    animation: popIn 0.24s var(--spring);
+  }
+  .search-capsule.open { display: flex; }
+  .search-capsule.has-results { border-radius: 20px; }
+  .search-row {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .search-input {
+    flex: 1;
+    height: 32px;
+    border-radius: 999px;
+    border: 1px solid var(--div);
+    background: var(--input-bg);
+    color: var(--fg);
+    padding: 0 12px;
+    font-size: 12px;
+    outline: none;
+  }
+  .search-input:focus { border-color: var(--accent); }
+  .search-go {
+    height: 32px;
+    padding: 0 14px;
+    border-radius: 999px;
+    border: none;
+    background: var(--accent);
+    color: #fff;
+    font-size: 11.5px;
+    font-weight: 620;
+    cursor: pointer;
+  }
+  .search-results {
+    position: relative;
+    z-index: 1;
+    margin-top: 6px;
+    padding-top: 6px;
+    border-top: 1px solid var(--div);
+    display: none;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .search-capsule.has-results .search-results { display: flex; }
+  .sr-row {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 6px 8px;
+    border-radius: 13px;
+    cursor: pointer;
+    transition: background 0.14s;
+  }
+  .sr-row:hover { background: var(--glass-bg-hover); }
+  .sr-meta { flex: 1; min-width: 0; }
+  .sr-title { font-size: 12px; font-weight: 620; color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sr-sub { font-size: 10.5px; color: var(--fg-sub); }
+  .sr-cap { font-size: 9.5px; font-weight: 620; }
+
+  /* Volume Pill */
+  .vol-pill {
+    width: 244px;
+    padding: 10px 12px;
+    border-radius: 20px;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 7px;
+    display: none;
+    animation: popIn 0.22s var(--spring);
+  }
+  .vol-pill.open { display: flex; }
+  .vol-track {
+    position: relative;
+    z-index: 1;
+    height: 30px;
+    border-radius: 999px;
+    background: var(--well-bg);
+    border: 0.85px solid var(--well-rim);
+    overflow: hidden;
+    cursor: ew-resize;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 11px;
+  }
+  .vol-fill {
+    position: absolute;
+    left: 0; top: 0; bottom: 0;
+    background: var(--accent);
+    border-radius: 999px;
+    transition: width 0.08s linear;
+  }
+  .vol-track span {
+    position: relative;
+    z-index: 2;
+    font-size: 11.5px;
+    font-weight: 650;
+  }
+
+  /* ==================== WALLPAPER SCENE ==================== */
+  .wallpaper-bg {
+    background:
+      radial-gradient(circle at 26% 42%, rgba(28, 128, 122, 0.56), transparent 52%),
+      radial-gradient(circle at 75% 32%, rgba(20, 56, 78, 0.85), transparent 56%),
+      radial-gradient(circle at 60% 82%, rgba(12, 26, 36, 0.95), transparent 58%),
+      linear-gradient(135deg, #09171e 0%, #102a34 46%, #071016 100%);
+  }
+  .wp-layout {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 56px;
+    padding: 40px 64px 56px;
+    transition: all 0.4s var(--spring);
+  }
+  .wp-cover-col {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 14px;
+    transition: all 0.4s var(--spring);
+  }
+  .wp-cover-col.hidden-cover {
+    width: 0;
+    opacity: 0;
+    transform: translateX(-40px) scale(0.92);
+    overflow: hidden;
+    margin-right: -56px;
+  }
+  .wp-art {
+    width: 256px;
+    height: 256px;
+    border-radius: 18px;
+    position: relative;
+    overflow: hidden;
+    background:
+      radial-gradient(circle at 65% 28%, rgba(120, 224, 210, 0.65), transparent 45%),
+      linear-gradient(145deg, #1b4958 0%, #0d2430 55%, #07131a 100%);
+    box-shadow: 0 22px 54px rgba(0, 0, 0, 0.52);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    transition: all 0.42s var(--spring);
+  }
+  .wp-art.fusion {
+    border-radius: 26px;
+    box-shadow: 0 0 70px rgba(45, 190, 175, 0.32), 0 24px 60px rgba(0, 0, 0, 0.45);
+    -webkit-mask-image: radial-gradient(ellipse 84% 84% at 50% 48%, #000 58%, transparent 100%);
+    mask-image: radial-gradient(ellipse 84% 84% at 50% 48%, #000 58%, transparent 100%);
+  }
+  .wp-art.motion::after {
+    content: "";
+    position: absolute;
+    inset: -30%;
+    background: conic-gradient(from 0deg, transparent 0%, rgba(125, 232, 216, 0.24) 22%, transparent 45%, rgba(56, 189, 248, 0.22) 70%, transparent 100%);
+    animation: slowSpin 11s linear infinite;
+  }
+  @keyframes slowSpin { to { transform: rotate(360deg); } }
+  .wp-art-label {
+    position: absolute;
+    left: 16px;
+    bottom: 14px;
+    right: 16px;
+    z-index: 2;
+  }
+  .wp-art-label .badge {
+    display: inline-block;
+    font-size: 9.5px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    padding: 2px 7px;
+    border-radius: 5px;
+    background: rgba(0,0,0,0.42);
+    color: rgba(255,255,255,0.85);
+    margin-bottom: 6px;
+  }
+  .wp-meta h2 { margin: 0; font-size: 18px; font-weight: 700; color: #fff; }
+  .wp-meta p { margin: 3px 0 0; font-size: 13px; color: rgba(255,255,255,0.62); }
+
+  .wp-lyrics-col {
+    flex: 1;
+    max-width: 540px;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+  .wp-lyric-past { font-size: 23px; font-weight: 700; color: rgba(255,255,255,0.28); filter: blur(0.6px); }
+  .wp-lyric-now { font-size: 31px; font-weight: 800; color: #fff; line-height: 1.22; letter-spacing: -0.02em; }
+  .wp-lyric-now .dim { color: rgba(255,255,255,0.42); }
+  .wp-lyric-trans { font-size: 16px; font-weight: 540; color: rgba(255,255,255,0.70); margin-top: -10px; }
+  .wp-lyric-next { font-size: 23px; font-weight: 700; color: rgba(255,255,255,0.36); }
+
+  /* Wallpaper Floating Dynamic Capsule Bar */
+  .wp-bar-anchor {
+    position: absolute;
+    left: 44px;
+    top: 26px;
+    z-index: 40;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+  }
+  .wp-control-capsule {
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    cursor: pointer;
+    width: 124px;
+    height: 12px;
+    padding: 0;
+  }
+  .wp-control-capsule.expanded {
+    width: 274px;
+    height: 60px;
+    padding: 6px 12px 9px;
+    cursor: default;
+  }
+  .wp-collapsed-bar {
+    position: absolute;
+    inset: 2px;
+    border-radius: 999px;
+    overflow: hidden;
+    transition: opacity 0.18s ease;
+  }
+  .wp-control-capsule.expanded .wp-collapsed-bar { opacity: 0; pointer-events: none; }
+  .wp-collapsed-fill {
+    width: 42%;
+    height: 100%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, rgba(0,122,255,0.68), #007AFF);
+    box-shadow: 0 0 10px rgba(0, 122, 255, 0.65);
+  }
+  .wp-expanded-body {
+    position: relative;
+    z-index: 1;
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    opacity: 0;
+    transform: scale(0.88);
+    pointer-events: none;
+    transition: opacity 0.22s ease 0.06s, transform 0.28s var(--spring) 0.04s;
+  }
+  .wp-control-capsule.expanded .wp-expanded-body {
+    opacity: 1;
+    transform: scale(1);
+    pointer-events: auto;
+  }
+  .wp-btn-row {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .wp-rail {
+    width: 92%;
+    height: 5px;
+    border-radius: 999px;
+    background: var(--well-bg);
+    overflow: hidden;
+    cursor: pointer;
+  }
+  .wp-rail-fill {
+    width: 42%;
+    height: 100%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, rgba(0,122,255,0.75), var(--accent));
+  }
+
+  /* Comparison / Unified Architecture Strip */
+  .compare-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 14px;
+  }
+  .compare-card {
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 16px;
+    padding: 16px 18px;
+  }
+  .compare-card h3 {
+    margin: 0 0 6px;
+    font-size: 13.5px;
+    font-weight: 650;
+    color: #fff;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .compare-card h3 em {
+    font-style: normal;
+    font-size: 10.5px;
+    font-weight: 600;
+    color: #60A5FA;
+    background: rgba(56, 152, 255, 0.14);
+    padding: 2px 8px;
+    border-radius: 99px;
+  }
+  .compare-card p {
+    margin: 0 0 10px;
+    font-size: 12px;
+    line-height: 1.55;
+    color: rgba(255, 255, 255, 0.64);
+  }
+  .compare-list {
+    margin: 0;
+    padding-left: 16px;
+    font-size: 11.5px;
+    line-height: 1.65;
+    color: rgba(255, 255, 255, 0.80);
+  }
+  .hint-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    color: rgba(255, 255, 255, 0.60);
+    padding: 0 4px;
+  }
+  .hint-bar strong { color: #fff; font-weight: 600; }
+
+  @keyframes popIn {
+    from { opacity: 0; transform: translateY(-5px) scale(0.95); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+  }
+
+  /* Toast */
+  .demo-toast {
+    position: fixed;
+    left: 50%;
+    bottom: 24px;
+    transform: translateX(-50%) translateY(16px);
+    padding: 8px 16px;
+    border-radius: 999px;
+    background: var(--glass-bg);
+    backdrop-filter: blur(22px);
+    border: 1px solid var(--glass-rim);
+    color: var(--fg);
+    font-size: 12px;
+    font-weight: 580;
+    box-shadow: var(--glass-shadow);
+    opacity: 0;
+    pointer-events: none;
+    transition: all 0.25s var(--spring);
+    z-index: 200;
+  }
+  .demo-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+  @media (max-width: 960px) {
+    .compare-grid { grid-template-columns: 1fr; }
+    .wp-layout { flex-direction: column; gap: 24px; }
+  }
+</style>
+</head>
+<body data-theme="light">
+
+<header class="demo-header">
+  <div class="demo-brand">
+    <h1>OverLyrics 全程序风格统一设计 Demo</h1>
+    <span>同心液态玻璃胶囊体系</span>
+  </div>
+  <div class="demo-controls">
+    <div class="demo-tabs" id="sceneTabs">
+      <button class="demo-tab active" data-scene="desktop">桌面歌词（图三重构）</button>
+      <button class="demo-tab" data-scene="wallpaper">壁纸模式（图四重构）</button>
+    </div>
+    <div class="demo-tabs" id="themeTabs">
+      <button class="demo-tab active" data-theme-val="light">浅色玻璃</button>
+      <button class="demo-tab" data-theme-val="dark">深色玻璃</button>
+      <button class="demo-tab" data-theme-val="clear">全透玻璃</button>
+    </div>
+  </div>
+</header>
+
+<main class="stage-wrap">
+
+  <!-- ==================== SCENE 1: DESKTOP LYRICS ==================== -->
+  <section class="scene active" id="scene-desktop">
+    <div class="hint-bar">
+      <div><strong>交互提示：</strong>点击悬浮胶囊里的 <strong>···</strong> 展开同心变形横条（方向 / 同步 / 样式 / 词源），所有原 3 级层叠方框与老版歌词版本卡片全部收口为单层胶囊。</div>
+      <div id="dlStatusPill">当前：横排 · 44px · 1行 · 酷狗 逐字译</div>
+    </div>
+
+    <div class="canvas-frame desktop-bg" id="dlCanvas">
+      <!-- Simulated desktop app behind lyrics to demonstrate real glass contrast -->
+      <div class="mock-app-window">
+        <div class="mock-app-dots"><i></i><i></i><i></i></div>
+        <div class="mock-app-line w70"></div>
+        <div class="mock-app-line w90"></div>
+        <div class="mock-app-line w50"></div>
+        <div class="mock-app-line w90"></div>
+        <div class="mock-app-line w70"></div>
+      </div>
+
+      <!-- Desktop Lyrics Widget -->
+      <div class="dl-widget" id="dlWidget">
+        <!-- Live Lyric Preview -->
+        <div class="dl-lyric-box" id="dlLyricBox">
+          <div class="dl-main-line" id="dlMainLine" style="font-size: 42px; color: #ffffff;">
+            <span class="sung">I'm just going through someth</span><span class="unsung">ing</span>
+          </div>
+          <div class="dl-trans-line" id="dlTransLine" style="font-size: 20px; color: #ffffff;">
+            我只是在经历一些事情
+          </div>
+          <div class="dl-sub-line" id="dlSubLine2" style="display:none; font-size: 22px; color: #ffffff;">
+            You know you once were someone I adored
+          </div>
+          <div class="dl-sub-line" id="dlSubLine3" style="display:none; font-size: 18px; color: #ffffff;">
+            Paint my bedroom black tonight
+          </div>
+        </div>
+
+        <!-- Unified Hover Toolbar + Concentric Morphing Dock -->
+        <div class="dock-anchor-wrap" id="dlDockWrap">
+          <!-- 7-button Hover Capsule -->
+          <div class="lg-capsule toolbar-pill">
+            <button class="ic-btn" title="锁定穿透" onclick="showToast('已切换鼠标穿透锁定（Alt+L 解锁）')">
+              <svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+            </button>
+            <button class="ic-btn" id="dlVolBtn" title="音量" onclick="toggleDlVol()">
+              <svg viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.5a9 9 0 0 1 0 13"/></svg>
+            </button>
+            <span class="v-div"></span>
+            <button class="ic-btn" title="上一首" onclick="showToast('上一首')">
+              <svg viewBox="0 0 24 24"><polygon points="19 20 9 12 19 4 19 20" fill="currentColor"/><line x1="5" y1="5" x2="5" y2="19"/></svg>
+            </button>
+            <button class="ic-btn" id="dlPlayBtn" title="播放/暂停" onclick="togglePlay('dl')">
+              <svg viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16" rx="1" fill="currentColor"/><rect x="14" y="4" width="4" height="16" rx="1" fill="currentColor"/></svg>
+            </button>
+            <button class="ic-btn" title="下一首" onclick="showToast('下一首')">
+              <svg viewBox="0 0 24 24"><polygon points="5 4 15 12 5 20 5 4" fill="currentColor"/><line x1="19" y1="5" x2="19" y2="19"/></svg>
+            </button>
+            <span class="v-div"></span>
+            <button class="ic-btn active" id="dlTransBtn" title="译文开关" onclick="toggleDlTrans()">
+              <svg viewBox="0 0 24 24"><path d="M4 5h7M7.5 3v2M5 5c.5 4 3 7 6 8M10 5c-.5 3.5-2.5 6.5-5.5 8"/><path d="M13 19l3.5-9 3.5 9M14.2 16h4.6"/></svg>
+            </button>
+            <button class="ic-btn active" id="dlMoreBtn" title="更多控制" onclick="toggleDlDock()">
+              <svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6" fill="currentColor"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/><circle cx="19" cy="12" r="1.6" fill="currentColor"/></svg>
+            </button>
+          </div>
+
+          <!-- Volume Pill (Floating) -->
+          <div class="lg-capsule vol-pill" id="dlVolPill">
+            <div class="vol-track" onclick="setVol(event, 'dl')">
+              <div class="vol-fill" id="dlVolFill" style="width: 72%;"></div>
+              <span style="color:#fff;">🔊</span>
+              <span id="dlVolText" style="color:var(--fg);">72%</span>
+            </div>
+          </div>
+
+          <!-- Concentric Morphing More Dock (replaces 3-level rectangular popovers!) -->
+          <div class="lg-capsule more-dock open h-54" id="dlDock"></div>
+
+          <!-- On-demand Color Swatch Capsule (only when clicking Color in Style page) -->
+          <div class="lg-capsule swatch-pill" id="dlSwatchPill">
+            <button class="swatch-btn active" style="background:#FFFFFF" title="纯白" onclick="setDlColor('#FFFFFF', '纯白', this)"></button>
+            <button class="swatch-btn" style="background:#7DD3FC" title="冰蓝" onclick="setDlColor('#7DD3FC', '冰蓝', this)"></button>
+            <button class="swatch-btn" style="background:#FDE68A" title="暖金" onclick="setDlColor('#FDE68A', '暖金', this)"></button>
+            <button class="swatch-btn" style="background:#F9A8D4" title="樱粉" onclick="setDlColor('#F9A8D4', '樱粉', this)"></button>
+            <button class="swatch-btn" style="background:#86EFAC" title="薄荷" onclick="setDlColor('#86EFAC', '薄荷', this)"></button>
+            <button class="swatch-btn" style="background:#C4B5FD" title="淡紫" onclick="setDlColor('#C4B5FD', '淡紫', this)"></button>
+            <button class="swatch-btn" style="background:#1E293B" title="深墨" onclick="setDlColor('#1E293B', '深墨', this)"></button>
+          </div>
+
+          <!-- Shared 46px Compact Search Capsule -->
+          <div class="lg-capsule search-capsule" id="dlSearch">
+            <div class="search-row">
+              <input class="search-input" id="dlSearchInput" value="Holly Humberstone" placeholder="搜索歌名或歌手…" onkeydown="if(event.key==='Enter') runSearch('dl')" />
+              <button class="search-go" onclick="runSearch('dl')">搜索</button>
+            </div>
+            <div class="search-results" id="dlSearchResults"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Taskbar Mode Floating Dock Anchor -->
+      <div id="tbDockAnchor" style="display:none; position:absolute; right:20px; bottom:54px; z-index:45; flex-direction:column; align-items:flex-end; gap:8px;">
+        <div class="lg-capsule more-dock open h-46" id="tbQuickSwitch">
+          <span style="font-size:11px; color:var(--fg-sub); padding:0 10px; position:relative; z-index:1;">任务栏模式已启用 · 右键歌词呼出同款胶囊</span>
+          <button class="pill-toggle on" onclick="setDlOrient('horizontal')">切回横排</button>
+        </div>
+      </div>
+
+      <!-- Mock Windows Taskbar -->
+      <div class="mock-taskbar">
+        <div class="tb-icon accent"></div>
+        <div class="tb-icon"></div>
+        <div class="tb-icon"></div>
+        <div class="tb-icon"></div>
+        <div class="tb-lyric-slot" id="tbLyricSlot" onclick="setDlOrient('horizontal')" title="点击切换回横排">
+          <span class="t1">I'm just going through something</span>
+          <span class="t2">我只是在经历一些事情</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="compare-grid">
+      <div class="compare-card">
+        <h3>消灭 3 级层叠方框 <em>架构统一</em></h3>
+        <p>图三原本「··· → 显示样式 → 文字颜色」最多同时弹出 3 个独立的直角圆角窗口，且与主窗口的新胶囊语言割裂。</p>
+        <ul class="compare-list">
+          <li>Root 胶囊单行直达：<strong>方向 / 同步 / 样式 / 词源 / 退出</strong></li>
+          <li><strong>显示方向</strong>改为与主窗口同款的 3 段 SegmentedLens 胶囊</li>
+          <li><strong>显示样式</strong>单条内联：字号步进 + 行数滑块 + 滚动开关 + 色点</li>
+        </ul>
+      </div>
+      <div class="compare-card">
+        <h3>共享主窗口词源横条 <em>零重复代码</em></h3>
+        <p>直接复用主窗口的 <code>MoreDockPage::Lyrics</code> 视觉词源条与 46px 紧凑搜索胶囊，彻底下线老版 420px 歌词版本弹窗。</p>
+        <ul class="compare-list">
+          <li>品牌方块图标 + 微型能力标注（逐字·译 / 逐字✦ / ✦AI）</li>
+          <li>AI 智译按钮仅在选中无原生译文词源时按需出现</li>
+          <li>复用同一套 <code>more_menu.rs</code> 布局与绘制原语</li>
+        </ul>
+      </div>
+      <div class="compare-card">
+        <h3>工具栏分组克制化 <em>视觉呼吸感</em></h3>
+        <p>顶部 7 键胶囊用两条极细竖向分隔线分为「锁定·音量」「播控」「译文·更多」三组，减少图标粘连，且与下方展开胶囊圆角完全同心。</p>
+        <ul class="compare-list">
+          <li>横排 / 竖排 / 任务栏三态共享一套胶囊体系</li>
+          <li>按钮图标与主窗口 <code>icons.rs</code>、浅/深/全透三主题完全同步</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== SCENE 2: WALLPAPER MODE ==================== -->
+  <section class="scene" id="scene-wallpaper">
+    <div class="hint-bar">
+      <div><strong>交互提示：</strong>点击或悬停左上角壁纸悬浮条展开控制胶囊，再点 <strong>···</strong> 体验「同步 / 词源 / 封面 / 桌词 / 设置」同心胶囊流（封面直接复用主窗口 经典|融合|隐藏 + 动态 胶囊）。</div>
+      <div id="wpStatusPill">封面：融合 · 动态开 · 桌面歌词关</div>
+    </div>
+
+    <div class="canvas-frame wallpaper-bg">
+      <!-- Ambient Wallpaper Player Canvas -->
+      <div class="wp-layout">
+        <div class="wp-cover-col" id="wpCoverCol">
+          <div class="wp-art fusion motion" id="wpArt">
+            <div class="wp-art-label">
+              <span class="badge">PAINT MY BEDROOM BLACK</span>
+            </div>
+          </div>
+          <div class="wp-meta">
+            <h2>Paint My Bedroom Black</h2>
+            <p>Holly Humberstone</p>
+          </div>
+        </div>
+        <div class="wp-lyrics-col">
+          <div class="wp-lyric-past">In the fading light of the room</div>
+          <div class="wp-lyric-now">I'm just going through <span class="dim">something</span></div>
+          <div class="wp-lyric-trans">我只是在经历一些事情</div>
+          <div class="wp-lyric-next">You know you once were someone I adored</div>
+        </div>
+      </div>
+
+      <!-- Wallpaper Floating Dynamic Control Capsule + Unified MoreDock -->
+      <div class="wp-bar-anchor">
+        <div class="lg-capsule wp-control-capsule expanded" id="wpBar" onclick="if(!this.classList.contains('expanded')) toggleWpExpand(true)">
+          <div class="wp-collapsed-bar">
+            <div class="wp-collapsed-fill"></div>
+          </div>
+          <div class="wp-expanded-body">
+            <div class="wp-btn-row">
+              <button class="ic-btn sm active" id="wpPinBtn" title="置顶 / 收起预览" onclick="toggleWpPin(event)">
+                <svg viewBox="0 0 24 24"><path d="M12 17v5M9 4h6l1 7 3 2v2H5v-2l3-2 1-7z"/></svg>
+              </button>
+              <button class="ic-btn sm" id="wpVolBtn" title="音量" onclick="toggleWpVol(event)">
+                <svg viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>
+              </button>
+              <button class="ic-btn sm" title="上一首" onclick="showToast('壁纸模式：上一首')">
+                <svg viewBox="0 0 24 24"><polygon points="19 20 9 12 19 4 19 20" fill="currentColor"/><line x1="5" y1="5" x2="5" y2="19"/></svg>
+              </button>
+              <button class="ic-btn" id="wpPlayBtn" title="播放/暂停" onclick="togglePlay('wp')">
+                <svg viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16" rx="1" fill="currentColor"/><rect x="14" y="4" width="4" height="16" rx="1" fill="currentColor"/></svg>
+              </button>
+              <button class="ic-btn sm" title="下一首" onclick="showToast('壁纸模式：下一首')">
+                <svg viewBox="0 0 24 24"><polygon points="5 4 15 12 5 20 5 4" fill="currentColor"/><line x1="19" y1="5" x2="19" y2="19"/></svg>
+              </button>
+              <button class="ic-btn sm active" id="wpMoreBtn" title="更多控制" onclick="toggleWpDock(event)">
+                <svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6" fill="currentColor"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/><circle cx="19" cy="12" r="1.6" fill="currentColor"/></svg>
+              </button>
+              <button class="ic-btn sm danger" title="收起为微条（双击退出壁纸）" onclick="toggleWpExpand(false, event)">
+                <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+              </button>
+            </div>
+            <div class="wp-rail" title="点击模拟拖动进度" onclick="scrubWpRail(event)">
+              <div class="wp-rail-fill" id="wpRailFill"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Volume Pill -->
+        <div class="lg-capsule vol-pill" id="wpVolPill">
+          <div class="vol-track" onclick="setVol(event, 'wp')">
+            <div class="vol-fill" id="wpVolFill" style="width: 72%;"></div>
+            <span style="color:#fff;">🔊</span>
+            <span id="wpVolText" style="color:var(--fg);">72%</span>
+          </div>
+        </div>
+
+        <!-- Concentric Morphing More Dock (replaces legacy WallpaperMorePopover + CoverPopover + 420px LyricsPicker!) -->
+        <div class="lg-capsule more-dock open h-54" id="wpDock"></div>
+
+        <!-- Shared 46px Compact Search Capsule -->
+        <div class="lg-capsule search-capsule" id="wpSearch">
+          <div class="search-row">
+            <input class="search-input" id="wpSearchInput" value="Holly Humberstone" placeholder="搜索歌名或歌手…" onkeydown="if(event.key==='Enter') runSearch('wp')" />
+            <button class="search-go" onclick="runSearch('wp')">搜索</button>
+          </div>
+          <div class="search-results" id="wpSearchResults"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="compare-grid">
+      <div class="compare-card">
+        <h3>告别双窗体级联弹窗 <em>图四痛点</em></h3>
+        <p>图四点击 <code>···</code> 后弹出 268px 方框，再往右侧派生 420px 老歌词版本卡或 240px 封面开关卡，视觉重心散乱且遮挡大量壁纸区域。</p>
+        <ul class="compare-list">
+          <li>壁纸悬浮胶囊下直接派生<strong>单条同心横条</strong>（同步 / 词源 / 封面 / 桌词 / 设置）</li>
+          <li>与左上角悬浮条左对齐，保持壁纸大面积纯净无遮挡</li>
+        </ul>
+      </div>
+      <div class="compare-card">
+        <h3>封面状态 = 主窗口右键胶囊 <em>1:1 统一</em></h3>
+        <p>不再用 3 行旧版 Switch 开关列表，直接复用主窗口同款 <code>[ 经典 | 融合 | 隐藏 ] | 动态</code> 胶囊，所见即所得。</p>
+        <ul class="compare-list">
+          <li>左侧 3 段 SegmentedLens 切换经典/融合/隐藏</li>
+          <li>右侧独立「动态」胶囊开关，一键启停动态封面</li>
+        </ul>
+      </div>
+      <div class="compare-card">
+        <h3>全局一套组件库 <em>维护成本减半</em></h3>
+        <p>主窗口、桌面歌词、壁纸模式三端共享同一套 <code>MoreDock</code> + <code>CompactSearch</code> + <code>CoverQuickPill</code> + <code>SegmentedLens</code>。</p>
+        <ul class="compare-list">
+          <li>彻底删除桌面端/壁纸端遗留的 420px 老歌词版本与多级弹窗</li>
+          <li>视觉风格、动画曲线、主题配色全程序 100% 统一</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+</main>
+
+<div class="demo-toast" id="demoToast"></div>
+
+<script>
+// Shared candidate sources (exact match with Main Window MoreDock)
+const SOURCES = [
+  { id: 'qq', name: 'QQ', grad: 'linear-gradient(180deg,#24C775,#0F9D58)', glyph: '♪', word: true, nativeTrans: true, ai: false },
+  { id: 'kugou', name: '酷狗', grad: 'linear-gradient(180deg,#258CFF,#0068E8)', glyph: 'K', word: true, nativeTrans: true, ai: false },
+  { id: 'apple', name: 'Apple', grad: 'linear-gradient(180deg,#FC3C44,#FA233B)', glyph: '♫', word: true, nativeTrans: false, ai: true },
+  { id: 'netease', name: '网易云', grad: 'linear-gradient(180deg,#F02238,#D30020)', glyph: '◎', word: false, nativeTrans: true, ai: false },
+  { id: 'lrclib', name: 'LRCLIB', grad: 'linear-gradient(180deg,#6366F1,#4F46E5)', glyph: '≡', word: false, nativeTrans: false, ai: true },
+];
+
+const state = {
+  dl: {
+    dockOpen: true,
+    page: 'root', // root | orient | sync | style | lyrics
+    orient: 'horizontal', // horizontal | vertical | taskbar
+    syncMs: 0,
+    fontSize: 42,
+    lines: 1,
+    autoScroll: true,
+    color: '#FFFFFF',
+    colorName: '纯白',
+    swatchOpen: false,
+    transOn: true,
+    selectedSource: 'kugou',
+    searchOpen: false,
+    volOpen: false,
+    playing: true,
+  },
+  wp: {
+    expanded: true,
+    pinned: true,
+    dockOpen: true,
+    page: 'root', // root | sync | lyrics | cover
+    syncMs: 0,
+    coverMode: 'fusion', // classic | fusion | hidden
+    motionCover: true,
+    desktopCoexist: false,
+    selectedSource: 'kugou',
+    searchOpen: false,
+    volOpen: false,
+    playing: true,
+  }
+};
+
+// Header tab switching
+document.getElementById('sceneTabs').addEventListener('click', (e) => {
+  const btn = e.target.closest('.demo-tab');
+  if (!btn) return;
+  document.querySelectorAll('#sceneTabs .demo-tab').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  const s = btn.dataset.scene;
+  document.querySelectorAll('.scene').forEach(el => el.classList.toggle('active', el.id === 'scene-' + s));
+  setTimeout(positionAllSegThumbs, 30);
+});
+
+document.getElementById('themeTabs').addEventListener('click', (e) => {
+  const btn = e.target.closest('.demo-tab');
+  if (!btn) return;
+  document.querySelectorAll('#themeTabs .demo-tab').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  document.body.dataset.theme = btn.dataset.themeVal;
+});
+
+let toastTimer;
+function showToast(msg) {
+  const t = document.getElementById('demoToast');
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('show'), 1800);
+}
+
+function fmtSyncShort(ms) {
+  if (ms === 0) return '同步';
+  const s = (ms / 1000).toFixed(1).replace(/\.0$/, '');
+  return (ms > 0 ? '+' : '') + s + 's';
+}
+function fmtSyncFull(ms) {
+  if (ms === 0) return '0ms';
+  return (ms > 0 ? '+' : '') + ms + 'ms';
+}
+
+function buildSourceStripHtml(ns, selectedId) {
+  const sel = SOURCES.find(s => s.id === selectedId) || SOURCES[0];
+  const showAi = !sel.nativeTrans;
+  const tiles = SOURCES.map(s => {
+    let caps = '';
+    if (s.word && s.nativeTrans) caps = `<span class="c-blue">逐字</span><span class="c-dot">·</span><span class="c-green">译</span>`;
+    else if (s.word && s.ai) caps = `<span class="c-blue">逐字</span><span class="c-dot">·</span><span class="c-accent">✦</span>`;
+    else if (s.nativeTrans) caps = `<span class="c-green">原译</span>`;
+    else if (s.ai) caps = `<span class="c-accent">✦AI</span>`;
+    else caps = `<span>逐行</span>`;
+    return `
+      <button class="src-tile ${s.id === selectedId ? 'selected' : ''}" onclick="selectSource('${ns}','${s.id}')">
+        <div class="brand-sq" style="background:${s.grad}">${s.glyph}</div>
+        <span class="name">${s.name}</span>
+        <span class="caps">${caps}</span>
+      </button>`;
+  }).join('');
+  const aiBtn = showAi ? `<button class="ai-pill ${sel.ai ? 'on' : ''}" onclick="toggleAi('${ns}')">✦ 智译</button>` : '';
+  const searchActive = state[ns].searchOpen ? 'active' : '';
+  return `
+    ${tiles}
+    <span class="v-div"></span>
+    ${aiBtn}
+    <button class="ic-btn sm ${searchActive}" title="手动搜索歌词" onclick="toggleSearch('${ns}')">
+      <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+    </button>
+    <button class="ic-btn sm" title="导入本地歌词" onclick="showToast('打开本地歌词导入对话框')">
+      <svg viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+    </button>
+    <button class="ic-btn sm" title="重新匹配词源" onclick="showToast('正在重新匹配全词源…')">
+      <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><polyline points="21 3 21 8 16 8"/></svg>
+    </button>
+  `;
+}
+
+// ==================== DESKTOP LYRICS RENDER ====================
+function renderDlDock() {
+  const s = state.dl;
+  const dock = document.getElementById('dlDock');
+  dock.className = 'lg-capsule more-dock' + (s.dockOpen ? ' open' : '');
+  document.getElementById('dlMoreBtn').classList.toggle('active', s.dockOpen);
+
+  const orientText = s.orient === 'horizontal' ? '横排' : s.orient === 'vertical' ? '竖排' : '任务栏';
+  const curSrc = SOURCES.find(x => x.id === s.selectedSource) || SOURCES[0];
+
+  if (s.page === 'root') {
+    dock.classList.add('h-54');
+    dock.innerHTML = `
+      <button class="ic-btn" title="收起" onclick="toggleDlDock()">
+        <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+      <span class="v-div"></span>
+      <button class="dock-tile" onclick="setDlPage('orient')">
+        <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="14" rx="2.5"/><path d="M8 21h8M12 18v3"/></svg>
+        <span class="lbl">方向</span>
+        <span class="sub">${orientText}</span>
+      </button>
+      <button class="dock-tile ${s.syncMs !== 0 ? 'active' : ''}" onclick="setDlPage('sync')">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><polyline points="12 8 12 12 15 14"/></svg>
+        <span class="lbl">${fmtSyncShort(s.syncMs)}</span>
+      </button>
+      <button class="dock-tile" onclick="setDlPage('style')">
+        <svg viewBox="0 0 24 24"><path d="M4 7V5h16v2M9 20h6M12 5v15"/></svg>
+        <span class="lbl">样式</span>
+        <span class="sub">${s.fontSize}px·${s.lines}行</span>
+      </button>
+      <button class="dock-tile" onclick="setDlPage('lyrics')">
+        <svg viewBox="0 0 24 24"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+        <span class="lbl">词源</span>
+        <span class="sub">${curSrc.name}</span>
+      </button>
+      <span class="v-div"></span>
+      <button class="dock-tile danger" onclick="showToast('已退出桌面歌词')">
+        <svg viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+        <span class="lbl">退出</span>
+      </button>
+    `;
+  } else if (s.page === 'orient') {
+    dock.classList.add('h-46');
+    dock.innerHTML = `
+      <button class="ic-btn" title="返回" onclick="setDlPage('root')">
+        <svg viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg>
+      </button>
+      <span class="v-div"></span>
+      <div class="seg-well" data-seg="dl-orient">
+        <div class="seg-thumb"></div>
+        <button class="seg-opt ${s.orient === 'horizontal' ? 'active' : ''}" onclick="setDlOrient('horizontal')">横排</button>
+        <button class="seg-opt ${s.orient === 'vertical' ? 'active' : ''}" onclick="setDlOrient('vertical')">竖排</button>
+        <button class="seg-opt ${s.orient === 'taskbar' ? 'active' : ''}" onclick="setDlOrient('taskbar')">任务栏</button>
+      </div>
+    `;
+  } else if (s.page === 'sync') {
+    dock.classList.add('h-46');
+    dock.innerHTML = `
+      <button class="ic-btn" title="返回" onclick="setDlPage('root')">
+        <svg viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg>
+      </button>
+      <span class="v-div"></span>
+      <div class="stepper-well">
+        <button class="step-btn" onclick="nudgeSync('dl', -200)">−</button>
+        <span class="step-val ${s.syncMs !== 0 ? 'nonzero' : ''}" title="点击归零" onclick="resetSync('dl')">${fmtSyncFull(s.syncMs)}</span>
+        <button class="step-btn" onclick="nudgeSync('dl', 200)">+</button>
+      </div>
+    `;
+  } else if (s.page === 'style') {
+    dock.classList.add('h-46');
+    dock.innerHTML = `
+      <button class="ic-btn" title="返回" onclick="setDlPage('root')">
+        <svg viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg>
+      </button>
+      <span class="v-div"></span>
+      <div class="stepper-well" title="字号大小">
+        <button class="step-btn" onclick="nudgeFont(-4)">−</button>
+        <span class="step-val">${s.fontSize}px</span>
+        <button class="step-btn" onclick="nudgeFont(4)">+</button>
+      </div>
+      <span class="v-div"></span>
+      <div class="seg-well" data-seg="dl-lines" title="显示行数">
+        <div class="seg-thumb"></div>
+        <button class="seg-opt compact ${s.lines === 1 ? 'active' : ''}" onclick="setDlLines(1)">1行</button>
+        <button class="seg-opt compact ${s.lines === 2 ? 'active' : ''}" onclick="setDlLines(2)">2行</button>
+        <button class="seg-opt compact ${s.lines === 3 ? 'active' : ''}" onclick="setDlLines(3)">3行</button>
+      </div>
+      <span class="v-div"></span>
+      <button class="pill-toggle ${s.autoScroll ? 'on' : ''}" onclick="toggleDlScroll()">长句滚动</button>
+      <button class="color-trigger" onclick="toggleDlSwatch()" title="选择歌词颜色">
+        <span class="color-dot" style="background:${s.color}"></span>
+        <span>${s.colorName}</span>
+      </button>
+    `;
+  } else if (s.page === 'lyrics') {
+    dock.classList.add('h-62');
+    dock.innerHTML = `
+      <button class="ic-btn" title="返回" onclick="setDlPage('root')">
+        <svg viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg>
+      </button>
+      <span class="v-div"></span>
+      ${buildSourceStripHtml('dl', s.selectedSource)}
+    `;
+  }
+
+  document.getElementById('dlSwatchPill').classList.toggle('open', s.dockOpen && s.page === 'style' && s.swatchOpen);
+  document.getElementById('dlSearch').classList.toggle('open', s.dockOpen && s.page === 'lyrics' && s.searchOpen);
+  document.getElementById('dlStatusPill').textContent = `当前：${orientText} · ${s.fontSize}px · ${s.lines}行 · ${curSrc.name}`;
+  requestAnimationFrame(positionAllSegThumbs);
+}
+
+function updateDlLyricPreview() {
+  const s = state.dl;
+  const widget = document.getElementById('dlWidget');
+  widget.classList.toggle('vertical', s.orient === 'vertical');
+  widget.classList.toggle('taskbar-mode', s.orient === 'taskbar');
+  document.getElementById('tbLyricSlot').classList.toggle('show', s.orient === 'taskbar');
+  document.getElementById('tbDockAnchor').style.display = s.orient === 'taskbar' ? 'flex' : 'none';
+
+  const main = document.getElementById('dlMainLine');
+  const trans = document.getElementById('dlTransLine');
+  const sub2 = document.getElementById('dlSubLine2');
+  const sub3 = document.getElementById('dlSubLine3');
+  const effFs = s.orient === 'vertical' ? Math.min(s.fontSize, 26) : s.fontSize;
+  main.style.fontSize = effFs + 'px';
+  main.style.color = s.color;
+  trans.style.fontSize = Math.round(effFs * 0.48) + 'px';
+  trans.style.color = s.color;
+  trans.style.display = s.transOn ? '' : 'none';
+  sub2.style.display = s.lines >= 2 ? '' : 'none';
+  sub2.style.color = s.color;
+  sub3.style.display = s.lines >= 3 ? '' : 'none';
+  sub3.style.color = s.color;
+  if (s.orient === 'vertical') {
+    main.innerHTML = `<span class="sung">山海皆可</span><span class="unsung">平</span>`;
+    trans.textContent = '我只是在经历一些事情';
+    sub2.textContent = '星河长明夜未央';
+    sub3.textContent = '晚风吹过旧时光';
+  } else {
+    main.innerHTML = `<span class="sung">I'm just going through someth</span><span class="unsung">ing</span>`;
+    trans.textContent = '我只是在经历一些事情';
+    sub2.textContent = 'You know you once were someone I adored';
+    sub3.textContent = 'Paint my bedroom black tonight';
+  }
+}
+
+function toggleDlDock() {
+  state.dl.dockOpen = !state.dl.dockOpen;
+  if (state.dl.dockOpen) { state.dl.volOpen = false; document.getElementById('dlVolPill').classList.remove('open'); }
+  else { state.dl.searchOpen = false; state.dl.swatchOpen = false; }
+  renderDlDock();
+}
+function setDlPage(p) {
+  state.dl.page = p;
+  if (p !== 'style') state.dl.swatchOpen = false;
+  if (p !== 'lyrics') state.dl.searchOpen = false;
+  renderDlDock();
+}
+function setDlOrient(o) {
+  state.dl.orient = o;
+  updateDlLyricPreview();
+  renderDlDock();
+  showToast('已切换显示方向：' + (o === 'horizontal' ? '横排' : o === 'vertical' ? '竖排' : '任务栏'));
+}
+function nudgeFont(d) {
+  state.dl.fontSize = Math.max(24, Math.min(58, state.dl.fontSize + d));
+  updateDlLyricPreview();
+  renderDlDock();
+}
+function setDlLines(n) {
+  state.dl.lines = n;
+  updateDlLyricPreview();
+  renderDlDock();
+}
+function toggleDlScroll() {
+  state.dl.autoScroll = !state.dl.autoScroll;
+  renderDlDock();
+  showToast('长句滚动：' + (state.dl.autoScroll ? '已开启' : '已关闭'));
+}
+function toggleDlSwatch() {
+  state.dl.swatchOpen = !state.dl.swatchOpen;
+  renderDlDock();
+}
+function setDlColor(hex, name, el) {
+  state.dl.color = hex;
+  state.dl.colorName = name;
+  document.querySelectorAll('#dlSwatchPill .swatch-btn').forEach(b => b.classList.remove('active'));
+  el.classList.add('active');
+  updateDlLyricPreview();
+  renderDlDock();
+}
+function toggleDlTrans() {
+  state.dl.transOn = !state.dl.transOn;
+  document.getElementById('dlTransBtn').classList.toggle('active', state.dl.transOn);
+  updateDlLyricPreview();
+}
+function toggleDlVol() {
+  state.dl.volOpen = !state.dl.volOpen;
+  document.getElementById('dlVolPill').classList.toggle('open', state.dl.volOpen);
+  if (state.dl.volOpen && state.dl.dockOpen) { state.dl.dockOpen = false; renderDlDock(); }
+}
+
+// ==================== WALLPAPER MODE RENDER ====================
+function renderWpDock() {
+  const s = state.wp;
+  const dock = document.getElementById('wpDock');
+  dock.className = 'lg-capsule more-dock' + (s.expanded && s.dockOpen ? ' open' : '');
+  document.getElementById('wpMoreBtn').classList.toggle('active', s.expanded && s.dockOpen);
+
+  const curSrc = SOURCES.find(x => x.id === s.selectedSource) || SOURCES[0];
+  const coverLabel = s.coverMode === 'hidden' ? '已隐藏' : (s.coverMode === 'fusion' ? '融合' : '经典');
+
+  if (s.page === 'root') {
+    dock.classList.add('h-54');
+    dock.innerHTML = `
+      <button class="ic-btn" title="收起" onclick="toggleWpDock(event)">
+        <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+      <span class="v-div"></span>
+      <button class="dock-tile ${s.syncMs !== 0 ? 'active' : ''}" onclick="setWpPage('sync')">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><polyline points="12 8 12 12 15 14"/></svg>
+        <span class="lbl">${fmtSyncShort(s.syncMs)}</span>
+      </button>
+      <button class="dock-tile" onclick="setWpPage('lyrics')">
+        <svg viewBox="0 0 24 24"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+        <span class="lbl">词源</span>
+        <span class="sub">${curSrc.name}</span>
+      </button>
+      <button class="dock-tile" onclick="setWpPage('cover')">
+        <svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
+        <span class="lbl">封面</span>
+        <span class="sub">${coverLabel}</span>
+      </button>
+      <button class="dock-tile ${s.desktopCoexist ? 'active' : ''}" onclick="toggleWpDesktop()">
+        <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="14" rx="2.5"/><path d="M8 21h8M12 18v3"/></svg>
+        <span class="lbl">桌词</span>
+      </button>
+      <button class="dock-tile" onclick="showToast('已打开独立设置窗口')">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        <span class="lbl">设置</span>
+      </button>
+    `;
+  } else if (s.page === 'sync') {
+    dock.classList.add('h-46');
+    dock.innerHTML = `
+      <button class="ic-btn" title="返回" onclick="setWpPage('root')">
+        <svg viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg>
+      </button>
+      <span class="v-div"></span>
+      <div class="stepper-well">
+        <button class="step-btn" onclick="nudgeSync('wp', -200)">−</button>
+        <span class="step-val ${s.syncMs !== 0 ? 'nonzero' : ''}" title="点击归零" onclick="resetSync('wp')">${fmtSyncFull(s.syncMs)}</span>
+        <button class="step-btn" onclick="nudgeSync('wp', 200)">+</button>
+      </div>
+    `;
+  } else if (s.page === 'cover') {
+    dock.classList.add('h-46');
+    dock.innerHTML = `
+      <button class="ic-btn" title="返回" onclick="setWpPage('root')">
+        <svg viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg>
+      </button>
+      <span class="v-div"></span>
+      <div class="seg-well" data-seg="wp-cover">
+        <div class="seg-thumb"></div>
+        <button class="seg-opt ${s.coverMode === 'classic' ? 'active' : ''}" onclick="setWpCover('classic')">经典</button>
+        <button class="seg-opt ${s.coverMode === 'fusion' ? 'active' : ''}" onclick="setWpCover('fusion')">融合</button>
+        <button class="seg-opt ${s.coverMode === 'hidden' ? 'active' : ''}" onclick="setWpCover('hidden')">隐藏</button>
+      </div>
+      <span class="v-div"></span>
+      <button class="pill-toggle ${s.motionCover ? 'on' : ''}" onclick="toggleWpMotion()">动态</button>
+    `;
+  } else if (s.page === 'lyrics') {
+    dock.classList.add('h-62');
+    dock.innerHTML = `
+      <button class="ic-btn" title="返回" onclick="setWpPage('root')">
+        <svg viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg>
+      </button>
+      <span class="v-div"></span>
+      ${buildSourceStripHtml('wp', s.selectedSource)}
+    `;
+  }
+
+  document.getElementById('wpSearch').classList.toggle('open', s.expanded && s.dockOpen && s.page === 'lyrics' && s.searchOpen);
+  document.getElementById('wpStatusPill').textContent =
+    `封面：${coverLabel} · 动态${s.motionCover ? '开' : '关'} · 桌面歌词${s.desktopCoexist ? '开' : '关'}`;
+  requestAnimationFrame(positionAllSegThumbs);
+}
+
+function toggleWpExpand(exp, ev) {
+  if (ev) ev.stopPropagation();
+  state.wp.expanded = exp;
+  document.getElementById('wpBar').classList.toggle('expanded', exp);
+  if (!exp) {
+    state.wp.volOpen = false;
+    document.getElementById('wpVolPill').classList.remove('open');
+    showToast('已收起为壁纸微进度条（点击重新展开）');
+  }
+  renderWpDock();
+}
+function toggleWpPin(ev) {
+  ev.stopPropagation();
+  state.wp.pinned = !state.wp.pinned;
+  document.getElementById('wpPinBtn').classList.toggle('active', state.wp.pinned);
+  showToast(state.wp.pinned ? '悬浮条已置顶' : '悬浮条已取消置顶');
+}
+function toggleWpDock(ev) {
+  if (ev) ev.stopPropagation();
+  state.wp.dockOpen = !state.wp.dockOpen;
+  if (state.wp.dockOpen) { state.wp.volOpen = false; document.getElementById('wpVolPill').classList.remove('open'); }
+  else state.wp.searchOpen = false;
+  renderWpDock();
+}
+function setWpPage(p) {
+  state.wp.page = p;
+  if (p !== 'lyrics') state.wp.searchOpen = false;
+  renderWpDock();
+}
+function setWpCover(mode) {
+  state.wp.coverMode = mode;
+  const col = document.getElementById('wpCoverCol');
+  const art = document.getElementById('wpArt');
+  col.classList.toggle('hidden-cover', mode === 'hidden');
+  art.classList.toggle('fusion', mode === 'fusion');
+  renderWpDock();
+}
+function toggleWpMotion() {
+  state.wp.motionCover = !state.wp.motionCover;
+  document.getElementById('wpArt').classList.toggle('motion', state.wp.motionCover);
+  renderWpDock();
+}
+function toggleWpDesktop() {
+  state.wp.desktopCoexist = !state.wp.desktopCoexist;
+  renderWpDock();
+  showToast(state.wp.desktopCoexist ? '已开启桌面歌词（与壁纸模式共存）' : '已关闭桌面歌词');
+}
+function toggleWpVol(ev) {
+  ev.stopPropagation();
+  state.wp.volOpen = !state.wp.volOpen;
+  document.getElementById('wpVolPill').classList.toggle('open', state.wp.volOpen);
+  if (state.wp.volOpen && state.wp.dockOpen) { state.wp.dockOpen = false; renderWpDock(); }
+}
+function scrubWpRail(ev) {
+  const r = ev.currentTarget.getBoundingClientRect();
+  const pct = Math.max(0, Math.min(100, ((ev.clientX - r.left) / r.width) * 100));
+  document.getElementById('wpRailFill').style.width = pct + '%';
+  document.querySelector('.wp-collapsed-fill').style.width = pct + '%';
+}
+
+// ==================== SHARED INTERACTIONS ====================
+function nudgeSync(ns, delta) {
+  state[ns].syncMs += delta;
+  ns === 'dl' ? renderDlDock() : renderWpDock();
+}
+function resetSync(ns) {
+  state[ns].syncMs = 0;
+  ns === 'dl' ? renderDlDock() : renderWpDock();
+  showToast('歌词同步已归零');
+}
+function selectSource(ns, id) {
+  state[ns].selectedSource = id;
+  const src = SOURCES.find(x => x.id === id);
+  ns === 'dl' ? renderDlDock() : renderWpDock();
+  showToast(`已切换词源：${src.name}`);
+}
+function toggleAi(ns) {
+  const src = SOURCES.find(x => x.id === state[ns].selectedSource);
+  if (!src) return;
+  src.ai = !src.ai;
+  ns === 'dl' ? renderDlDock() : renderWpDock();
+  showToast(`${src.name} ✦ 智译：${src.ai ? '已开启' : '已关闭'}`);
+}
+function toggleSearch(ns) {
+  state[ns].searchOpen = !state[ns].searchOpen;
+  const box = document.getElementById(ns + 'Search');
+  if (!state[ns].searchOpen) box.classList.remove('has-results');
+  ns === 'dl' ? renderDlDock() : renderWpDock();
+  if (state[ns].searchOpen) setTimeout(() => document.getElementById(ns + 'SearchInput').focus(), 40);
+}
+function runSearch(ns) {
+  const q = document.getElementById(ns + 'SearchInput').value.trim() || 'Paint My Bedroom Black';
+  const box = document.getElementById(ns + 'Search');
+  const list = document.getElementById(ns + 'SearchResults');
+  box.classList.add('has-results');
+  const mock = [
+    { src: SOURCES[0], title: q, sub: 'Holly Humberstone · 3:06 · 55行', cap: '<span class="c-blue">逐字</span><span class="c-dot">·</span><span class="c-green">译</span>' },
+    { src: SOURCES[2], title: q + ' (Acoustic)', sub: 'Holly Humberstone · 3:12 · 42行', cap: '<span class="c-blue">逐字</span>' },
+    { src: SOURCES[3], title: q, sub: 'Holly Humberstone · 3:06 · 32行', cap: '<span class="c-green">原译</span>' },
+  ];
+  list.innerHTML = mock.map(m => `
+    <div class="sr-row" onclick="pickSearch('${ns}','${m.src.id}','${m.title.replace(/'/g,'')}')">
+      <div class="brand-sq" style="background:${m.src.grad}">${m.src.glyph}</div>
+      <div class="sr-meta">
+        <div class="sr-title">${m.title}</div>
+        <div class="sr-sub">${m.sub}</div>
+      </div>
+      <div class="sr-cap">${m.cap}</div>
+    </div>
+  `).join('');
+}
+function pickSearch(ns, srcId, title) {
+  state[ns].selectedSource = srcId;
+  state[ns].searchOpen = false;
+  document.getElementById(ns + 'Search').classList.remove('has-results');
+  ns === 'dl' ? renderDlDock() : renderWpDock();
+  showToast(`已应用搜索结果：${title}`);
+}
+function setVol(ev, ns) {
+  const r = ev.currentTarget.getBoundingClientRect();
+  const pct = Math.round(Math.max(0, Math.min(100, ((ev.clientX - r.left) / r.width) * 100)));
+  document.getElementById(ns + 'VolFill').style.width = pct + '%';
+  document.getElementById(ns + 'VolText').textContent = pct + '%';
+  document.getElementById(ns + 'VolText').style.color = pct > 78 ? '#fff' : 'var(--fg)';
+}
+function togglePlay(ns) {
+  state[ns].playing = !state[ns].playing;
+  const btn = document.getElementById(ns + 'PlayBtn');
+  btn.innerHTML = state[ns].playing
+    ? `<svg viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16" rx="1" fill="currentColor"/><rect x="14" y="4" width="4" height="16" rx="1" fill="currentColor"/></svg>`
+    : `<svg viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4" fill="currentColor"/></svg>`;
+}
+
+function positionAllSegThumbs() {
+  document.querySelectorAll('.seg-well').forEach(well => {
+    const active = well.querySelector('.seg-opt.active');
+    const thumb = well.querySelector('.seg-thumb');
+    if (!active || !thumb) return;
+    thumb.style.left = active.offsetLeft + 'px';
+    thumb.style.width = active.offsetWidth + 'px';
+  });
+}
+
+window.addEventListener('resize', positionAllSegThumbs);
+renderDlDock();
+updateDlLyricPreview();
+renderWpDock();
+</script>
+</body>
+</html>

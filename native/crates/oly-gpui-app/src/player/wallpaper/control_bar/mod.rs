@@ -28,7 +28,6 @@ use crate::player::desktop_lyrics::{
 use crate::player::model::Box4;
 use crate::player::ui_v2;
 
-use super::cover_popover::{COVER_CARD_H, COVER_CARD_W, COVER_PAD, WallpaperCoverPopover};
 use super::more_popover::{MORE_WIN_H, MORE_WIN_W, WallpaperMorePopover};
 
 mod paint;
@@ -84,15 +83,13 @@ pub struct WallpaperControlBar {
     last_picker_more_rect: Box4,
     pending_picker_resize: Option<bool>,
     pending_picker_close: bool,
-    cover_popover: ui_v2::ReusablePopover,
-    cover_open_flag: Arc<AtomicBool>,
     picker_open_flag: Arc<AtomicBool>,
-    cover_locked: bool,
-    more_closed_flag: Arc<AtomicBool>,
     idle_poll_pending: bool,
     dda_glass: ui_v2::SidecarDdaGlass,
     started: Instant,
     last_ms: f64,
+    #[cfg(feature = "qa-capture")]
+    qa_force_expand: Option<bool>,
 }
 
 impl WallpaperControlBar {
@@ -127,16 +124,22 @@ impl WallpaperControlBar {
             last_picker_more_rect: Box4::default(),
             pending_picker_resize: None,
             pending_picker_close: false,
-            cover_popover: ui_v2::ReusablePopover::default(),
-            cover_open_flag: Arc::new(AtomicBool::new(false)),
             picker_open_flag: Arc::new(AtomicBool::new(false)),
-            cover_locked: false,
-            more_closed_flag: Arc::new(AtomicBool::new(false)),
             idle_poll_pending: false,
             dda_glass: ui_v2::SidecarDdaGlass::default(),
             started: Instant::now(),
             last_ms: 0.0,
+            #[cfg(feature = "qa-capture")]
+            qa_force_expand: None,
         }
+    }
+
+    #[cfg(feature = "qa-capture")]
+    pub fn qa_set_expand(&mut self, expand: bool) {
+        self.qa_force_expand = Some(expand);
+        let v = if expand { 1.0 } else { 0.0 };
+        self.expand_spring.set_position(v);
+        self.expand_spring.set_target_position(v);
     }
 
     fn hit_at(&self, x: f32, y: f32) -> Option<BarBtn> {
@@ -157,8 +160,6 @@ impl WallpaperControlBar {
 
     /// Destroys all pooled popover windows permanently (called when exiting Wallpaper Mode).
     pub(crate) fn close_popovers(&mut self, cx: &mut App) {
-        self.cover_locked = false;
-        self.cover_open_flag.store(false, Ordering::SeqCst);
         self.picker_open_flag.store(false, Ordering::SeqCst);
         self.pending_picker_resize = None;
         self.pending_picker_close = false;
@@ -166,13 +167,10 @@ impl WallpaperControlBar {
         self.volume_popover.destroy(cx);
         self.more_popover.destroy(cx);
         self.picker_popover.destroy(cx);
-        self.cover_popover.destroy(cx);
     }
 
     /// Hides all pooled popovers (`SW_HIDE`) for instant reuse on next open.
     pub(super) fn hide_popovers(&mut self, cx: &mut App) {
-        self.cover_locked = false;
-        self.cover_open_flag.store(false, Ordering::SeqCst);
         self.picker_open_flag.store(false, Ordering::SeqCst);
         self.pending_picker_resize = None;
         self.pending_picker_close = false;
@@ -180,42 +178,33 @@ impl WallpaperControlBar {
         self.volume_popover.hide(cx);
         self.more_popover.hide(cx);
         self.picker_popover.hide(cx);
-        self.cover_popover.hide(cx);
     }
 
     pub(super) fn close_side_popovers(&mut self, cx: &mut App) {
-        self.cover_locked = false;
-        self.cover_open_flag.store(false, Ordering::SeqCst);
         self.picker_open_flag.store(false, Ordering::SeqCst);
         self.pending_picker_resize = None;
         self.pending_picker_close = false;
         self.clear_picker_manual_search();
         self.picker_popover.hide(cx);
-        self.cover_popover.hide(cx);
     }
 
-    fn any_popover_alive(&mut self, cx: &mut App) -> bool {
+    fn any_popover_alive(&mut self, cx: &mut App) -> (bool, bool, bool) {
         let vol = self.volume_popover.is_visible(cx);
         let more = self.more_popover.is_visible(cx);
         let picker = self.picker_popover.is_visible(cx);
-        let cover = self.cover_popover.is_visible(cx);
-        self.cover_open_flag.store(cover, Ordering::SeqCst);
         self.picker_open_flag.store(picker, Ordering::SeqCst);
-        if !cover {
-            self.cover_locked = false;
-        }
-        vol || more || picker || cover
+        (vol || more || picker, vol, more)
     }
 
     pub(crate) fn dismiss_cascade_if_inactive(&mut self, cx: &mut App) {
-        let any_active = self.more_popover.is_active(cx)
-            || self.cover_popover.is_active(cx)
-            || self.picker_popover.is_active(cx);
+        let any_active = self.more_popover.is_active(cx) || self.picker_popover.is_active(cx);
         if !any_active {
             self.hide_popovers(cx);
+            self.dl_bridge.mark_wallpaper_more_closed();
         }
     }
 
+    #[allow(dead_code)]
     pub(crate) fn request_resize_picker(&mut self, focus: bool, cx: &mut Context<Self>) {
         self.pending_picker_resize = Some(focus);
         cx.notify();
@@ -284,24 +273,38 @@ impl WallpaperControlBar {
         );
     }
 
-    fn toggle_more(&mut self, anchor: Box4, window: &mut Window, cx: &mut Context<Self>) {
+    fn toggle_more(&mut self, _anchor: Box4, window: &mut Window, cx: &mut Context<Self>) {
         if self.more_popover.is_visible(cx) {
+            self.dl_bridge.clear_wallpaper_more_closed();
             self.hide_popovers(cx);
             return;
         }
-        if self.more_closed_flag.swap(false, Ordering::SeqCst) {
+        if self.dl_bridge.was_wallpaper_more_recently_closed() {
             return;
         }
         self.hide_popovers(cx);
         let (pw, ph) = (MORE_WIN_W, MORE_WIN_H);
-        let pos = self.popover_origin(anchor, pw, ph, window, cx);
+        let wb = window.bounds();
+        let bar_screen = Box4::new(
+            f32::from(wb.origin.x) + PILL_PAD,
+            f32::from(wb.origin.y) + PILL_PAD,
+            (f32::from(wb.size.width) - PILL_PAD * 2.0).max(1.0),
+            (f32::from(wb.size.height) - PILL_PAD * 2.0).max(1.0),
+        );
+        let pos = ui_v2::stacked_capsule_origin(
+            bar_screen,
+            pw,
+            ph,
+            ui_v2::DockAnchorAlign::Left,
+            true,
+            window,
+            cx,
+        );
         let dda = self.dl_bridge.read_snapshot().display.desktop_refraction;
         let wp = self.wp_bridge.clone();
         let dl = self.dl_bridge.clone();
         let bar_weak = cx.entity().downgrade();
-        let cover_open_flag = self.cover_open_flag.clone();
         let picker_open_flag = self.picker_open_flag.clone();
-        let closed_flag = self.more_closed_flag.clone();
         self.more_popover.show_or_spawn(
             "OverLyrics Wallpaper More",
             pos,
@@ -311,85 +314,9 @@ impl WallpaperControlBar {
             window,
             cx,
             move |_, cx| {
-                WallpaperMorePopover::new(
-                    wp,
-                    dl,
-                    bar_weak,
-                    cover_open_flag,
-                    picker_open_flag,
-                    closed_flag,
-                    cx,
-                )
+                WallpaperMorePopover::new(wp, dl, bar_weak, picker_open_flag, cx)
             },
         );
-    }
-
-    pub(super) fn open_cover_side(
-        &mut self,
-        more_rect: Box4,
-        row_center_y: f32,
-        lock: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.more_popover.is_visible(cx) {
-            return;
-        }
-        if lock {
-            if self.cover_popover.is_visible(cx) && self.cover_locked {
-                self.cover_popover.hide(cx);
-                self.cover_locked = false;
-                self.cover_open_flag.store(false, Ordering::SeqCst);
-                return;
-            }
-            self.cover_locked = true;
-        }
-        if self.cover_popover.is_visible(cx) {
-            self.cover_open_flag.store(true, Ordering::SeqCst);
-            return;
-        }
-        self.picker_popover.hide(cx);
-        self.picker_open_flag.store(false, Ordering::SeqCst);
-        let (pw, ph) = (COVER_CARD_W + COVER_PAD * 2.0, COVER_CARD_H + COVER_PAD * 2.0);
-        let (pos, _) = ui_v2::side_popover_origin(
-            more_rect,
-            row_center_y,
-            COVER_CARD_W,
-            COVER_CARD_H,
-            COVER_PAD,
-            COVER_CARD_H * 0.5,
-            false,
-            1,
-            window,
-            cx,
-        );
-        let dda = self.dl_bridge.read_snapshot().display.desktop_refraction;
-        let wp = self.wp_bridge.clone();
-        let dl = self.dl_bridge.clone();
-        let bar_weak = cx.entity().downgrade();
-        let open_flag = self.cover_open_flag.clone();
-        open_flag.store(true, Ordering::SeqCst);
-        self.cover_popover.show_or_spawn(
-            "OverLyrics Wallpaper Cover",
-            pos,
-            (pw, ph),
-            dda,
-            false,
-            window,
-            cx,
-            move |_, cx| WallpaperCoverPopover::new(wp, dl, bar_weak, open_flag, cx),
-        );
-    }
-
-    pub(super) fn close_cover_hover(&mut self, cx: &mut App) {
-        if self.cover_locked {
-            return;
-        }
-        if self.cover_popover.contains_cursor(cx) {
-            return;
-        }
-        self.cover_popover.hide(cx);
-        self.cover_open_flag.store(false, Ordering::SeqCst);
     }
 
     pub(super) fn toggle_picker_side(
@@ -399,24 +326,25 @@ impl WallpaperControlBar {
         cx: &mut Context<Self>,
     ) {
         if self.picker_popover.is_visible(cx) {
+            self.dl_bridge.clear_picker_closed();
             self.clear_picker_manual_search();
             self.picker_popover.hide(cx);
             self.picker_open_flag.store(false, Ordering::SeqCst);
             return;
         }
-        self.cover_popover.hide(cx);
-        self.cover_locked = false;
-        self.cover_open_flag.store(false, Ordering::SeqCst);
+        if self.dl_bridge.was_picker_recently_closed() {
+            return;
+        }
         self.last_picker_more_rect = more_rect;
         self.dl_bridge.reset_manual_search_ui();
         self.picker_open_flag.store(true, Ordering::SeqCst);
         open_or_resize_lyrics_picker(
             &mut self.picker_popover,
-            "OverLyrics Wallpaper Lyrics",
+            "OverLyrics Wallpaper Lyrics Search",
             &self.dl_bridge,
             PickerHostTarget::Wallpaper(cx.entity().downgrade()),
             more_rect,
-            false,
+            true,
             window,
             cx,
         );

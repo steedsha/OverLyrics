@@ -283,6 +283,50 @@ impl Default for MonitorHdrInfo {
     }
 }
 
+/// Returns `((win_left, win_top, win_right, win_bottom), (work_left, work_top, work_right, work_bottom))`
+/// in physical screen pixels for `hwnd` and its nearest hosting monitor's work area.
+pub fn window_monitor_work_rect_physical(
+    hwnd: isize,
+) -> Option<((i32, i32, i32, i32), (i32, i32, i32, i32))> {
+    #[cfg(target_os = "windows")]
+    unsafe {
+        use windows::Win32::Foundation::{HWND, RECT};
+        use windows::Win32::Graphics::Gdi::{
+            GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+        if hwnd == 0 {
+            return None;
+        }
+        let h = HWND(hwnd as *mut core::ffi::c_void);
+        let mut wr = RECT::default();
+        if GetWindowRect(h, &mut wr).is_err() {
+            return None;
+        }
+        let hmon = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
+        if hmon.0.is_null() {
+            return None;
+        }
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(hmon, &mut mi).as_bool() {
+            return None;
+        }
+        let rk = mi.rcWork;
+        Some((
+            (wr.left, wr.top, wr.right, wr.bottom),
+            (rk.left, rk.top, rk.right, rk.bottom),
+        ))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = hwnd;
+        None
+    }
+}
+
 /// Returns the Windows DPI scale factor (`dpi / 96.0`) of the monitor hosting
 /// the physical screen point `(phys_x, phys_y)`.
 pub fn monitor_scale_at_point(phys_x: i32, phys_y: i32) -> Option<f32> {

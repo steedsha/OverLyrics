@@ -2187,3 +2187,277 @@ use crate::lyrics::{AmllWord, LyricLine, Word};
         // Trailing `?` stays calm.
         assert_eq!(split_chars.last().unwrap().glow_alpha, 0.0);
     }
+
+    #[test]
+    fn interlude_blur_increases_monotonically_away_from_breathing_dots() {
+        let doc = LyricDoc {
+            title: "Interlude Blur".into(),
+            lines: vec![
+                LyricLine { start: Some(10_000), end: Some(13_000), text: "Line 0".into(), ..Default::default() },
+                LyricLine { start: Some(13_000), end: Some(16_000), text: "Line 1".into(), ..Default::default() },
+                LyricLine { start: Some(26_000), end: Some(29_000), text: "Line 2".into(), ..Default::default() },
+                LyricLine { start: Some(29_000), end: Some(32_000), text: "Line 3".into(), ..Default::default() },
+                LyricLine { start: Some(32_000), end: Some(35_000), text: "Line 4".into(), ..Default::default() },
+            ],
+            ..Default::default()
+        };
+        let motion = MotionConfig {
+            enable_blur: true,
+            ..MotionConfig::default()
+        };
+        let mut stage = LyricStage::new(LyricStyle::default(), motion);
+        stage.load_doc(&doc);
+
+        // Intro interlude before row 0 (`anchor = -1`): step a few frames so dots fade in
+        // and blur springs settle; row 0 must be clearer than row 1 < row 2.
+        let mut intro = stage.step(
+            FrameInput {
+                playhead_ms: 4_000.0,
+                wall_ms: 4_000.0,
+                dt_ms: 16.0,
+                is_playing: true,
+                viewport_w: 1280.0,
+                viewport_h: 720.0,
+                force_seek: true,
+            },
+            None,
+        );
+        for step in 1..=60 {
+            let t = 4_000.0 + step as f64 * 16.0;
+            intro = stage.step(
+                FrameInput {
+                    playhead_ms: t,
+                    wall_ms: t,
+                    dt_ms: 16.0,
+                    is_playing: true,
+                    viewport_w: 1280.0,
+                    viewport_h: 720.0,
+                    force_seek: false,
+                },
+                None,
+            );
+        }
+        assert!(intro.interlude.is_some());
+        assert!(
+            intro.rows[0].blur_px < intro.rows[1].blur_px
+                && intro.rows[1].blur_px < intro.rows[2].blur_px,
+            "intro blur must increase away from breathing dots: {:?}",
+            [intro.rows[0].blur_px, intro.rows[1].blur_px, intro.rows[2].blur_px]
+        );
+
+        // Mid-song interlude between row 1 and row 2 (`anchor = 1`):
+        // below dots: row 2 < row 3 < row 4; above dots: row 1 < row 0.
+        let mut mid = stage.step(
+            FrameInput {
+                playhead_ms: 20_000.0,
+                wall_ms: 20_000.0,
+                dt_ms: 16.0,
+                is_playing: true,
+                viewport_w: 1280.0,
+                viewport_h: 720.0,
+                force_seek: true,
+            },
+            None,
+        );
+        for step in 1..=60 {
+            let t = 20_000.0 + step as f64 * 16.0;
+            mid = stage.step(
+                FrameInput {
+                    playhead_ms: t,
+                    wall_ms: t,
+                    dt_ms: 16.0,
+                    is_playing: true,
+                    viewport_w: 1280.0,
+                    viewport_h: 720.0,
+                    force_seek: false,
+                },
+                None,
+            );
+        }
+        assert!(mid.interlude.is_some());
+        assert!(
+            mid.rows[2].blur_px < mid.rows[3].blur_px
+                && mid.rows[3].blur_px < mid.rows[4].blur_px,
+            "upcoming blur below mid-song dots must increase monotonically: {:?}",
+            [mid.rows[2].blur_px, mid.rows[3].blur_px, mid.rows[4].blur_px]
+        );
+        assert!(
+            mid.rows[1].blur_px < mid.rows[0].blur_px,
+            "passed blur above mid-song dots must increase monotonically: {:?}",
+            [mid.rows[1].blur_px, mid.rows[0].blur_px]
+        );
+    }
+
+    #[test]
+    fn long_syllable_emphasis_finishes_naturally_after_row_is_pushed_out() {
+        let doc = LyricDoc {
+            title: "LongTail".into(),
+            lines: vec![
+                LyricLine {
+                    start: Some(0),
+                    end: Some(2000),
+                    text: "Hold forever".into(),
+                    words: vec![
+                        Word { start: Some(0), end: Some(400), text: "Hold ".into() },
+                        Word { start: Some(400), end: Some(2000), text: "forever".into() },
+                    ],
+                    ..Default::default()
+                },
+                LyricLine {
+                    start: Some(2000),
+                    end: Some(4000),
+                    text: "Next line".into(),
+                    words: vec![
+                        Word { start: Some(2000), end: Some(4000), text: "Next line".into() },
+                    ],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let mut stage = LyricStage::new(LyricStyle::default(), MotionConfig::default());
+        stage.load_doc(&doc);
+
+        // Advance past row 0's end (`2000ms`) into row 1 (`2300ms`) so row 0 is pushed out
+        // (`is_active == false`), while its last held syllable (`400..2000`, tail `640ms`)
+        // still has 340ms of natural settle remaining.
+        let mut frame = stage.step(
+            FrameInput {
+                playhead_ms: 1900.0,
+                wall_ms: 1900.0,
+                dt_ms: 16.0,
+                is_playing: true,
+                viewport_w: 1280.0,
+                viewport_h: 720.0,
+                force_seek: true,
+            },
+            None,
+        );
+        for step in 1..=25 {
+            let t = 1900.0 + step as f64 * 16.0;
+            frame = stage.step(
+                FrameInput {
+                    playhead_ms: t,
+                    wall_ms: t,
+                    dt_ms: 16.0,
+                    is_playing: true,
+                    viewport_w: 1280.0,
+                    viewport_h: 720.0,
+                    force_seek: false,
+                },
+                None,
+            );
+        }
+        assert!(!frame.rows[0].is_active, "row 0 should already be pushed out");
+        let w = &frame.rows[0].words[1];
+        assert!(
+            w.scale > 1.001 && w.lift_em < -0.001 && !w.char_emphasis.is_empty(),
+            "held syllable should still be smoothly settling after line end: scale={} lift={} chars={}",
+            w.scale,
+            w.lift_em,
+            w.char_emphasis.len()
+        );
+
+        // After the full tail (`2640ms+`), emphasis settles cleanly back to rest.
+        let settled = stage.step(
+            FrameInput {
+                playhead_ms: 2800.0,
+                wall_ms: 2800.0,
+                dt_ms: 16.0,
+                is_playing: true,
+                viewport_w: 1280.0,
+                viewport_h: 720.0,
+                force_seek: false,
+            },
+            None,
+        );
+        let ws = &settled.rows[0].words[1];
+        assert!((ws.scale - 1.0).abs() < 1e-4 && ws.char_emphasis.is_empty());
+    }
+
+    #[test]
+    fn toggling_show_translation_animates_row_positions_and_opacity_smoothly() {
+        let doc = LyricDoc {
+            title: "TransAnim".into(),
+            lines: vec![
+                LyricLine {
+                    start: Some(0),
+                    end: Some(4000),
+                    text: "Hello world".into(),
+                    trans: "你好世界".into(),
+                    words: vec![Word { start: Some(0), end: Some(4000), text: "Hello world".into() }],
+                    ..Default::default()
+                },
+                LyricLine {
+                    start: Some(4000),
+                    end: Some(8000),
+                    text: "Second line".into(),
+                    trans: "第二行".into(),
+                    words: vec![Word { start: Some(4000), end: Some(8000), text: "Second line".into() }],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let mut stage = LyricStage::new(LyricStyle::default(), MotionConfig::default());
+        stage.load_doc(&doc);
+
+        let initial = stage.step(
+            FrameInput {
+                playhead_ms: 1000.0,
+                wall_ms: 1000.0,
+                dt_ms: 16.0,
+                is_playing: false,
+                viewport_w: 1280.0,
+                viewport_h: 720.0,
+                force_seek: true,
+            },
+            None,
+        );
+        let y1_with_trans = initial.rows[1].y;
+        assert!(initial.trans_reveal > 0.99);
+        assert!(initial.rows[0].trans_alpha > 0.5);
+
+        // Toggle translation OFF and step 2 frames: row 1 must move smoothly (not teleport)
+        // and translation opacity must fade partway rather than snapping straight to 0.
+        stage.style.show_translation = false;
+        let mid = stage.step(
+            FrameInput {
+                playhead_ms: 1000.0,
+                wall_ms: 1032.0,
+                dt_ms: 32.0,
+                is_playing: false,
+                viewport_w: 1280.0,
+                viewport_h: 720.0,
+                force_seek: false,
+            },
+            None,
+        );
+        assert!(mid.is_animating);
+        assert!(mid.trans_reveal > 0.05 && mid.trans_reveal < 0.99);
+        assert!(mid.rows[0].trans_alpha > 0.02);
+
+        let mut end = mid.clone();
+        for step in 1..=60 {
+            end = stage.step(
+                FrameInput {
+                    playhead_ms: 1000.0,
+                    wall_ms: 1032.0 + step as f64 * 16.0,
+                    dt_ms: 16.0,
+                    is_playing: false,
+                    viewport_w: 1280.0,
+                    viewport_h: 720.0,
+                    force_seek: false,
+                },
+                None,
+            );
+        }
+        assert!(end.rows[1].y < y1_with_trans - 5.0, "row 1 should collapse upward");
+        assert!(
+            mid.rows[1].y > end.rows[1].y + 1.0 && mid.rows[1].y < y1_with_trans,
+            "row 1 should animate partway rather than teleporting: start={y1_with_trans} mid={} end={}",
+            mid.rows[1].y,
+            end.rows[1].y
+        );
+        assert!(end.rows[0].trans_alpha < 0.01);
+    }

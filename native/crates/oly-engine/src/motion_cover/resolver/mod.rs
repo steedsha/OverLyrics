@@ -3,7 +3,13 @@ use super::*;
 mod amp;
 
 #[cfg(test)]
-pub(super) use amp::{collect_amp_album_candidates, collect_amp_song_candidates};
+pub(super) use amp::{
+    StorefrontQuery, amp_storefront_plan, collect_amp_album_candidates,
+    collect_amp_song_candidates,
+};
+
+pub(super) type ArtworkValidator<'a> =
+    Option<&'a mut dyn FnMut(&[u8], ArtworkMatchStrength) -> bool>;
 
 pub(super) struct MemoryMemo<T> {
     order: VecDeque<String>,
@@ -62,6 +68,7 @@ pub(super) struct AlbumMemo {
     collection_id: String,
     file: PathBuf,
     match_info: MotionMatch,
+    verified_cross_script: bool,
 }
 
 #[derive(Deserialize)]
@@ -204,6 +211,28 @@ impl<S: MotionStore> MotionCoverResolver<S> {
         quality: MotionQuality,
         transport: &dyn Transport,
     ) -> MotionResult {
+        self.resolve_with_quality_and_artwork(
+            input,
+            enabled,
+            max_cache_mb,
+            quality,
+            transport,
+            None::<fn(&[u8], ArtworkMatchStrength) -> bool>,
+        )
+    }
+
+    pub fn resolve_with_quality_and_artwork<F>(
+        &mut self,
+        input: &MotionTrackInput,
+        enabled: bool,
+        max_cache_mb: u64,
+        quality: MotionQuality,
+        transport: &dyn Transport,
+        mut artwork_validator: Option<F>,
+    ) -> MotionResult
+    where
+        F: FnMut(&[u8], ArtworkMatchStrength) -> bool,
+    {
         if !enabled {
             return MotionResult::fail("disabled");
         }
@@ -227,13 +256,15 @@ impl<S: MotionStore> MotionCoverResolver<S> {
         };
         if !ak.is_empty() {
             if let Some(memo) = self.album_hit.get(&ak, now) {
-                if !same_artist_album_for_track(
-                    &memo.match_info.artist_name,
-                    &memo.match_info.collection_name,
-                    title,
-                    &artist,
-                    &album,
-                ) {
+                let memo_valid = memo.verified_cross_script
+                    || same_artist_album_for_track(
+                        &memo.match_info.artist_name,
+                        &memo.match_info.collection_name,
+                        title,
+                        &artist,
+                        &album,
+                    );
+                if !memo_valid {
                     self.album_hit.delete(&ak);
                 } else if self
                     .store
@@ -259,14 +290,19 @@ impl<S: MotionStore> MotionCoverResolver<S> {
             }
         }
 
-        let result = self.resolve_inner(
+        let validator_ref: ArtworkValidator<'_> = artwork_validator
+            .as_mut()
+            .map(|f| f as &mut dyn FnMut(&[u8], ArtworkMatchStrength) -> bool);
+        let (result, verified_cross_script) = self.resolve_inner(
             title,
             &artist,
             &album,
+            input.duration_ms,
             max_cache_mb,
             quality,
             now,
             transport,
+            validator_ref,
         );
         if epoch != self.cache_epoch {
             return MotionResult::fail("cancelled");
@@ -285,6 +321,7 @@ impl<S: MotionStore> MotionCoverResolver<S> {
                         collection_id: cid,
                         file,
                         match_info,
+                        verified_cross_script,
                     },
                     f64::INFINITY,
                 );
@@ -295,35 +332,40 @@ impl<S: MotionStore> MotionCoverResolver<S> {
         result
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn resolve_inner(
         &mut self,
         title: &str,
         artist: &str,
         album: &str,
+        duration_ms: Option<u64>,
         max_cache_mb: u64,
         quality: MotionQuality,
         now: f64,
         transport: &dyn Transport,
-    ) -> MotionResult {
-        let latin_artist = LATIN_RE.is_match(artist) && !CJK_HANGUL_RE.is_match(artist);
-        let countries = if latin_artist {
-            ["us", "jp"]
-        } else {
-            ["jp", "us"]
-        };
-
+        artwork_validator: ArtworkValidator<'_>,
+    ) -> (MotionResult, bool) {
         if let Some(res) = self.resolve_via_amp_api(
             title,
             artist,
             album,
-            &countries,
+            duration_ms,
             max_cache_mb,
             quality,
             now,
             transport,
+            artwork_validator,
         ) {
             return res;
         }
+
+        let countries: &[&'static str] = if has_han(title) || has_han(artist) || has_han(album) {
+            &["cn", "jp", "us"]
+        } else if LATIN_RE.is_match(artist) && !CJK_HANGUL_RE.is_match(artist) {
+            &["us", "jp"]
+        } else {
+            &["jp", "us"]
+        };
 
         let term = if artist.is_empty() {
             title.to_string()
@@ -342,7 +384,7 @@ impl<S: MotionStore> MotionCoverResolver<S> {
         ) {
             let mut strict: Vec<(bool, i32, &'static str, SearchHit, String)> = Vec::new();
             let mut fallback: Vec<(bool, i32, &'static str, SearchHit, String)> = Vec::new();
-            let want_single = SINGLE_EP_RE.is_match(album);
+            let want_single = is_single_or_ep(album);
             for (country, hit) in hits {
                 let Some(cid) = collection_id_string(hit.collection_id.as_ref()) else {
                     continue;
@@ -354,7 +396,7 @@ impl<S: MotionStore> MotionCoverResolver<S> {
                 if s < MIN_SCORE || !title_matches(cand_title, title) {
                     continue;
                 }
-                let exact_edition = SINGLE_EP_RE.is_match(cand_album) == want_single;
+                let exact_edition = is_single_or_ep(cand_album) == want_single;
                 if same_artist_album_for_track(cand_artist, cand_album, title, artist, album) {
                     strict.push((exact_edition, s, *country, hit.clone(), cid));
                 } else if allow_albumless_fallback
@@ -383,7 +425,7 @@ impl<S: MotionStore> MotionCoverResolver<S> {
         };
 
         let mut picks = Vec::new();
-        for country in countries {
+        for &country in countries {
             let url = format!(
                 "https://itunes.apple.com/search?term={}&entity=song&limit={SEARCH_LIMIT}&country={country}",
                 net::encode_component(&term)
@@ -411,10 +453,10 @@ impl<S: MotionStore> MotionCoverResolver<S> {
             }
         }
         if all_search_failed {
-            return MotionResult::fail("search-error");
+            return (MotionResult::fail("search-error"), false);
         }
         if all_hits.is_empty() || picks.is_empty() {
-            return MotionResult::fail("no-match");
+            return (MotionResult::fail("no-match"), false);
         }
 
         let mut uncertain = any_search_failed;
@@ -424,21 +466,24 @@ impl<S: MotionStore> MotionCoverResolver<S> {
                     if cached {
                         self.store.touch(&file);
                     }
-                    return MotionResult {
-                        ok: true,
-                        file: Some(file),
-                        collection_id: Some(cid),
-                        cached,
-                        album_hit: false,
-                        match_info: Some(MotionMatch {
-                            collection_id: cid_clone(&hit),
-                            score,
-                            track_name: hit.track_name.unwrap_or_default(),
-                            artist_name: hit.artist_name.unwrap_or_default(),
-                            collection_name: hit.collection_name.unwrap_or_default(),
-                        }),
-                        reason: None,
-                    };
+                    return (
+                        MotionResult {
+                            ok: true,
+                            file: Some(file),
+                            collection_id: Some(cid),
+                            cached,
+                            album_hit: false,
+                            match_info: Some(MotionMatch {
+                                collection_id: cid_clone(&hit),
+                                score,
+                                track_name: hit.track_name.unwrap_or_default(),
+                                artist_name: hit.artist_name.unwrap_or_default(),
+                                collection_name: hit.collection_name.unwrap_or_default(),
+                            }),
+                            reason: None,
+                        },
+                        false,
+                    );
                 }
                 Ok(None) => {}
                 Err(_) => {
@@ -448,9 +493,9 @@ impl<S: MotionStore> MotionCoverResolver<S> {
         }
 
         if uncertain {
-            MotionResult::fail("error")
+            (MotionResult::fail("error"), false)
         } else {
-            MotionResult::fail("no-motion")
+            (MotionResult::fail("no-motion"), false)
         }
     }
 

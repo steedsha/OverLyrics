@@ -197,6 +197,7 @@ pub struct CloseConfirmDialog {
     el_close: Elastic,
     motion: PanelMotion,
     dda_glass: ui_v2::SidecarDdaGlass,
+    window_shadow: oly_ui::window_shadow::WindowShadow,
     started: Instant,
     last_ms: f64,
     card_rect: Box4,
@@ -240,6 +241,7 @@ impl CloseConfirmDialog {
             el_close: Elastic::default(),
             motion: PanelMotion::default(),
             dda_glass: ui_v2::SidecarDdaGlass::default(),
+            window_shadow: oly_ui::window_shadow::WindowShadow::new(),
             started: Instant::now(),
             last_ms: 0.0,
             card_rect: Box4::default(),
@@ -313,7 +315,9 @@ impl Render for CloseConfirmDialog {
         self.card_rect = card;
         let inset_x = 16.0_f32;
         let inner_w = card.w - inset_x * 2.0;
-        let r_close = Box4::new(card.right() - inset_x - 26.0, card.y + 13.0, 26.0, 26.0);
+        // Offset the 26px hover hit circle right by 9.5px (6.5px box inset + ~3px SVG stroke inset)
+        // so the visible `×` stroke right edge aligns flush with the switch, divider, and Quit button.
+        let r_close = Box4::new(card.right() - inset_x - 16.5, card.y + 13.0, 26.0, 26.0);
         let r_rem = Box4::new(card.x + inset_x, card.y + 49.0, inner_w, 32.0);
         let sw_base = switch_track(r_rem);
         let r_switch = Box4::new(r_rem.right() - sw_base.w, sw_base.y, sw_base.w, sw_base.h);
@@ -396,11 +400,23 @@ impl Render for CloseConfirmDialog {
         let fb_quit = self.fb_quit;
         let fb_rem = self.fb_rem;
         let fb_close = self.fb_close;
+        let dialog_r = ui_v2::DIALOG_RADIUS;
+        if !self.dda_window {
+            window.set_backdrop_corner_radius(dialog_r);
+            if let Some(hwnd) = win32_window::hwnd_from_window(window) {
+                self.window_shadow.sync(
+                    hwnd,
+                    window.is_visible(),
+                    dialog_r,
+                    window.scale_factor().max(1.0),
+                );
+            }
+        }
         let dda_frame = self.dda_glass.prepare_popover(
             window,
             self.dda_window,
             card,
-            16.0,
+            dialog_r,
             oly_ui::glass::GlassRole::Modal,
             theme_mode.to_ui(),
             surf_a,
@@ -530,7 +546,7 @@ impl Render for CloseConfirmDialog {
                                 ui_v2::paint_dwm_surface(
                                     window,
                                     card,
-                                    8.0,
+                                    dialog_r,
                                     oly_ui::glass::GlassRole::Modal,
                                     theme_mode.to_ui(),
                                     surf_a,
@@ -714,12 +730,16 @@ mod tests {
         let card = Box4::new(24.0, 16.0, CARD_W, CARD_H);
         let inset_x = 16.0;
         let inner_w = card.w - inset_x * 2.0;
-        let r_close = Box4::new(card.right() - inset_x - 26.0, card.y + 13.0, 26.0, 26.0);
+        let r_close = Box4::new(card.right() - inset_x - 16.5, card.y + 13.0, 26.0, 26.0);
         let r_rem = Box4::new(card.x + inset_x, card.y + 49.0, inner_w, 32.0);
         let btn_y = card.bottom() - 14.0 - 32.0;
         let btn_w = (inner_w - 10.0) * 0.5;
         let r_min = Box4::new(card.x + inset_x, btn_y, btn_w, 32.0);
         let r_quit = Box4::new(r_min.right() + 10.0, btn_y, btn_w, 32.0);
+        // Visible `×` stroke right edge (inside 13px icon box with ~3px SVG padding) aligns flush with Quit right edge.
+        let close_stroke_right = r_close.x + 6.5 + 10.0;
+        assert!((close_stroke_right - r_quit.right()).abs() <= 1.0);
+        assert!(r_close.right() <= card.right() - 6.0);
         let regions = drag_regions_for_card(card, [r_close, r_rem, r_min, r_quit]);
         assert!(regions.iter().any(|r| r.contains(card.x + 60.0, card.y + 24.0)));
         for ctl in [r_close, r_rem, r_min, r_quit] {

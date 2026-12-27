@@ -9,6 +9,7 @@ pub use hooks::{AspectResizeLock, LockHotkeyListener, set_aspect_resize_lock};
 pub use monitor::{
     MonitorHdrInfo, TaskbarMetrics, is_taskbar_above, monitor_scale_at_point,
     query_monitor_hdr_state, query_taskbar_metrics, raise_above_taskbar, system_uses_light_theme,
+    window_monitor_work_rect_physical,
 };
 pub use overlay::{
     configure_blurred_popover, configure_blurred_popover_zorder, configure_desktop_overlay,
@@ -328,4 +329,32 @@ pub fn cursor_in_window(hwnd: isize) -> bool {
         let _ = hwnd;
         false
     }
+}
+
+/// Hands off an active left-button drag on a clickable client area to the native
+/// Win32 move loop via a posted `WM_SYSCOMMAND(SC_MOVE | HTCAPTION)`.
+pub fn start_window_drag(hwnd: isize) {
+    #[cfg(target_os = "windows")]
+    unsafe {
+        use windows::Win32::{
+            Foundation::{LPARAM, WPARAM},
+            UI::{
+                Input::KeyboardAndMouse::ReleaseCapture,
+                WindowsAndMessaging::{HTCAPTION, PostMessageW, SC_MOVE, WM_SYSCOMMAND},
+            },
+        };
+        if hwnd == 0 || !is_left_mouse_down() {
+            return;
+        }
+        let h = HWND(hwnd as *mut core::ffi::c_void);
+        let _ = ReleaseCapture();
+        let _ = PostMessageW(
+            Some(h),
+            WM_SYSCOMMAND,
+            WPARAM((SC_MOVE as usize) | (HTCAPTION as usize)),
+            LPARAM(0),
+        );
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = hwnd;
 }

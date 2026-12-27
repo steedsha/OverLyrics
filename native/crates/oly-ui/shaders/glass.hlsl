@@ -199,12 +199,12 @@ float4 glass_fragment(QuadOutput input) : SV_Target
     float smoothing = p_figma0.y;
     float radius_px = p_tuning.w;
     float sdf = squircle_sdf(local, p_panel.zw, radius_px, smoothing);
-    float aa_w = max(fwidth(sdf), 0.75);
+    float aa_w = clamp(fwidth(sdf) * 0.60, 0.55, 0.90);
     float panel_cov = smoothstep(aa_w, -aa_w, sdf);
 
     // Outer analytical squircle drop shadows (showShadowBehindNode: false).
-    // Faded radially along the shadow SDF itself (never rectangularly) so wide blurs
-    // never produce a visible square box at the capture boundary.
+    // Faded radially along the shadow SDF using a C1-smooth vertical margin blend
+    // so asymmetric top/bottom padding never creates a horizontal midline seam.
     float shadow_a = 0.0;
     if (panel_cov < 0.999)
     {
@@ -215,9 +215,9 @@ float4 glass_fragment(QuadOutput input) : SV_Target
       float max_r_side = max(min(pad_l, pad_r) - 2.0, 1.0);
       float max_r_top = max(pad_t - 2.0, 1.0);
       float max_r_bot = max(pad_b - 2.0, 1.0);
-      // Directional available margin around the squircle so the radial falloff stays inside the texture.
       float d_panel = max(sdf, 0.0);
-      float avail = min(max_r_side, (local.y > p_panel.w * 0.5) ? max_r_bot : max_r_top);
+      float vy = smoothstep(0.0, max(p_panel.w, 1.0), local.y);
+      float avail = lerp(min(max_r_side, max_r_top), min(max_r_side, max_r_bot), vy);
       float radial_fade = smoothstep(avail, avail * 0.25, d_panel);
       float s1 = (p_figma5.z > 0.001)
         ? drop_shadow_mask(local, p_panel.zw, radius_px, smoothing, p_figma5.x, min(p_figma5.y, avail * 1.15)) * p_figma5.z
@@ -233,15 +233,18 @@ float4 glass_fragment(QuadOutput input) : SV_Target
     if (panel_cov > 0.001)
     {
       float inside = max(-sdf, 0.0);
+      float depth_px = clamp(p_figma0.z, 1.0, min(p_panel.z, p_panel.w) * 0.28);
+      // Enlarge the normal SDF corner radius to cover the entire bevel depth so
+      // corner quadrants stay C1-smooth instead of forming 45-degree diagonal creases.
+      float r_norm = min(max(radius_px, depth_px * 1.05), min(p_panel.z, p_panel.w) * 0.49);
       float2 n2 = float2(
-        squircle_sdf(local + float2(0.5, 0.0), p_panel.zw, radius_px, smoothing)
-          - squircle_sdf(local - float2(0.5, 0.0), p_panel.zw, radius_px, smoothing),
-        squircle_sdf(local + float2(0.0, 0.5), p_panel.zw, radius_px, smoothing)
-          - squircle_sdf(local - float2(0.0, 0.5), p_panel.zw, radius_px, smoothing)
+        squircle_sdf(local + float2(1.0, 0.0), p_panel.zw, r_norm, smoothing)
+          - squircle_sdf(local - float2(1.0, 0.0), p_panel.zw, r_norm, smoothing),
+        squircle_sdf(local + float2(0.0, 1.0), p_panel.zw, r_norm, smoothing)
+          - squircle_sdf(local - float2(0.0, 1.0), p_panel.zw, r_norm, smoothing)
       );
       n2 = n2 / max(length(n2), 0.0001);
 
-      float depth_px = clamp(p_figma0.z, 1.0, min(p_panel.z, p_panel.w) * 0.48);
       float refraction = saturate(p_figma0.w);
       float dispersion = saturate(p_figma1.x);
       float splay = saturate(p_figma1.y);
@@ -252,8 +255,8 @@ float4 glass_fragment(QuadOutput input) : SV_Target
       float u = saturate(1.0 - inside / depth_px);
       // Physical convex-lens bevel displacement: flat interior, crisp curved rim.
       float u_smooth = smoothstep(0.0, 1.0, u);
-      float dome_slope = u_smooth * (0.18 + 1.05 * pow(u, 2.1));
-      float disp_px = refraction * depth_px * 0.28 * dome_slope;
+      float dome_slope = u_smooth * (0.18 + 0.96 * pow(u, 1.9));
+      float disp_px = refraction * depth_px * 0.27 * dome_slope;
 
       bool use_clear = p_tuning.z < 0.35;
       float2 uv_min = 0.5 / p_region.xy;
@@ -262,24 +265,43 @@ float4 glass_fragment(QuadOutput input) : SV_Target
       float bg_a;
       if (disp_px > 0.05)
       {
+        float2 tang = float2(-n2.y, n2.x) * (0.45 * smoothstep(0.55, 0.92, u));
         if (dispersion > 0.02)
         {
           // Tight optical RGB chromatic dispersion: preserves crisp dark letter cores
-          // with a vivid orange-red / cyan-blue prism rim matching Figma Prism Warp.
-          float spread = dispersion * 0.18;
+          // with a vivid orange-red / cyan-blue prism rim.
+          float spread = dispersion * 0.16;
           float2 uv_r = clamp((px - n2 * disp_px * (1.0 + spread)) / p_region.xy, uv_min, uv_max);
           float2 uv_g = clamp((px - n2 * disp_px) / p_region.xy, uv_min, uv_max);
           float2 uv_b = clamp((px - n2 * disp_px * (1.0 - spread)) / p_region.xy, uv_min, uv_max);
-          float4 cr = use_clear ? t_scene.Sample(s_source, uv_r) : t_source.Sample(s_source, uv_r);
-          float4 cg = use_clear ? t_scene.Sample(s_source, uv_g) : t_source.Sample(s_source, uv_g);
-          float4 cb = use_clear ? t_scene.Sample(s_source, uv_b) : t_source.Sample(s_source, uv_b);
-          bg_rgb = float3(cr.r, cg.g, cb.b);
-          bg_a = cg.a;
+          if (use_clear && u > 0.55)
+          {
+            float2 dt = tang / p_region.xy;
+            float4 cr = 0.5 * (t_scene.Sample(s_source, clamp(uv_r + dt, uv_min, uv_max))
+              + t_scene.Sample(s_source, clamp(uv_r - dt, uv_min, uv_max)));
+            float4 cg = 0.5 * (t_scene.Sample(s_source, clamp(uv_g + dt, uv_min, uv_max))
+              + t_scene.Sample(s_source, clamp(uv_g - dt, uv_min, uv_max)));
+            float4 cb = 0.5 * (t_scene.Sample(s_source, clamp(uv_b + dt, uv_min, uv_max))
+              + t_scene.Sample(s_source, clamp(uv_b - dt, uv_min, uv_max)));
+            bg_rgb = float3(cr.r, cg.g, cb.b);
+            bg_a = cg.a;
+          }
+          else
+          {
+            float4 cr = use_clear ? t_scene.Sample(s_source, uv_r) : t_source.Sample(s_source, uv_r);
+            float4 cg = use_clear ? t_scene.Sample(s_source, uv_g) : t_source.Sample(s_source, uv_g);
+            float4 cb = use_clear ? t_scene.Sample(s_source, uv_b) : t_source.Sample(s_source, uv_b);
+            bg_rgb = float3(cr.r, cg.g, cb.b);
+            bg_a = cg.a;
+          }
         }
         else
         {
           float2 uv_g = clamp((px - n2 * disp_px) / p_region.xy, uv_min, uv_max);
-          float4 cg = use_clear ? t_scene.Sample(s_source, uv_g) : t_source.Sample(s_source, uv_g);
+          float4 cg = (use_clear && u > 0.55)
+            ? 0.5 * (t_scene.Sample(s_source, clamp(uv_g + tang / p_region.xy, uv_min, uv_max))
+                + t_scene.Sample(s_source, clamp(uv_g - tang / p_region.xy, uv_min, uv_max)))
+            : (use_clear ? t_scene.Sample(s_source, uv_g) : t_source.Sample(s_source, uv_g));
           bg_rgb = cg.rgb;
           bg_a = cg.a;
         }
@@ -327,7 +349,7 @@ float4 glass_fragment(QuadOutput input) : SV_Target
           pm = fg_rgb * bg_a;
         }
       }
-      float3 fill_rgb = is_dark ? float3(0.085, 0.095, 0.125) : float3(0.985, 0.992, 1.0);
+      float3 fill_rgb = is_dark ? float3(0.105, 0.106, 0.114) : float3(0.985, 0.992, 1.0);
       pm = fill_rgb * fill_a + pm * (1.0 - fill_a);
       a = fill_a + a * (1.0 - fill_a);
 
@@ -377,7 +399,9 @@ float4 glass_fragment(QuadOutput input) : SV_Target
       float sw = p_figma2.x;
       if (sw > 0.05 && inside <= sw + aa_w)
       {
-        float stroke_cov = smoothstep(0.0, aa_w, inside)
+        // Inset the stroke's outer ramp slightly past the AA fringe so dark Light-mode
+        // rim strokes never stack on top of black outer shadow coverage along corner arcs.
+        float stroke_cov = smoothstep(aa_w * 0.35, aa_w * 1.15, inside)
           * smoothstep(sw + aa_w * 0.5, sw - aa_w * 0.5, inside);
         float ty = saturate(local.y / max(p_panel.w, 1.0));
         float sa = (ty < 0.5)
@@ -385,7 +409,7 @@ float4 glass_fragment(QuadOutput input) : SV_Target
           : lerp(p_figma2.z, p_figma2.w, (ty - 0.5) * 2.0);
         float st_a = saturate(sa * stroke_cov);
         float3 stroke_rgb = (!is_dark && fill_a > 0.15)
-          ? float3(0.08, 0.11, 0.17)
+          ? float3(0.18, 0.22, 0.28)
           : float3(1.0, 1.0, 1.0);
         pm = stroke_rgb * st_a + pm * (1.0 - st_a);
         a = st_a + a * (1.0 - st_a);

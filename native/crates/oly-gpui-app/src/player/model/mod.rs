@@ -127,6 +127,12 @@ impl ThemeMode {
             Self::Dark => oly_ui::theme::ThemeMode::Dark,
         }
     }
+
+    /// Theme mode for floating media/immersive overlays: respects the user's selected
+    /// `Light` / `Dark` / `LiquidGlass` theme using calibrated high-translucency glass recipes.
+    pub const fn overlay_mode(self) -> Self {
+        self
+    }
 }
 
 pub(crate) fn resolve_theme_mode(raw: &str, desktop_refraction: bool) -> ThemeMode {
@@ -380,6 +386,17 @@ impl Display {
 
     pub fn uses_extended_glass(&self) -> bool {
         self.uses_fusion() && self.fusion_style == FusionStyle::Extended
+    }
+
+    /// Caps top anchor when passed lines are hidden in NoCover mode so the upper
+    /// viewport does not sit mostly empty.
+    pub fn effective_anchor_fraction(&self) -> f32 {
+        let raw = (self.top_offset / 100.0).clamp(0.0, 0.85);
+        if !self.show_cover && self.hide_passed_lines {
+            raw.min(0.22)
+        } else {
+            raw
+        }
     }
 
     pub fn spring_params(&self) -> oly_core::scroll::SpringParams {

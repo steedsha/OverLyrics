@@ -210,7 +210,13 @@ pub(super) enum Hot {
     Progress,
     Thumb,
     MoreRow(u8),
-    MoreTile(u8),
+    MoreDockClose,
+    MoreDockBack,
+    MoreDockItem(u8),
+    MoreDockScrollPrev,
+    MoreDockScrollNext,
+    SyncReset,
+    DockAiTranslate,
     VolumeTrack,
     Candidate(usize),
     SmartTranslation(usize),
@@ -235,16 +241,44 @@ pub(super) enum Hot {
     DropdownOption(u8),
     ModalCancel,
     ModalSave,
+    WindowModeToggle,
+    WindowModeItem(u8),
+    WindowModeDesktop,
+    WindowModeWallpaper,
     WindowPin,
     WindowMinimize,
     WindowFullscreen,
     WindowClose,
+    CoverQuickSeg(u8),
+    CoverQuickMotion,
+    IslandCoverRestore,
     LyricRow(usize),
+    PortraitCover,
+    PortraitLyricPeek,
+    WideCover,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PortraitDragAxis {
+    Undecided,
+    HorizontalSwipe,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct PortraitDrag {
+    pub(super) origin_x: f32,
+    pub(super) origin_y: f32,
+    pub(super) down_ms: f64,
+    pub(super) max_travel: f32,
+    pub(super) cover_w: f32,
+    pub(super) axis: PortraitDragAxis,
+    pub(super) from_peek: bool,
+    pub(super) wide_cover: bool,
 }
 
 pub(super) fn pointer_hit(hot: &[(Hot,Box4)], panels: &[Box4], x: f32, y: f32) -> Option<Hot> {
     let covered=panels.iter().any(|r| r.contains(x,y));
-    hot.iter().rev().find(|(h,r)| r.contains(x,y) && (!covered || matches!(h,Hot::MoreRow(_) | Hot::MoreTile(_) | Hot::Candidate(_) | Hot::SmartTranslation(_) | Hot::CoverSwitch(_) | Hot::PickerRefresh | Hot::PickerImport | Hot::PickerSearchOpen | Hot::PickerPickFolder | Hot::ManualSearchBack | Hot::ManualSearchInput | Hot::ManualSearchSubmit | Hot::ManualSearchCandidate(_) | Hot::VolumeTrack | Hot::SettingsClose | Hot::SettingsPage(_) | Hot::SettingSlider(_) | Hot::SettingChoice(_) | Hot::DropdownOption(_) | Hot::ModalCancel | Hot::ModalSave | Hot::SyncMinus | Hot::SyncPlus | Hot::MenuMode(_)))).map(|(h,_)| *h)
+    hot.iter().rev().find(|(h,r)| r.contains(x,y) && (!covered || matches!(h,Hot::MoreRow(_) | Hot::MoreDockClose | Hot::MoreDockBack | Hot::MoreDockItem(_) | Hot::MoreDockScrollPrev | Hot::MoreDockScrollNext | Hot::SyncReset | Hot::DockAiTranslate | Hot::Candidate(_) | Hot::SmartTranslation(_) | Hot::CoverSwitch(_) | Hot::PickerRefresh | Hot::PickerImport | Hot::PickerSearchOpen | Hot::PickerPickFolder | Hot::ManualSearchBack | Hot::ManualSearchInput | Hot::ManualSearchSubmit | Hot::ManualSearchCandidate(_) | Hot::VolumeTrack | Hot::SettingsClose | Hot::SettingsPage(_) | Hot::SettingSlider(_) | Hot::SettingChoice(_) | Hot::DropdownOption(_) | Hot::ModalCancel | Hot::ModalSave | Hot::SyncMinus | Hot::SyncPlus | Hot::MenuMode(_)))).map(|(h,_)| *h)
 }
 
 /// The fixed chrome geometry for one frame.
@@ -382,6 +416,7 @@ pub(super) struct PlanPanel {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PanelKind {
     More,
+    MoreTools,
     Volume,
     Picker,
     Settings,
@@ -392,6 +427,8 @@ pub(super) enum PanelKind {
     TabLens,
     Dropdown,
     Island,
+    ModeBar,
+    CoverBar,
 }
 
 /// Everything the paint pass needs, computed before the closure is built so the
@@ -502,16 +539,26 @@ pub(super) struct Plan {
     pub(super) slider_lens: Option<PlanPanel>,
     pub(super) button_lens: Option<(Hot, PlanPanel, Box4, Feedback)>,
     pub(super) window_controls_alpha: f32,
-    pub(super) mode_well_rect: Box4,
-    pub(super) mode_lens_rect: Box4,
-    pub(super) mode_swell: f32,
-    pub(super) mode_lens_glass: Option<PlanPanel>,
-    pub(super) active_mode: u8,
+    pub(super) mode_bar: ModeBarLayout,
+    pub(super) mode_bar_glass: Option<PlanPanel>,
+    pub(super) mode_bar_lens: Option<(Box4, f32, Option<PlanPanel>)>,
+    pub(super) cover_quick_pill: Option<CoverQuickPillLayout>,
+    pub(super) cover_bar_glass: Option<PlanPanel>,
+    pub(super) cover_bar_lens: Option<(Box4, f32, Option<PlanPanel>)>,
+    pub(super) cover_bar_active: u8,
+    pub(super) cover_pill_alpha: f32,
+    pub(super) active_mode: Option<u8>,
+    pub(super) portrait_fusion_header_alpha: f32,
     pub(super) feedback: Vec<(Hot, Feedback)>,
     pub(super) volume_enabled: bool,
     pub(super) lyric_position_ms: f64,
     pub(super) sync_enabled: bool,
+    pub(super) sync_offset_ms: i64,
     pub(super) sync_label: String,
+    pub(super) more_dock: Option<crate::player::ui_v2::more_menu::MoreDockLayout>,
+    pub(super) compact_search: Option<crate::player::ui_v2::more_menu::CompactSearchLayout>,
+    pub(super) more_dock_expand: f32,
+    pub(super) more_dock_media_active: bool,
     pub(super) volume_label: String,
     pub(super) volume_available: bool,
     pub(super) mode: Mode,
@@ -526,6 +573,9 @@ pub(super) struct Plan {
     pub(super) album_meta_alpha: f32,
     pub(super) cover_scale: f32,
     pub(super) cover_vis: f32,
+    pub(super) portrait_morph: f32,
+    pub(super) cover_swipe_x: f32,
+    pub(super) portrait_peek_line: Option<(String, Box4)>,
     pub(super) picker_scroll_px: f32,
     pub(super) picker_kind: PickerKind,
     pub(super) manual_search_open: bool,
@@ -537,13 +587,7 @@ pub(super) struct Plan {
     pub(super) manual_search_submitted: bool,
     pub(super) manual_search_scroll_px: f32,
     pub(super) manual_search_candidates: Vec<PickerEntry>,
-    pub(super) more_has_tiles: bool,
     pub(super) desktop_lyrics_active: bool,
-    pub(super) more_lyrics_summary: String,
-    pub(super) more_cover_summary: String,
-    pub(super) show_cover_row: bool,
-    pub(super) show_media_row: bool,
-    pub(super) show_wallpaper_row: bool,
     pub(super) wallpaper_mode: bool,
     pub(super) picker_refresh_angle: f32,
     pub(super) control_pending: bool,
@@ -583,19 +627,175 @@ pub(super) fn cover_switch_track_rect(row: Box4) -> Box4 {
 
 pub(super) fn window_caption_rects(win_w: f32, compact: bool) -> (Box4, [Box4; 4]) {
     if compact {
-        let zone = Box4::new((win_w - 138.0).max(0.0), 0.0, 138.0, 48.0);
+        let zone = Box4::new((win_w - 170.0).max(0.0), 0.0, 170.0, 48.0);
         let pin_b = Box4::new(win_w - 110.0, 10.0, 22.0, 22.0);
         let min_b = Box4::new(win_w - 84.0, 10.0, 22.0, 22.0);
         let fs_b = Box4::new(win_w - 58.0, 10.0, 22.0, 22.0);
         let close_b = Box4::new(win_w - 32.0, 10.0, 22.0, 22.0);
         (zone, [pin_b, min_b, fs_b, close_b])
     } else {
-        let zone = Box4::new((win_w - 194.0).max(0.0), 0.0, 194.0, 74.0);
+        let zone = Box4::new((win_w - 232.0).max(0.0), 0.0, 232.0, 74.0);
         let pin_b = Box4::new(win_w - 144.0, 14.0, 28.0, 28.0);
         let min_b = Box4::new(win_w - 110.0, 14.0, 28.0, 28.0);
         let fs_b = Box4::new(win_w - 76.0, 14.0, 28.0, 28.0);
         let close_b = Box4::new(win_w - 42.0, 14.0, 28.0, 28.0);
         (zone, [pin_b, min_b, fs_b, close_b])
+    }
+}
+
+pub(super) const MODE_BAR_LABELS: [&str; 3] = ["迷你", "竖屏", "宽屏"];
+pub(super) const COVER_BAR_LABELS: [&str; 3] = ["经典", "融合", "隐藏"];
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct ModeBarLayout {
+    pub(super) narrow: bool,
+    pub(super) expand: f32,
+    pub(super) bar: Box4,
+    pub(super) toggle: Box4,
+    pub(super) seg_well: Box4,
+    pub(super) mode_rects: [Box4; 3],
+    pub(super) divider_x: f32,
+    pub(super) desktop: Box4,
+    pub(super) wallpaper: Box4,
+}
+
+/// Computes the top-right window mode switcher geometry.
+/// At rest (`expand == 0`) it is a single icon immediately left of `WindowPin`.
+/// When expanded (`expand -> 1`) it grows strictly leftward (never extending right
+/// over the 4 system caption buttons) into a floating glass capsule containing
+/// `[迷你 | 竖屏 | 宽屏] | [桌词] [壁纸] [toggle]`.
+pub(super) fn mode_bar_layout(win_w: f32, compact: bool, expand: f32) -> ModeBarLayout {
+    let (_, [cap_pin, _, _, _]) = window_caption_rects(win_w, compact);
+    let expand = expand.clamp(0.0, 1.0);
+    let eased = crate::player::transition::quintic(expand);
+    let narrow = compact || win_w <= 480.0;
+
+    let (btn_sz, btn_y, toggle_rest_x) = if compact {
+        (24.0_f32, 9.0_f32, cap_pin.x - 28.0)
+    } else {
+        (30.0_f32, 13.0_f32, cap_pin.x - 36.0)
+    };
+    let rest_right = toggle_rest_x + btn_sz;
+    let right_edge = (rest_right + 2.0).min(cap_pin.x - 2.0);
+
+    let (bar_h, bar_y, full_w) = if narrow {
+        let bar_h = 34.0_f32;
+        let bar_y = 5.0_f32;
+        let avail = (right_edge - 6.0).max(188.0);
+        let full_w = 274.0_f32.min(avail);
+        (bar_h, bar_y, full_w)
+    } else {
+        let bar_h = 40.0_f32;
+        let bar_y = 8.0_f32;
+        let avail = (right_edge - 12.0).max(220.0);
+        let full_w = 360.0_f32.min(avail);
+        (bar_h, bar_y, full_w)
+    };
+
+    let collapsed_w = btn_sz + 4.0;
+    let cur_w = collapsed_w + (full_w - collapsed_w) * eased;
+    let bar = Box4::new((right_edge - cur_w).max(6.0), bar_y, cur_w, bar_h);
+    let full_left = (right_edge - full_w).max(6.0);
+
+    let toggle = if expand <= 0.005 {
+        Box4::new(toggle_rest_x, btn_y, btn_sz, btn_sz)
+    } else {
+        let ts = if narrow { 28.0 } else { 32.0 };
+        Box4::new(right_edge - ts - 3.0, bar_y + (bar_h - ts) * 0.5, ts, ts)
+    };
+
+    let pad_y = if narrow { 3.0_f32 } else { 4.0_f32 };
+    let inner_y = bar_y + pad_y;
+    let inner_h = (bar_h - pad_y * 2.0).max(18.0);
+    let (ext_btn_w, ext_gap, div_pad, toggle_gap) = if narrow {
+        (28.0_f32, 3.0_f32, 5.0_f32, 4.0_f32)
+    } else {
+        (54.0_f32, 4.0_f32, 6.5_f32, 5.0_f32)
+    };
+    let toggle_reserve = (if narrow { 31.0 } else { 35.0 }) + toggle_gap;
+    let wallpaper_x = right_edge - toggle_reserve - ext_btn_w;
+    let desktop_x = wallpaper_x - ext_gap - ext_btn_w;
+    let divider_x = desktop_x - div_pad;
+    let seg_x = full_left + 4.0;
+    let seg_w = (divider_x - div_pad - seg_x).max(78.0);
+    let seg_well = Box4::new(seg_x, inner_y, seg_w, inner_h);
+    let cell_w = seg_w / 3.0;
+    let mode_rects = [
+        Box4::new(seg_x, inner_y, cell_w, inner_h),
+        Box4::new(seg_x + cell_w, inner_y, cell_w, inner_h),
+        Box4::new(seg_x + cell_w * 2.0, inner_y, seg_w - cell_w * 2.0, inner_h),
+    ];
+    let desktop = Box4::new(desktop_x, inner_y, ext_btn_w, inner_h);
+    let wallpaper = Box4::new(wallpaper_x, inner_y, ext_btn_w, inner_h);
+
+    ModeBarLayout {
+        narrow,
+        expand,
+        bar,
+        toggle,
+        seg_well,
+        mode_rects,
+        divider_x,
+        desktop,
+        wallpaper,
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct CoverQuickPillLayout {
+    pub(super) pill: Box4,
+    pub(super) seg_well: Box4,
+    pub(super) seg_count: usize,
+    pub(super) seg_rects: [Box4; 3],
+    pub(super) div_x: f32,
+    pub(super) motion: Box4,
+}
+
+/// Computes the right-click cover selector capsule anchored near `anchor`, clamped inside
+/// the window: `[ 经典 | 融合 | 隐藏 ] | 动态` (Wide) or `[ 经典 | 融合 ] | 动态` (Portrait).
+pub(super) fn cover_quick_pill_layout(
+    anchor: (f32, f32),
+    win_w: f32,
+    win_h: f32,
+    allow_hide: bool,
+) -> CoverQuickPillLayout {
+    let pill_h = 42.0_f32;
+    let seg_count = if allow_hide { 3 } else { 2 };
+    let desired_seg_w = if allow_hide { 186.0_f32 } else { 128.0_f32 };
+    let motion_w = 58.0_f32;
+    let div_gap = 14.0_f32;
+    let desired_w = 5.0 + desired_seg_w + div_gap + motion_w + 5.0;
+    let pill_w = desired_w.min((win_w - 16.0).max(176.0));
+    let pill_x = (anchor.0 - pill_w * 0.5).clamp(8.0, (win_w - pill_w - 8.0).max(8.0));
+    let pill_y = (anchor.1 - pill_h * 0.5).clamp(8.0, (win_h - pill_h - 8.0).max(8.0));
+    let pill = Box4::new(pill_x, pill_y, pill_w, pill_h);
+
+    let inner_y = pill_y + 4.0;
+    let inner_h = pill_h - 8.0;
+    let seg_w = (pill_w - 10.0 - div_gap - motion_w).max(96.0);
+    let seg_well = Box4::new(pill_x + 5.0, inner_y, seg_w, inner_h);
+    let cell_w = seg_w / seg_count as f32;
+    let mut seg_rects = [Box4::default(); 3];
+    for (i, slot) in seg_rects.iter_mut().enumerate().take(seg_count) {
+        let sx = seg_well.x + cell_w * i as f32;
+        let sw = if i + 1 == seg_count {
+            seg_well.right() - sx
+        } else {
+            cell_w
+        };
+        *slot = Box4::new(sx, inner_y, sw, inner_h);
+    }
+    let div_x = seg_well.right() + div_gap * 0.5;
+    let motion_x = seg_well.right() + div_gap;
+    let motion = Box4::new(motion_x, inner_y, (pill.right() - 5.0 - motion_x).max(40.0), inner_h);
+
+    CoverQuickPillLayout {
+        pill,
+        seg_well,
+        seg_count,
+        seg_rects,
+        div_x,
+        motion,
     }
 }
 
@@ -613,6 +813,7 @@ pub(in crate::player) fn picker_offline_folder_btn_rect(rect: GlassRect) -> Box4
 pub(super) struct GlassSlots {
     pub(super) thumb: Option<GlassPanel>,
     pub(super) more: Option<GlassPanel>,
+    pub(super) more_tools: Option<GlassPanel>,
     pub(super) volume: Option<GlassPanel>,
     pub(super) picker: Option<GlassPanel>,
     pub(super) settings: Option<GlassPanel>,
@@ -622,6 +823,8 @@ pub(super) struct GlassSlots {
     pub(super) tab_lens: Option<GlassPanel>,
     pub(super) dropdown: Option<GlassPanel>,
     pub(super) island: Option<GlassPanel>,
+    pub(super) mode_bar: Option<GlassPanel>,
+    pub(super) cover_bar: Option<GlassPanel>,
     pub(super) dda_backdrop: oly_ui::dda::DdaBackdrop,
     pub(super) dda_window: Option<GlassPanel>,
     pub(super) dda_exclude_applied: bool,
@@ -635,6 +838,7 @@ impl GlassSlots {
     pub(super) fn slot_mut(&mut self, kind: PanelKind) -> &mut Option<GlassPanel> {
         match kind {
             PanelKind::More => &mut self.more,
+            PanelKind::MoreTools => &mut self.more_tools,
             PanelKind::Volume => &mut self.volume,
             PanelKind::Picker => &mut self.picker,
             PanelKind::Settings => &mut self.settings,
@@ -645,6 +849,8 @@ impl GlassSlots {
             PanelKind::TabLens => &mut self.tab_lens,
             PanelKind::Dropdown => &mut self.dropdown,
             PanelKind::Island => &mut self.island,
+            PanelKind::ModeBar => &mut self.mode_bar,
+            PanelKind::CoverBar => &mut self.cover_bar,
         }
     }
 
@@ -653,6 +859,7 @@ impl GlassSlots {
         for slot in [
             &mut self.thumb,
             &mut self.more,
+            &mut self.more_tools,
             &mut self.volume,
             &mut self.picker,
             &mut self.settings,
@@ -662,6 +869,8 @@ impl GlassSlots {
             &mut self.tab_lens,
             &mut self.dropdown,
             &mut self.island,
+            &mut self.mode_bar,
+            &mut self.cover_bar,
             &mut self.dda_window,
         ] {
             if let Some(mut old) = slot.take() {

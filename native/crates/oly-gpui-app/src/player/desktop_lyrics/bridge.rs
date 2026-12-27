@@ -45,6 +45,7 @@ pub(in crate::player) struct DesktopSnapshot {
     pub manual_search_entries: Arc<Vec<PickerEntry>>,
     pub manual_search_searching: bool,
     pub manual_search_submitted: bool,
+    pub desktop_lyrics_active: bool,
 }
 
 impl Default for DesktopSnapshot {
@@ -77,6 +78,7 @@ impl Default for DesktopSnapshot {
             manual_search_entries: Arc::new(Vec::new()),
             manual_search_searching: false,
             manual_search_submitted: false,
+            desktop_lyrics_active: false,
         }
     }
 }
@@ -160,6 +162,8 @@ pub struct SharedDesktopBridge {
     orient_closed_ms: std::sync::atomic::AtomicU64,
     display_closed_ms: std::sync::atomic::AtomicU64,
     color_closed_ms: std::sync::atomic::AtomicU64,
+    picker_closed_ms: std::sync::atomic::AtomicU64,
+    wallpaper_more_closed_ms: std::sync::atomic::AtomicU64,
 }
 
 fn monotonic_ms() -> u64 {
@@ -174,6 +178,10 @@ impl SharedDesktopBridge {
 
     fn mark_closed(slot: &std::sync::atomic::AtomicU64) {
         slot.store(monotonic_ms(), Ordering::SeqCst);
+    }
+
+    fn clear_closed(slot: &std::sync::atomic::AtomicU64) {
+        slot.store(0, Ordering::SeqCst);
     }
 
     fn take_recently_closed(slot: &std::sync::atomic::AtomicU64, window_ms: u64) -> bool {
@@ -192,8 +200,16 @@ impl SharedDesktopBridge {
         Self::mark_closed(&self.volume_closed_ms);
     }
 
+    pub fn clear_volume_closed(&self) {
+        Self::clear_closed(&self.volume_closed_ms);
+    }
+
     pub fn mark_more_closed(&self) {
         Self::mark_closed(&self.more_closed_ms);
+    }
+
+    pub fn clear_more_closed(&self) {
+        Self::clear_closed(&self.more_closed_ms);
     }
 
     pub fn mark_orient_closed(&self) {
@@ -214,6 +230,30 @@ impl SharedDesktopBridge {
         Self::mark_closed(&self.color_closed_ms);
     }
 
+    pub fn clear_color_closed(&self) {
+        self.color_popover_open.store(false, Ordering::SeqCst);
+        self.color_popover_side.store(0, Ordering::SeqCst);
+        Self::clear_closed(&self.color_closed_ms);
+    }
+
+    pub fn mark_picker_closed(&self) {
+        self.picker_popover_open.store(false, Ordering::SeqCst);
+        Self::mark_closed(&self.picker_closed_ms);
+    }
+
+    pub fn clear_picker_closed(&self) {
+        self.picker_popover_open.store(false, Ordering::SeqCst);
+        Self::clear_closed(&self.picker_closed_ms);
+    }
+
+    pub fn mark_wallpaper_more_closed(&self) {
+        Self::mark_closed(&self.wallpaper_more_closed_ms);
+    }
+
+    pub fn clear_wallpaper_more_closed(&self) {
+        Self::clear_closed(&self.wallpaper_more_closed_ms);
+    }
+
     pub fn was_volume_recently_closed(&self) -> bool {
         Self::take_recently_closed(&self.volume_closed_ms, 260)
     }
@@ -232,6 +272,14 @@ impl SharedDesktopBridge {
 
     pub fn was_color_recently_closed(&self) -> bool {
         Self::take_recently_closed(&self.color_closed_ms, 260)
+    }
+
+    pub fn was_picker_recently_closed(&self) -> bool {
+        Self::take_recently_closed(&self.picker_closed_ms, 260)
+    }
+
+    pub fn was_wallpaper_more_recently_closed(&self) -> bool {
+        Self::take_recently_closed(&self.wallpaper_more_closed_ms, 260)
     }
 
     pub fn push(&self, cmd: DesktopCommand) {

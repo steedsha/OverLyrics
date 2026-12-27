@@ -346,6 +346,7 @@ pub(super) fn build_desktop_vert_col(
     word_timed: bool,
     playhead_ms: f64,
     row_state: Option<&RowRenderState>,
+    top_aligned: bool,
 ) -> DesktopVertCol {
     let vis_top = 18.0_f32;
     let vis_bottom = (win_h - 18.0).max(vis_top + 60.0);
@@ -353,6 +354,8 @@ pub(super) fn build_desktop_vert_col(
     let overflowing = total_h > vis_h;
     let mut cur_y = if overflowing {
         vis_top - scroll_y.clamp(0.0, (total_h - vis_h).max(0.0))
+    } else if top_aligned {
+        vis_top
     } else {
         vis_top + (vis_h - total_h) * 0.5
     };

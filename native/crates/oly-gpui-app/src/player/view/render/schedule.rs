@@ -7,6 +7,7 @@ pub(super) struct RedrawInputs {
     pub(super) immersion: bool,
     pub(super) use_amll: bool,
     pub(super) amll_animating: bool,
+    pub(super) lyrics_visible: bool,
     pub(super) tooltip_animating: bool,
     pub(super) toast_animating: bool,
     pub(super) marquee_animating: bool,
@@ -69,8 +70,12 @@ impl PlayerView {
             || !self.cover_vis_spring.arrived()
             || !self.fusion_mix_spring.arrived()
             || !self.extended_mix_spring.arrived()
+            || !self.portrait_morph.arrived()
+            || !self.cover_swipe_spring.arrived()
             || (inp.render_mode == Mode::Window && self.fusion_enter_alpha < 0.999)
             || self.mode_lens.pending()
+            || self.cover_lens.pending()
+            || (self.portrait_fusion_header_alpha > 0.001 && self.portrait_fusion_header_alpha < 0.999)
             || self.staged_mode.is_some()
             || self.pending_mode.is_some()
             || self.pending_lyrics_size_save.is_some()
@@ -137,12 +142,7 @@ impl PlayerView {
                 .scene
                 .as_ref()
                 .is_some_and(PlayerScene::has_background_work)
-            || (inp.immersion
-                && self
-                    .scene
-                    .as_ref()
-                    .is_some_and(PlayerScene::is_background_moving))
-            || self.playing
+            || (!inp.use_amll && self.playing && inp.lyrics_visible && !self.rows.is_empty())
             || self.scenario.is_some()
             || self.cfg.seconds.is_some()
             || inp.amll_animating
@@ -150,7 +150,39 @@ impl PlayerView {
             || self.thumb_elastic.pending()
             || self.drag_thumb.is_some()
             || (inp.cap_hovered && self.window_controls_alpha < 0.999)
-            || (!inp.cap_hovered && self.window_controls_alpha > 0.001);
+            || (!inp.cap_hovered && self.window_controls_alpha > 0.001)
+            || (self.mode_bar_expand > 0.001 && self.mode_bar_expand < 0.999)
+            || (self.more_dock_expand > 0.001 && self.more_dock_expand < 0.999)
+            || !self.more_dock_width_spring.arrived()
+            || !self.more_dock_scroll_x.arrived()
+            || (self.cover_pill_alpha > 0.001 && self.cover_pill_alpha < 0.999);
+        // 60 Hz pacing for dynamic immersion background / motion cover when no
+        // native-refresh UI morph or lyric scroll animation needs 239 Hz.
+        let motion_visible_in_mode =
+            inp.render_mode != Mode::Lyrics || self.is_lyrics_fusion(inp.render_mode);
+        let cadence_60hz = (inp.immersion
+            && self
+                .scene
+                .as_ref()
+                .is_some_and(PlayerScene::is_background_moving))
+            || (self.playing
+                && self.display.motion_cover
+                && self.display.show_cover
+                && motion_visible_in_mode
+                && self.motion_art.fade > 0.001
+                && self
+                    .scene
+                    .as_ref()
+                    .is_some_and(PlayerScene::has_motion_frame));
+        let paced_delay_ms: Option<u64> = if animating {
+            None
+        } else if cadence_60hz {
+            Some(16)
+        } else if self.playing {
+            Some(100)
+        } else {
+            None
+        };
         let sidecar_open = self
             .children
             .settings_child_view
@@ -159,6 +191,9 @@ impl PlayerView {
         if !sidecar_open && self.children.settings_child.is_some() {
             self.children.settings_child = None;
             self.children.settings_child_view = None;
+            if let Some(scene) = self.scene.as_ref() {
+                scene.flush_and_trim();
+            }
         }
         let cursor_can_hide = self.settings_host.is_none()
             && !self.wp.active
@@ -167,6 +202,8 @@ impl PlayerView {
             && window.is_window_active()
             && matches!(inp.render_mode, Mode::Window | Mode::Lyrics)
             && !self.tool.panels().any_open()
+            && !self.mode_bar_open
+            && !self.cover_bar_open
             && !self.settings.open
             && !self.picker_open
             && self.pressed.is_none()
@@ -200,9 +237,28 @@ impl PlayerView {
             Some(oly_ui::dda::DdaCadence::PollAfter(_)) => false,
             None => animating,
         };
-        if drive_immediate && window.is_visible() && !self.wp.sleeping {
+        let allow_motion_fade_tick = !self.wp.should_release_gpu()
+            && self.motion_surface.is_some()
+            && self.motion_art.fade > 0.001;
+        if drive_immediate && window.is_visible() && (!self.wp.sleeping || allow_motion_fade_tick) {
             window.request_animation_frame();
         } else {
+            if let Some(delay_ms) = paced_delay_ms {
+                if window.is_visible() && !self.wp.sleeping && !self.paced_redraw_pending {
+                    self.paced_redraw_pending = true;
+                    let timer = cx
+                        .background_executor()
+                        .timer(std::time::Duration::from_millis(delay_ms));
+                    cx.spawn(async move |view, cx| {
+                        timer.await;
+                        let _ = view.update(cx, |view, cx| {
+                            view.paced_redraw_pending = false;
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                }
+            }
             if let Some(oly_ui::dda::DdaCadence::PollAfter(delay)) = dda_cadence {
                 if window.is_visible() && !self.wp.sleeping && !self.glass.dda_poll_pending {
                     self.glass.dda_poll_pending = true;
@@ -292,6 +348,77 @@ impl PlayerView {
             })
             .detach();
         }
+        if self.pending_resize_settle && !self.resize_settle_timer_pending {
+            self.resize_settle_timer_pending = true;
+            let wait_ms = ((320.0 - (now - self.last_resize_ms)).clamp(30.0, 320.0)) as u64;
+            let timer = cx
+                .background_executor()
+                .timer(std::time::Duration::from_millis(wait_ms));
+            cx.spawn(async move |view, cx| {
+                timer.await;
+                let _ = view.update(cx, |view, cx| {
+                    view.resize_settle_timer_pending = false;
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        if let Some(since) = self.amll_hidden_since_ms {
+            if !self.amll_release_timer_pending {
+                self.amll_release_timer_pending = true;
+                let wait_ms = ((1550.0 - (now - since)).clamp(50.0, 1550.0)) as u64;
+                let timer = cx
+                    .background_executor()
+                    .timer(std::time::Duration::from_millis(wait_ms));
+                cx.spawn(async move |view, cx| {
+                    timer.await;
+                    let _ = view.update(cx, |view, cx| {
+                        view.amll_release_timer_pending = false;
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+        }
+        if self
+            .scene
+            .as_ref()
+            .is_some_and(PlayerScene::has_pending_fusion_release)
+            && !self.fusion_release_timer_pending
+        {
+            self.fusion_release_timer_pending = true;
+            let timer = cx
+                .background_executor()
+                .timer(std::time::Duration::from_millis(1550));
+            cx.spawn(async move |view, cx| {
+                timer.await;
+                let _ = view.update(cx, |view, cx| {
+                    view.fusion_release_timer_pending = false;
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        if inp.render_mode == Mode::Lyrics
+            && self.is_lyrics_fusion(inp.render_mode)
+            && now - self.portrait_header_wake_ms < 3000.0
+            && !self.portrait_header_hide_pending
+        {
+            self.portrait_header_hide_pending = true;
+            let wait_ms =
+                ((3050.0 - (now - self.portrait_header_wake_ms)).clamp(50.0, 3050.0)) as u64;
+            let timer = cx
+                .background_executor()
+                .timer(std::time::Duration::from_millis(wait_ms));
+            cx.spawn(async move |view, cx| {
+                timer.await;
+                let _ = view.update(cx, |view, cx| {
+                    view.portrait_header_hide_pending = false;
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -304,10 +431,15 @@ impl PlayerView {
         island_plan: Option<(Box4, f32)>,
         cap_allowed: bool,
         cap_rects: [Box4; 4],
+        mode_bar: ModeBarLayout,
+        cover_quick_pill: Option<CoverQuickPillLayout>,
     ) -> Vec<Box4> {
         let [_, cap_min, cap_fs, cap_close] = cap_rects;
         let mut drag_metrics = m.clone();
-        if render_mode == Mode::Window && self.lyrics_hidden() {
+        if (render_mode == Mode::Window && self.lyrics_hidden())
+            || render_mode == Mode::Lyrics
+        {
+            // Only visible lyric rows (`Hot::LyricRow` in `self.hot`) block dragging in portrait mode.
             drag_metrics.lyric_viewport = Box4::default();
         }
         if self.settings_host.is_some() {
@@ -335,6 +467,9 @@ impl PlayerView {
                     .chain(self.panel_bounds.iter().copied())
                     .chain(fold_obstacle.then_some(fold_box))
                     .chain(island_plan.map(|(ir, _)| ir))
+                    .chain(cover_quick_pill.map(|g| g.pill))
+                    .chain((cap_allowed && mode_bar.expand > 0.01).then_some(mode_bar.bar))
+                    .chain(cap_allowed.then_some(mode_bar.toggle))
                     .chain(
                         cap_allowed
                             .then_some([cap_min, cap_fs, cap_close])

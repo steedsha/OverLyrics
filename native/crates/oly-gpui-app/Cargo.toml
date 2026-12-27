@@ -11,6 +11,10 @@ rust-version.workspace = true
 name = "overlyrics"
 path = "src/main.rs"
 
+[[example]]
+name = "visual_audit"
+required-features = ["qa-capture"]
+
 [dependencies]
 anyhow.workspace = true
 log.workspace = true

@@ -76,7 +76,7 @@ impl DesktopLyricsView {
                 if self.taskbar_target_vis <= 0.001
                     && self.taskbar_vis <= 0.008
                     && !self.taskbar_hwnd_hidden
-                    && !self.prune_closed_popovers(cx)
+                    && !self.prune_closed_popovers(cx).0
                 {
                     self.taskbar_hwnd_hidden = true;
                     self.hide_popovers(cx);

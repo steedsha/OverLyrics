@@ -130,7 +130,7 @@ impl Theme {
     }
 
     pub fn surface(self, alpha: f32) -> Hsla {
-        let hex = if self.light { 0xFA_FC_FF } else { 0x16_18_1D };
+        let hex = if self.light { 0xFA_FC_FF } else { 0x1C_1C_1F };
         Hsla::from(rgb(hex)).opacity(alpha)
     }
 

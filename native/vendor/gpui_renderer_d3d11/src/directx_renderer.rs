@@ -821,6 +821,9 @@ impl D3D11Renderer {
         // [OLY-PATCH: OLY-02] Release HDR views referencing the back buffer before ResizeBuffers.
         resources.hdr_scene_srv.take();
         resources.hdr_backbuffer_rtv.take();
+        // Flush deferred D3D11 releases before ResizeBuffers so the driver reclaims
+        // previous backbuffer slabs instead of growing private working set on rapid resizes.
+        unsafe { devices.device_context.Flush() };
 
         // Resizing the swap chain requires a call to the underlying DXGI adapter, which can return the device removed error.
         // The app might have moved to a monitor that's attached to a different graphics device.
@@ -1486,7 +1489,10 @@ impl DirectXRenderPipelines {
 impl DirectComposition {
     pub fn new(dxgi_device: &IDXGIDevice, hwnd: HWND) -> Result<Self> {
         let comp_device = get_comp_device(dxgi_device)?;
-        let comp_target = unsafe { comp_device.CreateTargetForHwnd(hwnd, false) }?;
+        // [OLY-PATCH: OLY-04] Bind GPUI's swapchain visual on the topmost DirectComposition
+        // target so WinRT `HostBackdropBrush` (non-topmost target) can render rounded blurred
+        // backdrops cleanly underneath with arbitrary corner radii.
+        let comp_target = unsafe { comp_device.CreateTargetForHwnd(hwnd, true) }?;
         let comp_visual = unsafe { comp_device.CreateVisual() }?;
 
         Ok(Self {

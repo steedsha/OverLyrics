@@ -37,6 +37,18 @@ pub enum Icon {
     CoverArt,
     FusionCover,
     Wallpaper,
+    WindowLayout,
+    MediaDevices,
+    ChevronRight,
+    BrandAmll,
+    BrandAppleMusic,
+    BrandQqMusic,
+    BrandKugou,
+    BrandNetease,
+    BrandLrclib,
+    BrandSpotify,
+    BrandLocalLyric,
+    BrandEditedLyric,
 }
 pub fn paint(window: &mut Window, cx: &App, icon: Icon, r: Box4, color: Hsla) {
     paint_transformed(window, cx, icon, r, color, TransformationMatrix::unit());
@@ -186,6 +198,54 @@ fn paint_transformed(
             "legacy/wallpaper.svg",
             include_bytes!("../../assets/icons/wallpaper.svg"),
         ),
+        Icon::WindowLayout => (
+            "legacy/window_layout.svg",
+            include_bytes!("../../assets/icons/window_layout.svg"),
+        ),
+        Icon::MediaDevices => (
+            "legacy/media_devices.svg",
+            include_bytes!("../../assets/icons/media_devices.svg"),
+        ),
+        Icon::ChevronRight => (
+            "legacy/chevron_right.svg",
+            include_bytes!("../../assets/icons/chevron_right.svg"),
+        ),
+        Icon::BrandAmll => (
+            "legacy/brand_amll.svg",
+            include_bytes!("../../assets/icons/brand_amll.svg"),
+        ),
+        Icon::BrandAppleMusic => (
+            "legacy/brand_apple_music.svg",
+            include_bytes!("../../assets/icons/brand_apple_music.svg"),
+        ),
+        Icon::BrandQqMusic => (
+            "legacy/brand_qq_music.svg",
+            include_bytes!("../../assets/icons/brand_qq_music.svg"),
+        ),
+        Icon::BrandKugou => (
+            "legacy/brand_kugou.svg",
+            include_bytes!("../../assets/icons/brand_kugou.svg"),
+        ),
+        Icon::BrandNetease => (
+            "legacy/brand_netease.svg",
+            include_bytes!("../../assets/icons/brand_netease.svg"),
+        ),
+        Icon::BrandLrclib => (
+            "legacy/brand_lrclib.svg",
+            include_bytes!("../../assets/icons/brand_lrclib.svg"),
+        ),
+        Icon::BrandSpotify => (
+            "legacy/brand_spotify.svg",
+            include_bytes!("../../assets/icons/brand_spotify.svg"),
+        ),
+        Icon::BrandLocalLyric => (
+            "legacy/brand_local_lyric.svg",
+            include_bytes!("../../assets/icons/brand_local_lyric.svg"),
+        ),
+        Icon::BrandEditedLyric => (
+            "legacy/brand_edited_lyric.svg",
+            include_bytes!("../../assets/icons/brand_edited_lyric.svg"),
+        ),
     };
     if let Err(error) = window.paint_svg(
         bounds(point(px(r.x), px(r.y)), size(px(r.w), px(r.h))),
@@ -231,7 +291,22 @@ pub fn paint_elastic(
     color: Hsla,
     f: super::interaction::Feedback,
 ) {
-    paint_elastic_rotated(window, cx, icon, r, color, f, 0.0);
+    paint_elastic_scaled(window, cx, icon, r, 1.0, color, f);
+}
+
+/// Like [`paint_elastic`], applying an extra uniform GPU scale around `r`'s center
+/// so animated icon size transitions reuse endpoint SVG atlas entries instead of
+/// rasterizing intermediate fractional sizes.
+pub fn paint_elastic_scaled(
+    window: &mut Window,
+    cx: &App,
+    icon: Icon,
+    r: Box4,
+    extra_scale: f32,
+    color: Hsla,
+    f: super::interaction::Feedback,
+) {
+    paint_elastic_rotated_scaled(window, cx, icon, r, extra_scale, color, f, 0.0);
 }
 
 pub fn paint_elastic_rotated(
@@ -243,11 +318,26 @@ pub fn paint_elastic_rotated(
     f: super::interaction::Feedback,
     theta_rad: f32,
 ) {
+    paint_elastic_rotated_scaled(window, cx, icon, r, 1.0, color, f, theta_rad);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_elastic_rotated_scaled(
+    window: &mut Window,
+    cx: &App,
+    icon: Icon,
+    r: Box4,
+    extra_scale: f32,
+    color: Hsla,
+    f: super::interaction::Feedback,
+    theta_rad: f32,
+) {
     // Deform the sprite, keeping SVG raster dimensions and atlas entries stable.
     let hop = f.hop.clamp(-0.08, 0.16);
-    let sx = (1.0 + f.squeeze[0] * 0.35 + hop * 0.72).max(0.5);
-    let sy = (1.0 + f.squeeze[1] * 0.35 + hop * 0.72).max(0.5);
-    let lift_y = -hop * (r.h * 0.11).clamp(1.4, 3.6);
+    let es = extra_scale.clamp(0.25, 2.5);
+    let sx = ((1.0 + f.squeeze[0] * 0.35 + hop * 0.72) * es).max(0.25);
+    let sy = ((1.0 + f.squeeze[1] * 0.35 + hop * 0.72) * es).max(0.25);
+    let lift_y = -hop * (r.h * es * 0.11).clamp(1.4, 3.6);
     let scale = window.scale_factor();
     let transform = affine_around(
         r,
@@ -271,28 +361,45 @@ pub fn paint_toggle(
     f: super::interaction::Feedback,
     morph: f32,
 ) {
+    paint_toggle_scaled(window, cx, off_icon, on_icon, r, 1.0, color, f, morph);
+}
+
+/// Like [`paint_toggle`], applying an extra uniform GPU scale around `r`'s center.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_toggle_scaled(
+    window: &mut Window,
+    cx: &App,
+    off_icon: Icon,
+    on_icon: Icon,
+    r: Box4,
+    extra_scale: f32,
+    color: Hsla,
+    f: super::interaction::Feedback,
+    morph: f32,
+) {
     // State changes should not multiply the ordinary hover hop.
     let f = super::interaction::Feedback { hop: f.hop * 0.35, ..f };
+    let es = extra_scale.clamp(0.25, 2.5);
     if (morph - 0.0).abs() < 0.003 {
-        paint_elastic(window, cx, off_icon, r, color, f);
+        paint_elastic_scaled(window, cx, off_icon, r, es, color, f);
         return;
     }
     if (morph - 1.0).abs() < 0.003 {
-        paint_elastic(window, cx, on_icon, r, color, f);
+        paint_elastic_scaled(window, cx, on_icon, r, es, color, f);
         return;
     }
     let p = morph.clamp(0.0, 1.0);
     let over = (morph - p).clamp(-0.03, 0.03);
     let hop = f.hop.clamp(-0.08, 0.16);
-    let lift_y = -hop * (r.h * 0.11).clamp(1.4, 3.6);
+    let lift_y = -hop * (r.h * es * 0.11).clamp(1.4, 3.6);
     let scale = window.scale_factor();
 
     let off_a = 1.0 - p;
     if off_a > 0.01 {
         let bounce = if over < 0.0 { -over * 0.2 } else { 0.0 };
         let base = (0.94 + 0.06 * (1.0 - p) + bounce + hop * 0.72).max(0.42);
-        let sx = (base * (1.0 + f.squeeze[0] * 0.35) + over.abs() * 0.12).max(0.4);
-        let sy = (base * (1.0 + f.squeeze[1] * 0.35) - over.abs() * 0.08).max(0.4);
+        let sx = ((base * (1.0 + f.squeeze[0] * 0.35) + over.abs() * 0.12) * es).max(0.25);
+        let sy = ((base * (1.0 + f.squeeze[1] * 0.35) - over.abs() * 0.08) * es).max(0.25);
         let theta = -0.08 * p - over * 0.1;
         let transform = affine_around(
             r,
@@ -313,8 +420,8 @@ pub fn paint_toggle(
     if on_a > 0.01 {
         let bounce = if over > 0.0 { over * 0.2 } else { 0.0 };
         let base = (0.94 + 0.06 * p + bounce + hop * 0.72).max(0.42);
-        let sx = (base * (1.0 + f.squeeze[0] * 0.35) - over.abs() * 0.08).max(0.4);
-        let sy = (base * (1.0 + f.squeeze[1] * 0.35) + over.abs() * 0.12).max(0.4);
+        let sx = ((base * (1.0 + f.squeeze[0] * 0.35) - over.abs() * 0.08) * es).max(0.25);
+        let sy = ((base * (1.0 + f.squeeze[1] * 0.35) + over.abs() * 0.12) * es).max(0.25);
         let theta = 0.08 * (1.0 - p) - over * 0.1;
         let transform = affine_around(
             r,

@@ -265,6 +265,8 @@ pub struct SidecarPopoverHost {
     pub motion: oly_ui::panel_motion::PanelMotion,
     pub dda_window: bool,
     pub dda_glass: SidecarDdaGlass,
+    window_shadow: oly_ui::window_shadow::WindowShadow,
+    pending_resize_phys: Option<(i32, i32)>,
     blur_check_sent: bool,
     was_hidden: bool,
     started: std::time::Instant,
@@ -298,6 +300,8 @@ impl SidecarPopoverHost {
             motion: oly_ui::panel_motion::PanelMotion::default(),
             dda_window,
             dda_glass: SidecarDdaGlass::default(),
+            window_shadow: oly_ui::window_shadow::WindowShadow::new(),
+            pending_resize_phys: None,
             blur_check_sent: false,
             was_hidden: false,
             started: std::time::Instant::now(),
@@ -309,6 +313,7 @@ impl SidecarPopoverHost {
     /// focus/animation state so the next open is clean and instantaneous.
     pub fn hide_window(&mut self, window: &Window) {
         self.was_hidden = true;
+        self.pending_resize_phys = None;
         self.blur_check_sent = false;
         self.guard.was_active = false;
         self.motion = oly_ui::panel_motion::PanelMotion::default();
@@ -323,6 +328,7 @@ impl SidecarPopoverHost {
         self.dda_glass.pacer.reset();
         self.dda_glass.poll_pending = false;
         if let Some(hwnd) = oly_ui::win32_window::hwnd_from_window(window) {
+            self.window_shadow.sync(hwnd, false, POPOVER_RADIUS, window.scale_factor().max(1.0));
             if self.dda_glass.exclude_applied {
                 oly_ui::win32_window::set_exclude_from_capture(hwnd, false);
                 self.dda_glass.exclude_applied = false;
@@ -351,6 +357,7 @@ impl SidecarPopoverHost {
         let reopened = self.was_hidden && visible;
         if reopened {
             self.was_hidden = false;
+            self.pending_resize_phys = None;
             self.blur_check_sent = false;
             self.guard.was_active = false;
             self.motion = oly_ui::panel_motion::PanelMotion::default();
@@ -365,6 +372,26 @@ impl SidecarPopoverHost {
             .guard
             .step(window, cx, &self.focus, transparent, keep_open);
         (just_configured, should_close)
+    }
+
+    /// Asynchronously resizes this sidecar capsule window in-place while preserving anchor alignment.
+    pub fn resize_anchored(
+        &mut self,
+        window: &Window,
+        cx: &App,
+        new_card_w: f32,
+        new_card_h: f32,
+        align: DockAnchorAlign,
+    ) {
+        resize_sidecar_window_anchored(
+            window,
+            cx,
+            new_card_w,
+            new_card_h,
+            self.dda_window,
+            align,
+            &mut self.pending_resize_phys,
+        );
     }
 
     /// Returns `(pad_x, pad_top, pad_bot)` for the active window backing mode.
@@ -419,6 +446,16 @@ impl SidecarPopoverHost {
         animating: bool,
         get_glass: impl Fn(&mut V) -> &mut SidecarDdaGlass + 'static,
     ) -> Option<SidecarDdaFrame> {
+        if !self.dda_window {
+            window.set_backdrop_corner_radius(radius);
+            if let Some(hwnd) = oly_ui::win32_window::hwnd_from_window(window) {
+                let want_shadow = window.is_visible()
+                    && oly_ui::win32_window::is_hwnd_visible(hwnd)
+                    && (radius - 8.0).abs() > 0.5;
+                self.window_shadow
+                    .sync(hwnd, want_shadow, radius, window.scale_factor().max(1.0));
+            }
+        }
         let dda_frame = self.dda_glass.prepare_popover(
             window,
             dda_enabled,

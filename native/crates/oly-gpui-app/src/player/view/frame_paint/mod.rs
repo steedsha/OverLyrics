@@ -5,10 +5,7 @@ mod overlays;
 mod panels;
 mod stage;
 
-pub(in crate::player) use panels::{
-    paint_lyrics_picker_contents, paint_manual_search_panel_contents,
-    paint_volume_pill_panel_contents,
-};
+pub(in crate::player) use panels::paint_volume_pill_panel_contents;
 pub(in crate::player::view) use panels::any_lyric_source_enabled;
 
 use super::*;
@@ -33,8 +30,14 @@ pub(super) fn paint_frame(
     _picked: usize,
     volume_value: f64,
 ) {
-    let light_panel = plan.display.theme_mode == model::ThemeMode::Light;
-    chrome::set_light_theme(plan.settings_only && light_panel);
+    let settings_light = plan.display.theme_mode == model::ThemeMode::Light;
+    let overlay_theme_mode = if plan.settings_only {
+        plan.display.theme_mode
+    } else {
+        plan.display.theme_mode.overlay_mode()
+    };
+    let light_panel = overlay_theme_mode == model::ThemeMode::Light;
+    chrome::set_light_theme(plan.settings_only && settings_light);
     let feedback = |key: Hot| {
         plan.feedback
             .iter()
@@ -42,17 +45,15 @@ pub(super) fn paint_frame(
             .map(|(_, f)| *f)
             .unwrap_or_default()
     };
-    let win_radius = if plan.fullscreen {
+    let win_radius = if plan.fullscreen || plan.wallpaper_mode {
         0.0
-    } else if !plan.immersion {
-        8.0
     } else {
         plan.display.corner_radius
     };
     let panel_radius = if plan.settings_only {
-        plan.display.corner_radius.clamp(12.0, 22.0)
+        crate::player::ui_v2::settings_corner_radius(plan.display.corner_radius)
     } else {
-        plan.display.corner_radius.clamp(8.0, 28.0)
+        plan.display.corner_radius.clamp(12.0, 24.0)
     };
 
     if !plan.settings_only {
@@ -62,12 +63,14 @@ pub(super) fn paint_frame(
         if fg_alpha > 0.005 {
             let cover_vis = if plan.mode == Mode::Window { plan.cover_vis } else { 1.0 };
             let cover_alpha = (fg_alpha * cover_vis).clamp(0.0, 1.0);
-            let fusion_mix = if plan.mode == Mode::Window {
+            let fusion_mix = if plan.mode == Mode::Window || plan.lyrics_fusion {
                 plan.fusion_mix.clamp(0.0, 1.0)
             } else {
                 0.0
             };
-            let compact_cg_alpha = if matches!(plan.mode, Mode::Lyrics | Mode::Album) {
+            let compact_cg_alpha = if plan.mode == Mode::Lyrics {
+                (cg_alpha * plan.compact_chrome_alpha.max(1.0 - plan.portrait_morph)).clamp(0.0, 1.0)
+            } else if plan.mode == Mode::Album {
                 (cg_alpha * plan.compact_chrome_alpha).clamp(0.0, 1.0)
             } else {
                 cg_alpha
@@ -93,9 +96,11 @@ pub(super) fn paint_frame(
                 cover_alpha,
                 cover_vis,
                 fusion_mix,
+                feedback,
             );
             chrome_stage::paint_playbar_and_scrollbar(
                 window,
+                cx,
                 plan,
                 light_panel,
                 cg_alpha,
@@ -118,6 +123,7 @@ pub(super) fn paint_frame(
                 window,
                 cx,
                 plan,
+                light_panel,
                 win_radius,
                 fg_alpha,
                 cg_alpha,
@@ -127,6 +133,7 @@ pub(super) fn paint_frame(
     }
 
     let panel_theme = plan.display.theme_mode.to_ui();
+    let overlay_theme = overlay_theme_mode.to_ui();
     overlays::paint_panels(
         window,
         cx,
@@ -136,8 +143,14 @@ pub(super) fn paint_frame(
         panel_radius,
         light_panel,
         panel_theme,
+        overlay_theme,
         feedback,
     );
-    overlays::paint_overlays_and_hud(window, plan, win_radius, panel_theme);
+    overlays::paint_overlays_and_hud(
+        window,
+        plan,
+        win_radius,
+        if plan.settings_only { panel_theme } else { overlay_theme },
+    );
     chrome::set_light_theme(false);
 }

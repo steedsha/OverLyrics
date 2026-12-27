@@ -72,6 +72,10 @@ pub(super) struct EditorLayout {
     pub b_shift_p: Box4,
     pub b_export: Box4,
     pub b_save: Box4,
+    pub b_win_min: Box4,
+    pub b_win_max: Box4,
+    pub b_win_close: Box4,
+    pub is_maximized: bool,
     pub visible_stage_rows: Vec<(usize, Box4, Option<Box4>)>,
     pub float_actions: Option<(Box4, Box4, Box4)>,
 }
@@ -397,10 +401,21 @@ impl Render for LyricEditorView {
         let b_shift_m = push_btn(&mut self.hot, &mut lx, Hit::ShiftAllMinus, 74.0);
         let b_shift_p = push_btn(&mut self.hot, &mut lx, Hit::ShiftAllPlus, 74.0);
 
-        let b_save = Box4::new(vw - 14.0 - 92.0, tb_y, 92.0, btn_h);
+        let win_btn_s = 28.0_f32;
+        let win_gap = 4.0_f32;
+        let b_win_close = Box4::new(vw - 10.0 - win_btn_s, tb_y, win_btn_s, win_btn_s);
+        let b_win_max = Box4::new(b_win_close.x - win_gap - win_btn_s, tb_y, win_btn_s, win_btn_s);
+        let b_win_min = Box4::new(b_win_max.x - win_gap - win_btn_s, tb_y, win_btn_s, win_btn_s);
+        let b_save = Box4::new(b_win_min.x - 16.0 - 92.0, tb_y, 92.0, btn_h);
         let b_export = Box4::new(b_save.x - 8.0 - 98.0, tb_y, 98.0, btn_h);
         self.hot.push((Hit::Export, b_export));
         self.hot.push((Hit::Save, b_save));
+        self.hot.push((Hit::WinMin, b_win_min));
+        self.hot.push((Hit::WinMax, b_win_max));
+        self.hot.push((Hit::WinClose, b_win_close));
+        let is_maximized = window.is_maximized();
+        let drag_x = b_shift_p.right() + 6.0;
+        let drag_w = (b_export.x - 6.0 - drag_x).max(0.0);
 
         let hovered_hit = self.cursor.and_then(|(cx_p, cy_p)| {
             self.hot
@@ -511,6 +526,10 @@ impl Render for LyricEditorView {
             b_shift_p,
             b_export,
             b_save,
+            b_win_min,
+            b_win_max,
+            b_win_close,
+            is_maximized,
             visible_stage_rows,
             float_actions,
         };
@@ -573,6 +592,7 @@ impl Render for LyricEditorView {
                         }
                         sections::paint_editor(
                             window,
+                            cx,
                             &layout,
                             &play,
                             &rows_snap,
@@ -605,6 +625,15 @@ impl Render for LyricEditorView {
                 )
                 .size_full(),
             )
+            .children((drag_w > 12.0).then(|| {
+                div()
+                    .absolute()
+                    .left(px(drag_x))
+                    .top(px(0.0))
+                    .w(px(drag_w))
+                    .h(px(TOOLBAR_H))
+                    .window_control_area(WindowControlArea::Drag)
+            }))
             .into_any_element()
     }
 }

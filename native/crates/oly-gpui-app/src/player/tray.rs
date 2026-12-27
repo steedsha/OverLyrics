@@ -559,7 +559,9 @@ pub struct TrayMenuPopover {
     feedback: HashMap<TrayAction, Feedback>,
     pressed: Option<TrayAction>,
     card_rect: Box4,
+    dda_window: bool,
     dda_glass: ui_v2::SidecarDdaGlass,
+    window_shadow: oly_ui::window_shadow::WindowShadow,
     was_active: bool,
     configured: bool,
     cursor: Option<(f32, f32)>,
@@ -570,6 +572,7 @@ pub struct TrayMenuPopover {
 
 impl TrayMenuPopover {
     pub fn new(bridge: Arc<SharedTrayBridge>, cx: &mut Context<Self>) -> Self {
+        let dda_window = bridge.read_snapshot().desktop_refraction;
         Self {
             bridge,
             focus: cx.focus_handle(),
@@ -577,7 +580,9 @@ impl TrayMenuPopover {
             feedback: HashMap::new(),
             pressed: None,
             card_rect: Box4::default(),
+            dda_window,
             dda_glass: ui_v2::SidecarDdaGlass::default(),
+            window_shadow: oly_ui::window_shadow::WindowShadow::new(),
             was_active: false,
             configured: false,
             cursor: None,
@@ -588,11 +593,19 @@ impl TrayMenuPopover {
     }
 
     pub fn window_size(desktop_open: bool) -> (f32, f32) {
+        Self::window_size_for(desktop_open, true)
+    }
+
+    pub fn window_size_for(desktop_open: bool, dda: bool) -> (f32, f32) {
         let card_h = if desktop_open { 249.0 } else { 213.0 };
-        (
-            TRAY_MENU_CARD_W + TRAY_PAD_X * 2.0,
-            card_h + TRAY_PAD_TOP + TRAY_PAD_BOT,
-        )
+        if dda {
+            (
+                TRAY_MENU_CARD_W + TRAY_PAD_X * 2.0,
+                card_h + TRAY_PAD_TOP + TRAY_PAD_BOT,
+            )
+        } else {
+            (TRAY_MENU_CARD_W, card_h)
+        }
     }
 }
 
@@ -603,8 +616,13 @@ impl Render for TrayMenuPopover {
             window.focus(&self.focus, cx);
             if let Some(hwnd) = win32_window::hwnd_from_window(window) {
                 self.configured = true;
+                let dda_win = self.dda_window;
                 window.defer(cx, move |_, _| {
-                    win32_window::configure_desktop_overlay(hwnd);
+                    if dda_win {
+                        win32_window::configure_desktop_overlay(hwnd);
+                    } else {
+                        win32_window::configure_blurred_popover(hwnd);
+                    }
                 });
             }
         }
@@ -628,9 +646,14 @@ impl Render for TrayMenuPopover {
         let win_w = f32::from(vp.width).max(1.0);
         let win_h = f32::from(vp.height).max(1.0);
 
-        let card_w = (win_w - TRAY_PAD_X * 2.0).max(120.0);
-        let card_h = (win_h - TRAY_PAD_TOP - TRAY_PAD_BOT).max(100.0);
-        let card = Box4::new(TRAY_PAD_X, TRAY_PAD_TOP, card_w, card_h);
+        let (pad_x, pad_top, pad_bot) = if self.dda_window {
+            (TRAY_PAD_X, TRAY_PAD_TOP, TRAY_PAD_BOT)
+        } else {
+            (0.0, 0.0, 0.0)
+        };
+        let card_w = (win_w - pad_x * 2.0).max(120.0);
+        let card_h = (win_h - pad_top - pad_bot).max(100.0);
+        let card = Box4::new(pad_x, pad_top, card_w, card_h);
         self.card_rect = card;
 
         let row_x = card.x + 6.0;
@@ -677,10 +700,21 @@ impl Render for TrayMenuPopover {
         let cont_a = self.motion.content_alpha();
         let accent_hex = snap.accent_hex;
         let theme_ui = snap.theme_mode.to_ui();
-        let menu_r = 24.0_f32;
+        let menu_r = ui_v2::TRAY_MENU_RADIUS;
+        if !self.dda_window {
+            window.set_backdrop_corner_radius(menu_r);
+            if let Some(hwnd) = win32_window::hwnd_from_window(window) {
+                self.window_shadow.sync(
+                    hwnd,
+                    window.is_visible(),
+                    menu_r,
+                    window.scale_factor().max(1.0),
+                );
+            }
+        }
         let dda_frame = self.dda_glass.prepare_popover(
             window,
-            snap.desktop_refraction,
+            self.dda_window && snap.desktop_refraction,
             card,
             menu_r,
             oly_ui::glass::GlassRole::Popover,
@@ -787,7 +821,7 @@ impl Render for TrayMenuPopover {
                                     accent_hex,
                                     cont_a,
                                     chrome::MenuRowStyle {
-                                        radius: 14.0,
+                                        radius: 10.0,
                                         font_size: 12.5,
                                         icon_size: 16.0,
                                         icon_inset: card.x + 14.0 - r.x,

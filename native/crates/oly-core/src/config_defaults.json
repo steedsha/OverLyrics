@@ -182,7 +182,7 @@
         "hdCoverUpgrade": true
       },
       "nocover": {
-        "playingLineTopOffset": 40,
+        "playingLineTopOffset": 18,
         "fontSize": 100,
         "transFontSize": 90,
         "lineGap": 0,

@@ -10,6 +10,8 @@ cbuffer QuadGlobals : register(b0) {
     uint output_straight;   // 1 = straight alpha RGB, 0 = premultiplied RGBA
     uint mask_only;         // 1 = output coverage into R8_UNORM (defocus/bloom)
     uint base_instance;     // starting offset into `instances` for multi-page runs
+    float bottom_fade_inset_px; // bottom fade-out inset in DIPs (0 = disabled)
+    float3 _pad_bot;
 };
 
 struct QuadInstance {
@@ -109,23 +111,27 @@ float4 ps_quad(VsOut i) : SV_TARGET {
     }
 
     float feather = 1.0;
-    if (edge_feather_px > 0.5) {
+    if (edge_feather_px > 0.5 || bottom_fade_inset_px > 0.5) {
         float fm = i.clip_extra.w;
-        if (fm > 2.5) {
+        if (fm > 2.5 && edge_feather_px > 0.5) {
             // Vertical clip-bound edge feather (for overflowing vertical desktop lyric columns).
             float y = i.screen_px.y;
             feather = smoothstep(i.clip_extra.x, i.clip_extra.x + edge_feather_px, y)
                     * smoothstep(i.clip_extra.y, i.clip_extra.y - edge_feather_px, y);
-        } else if (fm > 1.5 && i.clip_x.y > i.clip_x.x) {
+        } else if (fm > 1.5 && fm <= 2.5 && edge_feather_px > 0.5 && i.clip_x.y > i.clip_x.x) {
             // Horizontal clip-bound edge feather (for overflowing horizontal desktop lyric rows).
             float x = i.screen_px.x;
             feather = smoothstep(i.clip_x.x, i.clip_x.x + edge_feather_px, x)
                     * smoothstep(i.clip_x.y, i.clip_x.y - edge_feather_px, x);
         } else if (fm > 0.5 && fm < 1.5) {
-            // Standard vertical viewport edge feather.
+            // Standard vertical viewport edge feather (+ optional bottom chrome fade inset).
             float y = i.screen_px.y;
-            feather = smoothstep(0.0, edge_feather_px, y)
-                    * smoothstep(0.0, edge_feather_px, viewport_size.y - y);
+            float top_f = (edge_feather_px > 0.5) ? smoothstep(0.0, edge_feather_px, y) : 1.0;
+            float bot_inset = max(0.0, bottom_fade_inset_px);
+            float eff_bot = max(0.0, viewport_size.y - bot_inset);
+            float bot_fw = (bot_inset > 0.5) ? max(edge_feather_px, 44.0) : edge_feather_px;
+            float bot_f = (bot_fw > 0.5) ? smoothstep(0.0, bot_fw, eff_bot - y) : 1.0;
+            feather = top_f * bot_f;
         }
     }
 

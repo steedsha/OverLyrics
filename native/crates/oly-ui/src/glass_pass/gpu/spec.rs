@@ -123,50 +123,55 @@ impl FigmaGlassSpec {
         match (role, mode) {
             // --- Window (DDA full window / floating control bar) ---
             (GlassRole::Window, ThemeMode::Light) => Self {
-                frost_radius: 16.0,
-                refraction: 0.42,
-                depth: 42.0,
+                frost_radius: 18.0,
+                refraction: 0.50,
+                depth: 40.0,
                 dispersion: 0.06,
-                light_intensity: 0.26,
-                fill_alpha: 0.56,
+                light_intensity: 0.34,
+                fill_alpha: 0.36,
                 stroke_weight: 1.0,
-                stroke_top_alpha: 0.11,
-                stroke_mid_alpha: 0.10,
-                stroke_bot_alpha: 0.14,
-                inner_top_y: 1.0,
-                inner_top_blur: 1.0,
-                inner_top_alpha: 0.28,
-                inner_bot_y: -1.0,
-                inner_bot_blur: 1.0,
-                inner_bot_alpha: 0.08,
+                stroke_top_alpha: 0.22,
+                stroke_mid_alpha: 0.12,
+                stroke_bot_alpha: 0.18,
+                inner_top_y: 1.2,
+                inner_top_blur: 2.0,
+                inner_top_alpha: 0.36,
+                inner_bot_y: -1.2,
+                inner_bot_blur: 2.0,
+                inner_bot_alpha: 0.12,
                 drop1_alpha: 0.0,
                 drop2_alpha: 0.0,
                 ..base
             },
             (GlassRole::Window, ThemeMode::Dark) => Self {
-                frost_radius: 16.0,
-                refraction: 0.45,
-                depth: 42.0,
-                dispersion: 0.08,
-                light_intensity: 0.72,
-                fill_alpha: -0.44,
+                frost_radius: 20.0,
+                refraction: 0.48,
+                depth: 40.0,
+                dispersion: 0.06,
+                light_intensity: 0.62,
+                fill_alpha: -0.28,
+                stroke_top_alpha: 0.30,
+                stroke_mid_alpha: 0.12,
+                stroke_bot_alpha: 0.18,
+                inner_top_alpha: 0.16,
+                inner_bot_alpha: 0.07,
                 drop1_alpha: 0.0,
                 drop2_alpha: 0.0,
                 ..base
             },
             (GlassRole::Window, ThemeMode::Clear) => Self {
                 frost_radius: 0.0,
-                refraction: 1.0,
-                depth: 60.0,
-                dispersion: 0.08,
+                refraction: 0.90,
+                depth: 52.0,
+                dispersion: 0.06,
                 light_intensity: 0.48,
-                fill_alpha: -0.10,
+                fill_alpha: -0.22,
                 stroke_weight: 1.0,
                 stroke_top_alpha: 0.38,
-                stroke_mid_alpha: 0.12,
+                stroke_mid_alpha: 0.13,
                 stroke_bot_alpha: 0.22,
                 inner_top_alpha: 0.18,
-                inner_bot_alpha: 0.09,
+                inner_bot_alpha: 0.08,
                 drop1_alpha: 0.0,
                 drop2_alpha: 0.0,
                 ..base
@@ -174,37 +179,48 @@ impl FigmaGlassSpec {
 
             // --- Popover / Menu (More, Volume, Picker, Dropdown, Tray, Desktop Lyrics popovers) ---
             (GlassRole::Popover, ThemeMode::Light) => Self {
-                frost_radius: 34.0,
-                refraction: 0.28,
+                frost_radius: 26.0,
+                refraction: 0.42,
                 depth: 26.0,
-                dispersion: 0.04,
-                light_intensity: 0.24,
-                fill_alpha: 0.70,
+                dispersion: 0.05,
+                light_intensity: 0.36,
+                fill_alpha: 0.44,
                 stroke_weight: 1.0,
-                stroke_top_alpha: 0.12,
-                stroke_mid_alpha: 0.11,
-                stroke_bot_alpha: 0.14,
-                inner_top_y: 1.0,
-                inner_top_blur: 1.0,
-                inner_top_alpha: 0.26,
-                inner_bot_y: -1.0,
-                inner_bot_blur: 1.0,
-                inner_bot_alpha: 0.08,
+                stroke_top_alpha: 0.20,
+                stroke_mid_alpha: 0.12,
+                stroke_bot_alpha: 0.16,
+                inner_top_y: 1.2,
+                inner_top_blur: 2.0,
+                inner_top_alpha: 0.36,
+                inner_bot_y: -1.2,
+                inner_bot_blur: 2.0,
+                inner_bot_alpha: 0.12,
                 drop1_y: 14.0,
                 drop1_blur: 26.0,
-                drop1_alpha: 0.26,
+                drop1_alpha: 0.22,
                 drop2_y: 4.0,
                 drop2_blur: 10.0,
-                drop2_alpha: 0.15,
+                drop2_alpha: 0.12,
                 ..base
             },
             (GlassRole::Popover, ThemeMode::Dark) => Self {
-                frost_radius: 22.0,
-                refraction: 0.40,
+                frost_radius: 24.0,
+                refraction: 0.44,
                 depth: 28.0,
                 dispersion: 0.06,
-                light_intensity: 0.78,
-                fill_alpha: -0.56,
+                light_intensity: 0.64,
+                fill_alpha: -0.32,
+                stroke_top_alpha: 0.30,
+                stroke_mid_alpha: 0.11,
+                stroke_bot_alpha: 0.18,
+                inner_top_alpha: 0.16,
+                inner_bot_alpha: 0.07,
+                drop1_y: 14.0,
+                drop1_blur: 24.0,
+                drop1_alpha: 0.22,
+                drop2_y: 4.0,
+                drop2_blur: 10.0,
+                drop2_alpha: 0.12,
                 ..base
             },
             (GlassRole::Popover, ThemeMode::Clear) => Self {
@@ -212,62 +228,67 @@ impl FigmaGlassSpec {
                 refraction: 0.88,
                 depth: 32.0,
                 dispersion: 0.15,
-                light_intensity: 0.46,
-                fill_alpha: -0.20,
+                light_intensity: 0.48,
+                fill_alpha: -0.16,
                 stroke_weight: 1.0,
-                stroke_top_alpha: 0.38,
-                stroke_mid_alpha: 0.11,
-                stroke_bot_alpha: 0.21,
-                inner_top_alpha: 0.17,
+                stroke_top_alpha: 0.40,
+                stroke_mid_alpha: 0.12,
+                stroke_bot_alpha: 0.22,
+                inner_top_alpha: 0.18,
                 inner_bot_alpha: 0.08,
                 drop1_y: 14.0,
                 drop1_blur: 24.0,
-                drop1_alpha: 0.20,
+                drop1_alpha: 0.18,
                 drop2_y: 4.0,
                 drop2_blur: 10.0,
-                drop2_alpha: 0.12,
+                drop2_alpha: 0.10,
                 ..base
             },
 
             // --- Modal / Sheet (Settings, Close Dialog, Sub-modals) ---
             (GlassRole::Modal, ThemeMode::Light) => Self {
-                frost_radius: 40.0,
-                refraction: 0.22,
+                frost_radius: 36.0,
+                refraction: 0.24,
                 depth: 32.0,
                 dispersion: 0.03,
-                light_intensity: 0.22,
-                fill_alpha: 0.78,
+                light_intensity: 0.26,
+                fill_alpha: 0.68,
                 stroke_weight: 1.0,
-                stroke_top_alpha: 0.13,
+                stroke_top_alpha: 0.14,
                 stroke_mid_alpha: 0.12,
-                stroke_bot_alpha: 0.15,
+                stroke_bot_alpha: 0.16,
                 inner_top_y: 1.0,
-                inner_top_blur: 1.0,
-                inner_top_alpha: 0.28,
+                inner_top_blur: 1.5,
+                inner_top_alpha: 0.30,
                 inner_bot_y: -1.0,
-                inner_bot_blur: 1.0,
-                inner_bot_alpha: 0.08,
+                inner_bot_blur: 1.5,
+                inner_bot_alpha: 0.10,
                 drop1_y: 18.0,
                 drop1_blur: 34.0,
-                drop1_alpha: 0.28,
+                drop1_alpha: 0.26,
                 drop2_y: 4.0,
                 drop2_blur: 10.0,
-                drop2_alpha: 0.16,
+                drop2_alpha: 0.14,
                 ..base
             },
             (GlassRole::Modal, ThemeMode::Dark) => Self {
-                frost_radius: 28.0,
-                refraction: 0.30,
+                frost_radius: 30.0,
+                refraction: 0.28,
                 depth: 34.0,
-                dispersion: 0.05,
-                light_intensity: 0.74,
-                fill_alpha: -0.62,
+                dispersion: 0.04,
+                light_intensity: 0.58,
+                fill_alpha: -0.58,
+                stroke_top_alpha: 0.26,
+                stroke_mid_alpha: 0.10,
+                stroke_bot_alpha: 0.15,
+                inner_top_alpha: 0.14,
+                inner_bot_alpha: 0.06,
                 drop1_y: 18.0,
                 drop1_blur: 32.0,
-                drop1_alpha: 0.28,
+                drop1_alpha: 0.26,
                 drop2_y: 4.0,
                 drop2_blur: 10.0,
-                drop2_alpha: 0.16,
+                drop2_alpha: 0.14,
                 ..base
             },
             (GlassRole::Modal, ThemeMode::Clear) => Self {
@@ -294,50 +315,50 @@ impl FigmaGlassSpec {
         }
     }
 
-    /// Calibrates the DDA main-window Liquid Glass optical finish (`Clear`/`Frost`/`Lens`/`Prism`)
-    /// aligned to `oly-ui-lab`'s 4 native Figma presets (`clear_crystal`, `frost_veil`, `lens_bulge`,
-    /// `prism_warp`), decoupled from floating-panel `ThemeMode` so Light/Dark never tint the main window.
+    /// Calibrates the DDA main-window Liquid Glass optical finish (`Clear`/`Frost`/`Lens`/`Prism`),
+    /// decoupled from floating-panel `ThemeMode` so Light/Dark never tint the main window.
+    /// Uses `corner_smoothing = 0.0` so the glass contour matches GPUI's rounded backdrop 1:1.
     pub const fn for_window_dda(style: WindowGlassStyle) -> Self {
         let mut spec = Self::for_role(GlassRole::Window, ThemeMode::Clear);
+        spec.corner_smoothing = 0.0;
         match style {
-            // ClearCrystal: zero blur (`use_clear = true`), full optical bevel refraction.
+            // Clear: zero blur with crisp bevel refraction and a gentle readability veil.
             WindowGlassStyle::Clear => {
                 spec.frost_radius = 0.0;
-                spec.refraction = 1.0;
-                spec.depth = 60.0;
-                spec.dispersion = 0.08;
+                spec.refraction = 0.90;
+                spec.depth = 52.0;
+                spec.dispersion = 0.06;
                 spec.splay = 0.0;
-                spec.fill_alpha = -0.10;
+                spec.fill_alpha = -0.30;
             }
-            // FrostVeil: smooth 31px frost with zero edge warp (`refraction = 0.0`).
+            // Frost: velvety frosted diffusion with quiet edge refraction for maximum legibility.
             WindowGlassStyle::Frost => {
-                spec.frost_radius = 31.0;
-                spec.refraction = 0.0;
-                spec.depth = 100.0;
+                spec.frost_radius = 38.0;
+                spec.refraction = 0.12;
+                spec.depth = 36.0;
                 spec.dispersion = 0.0;
                 spec.splay = 0.0;
-                spec.fill_alpha = -0.18;
+                spec.fill_alpha = -0.26;
             }
-            // LensBulge: velvety large-radius frost (64px) + full convex bevel refraction.
+            // Lens: clear low-blur glass with deep convex bevel magnification around the perimeter.
             WindowGlassStyle::Lens => {
-                spec.frost_radius = 64.0;
+                spec.frost_radius = 8.0;
                 spec.refraction = 1.0;
-                spec.depth = 60.0;
-                spec.dispersion = 0.08;
+                spec.depth = 84.0;
+                spec.dispersion = 0.14;
                 spec.splay = 0.0;
-                spec.fill_alpha = -0.14;
+                spec.fill_alpha = -0.20;
             }
-            // PrismWarp: 6px frost + full refraction + full chromatic dispersion & splay.
+            // Prism: crisp light blur + full bevel refraction + vivid chromatic dispersion.
             WindowGlassStyle::Prism => {
-                spec.corner_smoothing = 0.0;
-                spec.frost_radius = 6.0;
+                spec.frost_radius = 5.0;
                 spec.refraction = 1.0;
-                spec.depth = 100.0;
-                spec.dispersion = 1.0;
-                spec.splay = 1.0;
+                spec.depth = 76.0;
+                spec.dispersion = 0.85;
+                spec.splay = 0.75;
                 spec.light_angle_deg = 213.0;
-                spec.light_intensity = 0.35;
-                spec.fill_alpha = -0.08;
+                spec.light_intensity = 0.38;
+                spec.fill_alpha = -0.18;
             }
         }
         spec

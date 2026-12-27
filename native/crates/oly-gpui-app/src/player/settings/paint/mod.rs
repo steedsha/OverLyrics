@@ -47,7 +47,8 @@ impl DropdownPresentation {
         }
         let track_h = (self.rect.h - 12.0).max(16.0);
         let track = Box4::new(self.rect.right() - 8.5, self.rect.y + 6.0, 4.0, track_h);
-        let thumb_h = (track_h * track_h / (track_h + self.max_scroll)).clamp(20.0, track_h);
+        let thumb_h = (track_h * track_h / (track_h + self.max_scroll))
+            .clamp(20.0_f32.min(track_h), track_h);
         let frac = (self.scroll / self.max_scroll).clamp(0.0, 1.0);
         let thumb = Box4::new(
             track.x,
@@ -588,6 +589,7 @@ pub fn paint(
                     surface,
                     snapshot,
                     hook,
+                    backing_size: None,
                 },
             );
         } else {
@@ -682,6 +684,7 @@ pub fn paint(
                     surface,
                     snapshot,
                     hook,
+                    backing_size: None,
                 },
             );
         } else {
@@ -888,7 +891,7 @@ fn paint_settings_tooltip(
         let bg = if light {
             Hsla::from(rgb(0xF6F7FA)).opacity(0.96 * ta)
         } else {
-            Hsla::from(rgb(0x181A20)).opacity(0.94 * ta)
+            Hsla::from(rgb(0x242428)).opacity(0.96 * ta)
         };
         let border = if light {
             Hsla::from(rgb(0x000000)).opacity(0.12 * ta)
