@@ -104,3 +104,45 @@ pub fn picker_capacity(panel_height:f64)->usize {(((panel_height-16.)/64.).floor
 #[cfg(test)] mod picker_tests {
  #[test]fn short_mini_list_can_reach_its_last_candidate(){let visible=super::picker_capacity(160.);assert_eq!(visible,2);let total=4usize;let last_start=total.saturating_sub(visible);assert_eq!(last_start+visible,total);assert_eq!(super::picker_capacity(272.),4);}
 }
+
+#[cfg(test)]
+mod invariant_proptests {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn box4_in(max_w: f32, max_h: f32) -> impl Strategy<Value = Box4> {
+        (0.0f32..=max_w, 0.0f32..=max_h, 0.0f32..=max_w, 0.0f32..=max_h)
+            .prop_map(|(x, y, w, h)| Box4::new(x, y, w, h))
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(128))]
+
+        #[test]
+        fn drag_regions_stay_within_window_and_disjoint_from_all_obstacles(
+            win_w in 64.0f32..=2560.0,
+            win_h in 64.0f32..=1440.0,
+            viewport in box4_in(2560.0, 1440.0),
+            obstacles in prop::collection::vec(box4_in(2560.0, 1440.0), 0..8),
+        ) {
+            let mut m = super::super::model::metrics(win_w, win_h, (1920., 1080.), false, &Default::default());
+            m.win_w = win_w;
+            m.win_h = win_h;
+            m.lyric_viewport = viewport;
+            let rs = drag_regions(&m, obstacles.iter().copied());
+            for r in &rs {
+                prop_assert!(r.w > 1.0 && r.h > 1.0);
+                prop_assert!(r.x >= -0.01 && r.y >= -0.01);
+                prop_assert!(r.right() <= win_w + 0.01 && r.bottom() <= win_h + 0.01);
+                for obs in std::iter::once(viewport).chain(obstacles.iter().copied()) {
+                    if obs.w <= 0.0 || obs.h <= 0.0 {
+                        continue;
+                    }
+                    let ox = r.right().min(obs.right()) - r.x.max(obs.x);
+                    let oy = r.bottom().min(obs.bottom()) - r.y.max(obs.y);
+                    prop_assert!(ox <= 0.01 || oy <= 0.01, "overlap ({ox}, {oy}) between {r:?} and {obs:?}");
+                }
+            }
+        }
+    }
+}

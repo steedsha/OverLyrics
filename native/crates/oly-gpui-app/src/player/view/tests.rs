@@ -393,3 +393,56 @@ mod window_lyrics_toggle_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod stage2_invariant_proptests {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(128))]
+
+        #[::std::prelude::v1::test]
+        fn mode_bar_layout_never_overlaps_caption_pin_or_escapes_window(
+            win_w in 320.0f32..=2560.0,
+            compact in any::<bool>(),
+            expand in 0.0f32..=1.0,
+        ) {
+            let (_, [cap_pin, ..]) = window_caption_rects(win_w, compact);
+            let mb = mode_bar_layout(win_w, compact, expand);
+            prop_assert!(mb.bar.x >= 0.0 && mb.bar.w > 0.0 && mb.bar.h > 0.0);
+            prop_assert!(mb.bar.right() <= cap_pin.x + 0.01, "bar {:?} overlapped pin {:?}", mb.bar, cap_pin);
+            prop_assert!(mb.toggle.right() <= cap_pin.x + 0.01);
+            if expand >= 0.99 {
+                for pair in mb.mode_rects.windows(2) {
+                    prop_assert!(pair[0].right() <= pair[1].x + 0.02);
+                }
+                prop_assert!(mb.mode_rects[2].right() <= mb.desktop.x + 0.02);
+                prop_assert!(mb.desktop.right() <= mb.wallpaper.x + 0.02);
+                prop_assert!(mb.wallpaper.right() <= mb.toggle.x + 0.02);
+            }
+        }
+
+        #[::std::prelude::v1::test]
+        fn cover_quick_pill_layout_stays_clamped_and_ordered(
+            win_w in 240.0f32..=2560.0,
+            win_h in 160.0f32..=1440.0,
+            ax in -100.0f32..=2700.0,
+            ay in -100.0f32..=1600.0,
+            allow_hide in any::<bool>(),
+        ) {
+            let g = cover_quick_pill_layout((ax, ay), win_w, win_h, allow_hide);
+            prop_assert!(g.pill.x >= 7.9 && g.pill.y >= 7.9);
+            prop_assert!(g.pill.right() <= win_w - 7.9 + 0.01);
+            prop_assert!(g.pill.bottom() <= win_h - 7.9 + 0.01);
+            for i in 0..g.seg_count {
+                prop_assert!(g.seg_rects[i].w > 0.0);
+                if i + 1 < g.seg_count {
+                    prop_assert!(g.seg_rects[i].right() <= g.seg_rects[i + 1].x + 0.02);
+                }
+            }
+            prop_assert!(g.seg_rects[g.seg_count - 1].right() < g.motion.x);
+            prop_assert!(g.motion.right() <= g.pill.right() + 0.01);
+        }
+    }
+}
