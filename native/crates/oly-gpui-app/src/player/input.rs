@@ -1,42 +1,57 @@
 //! Native drag exclusions and picker capacity helpers.
 use super::model::{Box4, Metrics};
-fn subtract(r: Box4, b: Box4) -> Vec<Box4> {
-    if !b.x.is_finite()
-        || !b.y.is_finite()
-        || !b.w.is_finite()
-        || !b.h.is_finite()
-        || b.w <= 0.0
-        || b.h <= 0.0
-    {
-        return vec![r];
-    }
+#[inline]
+fn subtract_into(r: Box4, b: Box4, out: &mut Vec<Box4>) {
     let l = r.x.max(b.x);
     let t = r.y.max(b.y);
     let right = r.right().min(b.right());
     let bottom = r.bottom().min(b.bottom());
     if l >= right || t >= bottom {
-        return vec![r];
+        out.push(r);
+        return;
     }
-    [
+    let candidates = [
         Box4::new(r.x, r.y, r.w, t - r.y),
         Box4::new(r.x, bottom, r.w, r.bottom() - bottom),
         Box4::new(r.x, t, l - r.x, bottom - t),
         Box4::new(right, t, r.right() - right, bottom - t),
-    ]
-    .into_iter()
-    .filter(|r| r.w > 1. && r.h > 1.)
-    .collect()
+    ];
+    for c in candidates {
+        if c.w > 1.0 && c.h > 1.0 {
+            out.push(c);
+        }
+    }
 }
+
 pub fn drag_regions(m: &Metrics, obstacles: impl IntoIterator<Item = Box4>) -> Vec<Box4> {
     if !m.win_w.is_finite() || !m.win_h.is_finite() || m.win_w <= 1.0 || m.win_h <= 1.0 {
         return Vec::new();
     }
-    let mut regions = vec![Box4::new(0., 0., m.win_w, m.win_h)];
+    let mut regions = Vec::with_capacity(32);
+    let mut next = Vec::with_capacity(32);
+    regions.push(Box4::new(0., 0., m.win_w, m.win_h));
     for obstacle in std::iter::once(m.lyric_viewport).chain(obstacles) {
-        regions = regions
-            .into_iter()
-            .flat_map(|r| subtract(r, obstacle))
-            .collect();
+        if !obstacle.x.is_finite()
+            || !obstacle.y.is_finite()
+            || !obstacle.w.is_finite()
+            || !obstacle.h.is_finite()
+            || obstacle.w <= 0.0
+            || obstacle.h <= 0.0
+            || obstacle.right() <= 0.0
+            || obstacle.bottom() <= 0.0
+            || obstacle.x >= m.win_w
+            || obstacle.y >= m.win_h
+        {
+            continue;
+        }
+        next.clear();
+        for &r in &regions {
+            subtract_into(r, obstacle, &mut next);
+        }
+        std::mem::swap(&mut regions, &mut next);
+        if regions.is_empty() {
+            break;
+        }
     }
     regions
 }

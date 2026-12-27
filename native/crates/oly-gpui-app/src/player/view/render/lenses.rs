@@ -47,18 +47,15 @@ impl PlayerView {
                 )
             });
         }
-        self.panel_bounds = pf
-            .panels
-            .iter()
-            .map(|p| {
-                Box4::new(
-                    p.rect.left as f32,
-                    p.rect.top as f32,
-                    p.rect.width as f32,
-                    p.rect.height as f32,
-                )
-            })
-            .collect();
+        self.panel_bounds.clear();
+        self.panel_bounds.extend(pf.panels.iter().map(|p| {
+            Box4::new(
+                p.rect.left as f32,
+                p.rect.top as f32,
+                p.rect.width as f32,
+                p.rect.height as f32,
+            )
+        }));
         let hovered = self
             .cursor
             .and_then(|(x, y)| pointer_hit(&hot, &self.panel_bounds, x, y));
@@ -197,7 +194,7 @@ impl PlayerView {
             })
         };
         if lyrics_alpha > 0.01 {
-            let mut lyric_hots = Vec::new();
+            let orig_len = hot.len();
             if let Some(amll) = amll_out {
                 for &(idx, b) in &amll.row_hits {
                     let x0 = b.x.max(hover_viewport.x);
@@ -205,8 +202,7 @@ impl PlayerView {
                     let x1 = b.right().min(hover_viewport.right());
                     let y1 = b.bottom().min(hover_viewport.bottom());
                     if x1 > x0 && y1 > y0 {
-                        lyric_hots
-                            .push((Hot::LyricRow(idx), Box4::new(x0, y0, x1 - x0, y1 - y0)));
+                        hot.push((Hot::LyricRow(idx), Box4::new(x0, y0, x1 - x0, y1 - y0)));
                     }
                 }
             } else {
@@ -216,13 +212,13 @@ impl PlayerView {
                     let x1 = b.right().min(hover_viewport.right());
                     let y1 = b.bottom().min(hover_viewport.bottom());
                     if x1 > x0 && y1 > y0 {
-                        lyric_hots
-                            .push((Hot::LyricRow(idx), Box4::new(x0, y0, x1 - x0, y1 - y0)));
+                        hot.push((Hot::LyricRow(idx), Box4::new(x0, y0, x1 - x0, y1 - y0)));
                     }
                 }
             }
-            if !lyric_hots.is_empty() {
-                hot.splice(0..0, lyric_hots);
+            let added = hot.len() - orig_len;
+            if added > 0 {
+                hot.rotate_right(added);
             }
         }
         self.hot = hot;
@@ -271,59 +267,83 @@ impl PlayerView {
             .settings_paint
             .as_ref()
             .map(|sp| Settings::close_rect_for(sp.kind, sp.rect));
-        let mut btn_candidates: Vec<(Hot, Box4, Feedback)> = Vec::new();
-        if self.settings_host.is_none() && chrome_visible {
-            btn_candidates.push((Hot::Play, cl.chrome.play, fb_of(Hot::Play)));
-            btn_candidates.push((Hot::Prev, cl.chrome.prev, fb_of(Hot::Prev)));
-            btn_candidates.push((Hot::Next, cl.chrome.next, fb_of(Hot::Next)));
-            btn_candidates.push((Hot::More, cl.chrome.more, fb_of(Hot::More)));
-            if self.tool.mode() != Some(Mode::Mini) {
-                btn_candidates.push((Hot::Volume, cl.chrome.volume, fb_of(Hot::Volume)));
-            }
-            if cl.chrome.translate_toggle.w > 0.0 && cl.chrome.translate_toggle.h > 0.0 {
-                btn_candidates.push((
-                    Hot::TranslateToggle,
-                    cl.chrome.translate_toggle,
-                    fb_of(Hot::TranslateToggle),
-                ));
-            }
-            if cl.chrome.lyrics_toggle.w > 0.0 && cl.chrome.lyrics_toggle.h > 0.0 {
-                btn_candidates.push((
-                    Hot::LyricsToggle,
-                    cl.chrome.lyrics_toggle,
-                    fb_of(Hot::LyricsToggle),
-                ));
-            }
-        }
-        if let Some(cb) = close_box {
-            btn_candidates.push((Hot::SettingsClose, cb, fb_of(Hot::SettingsClose)));
-        }
-        if self.settings_host.is_none() && self.window_controls_alpha > 0.02 {
-            btn_candidates.push((Hot::WindowPin, cap_pin, fb_of(Hot::WindowPin)));
-            btn_candidates.push((Hot::WindowMinimize, cap_min, fb_of(Hot::WindowMinimize)));
-            btn_candidates.push((Hot::WindowFullscreen, cap_fs, fb_of(Hot::WindowFullscreen)));
-            btn_candidates.push((Hot::WindowClose, cap_close, fb_of(Hot::WindowClose)));
-            if cl.mode_bar.expand <= 0.05 {
-                btn_candidates.push((
-                    Hot::WindowModeToggle,
-                    cl.mode_bar.toggle,
-                    fb_of(Hot::WindowModeToggle),
-                ));
-            }
-            if render_mode == Mode::Album && !self.mode_bar_open {
-                btn_candidates.push((Hot::AlbumReturn, cl.album_ret, fb_of(Hot::AlbumReturn)));
-            }
-        }
-        let active_btn = btn_candidates
-            .into_iter()
-            .filter(|(hot_key, r, fb)| {
-                fb.press > 0.02
-                    && self.pressed == Some(*hot_key)
-                    && self.press_gesture.dragged()
-                    && r.w > 0.0
-                    && r.h > 0.0
+        let active_btn = if self.press_gesture.dragged() {
+            self.pressed.and_then(|pressed_key| {
+                let rect = match pressed_key {
+                    Hot::Play if self.settings_host.is_none() && chrome_visible => Some(cl.chrome.play),
+                    Hot::Prev if self.settings_host.is_none() && chrome_visible => Some(cl.chrome.prev),
+                    Hot::Next if self.settings_host.is_none() && chrome_visible => Some(cl.chrome.next),
+                    Hot::More if self.settings_host.is_none() && chrome_visible => Some(cl.chrome.more),
+                    Hot::Volume
+                        if self.settings_host.is_none()
+                            && chrome_visible
+                            && self.tool.mode() != Some(Mode::Mini) =>
+                    {
+                        Some(cl.chrome.volume)
+                    }
+                    Hot::TranslateToggle
+                        if self.settings_host.is_none()
+                            && chrome_visible
+                            && cl.chrome.translate_toggle.w > 0.0
+                            && cl.chrome.translate_toggle.h > 0.0 =>
+                    {
+                        Some(cl.chrome.translate_toggle)
+                    }
+                    Hot::LyricsToggle
+                        if self.settings_host.is_none()
+                            && chrome_visible
+                            && cl.chrome.lyrics_toggle.w > 0.0
+                            && cl.chrome.lyrics_toggle.h > 0.0 =>
+                    {
+                        Some(cl.chrome.lyrics_toggle)
+                    }
+                    Hot::SettingsClose => close_box,
+                    Hot::WindowPin
+                        if self.settings_host.is_none() && self.window_controls_alpha > 0.02 =>
+                    {
+                        Some(cap_pin)
+                    }
+                    Hot::WindowMinimize
+                        if self.settings_host.is_none() && self.window_controls_alpha > 0.02 =>
+                    {
+                        Some(cap_min)
+                    }
+                    Hot::WindowFullscreen
+                        if self.settings_host.is_none() && self.window_controls_alpha > 0.02 =>
+                    {
+                        Some(cap_fs)
+                    }
+                    Hot::WindowClose
+                        if self.settings_host.is_none() && self.window_controls_alpha > 0.02 =>
+                    {
+                        Some(cap_close)
+                    }
+                    Hot::WindowModeToggle
+                        if self.settings_host.is_none()
+                            && self.window_controls_alpha > 0.02
+                            && cl.mode_bar.expand <= 0.05 =>
+                    {
+                        Some(cl.mode_bar.toggle)
+                    }
+                    Hot::AlbumReturn
+                        if self.settings_host.is_none()
+                            && self.window_controls_alpha > 0.02
+                            && render_mode == Mode::Album
+                            && !self.mode_bar_open =>
+                    {
+                        Some(cl.album_ret)
+                    }
+                    _ => None,
+                }?;
+                if rect.w <= 0.0 || rect.h <= 0.0 {
+                    return None;
+                }
+                let fb = fb_of(pressed_key);
+                (fb.press > 0.02).then_some((pressed_key, rect, fb))
             })
-            .max_by(|a, b| a.2.press.total_cmp(&b.2.press));
+        } else {
+            None
+        };
         let mut active_slider_knob: Option<(Box4, Feedback)> = None;
         if let Some(sp) = &pf.settings_paint {
             for (i, item, row) in &sp.rows {

@@ -185,6 +185,64 @@ impl Solver {
         }
     }
 
+    /// Evaluates `(position, arrived)` in a single pass so `Spring::update`
+    /// never recomputes `exp()`/`sin_cos()` when checking arrival near rest.
+    #[inline]
+    fn sample_and_check_arrived(&self, t: f64, target: f64) -> (f64, bool) {
+        match *self {
+            Solver::Constant(value) => (value, (target - value).abs() < 0.01),
+            Solver::Soft {
+                from,
+                to,
+                delta,
+                leftover,
+                angular_frequency: w,
+            } => {
+                if t < 0.0 {
+                    return (from, false);
+                }
+                let e = (t * w).exp();
+                let p = delta + t * leftover;
+                let res = to - p * e;
+                let pos = if res.is_finite() { res } else { to };
+                if (target - pos).abs() >= 0.01 {
+                    return (pos, false);
+                }
+                let v = -(leftover + w * p) * e;
+                let a = -(2.0 * w * leftover + w * w * p) * e;
+                let v = if v.is_finite() { v } else { 0.0 };
+                let a = if a.is_finite() { a } else { 0.0 };
+                (pos, v.abs() < 0.01 && a.abs() < 0.01)
+            }
+            Solver::Underdamped {
+                from,
+                to,
+                delta,
+                leftover,
+                damping_frequency: w,
+                decay: d,
+            } => {
+                if t < 0.0 {
+                    return (from, false);
+                }
+                let (s, c) = (t * w).sin_cos();
+                let e = (t * d).exp();
+                let amp = c * delta + s * leftover;
+                let res = to - amp * e;
+                let pos = if res.is_finite() { res } else { to };
+                if (target - pos).abs() >= 0.01 {
+                    return (pos, false);
+                }
+                let damp = w * (-s * delta + c * leftover);
+                let v = -(damp + d * amp) * e;
+                let a = -((d * d - w * w) * amp + 2.0 * d * damp) * e;
+                let v = if v.is_finite() { v } else { 0.0 };
+                let a = if a.is_finite() { a } else { 0.0 };
+                (pos, v.abs() < 0.01 && a.abs() < 0.01)
+            }
+        }
+    }
+
     fn shift(&mut self, offset: f64) {
         match self {
             Solver::Constant(value) => *value += offset,
@@ -369,6 +427,16 @@ impl Spring {
             return;
         }
         self.current_time += delta_secs;
+        if self.queued_params.is_none() && self.queued_position.is_none() {
+            let (pos, arrived) = self
+                .solver
+                .sample_and_check_arrived(self.current_time, self.target_position);
+            self.current_position = pos;
+            if arrived {
+                self.set_position(self.target_position);
+            }
+            return;
+        }
         self.current_position = self.solver.sample(self.current_time);
 
         if let Some((params, remaining)) = self.queued_params.as_mut() {
