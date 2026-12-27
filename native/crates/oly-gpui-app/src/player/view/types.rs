@@ -220,12 +220,10 @@ pub(super) enum Hot {
     VolumeTrack,
     Candidate(usize),
     SmartTranslation(usize),
-    CoverSwitch(u8),
     PickerRefresh,
     PickerImport,
     PickerSearchOpen,
     PickerPickFolder,
-    ManualSearchBack,
     ManualSearchInput,
     ManualSearchSubmit,
     ManualSearchCandidate(usize),
@@ -278,7 +276,7 @@ pub(super) struct PortraitDrag {
 
 pub(super) fn pointer_hit(hot: &[(Hot,Box4)], panels: &[Box4], x: f32, y: f32) -> Option<Hot> {
     let covered=panels.iter().any(|r| r.contains(x,y));
-    hot.iter().rev().find(|(h,r)| r.contains(x,y) && (!covered || matches!(h,Hot::MoreRow(_) | Hot::MoreDockClose | Hot::MoreDockBack | Hot::MoreDockItem(_) | Hot::MoreDockScrollPrev | Hot::MoreDockScrollNext | Hot::SyncReset | Hot::DockAiTranslate | Hot::Candidate(_) | Hot::SmartTranslation(_) | Hot::CoverSwitch(_) | Hot::PickerRefresh | Hot::PickerImport | Hot::PickerSearchOpen | Hot::PickerPickFolder | Hot::ManualSearchBack | Hot::ManualSearchInput | Hot::ManualSearchSubmit | Hot::ManualSearchCandidate(_) | Hot::VolumeTrack | Hot::SettingsClose | Hot::SettingsPage(_) | Hot::SettingSlider(_) | Hot::SettingChoice(_) | Hot::DropdownOption(_) | Hot::ModalCancel | Hot::ModalSave | Hot::SyncMinus | Hot::SyncPlus | Hot::MenuMode(_)))).map(|(h,_)| *h)
+    hot.iter().rev().find(|(h,r)| r.contains(x,y) && (!covered || matches!(h,Hot::MoreRow(_) | Hot::MoreDockClose | Hot::MoreDockBack | Hot::MoreDockItem(_) | Hot::MoreDockScrollPrev | Hot::MoreDockScrollNext | Hot::SyncReset | Hot::DockAiTranslate | Hot::Candidate(_) | Hot::SmartTranslation(_) | Hot::PickerRefresh | Hot::PickerImport | Hot::PickerSearchOpen | Hot::PickerPickFolder | Hot::ManualSearchInput | Hot::ManualSearchSubmit | Hot::ManualSearchCandidate(_) | Hot::VolumeTrack | Hot::SettingsClose | Hot::SettingsPage(_) | Hot::SettingSlider(_) | Hot::SettingChoice(_) | Hot::DropdownOption(_) | Hot::ModalCancel | Hot::ModalSave | Hot::SyncMinus | Hot::SyncPlus | Hot::MenuMode(_)))).map(|(h,_)| *h)
 }
 
 /// The fixed chrome geometry for one frame.
@@ -437,7 +435,6 @@ pub(super) enum PanelKind {
 pub(in crate::player) struct PickerEntry {
     pub(in crate::player) title: String,
     pub(in crate::player) subtitle: String,
-    pub(in crate::player) match_badge: String,
     pub(in crate::player) timing_badge: Option<&'static str>,
     pub(in crate::player) has_translation: bool,
     pub(in crate::player) language_mismatch: bool,
@@ -449,53 +446,7 @@ pub(in crate::player) struct PickerEntry {
     pub(in crate::player) candidate_index: usize,
     pub(in crate::player) selected: bool,
 }
-pub(in crate::player) const VERSION_HEADER: f32 = 44.0;
 pub(in crate::player) const VERSION_ROW: f32 = 64.0;
-pub(in crate::player) const PICKER_CARD_W: f32 = 420.0;
-
-/// Single source of truth for Lyrics Picker / Manual Search card dimensions
-/// shared by Main Window, Desktop Lyrics, and Wallpaper Mode.
-pub(in crate::player) fn lyrics_picker_card_size(manual_search_open: bool, rows: usize) -> (f32, f32) {
-    let header = if manual_search_open {
-        MANUAL_SEARCH_HEADER
-    } else {
-        VERSION_HEADER
-    };
-    let visible_rows = rows.clamp(1, 4) as f32;
-    (PICKER_CARD_W, header + visible_rows * VERSION_ROW + 8.0)
-}
-
-pub(in crate::player) fn picker_smart_btn_rect(row: Box4) -> Box4 {
-    Box4::new(row.right() - 96.0, row.y + 30.0, 90.0, 22.0)
-}
-
-pub(in crate::player) fn picker_refresh_rect(panel: GlassRect) -> Box4 {
-    Box4::new(panel.left as f32 + panel.width as f32 - 38.0, panel.top as f32 + 9.0, 26.0, 26.0)
-}
-
-pub(in crate::player) fn picker_import_rect(panel: GlassRect) -> Box4 {
-    Box4::new(panel.left as f32 + panel.width as f32 - 66.0, panel.top as f32 + 9.0, 26.0, 26.0)
-}
-
-pub(in crate::player) fn picker_search_rect(panel: GlassRect) -> Box4 {
-    Box4::new(panel.left as f32 + panel.width as f32 - 94.0, panel.top as f32 + 9.0, 26.0, 26.0)
-}
-
-pub(in crate::player) const MANUAL_SEARCH_HEADER: f32 = 88.0;
-
-pub(in crate::player) fn manual_search_back_rect(panel: GlassRect) -> Box4 {
-    Box4::new(panel.left as f32 + 8.0, panel.top as f32 + 7.0, 26.0, 26.0)
-}
-
-pub(in crate::player) fn manual_search_submit_rect(panel: GlassRect) -> Box4 {
-    Box4::new(panel.left as f32 + panel.width as f32 - 68.0, panel.top as f32 + 44.0, 56.0, 32.0)
-}
-
-pub(in crate::player) fn manual_search_input_rect(panel: GlassRect) -> Box4 {
-    let x = panel.left as f32 + 12.0;
-    let right = manual_search_submit_rect(panel).x - 8.0;
-    Box4::new(x, panel.top as f32 + 44.0, (right - x).max(80.0), 32.0)
-}
 
 pub(super) fn album_return_rect() -> Box4 {
     Box4::new(10.0, 10.0, 22.0, 22.0)
@@ -576,8 +527,6 @@ pub(super) struct Plan {
     pub(super) portrait_morph: f32,
     pub(super) cover_swipe_x: f32,
     pub(super) portrait_peek_line: Option<(String, Box4)>,
-    pub(super) picker_scroll_px: f32,
-    pub(super) picker_kind: PickerKind,
     pub(super) manual_search_open: bool,
     pub(super) manual_search_text: String,
     pub(super) manual_search_caret: usize,
@@ -593,8 +542,6 @@ pub(super) struct Plan {
     pub(super) control_pending: bool,
     pub(super) lyrics_visible: bool,
     pub(super) lyrics_alpha: f32,
-    pub(super) smart_switch_fractions: Vec<(String, f32)>,
-    pub(super) cover_switch_fractions: [f32; 3],
     pub(super) empty_notice: Option<String>,
     pub(super) island: Option<(Box4, f32)>,
     pub(super) island_glass_panel: Option<PlanPanel>,
@@ -608,22 +555,6 @@ pub(super) struct Plan {
 
 
 pub(super) struct SettingsHost {pub(super) parent:WeakEntity<PlayerView>,pub(super) side:Option<oly_ui::details::PanelSide>,pub(super) last_config:serde_json::Value}
-
-pub(super) const COVER_SWITCH_PAD_Y: f32 = 8.0;
-pub(super) const COVER_SWITCH_ROW: f32 = 44.0;
-
-pub(super) fn cover_switch_row_rect(panel_left: f32, panel_top: f32, panel_w: f32, i: u8) -> Box4 {
-    Box4::new(
-        panel_left + 8.0,
-        panel_top + COVER_SWITCH_PAD_Y + i as f32 * COVER_SWITCH_ROW,
-        panel_w - 16.0,
-        COVER_SWITCH_ROW - 4.0,
-    )
-}
-
-pub(super) fn cover_switch_track_rect(row: Box4) -> Box4 {
-    Box4::new(row.right() - 42.0, row.y + (row.h - 19.0) * 0.5, 34.0, 19.0)
-}
 
 pub(super) fn window_caption_rects(win_w: f32, compact: bool) -> (Box4, [Box4; 4]) {
     if compact {
@@ -800,14 +731,6 @@ pub(super) fn cover_quick_pill_layout(
 }
 
 
-pub(in crate::player) fn picker_offline_folder_btn_rect(rect: GlassRect) -> Box4 {
-    let w = 74.0_f32;
-    let h = 26.0_f32;
-    let x = rect.left as f32 + rect.width as f32 - 14.0 - w;
-    let y = rect.top as f32 + VERSION_HEADER + 6.0 + (34.0 - h) * 0.5;
-    Box4::new(x, y, w, h)
-}
-
 /// GPU liquid-glass panel slots and DDA desktop-refraction state owned by [`super::PlayerView`].
 #[derive(Default)]
 pub(super) struct GlassSlots {
@@ -969,13 +892,5 @@ mod marquee_tests {
         assert!(o > 0.0);
         let (o2, _, _) = slot.step("Another Long Title", 300.0, 150.0, 48.0, 50.0, false, 16.0);
         assert_eq!(o2, 0.0);
-    }
-
-    #[test]
-    fn lyrics_picker_card_size_clamps_rows_and_expands_for_manual_search() {
-        assert_eq!(super::lyrics_picker_card_size(false, 0), (420.0, 116.0));
-        assert_eq!(super::lyrics_picker_card_size(false, 2), (420.0, 180.0));
-        assert_eq!(super::lyrics_picker_card_size(false, 9), (420.0, 308.0));
-        assert_eq!(super::lyrics_picker_card_size(true, 4), (420.0, 352.0));
     }
 }

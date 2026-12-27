@@ -99,7 +99,6 @@ impl PlayerView {
             feedback_pending |= rubber.step(dt);
             if let Some((_, row_r)) = hot.iter().find(|(h, _)| h == key) {
                 let base_track = match *key {
-                    Hot::CoverSwitch(_) => cover_switch_track_rect(*row_r),
                     Hot::SmartTranslation(_) => {
                         Box4::new(row_r.right() - 34.0, row_r.y + 1.5, 34.0, 19.0)
                     }

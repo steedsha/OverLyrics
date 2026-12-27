@@ -599,7 +599,6 @@ impl PlayerView {
 
     pub(super) fn trigger_picker_refresh(&mut self) {
         self.picker_refresh_spinning = true;
-        let locked_rows = self.candidates().len().clamp(1, 4);
         if let Some(live) = self.live.as_mut() {
             live.search.clear_cache();
             self.picker_scroll_spring.set_position(0.0);
@@ -611,7 +610,6 @@ impl PlayerView {
                 .is_none_or(oly_contracts::PlayerPacket::is_idle_state);
             if let Some(track) = live.track.clone().filter(|_| valid_track) {
                 self.picker_refresh_active = true;
-                self.picker_locked_rows = Some(locked_rows);
                 live.search.request(live.model.generation(), track, None);
                 live.status = "正在搜索歌词…".into();
             }

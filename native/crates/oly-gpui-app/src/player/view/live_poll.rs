@@ -236,7 +236,6 @@ impl PlayerView {
         }
         if reset {
             self.picker_refresh_active = false;
-            self.picker_locked_rows = None;
             self.close_manual_search_page();
             self.manual_search.candidates.clear();
             self.manual_search.submitted = false;
@@ -299,7 +298,6 @@ impl PlayerView {
             let defer_refresh_update = self.picker_refresh_active && answer.searching;
             if !answer.searching {
                 self.picker_refresh_active = false;
-                self.picker_locked_rows = None;
             }
             if !defer_refresh_update {
                 let no_candidates = answer.candidates.is_empty()

@@ -429,7 +429,7 @@ pub(in crate::player) fn entry_brand_visual(
             return (0x0E_A5_E9, 0x02_84_C7, Icon::Play, "Edge".into());
         }
         if low.contains("chrome") {
-            return (0xF9_73_16, 0xEA_43_35, Icon::Play, "Chrome".into());
+            return (0xF97316, 0xEA_43_35, Icon::Play, "Chrome".into());
         }
         let short: String = entry.title.chars().take(5).collect();
         return (0x64_74_8B, 0x47_55_69, Icon::Play, short);
@@ -2022,4 +2022,159 @@ pub(in crate::player) fn compute_standalone_lyrics_layout(
     layout.tools_bar = None;
     layout.expand_right = true;
     layout
+}
+
+/// Steps the refresh-icon rotation animation shared by Main, Desktop Lyrics, and Wallpaper docks.
+pub(in crate::player) fn step_refresh_spinner(
+    refresh_searching: bool,
+    visible: bool,
+    dt_ms: f64,
+    spinning: &mut bool,
+    angle: &mut f32,
+) {
+    if refresh_searching {
+        *spinning = true;
+    }
+    if !visible && !refresh_searching {
+        *angle = 0.0;
+        *spinning = false;
+    } else if *spinning || *angle > 0.0 {
+        let next = *angle + std::f32::consts::TAU * 1.45 * (dt_ms.clamp(0.0, 100.0) as f32 / 1000.0);
+        if next >= std::f32::consts::TAU {
+            if refresh_searching {
+                *angle = next % std::f32::consts::TAU;
+            } else {
+                *angle = 0.0;
+                *spinning = false;
+            }
+        } else {
+            *angle = next;
+        }
+    }
+}
+
+/// Computes `(has_track, show_ai_btn)` for standalone Lyrics dock width/layout.
+pub(in crate::player) fn standalone_lyrics_flags(
+    track_title: &str,
+    candidates: &[PickerEntry],
+) -> (bool, bool) {
+    let has_track = !track_title.trim().is_empty() && track_title != "未在播放";
+    let show_ai = candidates
+        .iter()
+        .find(|c| c.selected)
+        .is_some_and(|c| !c.has_translation && !c.smart_translation_key.is_empty());
+    (has_track, show_ai)
+}
+
+/// Computes `(well, minus, val_rect, plus)` for a centered inline stepper well inside a dock card.
+pub(in crate::player) fn compute_dock_stepper_rects(
+    left: f32,
+    width: f32,
+    card_y: f32,
+    card_h: f32,
+    inset_y: f32,
+    min_val_w: f32,
+) -> (Box4, Box4, Box4, Box4) {
+    let well_h = (card_h - inset_y).max(28.0);
+    let well_y = card_y + (card_h - well_h) * 0.5;
+    let well = Box4::new(left, well_y, width, well_h);
+    let bsz = (well_h - 4.0).max(24.0);
+    let by = well_y + (well_h - bsz) * 0.5;
+    let minus = Box4::new(well.x + 2.0, by, bsz, bsz);
+    let plus = Box4::new(well.right() - bsz - 2.0, by, bsz, bsz);
+    let val_r = Box4::new(minus.right(), well_y, (plus.x - minus.right()).max(min_val_w), well_h);
+    (well, minus, val_r, plus)
+}
+
+/// Steps a 3-slot [`chrome::SegmentedLens`] and returns `(clamped_lens_rect, swell)`.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::player) fn step_dock_segmented_lens_3(
+    lens: &mut chrome::SegmentedLens,
+    well: Box4,
+    active_slot: usize,
+    held: bool,
+    dt_ms: f64,
+    clamp_left: f32,
+    clamp_right: f32,
+    card_h: f32,
+) -> (Box4, f32) {
+    let cw = well.w / 3.0;
+    let pad = 1.5_f32;
+    let slot_w = (cw - 2.0 * pad).max(16.0);
+    let slot_x = pad + active_slot as f32 * cw;
+    lens.step(slot_x, slot_w, held, dt_ms);
+    let raw = lens.rect(well.x, well.y + pad, (well.h - 2.0 * pad).max(12.0), Feedback::default());
+    let clamped = chrome::SegmentedLens::clamp_horizontal_lens(
+        raw,
+        well,
+        slot_w,
+        clamp_left,
+        clamp_right,
+        card_h + 2.0,
+    );
+    (clamped, lens.swell())
+}
+
+/// Steps per-hit [`Feedback`] and [`oly_ui::elastic::Elastic`] state maps for standalone dock popovers.
+pub(in crate::player) fn step_dock_hits_feedback<H: Copy + Eq + std::hash::Hash>(
+    hits: &[(H, Box4)],
+    cursor: Option<(f32, f32)>,
+    pressed: Option<H>,
+    raw_delta: [f32; 2],
+    dt_ms: f64,
+    feedback: &mut std::collections::HashMap<H, Feedback>,
+    elastics: &mut std::collections::HashMap<H, oly_ui::elastic::Elastic>,
+) -> (bool, bool) {
+    let mut fb_pending = false;
+    let mut el_pending = false;
+    for (hit, rect) in hits {
+        let hot = cursor.is_some_and(|(mx, my)| rect.contains(mx, my));
+        let held = pressed == Some(*hit);
+        let fb = feedback.entry(*hit).or_default();
+        fb_pending |= fb.step(hot, held, dt_ms);
+        let el = elastics.entry(*hit).or_default();
+        el.step(raw_delta, held, dt_ms);
+        el_pending |= el.pending();
+        fb.pull = el.pull();
+        fb.squeeze = el.squeeze();
+        fb.press = el.pressure().clamp(0.0, 1.0);
+    }
+    (fb_pending, el_pending)
+}
+
+/// Converts a GPUI scroll delta into horizontal pixel movement for lyric/media candidate strips.
+pub(in crate::player) fn scroll_delta_to_strip_px(delta: gpui::ScrollDelta) -> f32 {
+    match delta {
+        gpui::ScrollDelta::Pixels(d) => {
+            let dx = f32::from(d.x);
+            if dx.abs() > 0.5 { -dx } else { -f32::from(d.y) }
+        }
+        gpui::ScrollDelta::Lines(d) => {
+            let dx = d.x;
+            if dx.abs() > 0.01 { -dx * 54.0 } else { -d.y * 54.0 }
+        }
+    }
+}
+
+/// Steps the horizontal scroll spring and computes the final [`MoreDockLayout`] for a standalone Lyrics card.
+pub(in crate::player) fn step_standalone_lyrics_layout(
+    card: Box4,
+    track_title: &str,
+    candidates: &[PickerEntry],
+    scroll_spring: &mut oly_core::scroll::Spring,
+    dt_ms: f64,
+) -> MoreDockLayout {
+    let (has_track, show_ai) = standalone_lyrics_flags(track_title, candidates);
+    let probe = compute_standalone_lyrics_layout(
+        card,
+        candidates.len(),
+        has_track,
+        show_ai,
+        scroll_spring.position() as f32,
+    );
+    let clamped_t = (scroll_spring.target() as f32).clamp(0.0, probe.max_scroll_x);
+    scroll_spring.set_target_position(clamped_t as f64);
+    scroll_spring.update(dt_ms / 1000.0);
+    let sx = (scroll_spring.position() as f32).clamp(0.0, probe.max_scroll_x);
+    compute_standalone_lyrics_layout(card, candidates.len(), has_track, show_ai, sx)
 }

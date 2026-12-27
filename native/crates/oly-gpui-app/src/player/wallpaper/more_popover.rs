@@ -20,10 +20,12 @@ use crate::player::desktop_lyrics::{DesktopCommand, SharedDesktopBridge};
 use crate::player::icons::Icon;
 use crate::player::model::{Box4, CoverLayout, ThemeMode, offset_label};
 use crate::player::ui_v2::more_menu::{
-    MoreDockLayout, MoreDockPaintProps, MoreDockTarget, compute_standalone_lyrics_layout,
+    MoreDockLayout, MoreDockPaintProps, MoreDockTarget, compute_dock_stepper_rects,
     entry_brand_visual, format_sync_short, paint_dock_anchor_and_div, paint_dock_pill_toggle,
     paint_dock_root_tile, paint_dock_segmented_3, paint_dock_stepper_well, paint_more_dock,
-    standalone_lyrics_card_width,
+    scroll_delta_to_strip_px, standalone_lyrics_card_width, standalone_lyrics_flags,
+    step_dock_hits_feedback, step_dock_segmented_lens_3, step_refresh_spinner,
+    step_standalone_lyrics_layout,
 };
 use crate::player::ui_v2::{self, DockAnchorAlign};
 
@@ -148,12 +150,8 @@ impl WallpaperMorePopover {
             WallpaperDockPage::Sync => (SYNC_W, COMPACT_H),
             WallpaperDockPage::Cover => (COVER_W, COMPACT_H),
             WallpaperDockPage::Lyrics => {
-                let has_track = !snap.track_title.trim().is_empty() && snap.track_title != "未在播放";
-                let show_ai = snap
-                    .candidates
-                    .iter()
-                    .find(|c| c.selected)
-                    .is_some_and(|c| !c.has_translation && !c.smart_translation_key.is_empty());
+                let (has_track, show_ai) =
+                    standalone_lyrics_flags(&snap.track_title, &snap.candidates);
                 let w = standalone_lyrics_card_width(snap.candidates.len(), has_track, show_ai);
                 (w, LYRICS_H)
             }
@@ -322,25 +320,13 @@ impl Render for WallpaperMorePopover {
         );
         self.card_rect = card;
 
-        if snap.refresh_searching {
-            self.refresh_spinning = true;
-        }
-        if self.page != WallpaperDockPage::Lyrics && !snap.refresh_searching {
-            self.refresh_angle = 0.0;
-            self.refresh_spinning = false;
-        } else if self.refresh_spinning || self.refresh_angle > 0.0 {
-            let next = self.refresh_angle + std::f32::consts::TAU * 1.45 * (dt as f32 / 1000.0);
-            if next >= std::f32::consts::TAU {
-                if snap.refresh_searching {
-                    self.refresh_angle = next % std::f32::consts::TAU;
-                } else {
-                    self.refresh_angle = 0.0;
-                    self.refresh_spinning = false;
-                }
-            } else {
-                self.refresh_angle = next;
-            }
-        }
+        step_refresh_spinner(
+            snap.refresh_searching,
+            self.page == WallpaperDockPage::Lyrics,
+            dt,
+            &mut self.refresh_spinning,
+            &mut self.refresh_angle,
+        );
 
         let edge_pad = 6.0_f32;
         let anchor_sz = 34.0_f32;
@@ -399,14 +385,14 @@ impl Render for WallpaperMorePopover {
             }
             WallpaperDockPage::Sync => {
                 hits.push((WpHit::Back, anchor_btn));
-                let well_h = (card.h - 10.0).max(28.0);
-                let well_y = card.y + (card.h - well_h) * 0.5;
-                let well = Box4::new(content_left, well_y, (content_right - content_left).max(116.0), well_h);
-                let bsz = (well_h - 4.0).max(24.0);
-                let by = well_y + (well_h - bsz) * 0.5;
-                let minus = Box4::new(well.x + 2.0, by, bsz, bsz);
-                let plus = Box4::new(well.right() - bsz - 2.0, by, bsz, bsz);
-                let val_r = Box4::new(minus.right(), well_y, (plus.x - minus.right()).max(36.0), well_h);
+                let (well, minus, val_r, plus) = compute_dock_stepper_rects(
+                    content_left,
+                    (content_right - content_left).max(116.0),
+                    card.y,
+                    card.h,
+                    10.0,
+                    36.0,
+                );
                 sync_rects = (well, minus, val_r, plus);
                 hits.push((WpHit::SyncMinus, minus));
                 hits.push((WpHit::SyncPlus, plus));
@@ -435,51 +421,25 @@ impl Render for WallpaperMorePopover {
                 }
                 hits.push((WpHit::CoverMotion, motion_r));
 
-                let pad = 1.5_f32;
-                let slot_w = (cw - 2.0 * pad).max(16.0);
-                let slot_x = pad + cover_active as f32 * cw;
                 let held = matches!(self.pressed_hit, Some(WpHit::CoverSeg(_)));
-                self.cover_lens.step(slot_x, slot_w, held, dt);
-                let raw = self.cover_lens.rect(
-                    seg_well.x,
-                    seg_well.y + pad,
-                    (seg_well.h - 2.0 * pad).max(12.0),
-                    Feedback::default(),
-                );
-                cover_lens_rect = chrome::SegmentedLens::clamp_horizontal_lens(
-                    raw,
+                (cover_lens_rect, cover_swell) = step_dock_segmented_lens_3(
+                    &mut self.cover_lens,
                     seg_well,
-                    slot_w,
+                    cover_active,
+                    held,
+                    dt,
                     anchor_div_x + 1.0,
                     motion_r.x - 1.0,
-                    card.h + 2.0,
+                    card.h,
                 );
-                cover_swell = self.cover_lens.swell();
             }
             WallpaperDockPage::Lyrics => {
-                let has_track = !snap.track_title.trim().is_empty() && snap.track_title != "未在播放";
-                let show_ai = snap
-                    .candidates
-                    .iter()
-                    .find(|c| c.selected)
-                    .is_some_and(|c| !c.has_translation && !c.smart_translation_key.is_empty());
-                let probe = compute_standalone_lyrics_layout(
+                let layout = step_standalone_lyrics_layout(
                     card,
-                    snap.candidates.len(),
-                    has_track,
-                    show_ai,
-                    self.lyrics_scroll_x.position() as f32,
-                );
-                let clamped_t = (self.lyrics_scroll_x.target() as f32).clamp(0.0, probe.max_scroll_x);
-                self.lyrics_scroll_x.set_target_position(clamped_t as f64);
-                self.lyrics_scroll_x.update(dt / 1000.0);
-                let sx = (self.lyrics_scroll_x.position() as f32).clamp(0.0, probe.max_scroll_x);
-                let layout = compute_standalone_lyrics_layout(
-                    card,
-                    snap.candidates.len(),
-                    has_track,
-                    show_ai,
-                    sx,
+                    &snap.track_title,
+                    &snap.candidates,
+                    &mut self.lyrics_scroll_x,
+                    dt,
                 );
                 self.lyrics_max_scroll_x = layout.max_scroll_x;
                 self.lyrics_strip_rect = Some(layout.strip_clip);
@@ -522,21 +482,15 @@ impl Render for WallpaperMorePopover {
         }
         self.hits = hits.clone();
 
-        let raw_delta = self.press_gesture.delta();
-        let mut fb_pending = false;
-        let mut el_pending = false;
-        for (hit, rect) in &hits {
-            let hot = self.cursor.is_some_and(|(mx, my)| rect.contains(mx, my));
-            let held = self.pressed_hit == Some(*hit);
-            let fb = self.feedback.entry(*hit).or_default();
-            fb_pending |= fb.step(hot, held, dt);
-            let el = self.elastics.entry(*hit).or_default();
-            el.step(raw_delta, held, dt);
-            el_pending |= el.pending();
-            fb.pull = el.pull();
-            fb.squeeze = el.squeeze();
-            fb.press = el.pressure().clamp(0.0, 1.0);
-        }
+        let (fb_pending, el_pending) = step_dock_hits_feedback(
+            &hits,
+            self.cursor,
+            self.pressed_hit,
+            self.press_gesture.delta(),
+            dt,
+            &mut self.feedback,
+            &mut self.elastics,
+        );
 
         let fb_map = self.feedback.clone();
         let surf_a = self.host.motion.surface_alpha();
@@ -625,16 +579,7 @@ impl Render for WallpaperMorePopover {
                         cx.notify();
                     }
                     WallpaperDockPage::Lyrics if this.lyrics_max_scroll_x > 0.5 => {
-                        let delta_px = match ev.delta {
-                            ScrollDelta::Pixels(d) => {
-                                let dx = f32::from(d.x);
-                                if dx.abs() > 0.5 { -dx } else { -f32::from(d.y) }
-                            }
-                            ScrollDelta::Lines(d) => {
-                                let dx = d.x;
-                                if dx.abs() > 0.01 { -dx * 54.0 } else { -d.y * 54.0 }
-                            }
-                        };
+                        let delta_px = scroll_delta_to_strip_px(ev.delta);
                         if delta_px.abs() >= 0.5 {
                             let next = (this.lyrics_scroll_x.target() as f32 + delta_px)
                                 .clamp(0.0, this.lyrics_max_scroll_x);

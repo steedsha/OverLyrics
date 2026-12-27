@@ -94,28 +94,15 @@ impl PlayerView {
         }
         let refresh_searching = self.picker_refresh_active
             || self.live.as_ref().is_some_and(|l| l.status == "正在搜索歌词…");
-        if refresh_searching {
-            self.picker_refresh_spinning = true;
-        }
         let lyrics_dock_visible = self.more_dock_expand > 0.01
             && self.more_dock_page == crate::player::ui_v2::more_menu::MoreDockPage::Lyrics;
-        if !picker_open && !lyrics_dock_visible && !refresh_searching {
-            self.picker_refresh_angle = 0.0;
-            self.picker_refresh_spinning = false;
-        } else if self.picker_refresh_spinning || self.picker_refresh_angle > 0.0 {
-            let step = std::f32::consts::TAU * 1.45 * (dt.clamp(0.0, 100.0) as f32 / 1000.0);
-            let next = self.picker_refresh_angle + step;
-            if next >= std::f32::consts::TAU {
-                if refresh_searching {
-                    self.picker_refresh_angle = next % std::f32::consts::TAU;
-                } else {
-                    self.picker_refresh_angle = 0.0;
-                    self.picker_refresh_spinning = false;
-                }
-            } else {
-                self.picker_refresh_angle = next;
-            }
-        }
+        crate::player::ui_v2::more_menu::step_refresh_spinner(
+            refresh_searching,
+            picker_open || lyrics_dock_visible,
+            dt,
+            &mut self.picker_refresh_spinning,
+            &mut self.picker_refresh_angle,
+        );
         let translation_pending =
             self.translation_motion.step(self.display.show_translation, false, dt);
 

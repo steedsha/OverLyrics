@@ -11,9 +11,7 @@ pub(super) struct RedrawInputs {
     pub(super) tooltip_animating: bool,
     pub(super) toast_animating: bool,
     pub(super) marquee_animating: bool,
-    pub(super) hover_wait_cover: bool,
     pub(super) nocover_island: bool,
-    pub(super) smart_switch_pending: bool,
     pub(super) feedback_pending: bool,
     pub(super) translation_pending: bool,
     pub(super) cap_hovered: bool,
@@ -62,7 +60,6 @@ impl PlayerView {
             || self.sync_repeat.is_active()
             || !self.picker_scroll_spring.arrived()
             || !self.manual_search.scroll_spring.arrived()
-            || inp.hover_wait_cover
             || self.settings.status_alpha > 0.001
             || !self.lyrics_center.arrived()
             || (self.lyrics_reveal_alpha > 0.001 && self.lyrics_reveal_alpha < 0.999)
@@ -106,7 +103,6 @@ impl PlayerView {
                 .scene
                 .as_ref()
                 .is_some_and(|s| s.has_motion() && !s.has_motion_frame())
-            || inp.smart_switch_pending
             || self.children.pending_settings_window.is_some()
             || !self.play_morph.arrived()
             || inp.feedback_pending

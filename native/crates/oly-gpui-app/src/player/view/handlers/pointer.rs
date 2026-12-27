@@ -114,7 +114,7 @@ impl PlayerView {
             }
             self.settings.close_choice();
         }
-        if let Some(h @ (Hot::CoverSwitch(_) | Hot::SmartTranslation(_))) = hit {
+        if let Some(h @ Hot::SmartTranslation(_)) = hit {
             self.begin_switch_rubber(h, x, y);
             return;
         }
@@ -807,30 +807,6 @@ impl PlayerView {
                     }
                 }
             }
-            Some(Hot::CoverSwitch(i)) => {
-                if i == 2 {
-                    let next = if self.display.cover_layout == model::CoverLayout::Classic {
-                        "fusion"
-                    } else {
-                        "classic"
-                    };
-                    self.change_setting("coverLayout", serde_json::json!(next));
-                } else {
-                    let setting_key = if i == 0 { "showCover" } else { "motionCover" };
-                    let current_on = self.settings.value(setting_key).as_bool().unwrap_or(true);
-                    let next = !current_on;
-                    self.change_setting(setting_key, serde_json::json!(next));
-                    if i == 0 {
-                        self.picker_open = false;
-                        self.tool.set_more_open(false);
-                        self.panel_motion[0] = PanelMotion::default();
-                        self.panel_motion[2] = PanelMotion::default();
-                        if !next {
-                            self.island_wake_ms = self.now_ms();
-                        }
-                    }
-                }
-            }
             Some(Hot::SmartTranslation(i)) => {
                 self.toggle_smart_translation_at(i);
             }
@@ -853,10 +829,6 @@ impl PlayerView {
                     self.open_manual_search_page();
                     self.picker_open = true;
                 }
-            }
-            Some(Hot::ManualSearchBack) => {
-                self.close_manual_search_page();
-                self.picker_open = false;
             }
             Some(Hot::ManualSearchInput) => {
                 self.manual_search.focused = true;

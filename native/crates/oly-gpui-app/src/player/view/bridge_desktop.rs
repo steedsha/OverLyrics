@@ -273,7 +273,6 @@ impl PlayerView {
                     .map(|d| (d.title.clone(), d.artist.clone()))
             })
             .unwrap_or_default();
-        let lyrics_summary = self.lyrics_menu_summary();
         let manual_search_prefill = self.manual_search_prefill_query();
         let volume_enabled = self.volume.status().is_editable();
         let volume_pct = if volume_enabled {
@@ -303,7 +302,6 @@ impl PlayerView {
         }
         let candidates = Arc::clone(&self.children.desktop_candidates_cache);
         let manual_search_entries = Arc::clone(&self.children.desktop_manual_search_cache);
-        let picker_locked_rows = self.picker_locked_rows.filter(|_| self.picker_refresh_active);
         let refresh_searching = self.picker_refresh_active
             || self.live.as_ref().is_some_and(|l| l.status == "正在搜索歌词…");
         self.children.desktop_bridge
@@ -312,7 +310,6 @@ impl PlayerView {
                 track_key,
                 track_title,
                 track_artist,
-                lyrics_summary,
                 display: self.display,
                 position_ms: pos,
                 duration_ms: self.duration_ms,
@@ -329,7 +326,6 @@ impl PlayerView {
                 volume_status,
                 volume_label,
                 candidates,
-                picker_locked_rows,
                 refresh_searching,
                 manual_search_prefill,
                 manual_search_entries,

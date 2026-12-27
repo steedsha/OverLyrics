@@ -79,16 +79,7 @@ impl PlayerView {
                     if matches!(this.more_dock_page, MoreDockPage::Lyrics | MoreDockPage::Media)
                         && this.more_dock_max_scroll_x > 0.5
                     {
-                        let delta_px = match ev.delta {
-                            ScrollDelta::Pixels(d) => {
-                                let dx = f32::from(d.x);
-                                if dx.abs() > 0.5 { -dx } else { -f32::from(d.y) }
-                            }
-                            ScrollDelta::Lines(d) => {
-                                let dx = d.x;
-                                if dx.abs() > 0.01 { -dx * 54.0 } else { -d.y * 54.0 }
-                            }
-                        };
+                        let delta_px = crate::player::ui_v2::more_menu::scroll_delta_to_strip_px(ev.delta);
                         if delta_px.abs() >= 0.5 {
                             let next = (this.more_dock_scroll_x.target() as f32 + delta_px)
                                 .clamp(0.0, this.more_dock_max_scroll_x);

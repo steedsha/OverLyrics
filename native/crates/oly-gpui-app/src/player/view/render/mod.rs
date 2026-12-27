@@ -690,89 +690,6 @@ impl Render for PlayerView {
             None
         };
         let candidates = pf.picker_candidates;
-        let mut smart_switch_pending = false;
-        let mut smart_switch_fractions = Vec::new();
-        let mut cover_switch_fractions = [
-            if self
-                .settings
-                .value(oly_core::config::keys::SHOW_COVER)
-                .as_bool()
-                .unwrap_or(true)
-            {
-                1.0
-            } else {
-                0.0
-            },
-            if self
-                .settings
-                .value(oly_core::config::keys::MOTION_COVER)
-                .as_bool()
-                .unwrap_or(true)
-            {
-                1.0
-            } else {
-                0.0
-            },
-            if self.display.cover_layout != model::CoverLayout::Classic {
-                1.0
-            } else {
-                0.0
-            },
-        ];
-        if self.panel_motion[2].visible() {
-            let sw_rate = 1.0 - (-dt as f32 / 55.0).exp();
-            if self.picker_kind == PickerKind::Cover {
-                let targets = [
-                    (
-                        "cover:showCover",
-                        self.settings.value("showCover").as_bool().unwrap_or(true),
-                    ),
-                    (
-                        "cover:motionCover",
-                        self.settings.value("motionCover").as_bool().unwrap_or(true),
-                    ),
-                    (
-                        "cover:fusionCover",
-                        self.display.cover_layout != model::CoverLayout::Classic,
-                    ),
-                ];
-                for (idx, (spring_key, on)) in targets.into_iter().enumerate() {
-                    let target = if on { 1.0_f32 } else { 0.0 };
-                    let frac = self
-                        .smart_switch_fracs
-                        .entry(spring_key.to_string())
-                        .or_insert(target);
-                    *frac += (target - *frac) * sw_rate;
-                    if (target - *frac).abs() < 0.002 {
-                        *frac = target;
-                    } else {
-                        smart_switch_pending = true;
-                    }
-                    cover_switch_fractions[idx] = *frac;
-                }
-            }
-            for entry in &candidates {
-                if !entry.has_translation && !entry.smart_translation_key.is_empty() {
-                    let target = if entry.smart_translation { 1.0_f32 } else { 0.0 };
-                    let frac = self
-                        .smart_switch_fracs
-                        .entry(entry.smart_translation_key.clone())
-                        .or_insert(target);
-                    *frac += (target - *frac) * sw_rate;
-                    if (target - *frac).abs() < 0.002 {
-                        *frac = target;
-                    } else {
-                        smart_switch_pending = true;
-                    }
-                    smart_switch_fractions.push((entry.smart_translation_key.clone(), *frac));
-                }
-            }
-            self.smart_switch_fracs.retain(|k, _| {
-                k == "cover:showCover"
-                    || k == "cover:motionCover"
-                    || candidates.iter().any(|c| c.smart_translation_key == *k)
-            });
-        }
         let mut display_for_plan = self.display;
         if display_for_plan.accent_auto {
             display_for_plan.accent_hex =
@@ -1148,8 +1065,6 @@ impl Render for PlayerView {
             portrait_morph,
             cover_swipe_x,
             portrait_peek_line,
-            picker_scroll_px: self.picker_scroll_spring.position().max(0.0) as f32,
-            picker_kind: self.picker_kind,
             manual_search_open: self.manual_search.open,
             manual_search_text: self.manual_search.field.text.clone(),
             manual_search_caret: self.manual_search.field.caret(),
@@ -1170,8 +1085,6 @@ impl Render for PlayerView {
                 .is_some_and(|l| l.model.control_pending()),
             lyrics_visible: !self.lyrics_hidden(),
             lyrics_alpha,
-            smart_switch_fractions,
-            cover_switch_fractions,
             empty_notice,
             island: if self.wp.active { None } else { cl.island_plan },
             island_glass_panel: if self.wp.active {
@@ -1241,9 +1154,7 @@ impl Render for PlayerView {
                 tooltip_animating,
                 toast_animating,
                 marquee_animating,
-                hover_wait_cover: false,
                 nocover_island: cl.nocover_island,
-                smart_switch_pending,
                 feedback_pending: lf.feedback_pending,
                 translation_pending: pf.translation_pending,
                 cap_hovered: cl.cap_hovered,

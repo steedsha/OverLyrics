@@ -47,7 +47,6 @@ impl PlayerView {
                 out.push(PickerEntry {
                     title: "自动跟随".into(),
                     subtitle: "自动选择正在播放的媒体".into(),
-                    match_badge: String::new(),
                     timing_badge: None,
                     has_translation: false,
                     language_mismatch: false,
@@ -69,7 +68,6 @@ impl PlayerView {
                     out.push(PickerEntry {
                         title: Self::friendly_media_name(&s.app),
                         subtitle: sub,
-                        match_badge: String::new(),
                         timing_badge: Some(status_label),
                         has_translation: false,
                         language_mismatch: false,
@@ -167,7 +165,6 @@ impl PlayerView {
                                 entry.ext.to_uppercase(),
                                 entry.line_count
                             ),
-                            match_badge: String::new(),
                             timing_badge: entry.word_timed.then_some("逐字"),
                             has_translation: entry.has_translation,
                             language_mismatch: false,
@@ -192,7 +189,6 @@ impl PlayerView {
                             custom_rows.push(PickerEntry {
                                 title: format!("{} · 本地目录", m.file_name),
                                 subtitle: format!("{} · {} 行", m.ext.to_uppercase(), m.line_count),
-                                match_badge: format!("{}%", m.percent.round() as i32),
                                 timing_badge: m.word_timed.then_some("逐字"),
                                 has_translation: m.has_translation,
                                 language_mismatch: false,
@@ -231,11 +227,9 @@ impl PlayerView {
                         &self.settings.config,
                         &smart_translation_key,
                     );
-                let match_badge = r.detail.strip_prefix("匹配 ").unwrap_or(&r.detail).to_owned();
                 PickerEntry {
                     title: r.title,
                     subtitle: r.subtitle,
-                    match_badge,
                     timing_badge: r.timing_badge,
                     has_translation: r.has_translation,
                     language_mismatch: r.language_mismatch,
@@ -291,7 +285,6 @@ impl PlayerView {
                 out.push(PickerEntry {
                     title: name,
                     subtitle: "本地回放样例".into(),
-                    match_badge: String::new(),
                     timing_badge: None,
                     has_translation: true,
                     language_mismatch: false,
@@ -326,7 +319,6 @@ impl PlayerView {
             .map(|r| PickerEntry {
                 title: r.title,
                 subtitle: r.subtitle,
-                match_badge: r.detail,
                 timing_badge: r.timing_badge,
                 has_translation: r.has_translation,
                 language_mismatch: r.language_mismatch,
@@ -339,17 +331,6 @@ impl PlayerView {
                 selected: r.selected,
             })
             .collect()
-    }
-
-    pub(in crate::player::view) fn lyrics_menu_summary(&self) -> String {
-        let timing = if self.rows.iter().any(|r| r.word_timed) {
-            Some("逐字")
-        } else if !self.rows.is_empty() {
-            Some("逐行")
-        } else {
-            None
-        };
-        crate::player::versions::format_lyrics_summary(&self.doc_provider, timing)
     }
 
     pub(in crate::player::view) fn manual_search_prefill_query(&self) -> String {

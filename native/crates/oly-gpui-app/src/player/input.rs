@@ -1,43 +1,5 @@
-//! Native drag exclusions and the legacy more-menu geometry.
+//! Native drag exclusions and picker capacity helpers.
 use super::model::{Box4, Metrics};
-pub const MORE_LABELS: [&str; 4] = ["歌词同步", "歌词版本", "封面状态", "设置"];
-pub const MORE_MEDIA_LABEL: &str = "媒体";
-pub fn more_size_slim(view_height: f32, row_count: usize) -> (f64, f64) {
-    let rows = row_count.max(1) as f32;
-    let divider_gap = if row_count > 1 { 6.0 } else { 0.0 };
-    let base = 16.0 + rows * 38.0 + divider_gap;
-    (248.0, base.min((view_height - 16.0).max(112.0)) as f64)
-}
-pub fn more_slim_row_rect(r: Box4, i: u8, count: usize) -> Box4 {
-    let count = count.max(1);
-    let top_y = 8.0_f32;
-    let bot_pad = 8.0_f32;
-    let divider_gap = if count > 1 && r.h >= 120.0 { 6.0 } else { 0.0 };
-    let avail_h = (r.h - top_y - bot_pad - divider_gap).max(count as f32 * 20.0);
-    let pitch = avail_h / count as f32;
-    let extra = if divider_gap > 0.0 && (i as usize) + 1 == count {
-        divider_gap
-    } else {
-        0.0
-    };
-    Box4::new(
-        r.x + 8.0,
-        r.y + top_y + i as f32 * pitch + extra,
-        (r.w - 16.0).max(40.0),
-        (pitch - 2.0).max(18.0),
-    )
-}
-pub fn more_slim_sync_rect(r: Box4, plus: bool, count: usize) -> Box4 {
-    let row = more_slim_row_rect(r, 0, count);
-    let btn_h = (row.h - 10.0).clamp(18.0, 25.0);
-    let btn_y = row.y + (row.h - btn_h) * 0.5;
-    Box4::new(
-        row.right() - if plus { 28.0 } else { 115.0 },
-        btn_y,
-        24.0,
-        btn_h,
-    )
-}
 fn subtract(r: Box4, b: Box4) -> Vec<Box4> {
     let l = r.x.max(b.x);
     let t = r.y.max(b.y);
@@ -85,18 +47,6 @@ mod tests {
         ] {
             assert!(!rs.iter().any(|r| r.contains(x, y)));
         }
-    }
-    #[test]
-    fn menu_sync_and_rows_have_distinct_hits_even_in_short_windows() {
-        let size = more_size_slim(176., 3);
-        let r = Box4::new(0., 0., size.0 as f32, size.1 as f32);
-        assert!(more_slim_row_rect(r, 2, 3).bottom() <= r.bottom());
-        assert!(more_slim_row_rect(r, 0, 3).bottom() < more_slim_row_rect(r, 1, 3).y);
-        assert!(more_slim_sync_rect(r, false, 3).right() < more_slim_sync_rect(r, true, 3).x);
-        let with_media = more_size_slim(800., 4);
-        let mr = Box4::new(0., 0., with_media.0 as f32, with_media.1 as f32);
-        assert!(more_slim_sync_rect(mr, false, 4).h <= 25.0);
-        assert!(more_slim_row_rect(mr, 3, 4).bottom() <= mr.bottom() - 6.0);
     }
 }
 
