@@ -1,6 +1,12 @@
+use std::sync::Arc;
+
 use anyhow::Result;
 use oly_contracts::MediaMs;
 use oly_render::background::artwork::prepare_artwork;
+use oly_render::background::extension::{
+    ExtensionAnalysis, ExtensionMetrics, analyze_extension_from_grid, compute_visible_cut_x,
+    quantize_cut_x,
+};
 use oly_render::background::fusion::PosterBlendParams;
 use oly_render::background::fusion_gpu::{FusionCompositor, VideoFrameSampler};
 use oly_render::background::gpu::{BackgroundRenderer, Sampling};
@@ -49,6 +55,7 @@ impl PlayerScene {
 
         if fusion_cfg.cover_fade >= 0.999 {
             self.fusion_prev_cover = None;
+            self.prev_ext_analysis = None;
         }
 
         let bg_ready = self
@@ -310,6 +317,8 @@ impl PlayerScene {
                     if let Ok(Some((frame_img, avg_luma, bottom_luma))) =
                         sampler.sample_srv_64x64(video.renderer.output_srv())
                     {
+                        self.motion_ext_sync
+                            .ingest_frame(now_ms, &frame_img, self.last_live_cut_x);
                         if let Some(mood_img) =
                             self.video_sync
                                 .ingest_frame(now_ms, &frame_img, avg_luma, bottom_luma)
@@ -339,6 +348,12 @@ impl PlayerScene {
     ) -> Result<()> {
         if !fusion_cfg.enabled {
             self.last_fusion_key = None;
+            self.last_uploaded_ext_sig = None;
+            if fusion_cfg.snap_polarity {
+                self.polarity_smoother.snap(0.0, 0.0, None);
+            } else {
+                self.polarity_smoother.step(dt_ms, false, 0.0, 0.0, None);
+            }
             if !render_background {
                 self.fusion_disabled_since_ms = None;
                 if self.fusion.take().is_some() {
@@ -364,6 +379,11 @@ impl PlayerScene {
         let has_poster = live_motion_ready || self.fusion_static_cover.is_some();
         if !(render_background && bg_ready && has_poster) {
             self.last_fusion_key = None;
+            if fusion_cfg.snap_polarity {
+                self.polarity_smoother.snap(0.0, 0.0, None);
+            } else {
+                self.polarity_smoother.step(dt_ms, false, 0.0, 0.0, None);
+            }
             if self.fusion_active_output {
                 self.fusion_active_output = false;
                 self.bg_texture_gen = self.bg_texture_gen.wrapping_add(1);
@@ -381,6 +401,7 @@ impl PlayerScene {
                         let _ = comp.set_hdr_precision(true);
                     }
                     self.fusion = Some(comp);
+                    self.last_uploaded_ext_sig = None;
                     resized_or_new = true;
                 }
                 Err(err) => {
@@ -507,6 +528,113 @@ impl PlayerScene {
             return Ok(());
         };
 
+        let is_vertical = fusion_cfg.vertical_split_y.is_some();
+        let lyrics_x_clamped = fusion_cfg.lyrics_x_norm.clamp(0.42, 0.65);
+        let cut_x_q = quantize_cut_x(compute_visible_cut_x(
+            out_w as f32,
+            out_h as f32,
+            poster_a_size.0.max(1) as f32,
+            poster_a_size.1.max(1) as f32,
+            lyrics_x_clamped,
+        ));
+        let cut_q_key = (cut_x_q * 100.0).round() as u32;
+        self.last_live_cut_x = cut_x_q;
+
+        // Resolve viewport-cut-aligned static ExtensionAnalysis (zero work on 16:9 + 1:1).
+        let static_ext: Option<Arc<ExtensionAnalysis>> = if cut_x_q >= 0.999 {
+            self.static_ext_default.clone()
+        } else if let (Some(sig), Some(grid)) =
+            (self.fusion_last_cover_sig, self.static_ext_grid.as_ref())
+        {
+            let hit = self
+                .cached_cut_ext
+                .as_ref()
+                .filter(|(s, q, _)| *s == sig && *q == cut_q_key)
+                .map(|(_, _, ext)| ext.clone());
+            if let Some(ext) = hit {
+                Some(ext)
+            } else {
+                let computed = Arc::new(analyze_extension_from_grid(grid, cut_x_q));
+                self.cached_cut_ext = Some((sig, cut_q_key, computed.clone()));
+                Some(computed)
+            }
+        } else {
+            self.static_ext_default.clone()
+        };
+
+        let motion_ext = self.motion_ext_sync.current();
+        let motion_ext_gen = if is_motion {
+            self.motion_ext_sync.generation()
+        } else {
+            0
+        };
+        let (active_ext_a, active_ext_b, ext_blend_alpha): (
+            Option<&ExtensionAnalysis>,
+            Option<&ExtensionAnalysis>,
+            f32,
+        ) = if is_motion {
+            if poster_b_srv.is_some() {
+                match (static_ext.as_deref(), motion_ext) {
+                    (Some(sa), Some(me)) => (Some(sa), Some(me), poster_b_alpha),
+                    (Some(sa), None) => (Some(sa), None, 0.0),
+                    (None, Some(me)) => (Some(me), None, 0.0),
+                    (None, None) => (None, None, 0.0),
+                }
+            } else {
+                (motion_ext.or(static_ext.as_deref()), None, 0.0)
+            }
+        } else if poster_b_srv.is_some() {
+            match (self.prev_ext_analysis.as_deref(), static_ext.as_deref()) {
+                (Some(pa), Some(sa)) => (Some(pa), Some(sa), poster_b_alpha),
+                (None, Some(sa)) => (Some(sa), None, 0.0),
+                (Some(pa), None) => (Some(pa), None, 0.0),
+                (None, None) => (None, None, 0.0),
+            }
+        } else {
+            (static_ext.as_deref(), None, 0.0)
+        };
+
+        let alpha_q = (ext_blend_alpha.clamp(0.0, 1.0) * 255.0).round() as u16;
+        let ext_upload_sig = (self.fusion_last_cover_sig, cut_q_key, motion_ext_gen, alpha_q);
+        if self.last_uploaded_ext_sig != Some(ext_upload_sig) || !comp.has_extension() {
+            match (active_ext_a, active_ext_b) {
+                (Some(a), Some(b)) => {
+                    comp.upload_extension_blended(a, b, ext_blend_alpha);
+                    self.last_uploaded_ext_sig = Some(ext_upload_sig);
+                }
+                (Some(a), None) => {
+                    comp.upload_extension(a);
+                    self.last_uploaded_ext_sig = Some(ext_upload_sig);
+                }
+                _ => {}
+            }
+        }
+
+        let active_metrics: Option<ExtensionMetrics> = match (active_ext_a, active_ext_b) {
+            (Some(a), Some(b)) => Some(lerp_ext_metrics(a.metrics, b.metrics, ext_blend_alpha)),
+            (Some(a), None) => Some(a.metrics),
+            _ => None,
+        };
+
+        let ext_mix = fusion_cfg.extended_mix.clamp(0.0, 1.0);
+        let extended_gate = if is_vertical {
+            0.0
+        } else {
+            fusion_cfg.fusion_mix.clamp(0.0, 1.0) * ext_mix
+        };
+        if fusion_cfg.snap_polarity {
+            self.polarity_smoother
+                .snap(extended_gate, fusion_cfg.center_t, active_metrics.as_ref());
+        } else {
+            self.polarity_smoother.step(
+                dt_ms,
+                is_motion,
+                extended_gate,
+                fusion_cfg.center_t,
+                active_metrics.as_ref(),
+            );
+        }
+
         self.fusion_smoother.step(
             dt_ms,
             is_motion,
@@ -523,6 +651,12 @@ impl PlayerScene {
             fusion_cfg.poster_beat_wobble.clamp(0.0, 2.0)
         };
         let sim_sec = (self.sim_clock_ms.unwrap_or(now_ms) * 0.001) as f32;
+        let ext_v2_active = if !is_vertical && ext_mix > 0.001 && comp.has_extension() {
+            1.0
+        } else {
+            0.0
+        };
+        let ext_m = active_metrics.unwrap_or_default();
         let params = PosterBlendParams {
             dims: [
                 out_w as f32,
@@ -547,7 +681,7 @@ impl PlayerScene {
                 if let Some(vy) = fusion_cfg.vertical_split_y {
                     -vy.clamp(0.35, 0.70)
                 } else {
-                    fusion_cfg.lyrics_x_norm.clamp(0.42, 0.65)
+                    lyrics_x_clamped
                 },
                 fusion_cfg.center_t.clamp(0.0, 1.0),
                 poster_b_alpha,
@@ -556,8 +690,14 @@ impl PlayerScene {
             poster_b_dims: [
                 poster_b_size.0.max(1) as f32,
                 poster_b_size.1.max(1) as f32,
-                fusion_cfg.extended_mix.clamp(0.0, 1.0),
+                ext_mix,
                 0.0,
+            ],
+            ext_style: [
+                ext_m.grain_strength,
+                ext_m.drift_allowance,
+                ext_m.edge_inset_x,
+                ext_v2_active,
             ],
         };
         if let Some(bg) = self.background.as_ref() {
@@ -568,6 +708,9 @@ impl PlayerScene {
             for c in &mut key_params.spill {
                 *c = (*c * 1000.0).round() * 0.001;
             }
+            for c in &mut key_params.ext_style[..3] {
+                *c = (*c * 1000.0).round() * 0.001;
+            }
             let key = super::FusionCacheKey {
                 bg_epoch: bg.present_epoch(),
                 motion_active: is_motion,
@@ -576,6 +719,8 @@ impl PlayerScene {
                 static_cover_gen: self.fusion_static_cover_gen,
                 has_poster_b: poster_b_srv.is_some(),
                 hdr_16f: self.hdr_16f,
+                ext_cut_q: cut_q_key,
+                motion_ext_gen,
                 params_key: key_params.to_bytes(),
             };
             if resized_or_new || motion_updated || self.last_fusion_key != Some(key) {
@@ -588,5 +733,26 @@ impl PlayerScene {
             }
         }
         Ok(())
+    }
+}
+
+fn lerp_ext_metrics(a: ExtensionMetrics, b: ExtensionMetrics, t: f32) -> ExtensionMetrics {
+    let t = t.clamp(0.0, 1.0);
+    let m = |x: f32, y: f32| x + (y - x) * t;
+    ExtensionMetrics {
+        edge_inset_x: m(a.edge_inset_x, b.edge_inset_x),
+        right_luma_srgb: m(a.right_luma_srgb, b.right_luma_srgb),
+        right_ink_rgb: [
+            m(a.right_ink_rgb[0], b.right_ink_rgb[0]),
+            m(a.right_ink_rgb[1], b.right_ink_rgb[1]),
+            m(a.right_ink_rgb[2], b.right_ink_rgb[2]),
+        ],
+        top_right_luma_srgb: m(a.top_right_luma_srgb, b.top_right_luma_srgb),
+        bottom_left_luma_srgb: m(a.bottom_left_luma_srgb, b.bottom_left_luma_srgb),
+        bottom_left_contrast: m(a.bottom_left_contrast, b.bottom_left_contrast),
+        bottom_center_luma_srgb: m(a.bottom_center_luma_srgb, b.bottom_center_luma_srgb),
+        bottom_center_contrast: m(a.bottom_center_contrast, b.bottom_center_contrast),
+        grain_strength: m(a.grain_strength, b.grain_strength),
+        drift_allowance: m(a.drift_allowance, b.drift_allowance),
     }
 }

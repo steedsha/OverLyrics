@@ -449,13 +449,20 @@ pub(super) fn paint_lyrics_column(window: &mut Window, plan: &Plan, fg_alpha: f3
     };
     window.with_content_mask(Some(mask), |window| {
         if let Some(notice) = &plan.empty_notice {
+            let ink = plan.stage_polarity.lyrics_ink_rgb;
+            let notice_col = Hsla::from(gpui::Rgba {
+                r: ink[0],
+                g: ink[1],
+                b: ink[2],
+                a: (0.45 * plan.lyrics_alpha * fg_alpha).clamp(0.0, 1.0),
+            });
             chrome::paint_text_box_centred(
                 window,
                 notice,
                 m.lyrics,
                 15.0,
                 500.0,
-                chrome::text(0.45 * plan.lyrics_alpha * fg_alpha),
+                notice_col,
             );
         }
         if let Some((amll_surface, amll_rect)) = plan.amll_lyrics {
@@ -776,32 +783,45 @@ pub(super) fn paint_cover_meta(
         }
     }
     if plan.mode == Mode::Window && fusion_mix > 0.01 && cover_alpha > 0.01 {
-        // Protective bottom vignette for Extended / Fusion widescreen so bottom-left
-        // title, artist, timestamps, and transport icons remain legible on bright covers.
+        // Legacy Fusion (`extended_mix = 0`) keeps its protective bottom vignette;
+        // seamless Extended v2 (`extended_mix -> 1`) stays clean on uniform studio
+        // covers and raises only a gentle polarity-matched scrim on busy bottoms or hover.
         let win_ctrl_a = crate::player::transition::quintic(plan.window_chrome_alpha.clamp(0.0, 1.0));
-        let scrim_h = (m.win_h - m.cover_meta_top + 88.0 * m.ui_scale).clamp(180.0, m.win_h * 0.48);
-        let bottom_r = win_radius.min(scrim_h * 0.5);
-        let scrim_peak = ((0.34 + 0.16 * win_ctrl_a) * fusion_mix * cover_alpha).clamp(0.0, 0.56);
-        window.paint_quad(gpui::quad(
-            gpui::bounds(
-                gpui::point(px(0.0), px(m.win_h - scrim_h)),
-                gpui::size(px(m.win_w), px(scrim_h)),
-            ),
-            gpui::Corners {
-                top_left: px(0.0),
-                top_right: px(0.0),
-                bottom_left: px(bottom_r),
-                bottom_right: px(bottom_r),
-            },
-            gpui::linear_gradient(
-                180.0,
-                gpui::linear_color_stop(Hsla::from(rgb(0x00_00_00)).opacity(0.0), 0.0),
-                gpui::linear_color_stop(Hsla::from(rgb(0x00_00_00)).opacity(scrim_peak), 1.0),
-            ),
-            gpui::Edges::default(),
-            Hsla::default(),
-            gpui::BorderStyle::Solid,
-        ));
+        let ext_m = plan.extended_mix.clamp(0.0, 1.0);
+        let pol = plan.stage_polarity;
+        let legacy_peak = ((0.34 + 0.16 * win_ctrl_a) * fusion_mix * cover_alpha).clamp(0.0, 0.56);
+        let smart_need = pol.bottom_scrim_need.max(win_ctrl_a * 0.42);
+        let smart_peak = (smart_need * 0.26 * fusion_mix * cover_alpha).clamp(0.0, 0.28);
+        let scrim_peak = legacy_peak + (smart_peak - legacy_peak) * ext_m;
+        if scrim_peak > 0.004 {
+            let scrim_h = (m.win_h - m.cover_meta_top + 88.0 * m.ui_scale).clamp(180.0, m.win_h * 0.48);
+            let bottom_r = win_radius.min(scrim_h * 0.5);
+            let scrim_rgb = if ext_m > 0.5 && pol.bottom_light_t > 0.5 {
+                0xFF_FF_FF
+            } else {
+                0x00_00_00
+            };
+            window.paint_quad(gpui::quad(
+                gpui::bounds(
+                    gpui::point(px(0.0), px(m.win_h - scrim_h)),
+                    gpui::size(px(m.win_w), px(scrim_h)),
+                ),
+                gpui::Corners {
+                    top_left: px(0.0),
+                    top_right: px(0.0),
+                    bottom_left: px(bottom_r),
+                    bottom_right: px(bottom_r),
+                },
+                gpui::linear_gradient(
+                    180.0,
+                    gpui::linear_color_stop(Hsla::from(rgb(scrim_rgb)).opacity(0.0), 0.0),
+                    gpui::linear_color_stop(Hsla::from(rgb(scrim_rgb)).opacity(scrim_peak), 1.0),
+                ),
+                gpui::Edges::default(),
+                Hsla::default(),
+                gpui::BorderStyle::Solid,
+            ));
+        }
     }
     // Cross-dissolve weights when track title/artist change (or entering/exiting idle).
     let mf = plan.meta_fade.clamp(0.0, 1.0);
@@ -880,13 +900,28 @@ pub(super) fn paint_cover_meta(
             let artist_w = chrome::measure(window, artist, artist_size, 420.0).0.min(max_w);
             let tx = x + ((center_x - title_w * 0.5) - x) * center_meta_t;
             let ax = x + ((center_x - artist_w * 0.5) - x) * center_meta_t;
-            if fusion_mix > 0.01 {
-                let sh = Hsla::from(rgb(0x00_00_00)).opacity(0.42 * fusion_mix * a);
+            let blt = plan.stage_polarity.bottom_light_t.clamp(0.0, 1.0);
+            let ink_v = 1.0 + (0.095 - 1.0) * blt;
+            let title_col = Hsla::from(gpui::Rgba {
+                r: ink_v,
+                g: ink_v,
+                b: (ink_v + 0.012 * blt).min(1.0),
+                a: (0.96 * a).clamp(0.0, 1.0),
+            });
+            let artist_col = Hsla::from(gpui::Rgba {
+                r: ink_v,
+                g: ink_v,
+                b: (ink_v + 0.012 * blt).min(1.0),
+                a: ((0.66 + 0.08 * blt) * a).clamp(0.0, 1.0),
+            });
+            let sh_a = 0.42 * fusion_mix * (1.0 - blt) * a;
+            if sh_a > 0.005 {
+                let sh = Hsla::from(rgb(0x00_00_00)).opacity(sh_a);
                 paint_meta_line(window, title, tx, title_y + dy + dy_m + 1.2 * ws, max_w, title_size, 650., sh, tm);
                 paint_meta_line(window, artist, ax, artist_y + dy + dy_m + 1.0 * ws, max_w, artist_size, 420., sh, am);
             }
-            paint_meta_line(window, title, tx, title_y + dy + dy_m, max_w, title_size, 650., chrome::text(0.96 * a), tm);
-            paint_meta_line(window, artist, ax, artist_y + dy + dy_m, max_w, artist_size, 420., chrome::text(0.66 * a), am);
+            paint_meta_line(window, title, tx, title_y + dy + dy_m, max_w, title_size, 650., title_col, tm);
+            paint_meta_line(window, artist, ax, artist_y + dy + dy_m, max_w, artist_size, 420., artist_col, am);
         }
     } else {
         let cs = if plan.mode == Mode::Lyrics { m.ui_scale } else { 1.0 };

@@ -276,6 +276,7 @@ impl PlayerView {
                         poster_beat_wobble: self.display.poster_beat_wobble,
                         cover_fade: self.motion_art.cover_fade,
                         motion_alpha,
+                        snap_polarity: self.frames <= 1 || self.cfg.capture_rgba.is_some(),
                     };
                     if let Err(error) =
                         scene.tick(now, self.position_ms, tick_playing, render_bg, fusion_cfg)
@@ -1068,6 +1069,15 @@ impl Render for PlayerView {
             } else {
                 0.0
             },
+            extended_mix: if render_mode == Mode::Window && render_bg {
+                self.extended_mix_spring.position().clamp(0.0, 1.0) as f32
+            } else {
+                0.0
+            },
+            stage_polarity: self
+                .scene
+                .as_ref()
+                .map_or_else(Default::default, PlayerScene::stage_polarity),
             lyrics_fusion,
             lyrics_fusion_morph,
             compact_morph: self.active_compact_morph,

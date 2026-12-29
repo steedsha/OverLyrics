@@ -77,9 +77,11 @@ float4 ps_composite(VsOut i) : SV_TARGET {
     float4 lyrics = float4(defocus_rgb * defocus_a, defocus_a);
 
     if (has_bloom != 0) {
+        float ink_luma = dot(base_rgb, float3(0.2126, 0.7152, 0.0722));
+        float dark_ink_bloom_gate = smoothstep(0.22, 0.58, ink_luma);
         float core = bloom_core_tex.Sample(linear_clamp, i.uv).r;
         float wide = bloom_tex.Sample(linear_clamp, i.uv).r;
-        float ba = saturate((core * 0.74 + wide * 0.56) * bloom_strength);
+        float ba = saturate((core * 0.74 + wide * 0.56) * bloom_strength * dark_ink_bloom_gate);
         float4 bloom = float4(bloom_rgb * ba, ba);
         lyrics += bloom * (1.0 - lyrics.a);
     }

@@ -143,7 +143,7 @@ impl PlayerView {
             || self
                 .scene
                 .as_ref()
-                .is_some_and(PlayerScene::has_background_work)
+                .is_some_and(|s| s.has_background_work() || s.is_polarity_animating())
             || (!inp.use_amll && self.playing && inp.lyrics_visible && !self.rows.is_empty())
             || self.scenario.is_some()
             || self.cfg.seconds.is_some()

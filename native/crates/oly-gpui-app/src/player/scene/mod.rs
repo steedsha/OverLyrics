@@ -20,7 +20,12 @@ use oly_platform_win::audio::{
 };
 use oly_platform_win::media::VideoDecoder;
 use oly_render::background::artwork::{PreparedArtwork, RgbaImage, prepare_artwork};
-use oly_render::background::fusion::{FusionSmoother, VideoColorSync};
+use oly_render::background::extension::{
+    ExtensionAnalysis, ExtensionWorkingGrid, analyze_extension_from_grid,
+};
+use oly_render::background::fusion::{
+    FusionSmoother, MotionExtensionSync, StagePolarity, StagePolaritySmoother, VideoColorSync,
+};
 use oly_render::background::fusion_gpu::{FusionCompositor, StaticCoverTexture, VideoFrameSampler};
 use oly_render::background::gpu::{BackgroundRenderer, Sampling};
 use oly_render::background::lifecycle::BackgroundClock;
@@ -45,6 +50,8 @@ pub struct Cover {
     pub height: u32,
     pub rgba: Arc<RgbaImage>,
     pub prepared: Arc<PreparedArtwork>,
+    pub ext_grid: Arc<ExtensionWorkingGrid>,
+    pub ext_default: Arc<ExtensionAnalysis>,
     pub accent_hex: Option<u32>,
     pub sig: (usize, u64),
 }
@@ -97,11 +104,15 @@ pub fn decode_cover(bytes: &[u8]) -> Result<Cover> {
     let accent_hex = super::model::extract_cover_accent(&raw_pixels, width, height);
     let rgba = Arc::new(RgbaImage::new(width, height, raw_pixels));
     let prepared = Arc::new(prepare_artwork(&rgba));
+    let ext_grid = Arc::new(ExtensionWorkingGrid::from_rgba(&rgba));
+    let ext_default = Arc::new(analyze_extension_from_grid(&ext_grid, 1.0));
     Ok(Cover {
         width,
         height,
         rgba,
         prepared,
+        ext_grid,
+        ext_default,
         accent_hex,
         sig,
     })
@@ -155,6 +166,7 @@ pub struct FusionFrame {
     pub poster_beat_wobble: f32,
     pub cover_fade: f32,
     pub motion_alpha: f32,
+    pub snap_polarity: bool,
 }
 
 impl Default for FusionFrame {
@@ -173,6 +185,7 @@ impl Default for FusionFrame {
             poster_beat_wobble: 0.55,
             cover_fade: 1.0,
             motion_alpha: 0.0,
+            snap_polarity: false,
         }
     }
 }
@@ -186,10 +199,12 @@ pub(super) struct FusionCacheKey {
     static_cover_gen: Option<u64>,
     has_poster_b: bool,
     hdr_16f: bool,
+    ext_cut_q: u32,
+    motion_ext_gen: u64,
     /// `PosterBlendParams` with `motion[0]` (`sim_sec`) zeroed so idle zoom steps at 60 Hz
     /// alongside `bg_epoch`, and smoothed luma/spill fields quantized to 1/1000 to prevent
     /// asymptotic f32 creep from forcing 239 Hz full-res redraws.
-    params_key: [u8; 96],
+    params_key: [u8; 112],
 }
 
 /// Everything that draws into the window through a registered surface.
@@ -205,6 +220,14 @@ pub struct PlayerScene {
     fusion_prev_cover: Option<StaticCoverTexture>,
     fusion_last_cover_sig: Option<(usize, u64)>,
     static_prepared: Option<Arc<PreparedArtwork>>,
+    static_ext_grid: Option<Arc<ExtensionWorkingGrid>>,
+    static_ext_default: Option<Arc<ExtensionAnalysis>>,
+    cached_cut_ext: Option<((usize, u64), u32, Arc<ExtensionAnalysis>)>,
+    prev_ext_analysis: Option<Arc<ExtensionAnalysis>>,
+    motion_ext_sync: MotionExtensionSync,
+    polarity_smoother: StagePolaritySmoother,
+    last_live_cut_x: f32,
+    last_uploaded_ext_sig: Option<(Option<(usize, u64)>, u32, u64, u16)>,
     fusion_smoother: FusionSmoother,
     video_sync: VideoColorSync,
     fusion_active_output: bool,
@@ -263,6 +286,14 @@ impl PlayerScene {
             fusion_prev_cover: None,
             fusion_last_cover_sig: None,
             static_prepared: None,
+            static_ext_grid: None,
+            static_ext_default: None,
+            cached_cut_ext: None,
+            prev_ext_analysis: None,
+            motion_ext_sync: MotionExtensionSync::default(),
+            polarity_smoother: StagePolaritySmoother::default(),
+            last_live_cut_x: 1.0,
+            last_uploaded_ext_sig: None,
             fusion_smoother: FusionSmoother::default(),
             video_sync: VideoColorSync::default(),
             fusion_active_output: false,
@@ -351,6 +382,11 @@ impl PlayerScene {
         self.fusion_prev_cover = None;
         self.fusion_last_cover_sig = None;
         self.static_prepared = None;
+        self.static_ext_grid = None;
+        self.static_ext_default = None;
+        self.cached_cut_ext = None;
+        self.prev_ext_analysis = None;
+        self.last_uploaded_ext_sig = None;
         self.cover_size = (0, 0);
         if self.fusion_active_output && !self.has_motion_frame() {
             self.fusion_active_output = false;
@@ -364,10 +400,22 @@ impl PlayerScene {
         }
         self.clear_static_cover();
         self.video_sync.reset();
+        self.motion_ext_sync.reset();
         if self.fusion_active_output {
             self.fusion_active_output = false;
             self.bg_texture_gen = self.bg_texture_gen.wrapping_add(1);
         }
+    }
+
+    /// Quantized (`1/255`) 3-zone adaptive stage polarity for lyrics, bottom
+    /// caption/playbar, and top-right window controls.
+    pub fn stage_polarity(&self) -> StagePolarity {
+        self.polarity_smoother.current().quantized()
+    }
+
+    /// True while stage polarity is smoothly easing between dark and light ink.
+    pub fn is_polarity_animating(&self) -> bool {
+        self.polarity_smoother.is_animating()
     }
 
     pub fn has_background(&self) -> bool {
@@ -420,6 +468,7 @@ impl PlayerScene {
     /// Releases the previous track's cover texture (up to 16 MB) when crossfade is inactive.
     pub fn clear_prev_cover(&mut self) {
         self.fusion_prev_cover = None;
+        self.prev_ext_analysis = None;
     }
 
     /// Unloads the Media Foundation video decoder while keeping the last rendered
@@ -448,6 +497,7 @@ impl PlayerScene {
             released = true;
         }
         if self.fusion_prev_cover.take().is_some() {
+            self.prev_ext_analysis = None;
             released = true;
         }
         if self.audio.take().is_some() {
@@ -542,12 +592,20 @@ impl PlayerScene {
             match upload {
                 Ok(tex) => {
                     self.fusion_prev_cover = self.fusion_static_cover.take();
+                    self.prev_ext_analysis = self
+                        .cached_cut_ext
+                        .take()
+                        .map(|(_, _, ext)| ext)
+                        .or_else(|| self.static_ext_default.clone());
                     if self.fusion_prev_cover.is_none() {
                         self.fusion_smoother = FusionSmoother::new(tex.avg_luma, tex.bottom_luma);
                     }
                     self.fusion_static_cover = Some(tex);
                     self.fusion_static_cover_gen = track_gen;
                     self.fusion_last_cover_sig = Some(cover.sig);
+                    self.static_ext_grid = Some(cover.ext_grid.clone());
+                    self.static_ext_default = Some(cover.ext_default.clone());
+                    self.last_uploaded_ext_sig = None;
                 }
                 Err(err) => {
                     log::warn!("fusion static cover upload failed: {err:#}");
@@ -636,6 +694,7 @@ impl PlayerScene {
             track_gen,
         });
         self.video_sync.reset();
+        self.motion_ext_sync.reset();
         Ok(())
     }
 

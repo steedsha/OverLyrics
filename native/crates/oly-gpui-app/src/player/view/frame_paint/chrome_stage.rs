@@ -185,8 +185,11 @@ pub(super) fn paint_playbar_and_scrollbar(
         && compact_cg_alpha > 0.005
         && (plan.mode != Mode::Window || cover_vis > 0.01 || plan.island.is_some());
     let island_light = plan.island.is_some() && light_panel;
+    let stage_bottom_light = plan.mode == Mode::Window
+        && plan.island.is_none()
+        && plan.stage_polarity.bottom_light_t > 0.5;
     if show_bottom_progress {
-        chrome::set_light_theme(island_light);
+        chrome::set_light_theme(island_light || stage_bottom_light);
         let progress = plan.chrome.progress;
         let fraction = plan.display_progress_frac.clamp(0.0, 1.0);
         let window_ctrl_alpha = crate::player::transition::quintic(plan.window_chrome_alpha.clamp(0.0, 1.0));
@@ -379,7 +382,10 @@ pub(super) fn paint_transport(
         return;
     }
     let island_light = plan.island.is_some() && light_panel;
-    chrome::set_light_theme(island_light);
+    let stage_bottom_light = plan.mode == Mode::Window
+        && plan.island.is_none()
+        && plan.stage_polarity.bottom_light_t > 0.5;
+    chrome::set_light_theme(island_light || stage_bottom_light);
     let is_idle = plan.duration_ms <= 0.0
         && plan.track_artist.trim().is_empty()
         && (plan.track_title.trim().is_empty() || plan.track_title == "未在播放");
@@ -893,6 +899,9 @@ pub(super) fn paint_window_chrome(
         } else {
             4
         };
+        let stage_top_right_light =
+            plan.mode == Mode::Window && plan.stage_polarity.top_right_light_t > 0.5;
+        chrome::set_light_theme(stage_top_right_light);
         for &(hot_key, box_r, icon) in &items[..count] {
             let item_a = if hot_key == Hot::AlbumReturn {
                 wca * (1.0 - mb.expand).clamp(0.0, 1.0)
@@ -912,6 +921,7 @@ pub(super) fn paint_window_chrome(
             };
             icons::paint_elastic(window, cx, icon, Box4::new(bcx - icon_d * 0.5, bcy - icon_d * 0.5, icon_d, icon_d), color, fb);
         }
+        chrome::set_light_theme(false);
 
         // Top-right Window Mode Switcher: single icon at rest, expands strictly leftward
         // into a theme-aware floating glass capsule with a SegmentedLens 3-mode selector.
