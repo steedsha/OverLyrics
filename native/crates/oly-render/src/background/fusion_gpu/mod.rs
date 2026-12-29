@@ -703,12 +703,14 @@ mod tests {
     fn extended_v2_white_black_and_split_horizon_gpu_pixels() {
         let (dev, ctx) = create_test_device();
 
-        // 1. Pure white studio cover (Archetype 5): no grey right wall, no brown bottom-left smudge.
+        // 1. Pure white studio cover (W2): right lyrics zone transitions to warm luminous
+        //    Morandi atmosphere (L in [0.30, 0.56], white lyrics friendly) while bottom-left
+        //    white paper stays crisp (L > 0.85, zero bot_dissolve smudge).
         let white_studio = make_img(128, 128, |x, y| {
             let dx = x as f32 - 64.0;
             let dy = y as f32 - 70.0;
             if dx * dx + dy * dy < 28.0 * 28.0 {
-                [85, 58, 42, 255]
+                [150, 72, 58, 255]
             } else {
                 [246, 245, 243, 255]
             }
@@ -717,9 +719,10 @@ mod tests {
         let right_px = pixel_rgb_f32(&out_w, 320, 260, 90);
         let bot_left_px = pixel_rgb_f32(&out_w, 320, 40, 160);
         let luma = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        let right_l = luma(right_px);
         assert!(
-            luma(right_px) > 0.85,
-            "white studio right lyrics zone crushed into grey wall: {right_px:?}"
+            (0.30..=0.56).contains(&right_l) && right_px[0] > right_px[2] + 0.04,
+            "white studio right lyrics zone should be warm Morandi atmosphere: {right_px:?} (L={right_l})"
         );
         assert!(
             luma(bot_left_px) > 0.85,

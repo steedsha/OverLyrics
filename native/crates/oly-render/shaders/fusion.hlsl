@@ -261,12 +261,36 @@ float soft_compress_luma(float x, float knee, float slope) {
     return (d < 2.0 * w) ? quad : lin;
 }
 
-// Exact 1-LSB Triangular PDF via single-sample IGN inverse CDF (preserves
-// IGN's blue-noise spatial spectrum without affine-difference cancellation).
+// Exact 1-LSB Triangular PDF via single-sample IGN inverse CDF (strictly for
+// final 8-bit SDR dithering; never scaled up for visible film grain).
 float tpdf_ign(float2 px) {
     float ign = frac(52.9829189 * frac(dot(px, float2(0.06711056, 0.00583715))));
     float o = ign * 2.0 - 1.0;
     return sign(o) * (1.0 - sqrt(max(1.0 - abs(o), 0.0)));
+}
+
+// True aperiodic 2D hash with flat spatial spectrum (zero periodic diagonal weave).
+float hash21_aperiodic(float2 p) {
+    float3 p3 = frac(float3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return frac((p3.x + p3.y) * p3.z);
+}
+
+// Organic silver-halide emulsion grain: cubic-interpolated soft micro-grain + fine
+// aperiodic TPDF noise (zero crosshatch/dishcloth moire, zero 2x2 blocky tiles).
+float organic_film_grain(float2 px) {
+    float2 g = px * 0.62;
+    float2 fl = floor(g);
+    float2 fr = frac(g);
+    fr = fr * fr * (3.0 - 2.0 * fr);
+    float n00 = hash21_aperiodic(fl);
+    float n10 = hash21_aperiodic(fl + float2(1.0, 0.0));
+    float n01 = hash21_aperiodic(fl + float2(0.0, 1.0));
+    float n11 = hash21_aperiodic(fl + float2(1.0, 1.0));
+    float soft = lerp(lerp(n00, n10, fr.x), lerp(n01, n11, fr.x), fr.y) * 2.0 - 1.0;
+    float fine = hash21_aperiodic(px + float2(19.7, 53.3))
+               - hash21_aperiodic(px + float2(73.1, 11.9));
+    return soft * 0.55 + fine * 0.45;
 }
 
 float4 ps_poster_blend(VsOut i) : SV_Target {
@@ -325,6 +349,7 @@ float4 ps_poster_blend(VsOut i) : SV_Target {
     float ext_t_seam_r = 0.0;
     float ext_t_seam_l = 0.0;
     float ext_seam_start_r = 0.5;
+    float ext_fg_dissolve = 0.0;
     float ext_dof_mix = 0.0;
     float ext_poster_cx = 0.28;
 
@@ -438,26 +463,30 @@ float4 ps_poster_blend(VsOut i) : SV_Target {
         float left_oob = (1.0 - smoothstep(x_tex_min, x_tex_min + 0.008, i.uv.x)) * center_edge_w;
         float t_left = max(left_mist, left_oob * step(0.001, center_t));
 
-        // Seamless Extended v2 per-row organic seam geometry: keeps clean artwork
-        // & top-right badges untouched while curving inward with bokeh only on
-        // foreground-cluttered rows.
+        // Seamless Extended v3 3-regime organic seam geometry:
+        // - Sticker rows keep tight 2.6% edge so corner badges stay untouched;
+        // - Foreground-cut rows dissolve cleanly before lyrics via spotlight falloff;
+        // - Textured backgrounds & pure-white W2 covers glide across wide organic feathers.
         if (ext_v2_active > 0.5 && ext_t > 0.001) {
             float4 seam = t_seam_lut.SampleLevel(s_linear, float2(i.uv.y, 0.5), 0);
             float x_end_clean = min(x_tex_max, lyrics_x + 0.035);
-            float x_end_clutter = min(lyrics_x + 0.010, x_tex_max);
+            float x_end_clutter = min(lyrics_x + 0.006, x_tex_max);
             float x_end_ext_full = lerp(x_end_clean, x_end_clutter, saturate(seam.z));
             float x_end_ext = lerp(max(x_end_ext_full * 0.62, 0.24), x_end_ext_full, poster_t);
-            float feather_ext = clamp(seam.y, 0.018, 0.12);
-            float x_start_ext = max(x_end_ext - feather_ext, 0.18);
-            float t_raw_ext = saturate((i.uv.x - x_start_ext) / max(x_end_ext - x_start_ext, 0.012));
+            float feather_ext = clamp(seam.y, 0.020, 0.20);
+            // Gentle organic contour wave on textured/foreground seams breaks ruler straightness.
+            float contour_amt = max(saturate(seam.x), saturate(seam.w));
+            float contour_wave = sin(i.uv.y * 5.2 + 0.7) * cos(i.uv.y * 2.7 - 0.4) * 0.008 * contour_amt;
+            float x_start_ext = max(x_end_ext - feather_ext + contour_wave, 0.18);
+            float t_raw_ext = saturate((i.uv.x - x_start_ext) / max(x_end_ext - x_start_ext, 0.014));
             float t_seam_side = 0.5 - 0.5 * cos(t_raw_ext * 3.14159265);
 
-            float ext_c_fw = clamp(seam.y, 0.03, 0.09);
+            float ext_c_fw = clamp(seam.y, 0.035, 0.12);
             float x_start_ext_cr = max(x_end_center_r - ext_c_fw, poster_cx);
             float t_raw_cr = saturate((i.uv.x - x_start_ext_cr) / max(x_end_center_r - x_start_ext_cr, 0.01));
             float t_seam_cr = max((0.5 - 0.5 * cos(t_raw_cr * 3.14159265)) * center_edge_w, right_oob);
 
-            float ext_l_fw = 0.045;
+            float ext_l_fw = clamp(seam.y * 0.75, 0.045, 0.12);
             float x_start_ext_cl = min(x_end_l + ext_l_fw, poster_cx);
             float t_raw_cl = saturate((x_start_ext_cl - i.uv.x) / max(x_start_ext_cl - x_end_l, 0.01));
             float t_seam_cl = max(
@@ -467,7 +496,12 @@ float4 ps_poster_blend(VsOut i) : SV_Target {
 
             ext_t_seam_r = lerp(t_seam_side, t_seam_cr, center_t);
             ext_t_seam_l = t_seam_cl;
-            ext_seam_start_r = lerp(x_start_ext, x_start_ext_cr, center_t);
+            // Row-independent field origin so horizontal sky/ambient gradients never form
+            // vertical steps or pale tabs where per-row feather widths differ (e.g. badges).
+            float x_field_side = min(x_tex_max, lyrics_x + 0.015) - 0.035;
+            float x_field_center = x_end_center_r - 0.035;
+            ext_seam_start_r = lerp(x_field_side, x_field_center, center_t);
+            ext_fg_dissolve = saturate(seam.x) * (1.0 - center_t * 0.5);
             ext_dof_mix = saturate(seam.w) * (1.0 - center_t * 0.5);
         }
 
@@ -627,22 +661,43 @@ float4 ps_poster_blend(VsOut i) : SV_Target {
                 ext_wing_lin *= max(1.0 + wave * 0.035 * drift_allow * drift_env + beat_mod, 0.85);
             }
 
-            // Optical linear blend with mid-scale DoF bokeh bridge strictly on cluttered rows.
-            float3 comp_lin = lerp(poster_lin, ext_wing_lin, t_total_seam);
-            float bell = sin(ext_t_seam_r * 3.14159265) * ext_dof_mix * (1.0 - is_left_wing);
-            if (bell > 0.005) {
-                float3 mid_srgb = sample_bicubic_bspline(t_ext_mid, i.uv);
-                float3 mid_lin = pow(max(mid_srgb, 0.0), 2.2);
-                comp_lin = lerp(comp_lin, mid_lin, bell * 0.36);
+            // Perceptual sRGB blend + gentle concave spotlight-shadow falloff on bright
+            // cropped foreground subjects (zero milky-grey puff, wide velvety taper),
+            // pearlescent chroma lift across white->Morandi transitions, and progressive
+            // lens-DoF bokeh strictly on textured backgrounds.
+            float3 ext_wing_srgb = pow(max(ext_wing_lin, 0.0), 1.0 / 2.2);
+            float poster_luma_s = dot(poster_srgb, float3(0.2126, 0.7152, 0.0722));
+            float ext_luma_s = dot(ext_wing_srgb, float3(0.2126, 0.7152, 0.0722));
+            float bright_over_dark = smoothstep(0.06, 0.32, poster_luma_s - ext_luma_s);
+            float spot_exp = 1.0 + 0.85 * ext_fg_dissolve * bright_over_dark * (1.0 - is_left_wing);
+            float t_blend = 1.0 - pow(max(1.0 - t_total_seam, 0.0), spot_exp);
+            float3 ext_out_srgb = lerp(poster_srgb, ext_wing_srgb, t_blend);
+
+            // Keep pure-white -> Morandi transitions luminous & blush-tinted rather than
+            // passing through flat grey-beige in the midpoint.
+            float white_to_morandi = smoothstep(0.76, 0.90, poster_luma_s)
+                * smoothstep(0.26, 0.36, ext_luma_s)
+                * (1.0 - smoothstep(0.54, 0.66, ext_luma_s))
+                * (1.0 - ext_fg_dissolve);
+            if (white_to_morandi > 0.01) {
+                float mist_bell = sin(t_blend * 3.14159265) * white_to_morandi;
+                float3 ext_tint = ext_wing_srgb - ext_luma_s.xxx;
+                ext_out_srgb = saturate(ext_out_srgb + ext_tint * (mist_bell * 0.45) + mist_bell * 0.025);
             }
 
-            float3 ext_out_srgb = pow(max(comp_lin, 0.0), 1.0 / 2.2);
-            // Dual-scale photographic grain matching on the extended canvas.
+            float dof_gate = ext_dof_mix * (1.0 - ext_fg_dissolve * bright_over_dark) * (1.0 - is_left_wing);
+            float bell = sin(ext_t_seam_r * 3.14159265) * dof_gate;
+            if (bell > 0.005) {
+                float3 mid_srgb = sample_bicubic_bspline(t_ext_mid, i.uv);
+                ext_out_srgb = lerp(ext_out_srgb, mid_srgb, bell * 0.56);
+            }
+
+            // Aperiodic organic photographic grain (midtone-weighted, zero periodic lattice).
             float grain_str = saturate(g_ext_style.x);
             if (grain_str > 0.01 && t_total_seam > 0.001) {
-                float g_hi = tpdf_ign(i.pos.xy + float2(37.1, 7.9));
-                float g_lo = tpdf_ign(floor(i.pos.xy * 0.5) + float2(11.3, 29.7));
-                float grain = (g_lo * 0.62 + g_hi * 0.38) * (sqrt(grain_str) * 13.5 / 255.0) * t_total_seam;
+                float out_l = dot(ext_out_srgb, float3(0.2126, 0.7152, 0.0722));
+                float midtone_w = smoothstep(0.03, 0.22, out_l) * (1.0 - smoothstep(0.76, 0.95, out_l));
+                float grain = organic_film_grain(i.pos.xy) * (grain_str * 4.2 / 255.0) * midtone_w * t_total_seam;
                 ext_out_srgb = saturate(ext_out_srgb + grain);
             }
             float3 ext_composed = lerp(bg_srgb, ext_out_srgb, poster_vis_t);

@@ -154,6 +154,7 @@ fn main() -> Result<()> {
     let mut crop_square = false;
     let mut crop_frac = None;
     let mut overlay_swatch = false;
+    let mut debug_seam = false;
     let mut inputs = Vec::new();
 
     while let Some(arg) = args.next() {
@@ -169,6 +170,7 @@ fn main() -> Result<()> {
                 out_h = hs.parse()?;
             }
             "--overlay-swatch" => overlay_swatch = true,
+            "--debug-seam" => debug_seam = true,
             _ => inputs.push(PathBuf::from(arg)),
         }
     }
@@ -317,6 +319,28 @@ fn main() -> Result<()> {
             pol.bottom_light_t,
             pol.bottom_scrim_need,
         );
+        if debug_seam {
+            for r in (0..64).step_by(4) {
+                let s = ext.seam_lut[r];
+                let u0 = ext.field[r * 64];
+                let u32c = ext.field[r * 64 + 32];
+                println!(
+                    "   r={:02} (y={:4}) seam=[fg={:.2} fw={:.3} bias={:.2} dof={:.2}] u0=({:.2},{:.2},{:.2}) u32=({:.2},{:.2},{:.2})",
+                    r,
+                    r * out_h as usize / 64,
+                    s[0],
+                    s[1],
+                    s[2],
+                    s[3],
+                    u0[0].powf(1.0 / 2.2),
+                    u0[1].powf(1.0 / 2.2),
+                    u0[2].powf(1.0 / 2.2),
+                    u32c[0].powf(1.0 / 2.2),
+                    u32c[1].powf(1.0 / 2.2),
+                    u32c[2].powf(1.0 / 2.2),
+                );
+            }
+        }
     }
     Ok(())
 }

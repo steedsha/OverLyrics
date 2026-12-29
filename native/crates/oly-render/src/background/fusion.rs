@@ -140,29 +140,32 @@ impl StagePolaritySmoother {
             return StagePolarity::default();
         };
 
+        // Under W2, extended right fields stay within white-lyrics-friendly luma (<= 0.54);
+        // keep a high emergency threshold (0.78 / 0.70) so chromatic bright skies (L ≈ 0.66)
+        // never flip to heavy grey/dark lyrics.
         if self.lyrics_is_light {
-            if m.right_luma_srgb < 0.46 {
+            if m.right_luma_srgb < 0.70 {
                 self.lyrics_is_light = false;
             }
-        } else if m.right_luma_srgb > 0.56 {
+        } else if m.right_luma_srgb > 0.78 {
             self.lyrics_is_light = true;
         }
 
         let eff_bot_luma =
             m.bottom_left_luma_srgb + (m.bottom_center_luma_srgb - m.bottom_left_luma_srgb) * center_t;
         if self.bottom_is_light {
-            if eff_bot_luma < 0.48 {
+            if eff_bot_luma < 0.66 {
                 self.bottom_is_light = false;
             }
-        } else if eff_bot_luma > 0.58 {
+        } else if eff_bot_luma > 0.74 {
             self.bottom_is_light = true;
         }
 
         if self.top_right_is_light {
-            if m.top_right_luma_srgb < 0.46 {
+            if m.top_right_luma_srgb < 0.70 {
                 self.top_right_is_light = false;
             }
-        } else if m.top_right_luma_srgb > 0.56 {
+        } else if m.top_right_luma_srgb > 0.78 {
             self.top_right_is_light = true;
         }
 
@@ -754,13 +757,13 @@ mod tests {
             bottom_center_contrast: 0.04,
             ..ExtensionMetrics::default()
         };
-        // Oscillating inside [0.46, 0.56] hysteresis band must never flip to light stage.
+        // Oscillating inside [0.70, 0.78] hysteresis band (and mid-bright sky 0.66) must never flip.
         for i in 0..40 {
-            let l = if i % 2 == 0 { 0.50 } else { 0.55 };
+            let l = if i % 2 == 0 { 0.66 } else { 0.76 };
             let p = sm.step(50.0, false, 1.0, 0.0, Some(&make_m(l)));
             assert!(p.lyrics_light_t < 0.01, "false flip inside hysteresis: {p:?}");
         }
-        // Bright white cover flips smoothly to dark ink.
+        // Extreme white fallback (> 0.78) flips smoothly to dark ink.
         let bright = make_m(0.92);
         for _ in 0..60 {
             sm.step(50.0, false, 1.0, 0.0, Some(&bright));
@@ -772,9 +775,9 @@ mod tests {
             + 0.0722 * p_bright.lyrics_ink_rgb[2];
         assert!(ink_luma <= 0.14, "dark ink too bright: {ink_luma}");
 
-        // Oscillating back down to 0.48 stays in light stage until crossing < 0.46.
-        let p_hold = sm.step(50.0, false, 1.0, 0.0, Some(&make_m(0.48)));
-        assert!(p_hold.lyrics_light_t > 0.95, "dropped out of light stage above 0.46: {p_hold:?}");
+        // Oscillating back down to 0.72 stays in light stage until crossing < 0.70.
+        let p_hold = sm.step(50.0, false, 1.0, 0.0, Some(&make_m(0.72)));
+        assert!(p_hold.lyrics_light_t > 0.95, "dropped out of light stage above 0.70: {p_hold:?}");
 
         // Switching to Classic / Fusion (`extended_gate = 0.0`) must relax back to pure white ink.
         for _ in 0..60 {
