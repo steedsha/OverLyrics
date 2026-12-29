@@ -353,7 +353,14 @@ pub(super) fn paint_playbar_and_scrollbar(
             }
         }
         if let Some((line, alpha)) = plan.scroll_line {
-            chrome::fill_round(window, line.x, line.y, line.w, line.h, line.w * 0.5, chrome::text(alpha * cg_alpha));
+            let scroll_light = if plan.mode == Mode::Window {
+                plan.stage_polarity.lyrics_light_t
+            } else {
+                0.0
+            };
+            chrome::with_theme_blend(scroll_light, false, || {
+                chrome::fill_round(window, line.x, line.y, line.w, line.h, line.w * 0.5, chrome::text(alpha * cg_alpha));
+            });
         }
     }
 }

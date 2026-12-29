@@ -538,7 +538,18 @@ impl PlayerScene {
             lyrics_x_clamped,
         ));
         let cut_q_key = (cut_x_q * 100.0).round() as u32;
-        self.last_live_cut_x = cut_x_q;
+        self.last_live_cut_x =
+            if is_motion && poster_b_srv.is_some() && poster_b_size != poster_a_size {
+                quantize_cut_x(compute_visible_cut_x(
+                    out_w as f32,
+                    out_h as f32,
+                    poster_b_size.0.max(1) as f32,
+                    poster_b_size.1.max(1) as f32,
+                    lyrics_x_clamped,
+                ))
+            } else {
+                cut_x_q
+            };
 
         // Resolve viewport-cut-aligned static ExtensionAnalysis (zero work on 16:9 + 1:1).
         let static_ext: Option<Arc<ExtensionAnalysis>> = if cut_x_q >= 0.999 {

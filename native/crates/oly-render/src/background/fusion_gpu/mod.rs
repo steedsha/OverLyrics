@@ -413,6 +413,11 @@ impl FusionCompositor {
         poster_b_srv: Option<&ID3D11ShaderResourceView>,
         mut params: PosterBlendParams,
     ) -> Result<()> {
+        let is_vertical = params.layout[0] < 0.0;
+        let run_landscape_bokeh = !is_vertical && params.ext_style[3] > 0.5 && self.has_extension;
+        if !is_vertical && !self.has_extension {
+            params.ext_style[3] = 0.0;
+        }
         params.poster_b_dims[3] = if self.hdr_16f { 1.0 } else { 0.0 };
         let bytes = params.to_bytes();
         crate::d3d::upload_dynamic_cbuffer(&self.context, &self.params_cb, &bytes)?;
@@ -429,13 +434,6 @@ impl FusionCompositor {
             MaxDepth: 1.0,
         };
         let b_srv = poster_b_srv.unwrap_or(poster_a_srv);
-        let is_vertical = params.layout[0] < 0.0;
-        let run_landscape_bokeh = !is_vertical && params.ext_style[3] > 0.5 && self.has_extension;
-        if !is_vertical && !self.has_extension {
-            params.ext_style[3] = 0.0;
-            let patched = params.to_bytes();
-            crate::d3d::upload_dynamic_cbuffer(&self.context, &self.params_cb, &patched)?;
-        }
         unsafe {
             ctx.OMSetBlendState(None, None, u32::MAX);
             ctx.RSSetState(&self.raster);

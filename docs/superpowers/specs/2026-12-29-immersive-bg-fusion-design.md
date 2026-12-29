@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-29  
 **Branch:** `exp/immersive-bg`  
-**Status:** Draft (pending builder check & user approval)
+**Status:** Implemented & Verified
 
 ## 1. Intent & Why
 

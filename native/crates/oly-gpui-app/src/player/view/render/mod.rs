@@ -1078,7 +1078,6 @@ impl Render for PlayerView {
                 .scene
                 .as_ref()
                 .map_or_else(Default::default, PlayerScene::stage_polarity),
-            lyrics_fusion,
             lyrics_fusion_morph,
             compact_morph: self.active_compact_morph,
             prev_track_title: self.presence.prev_meta.0.clone(),

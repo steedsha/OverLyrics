@@ -650,7 +650,6 @@ pub(super) struct Plan {
     pub(super) fusion_mix: f32,
     pub(super) extended_mix: f32,
     pub(super) stage_polarity: oly_render::background::fusion::StagePolarity,
-    pub(super) lyrics_fusion: bool,
     pub(super) lyrics_fusion_morph: f32,
     pub(super) compact_morph: Option<CompactMorph>,
     pub(super) prev_track_title: String,
