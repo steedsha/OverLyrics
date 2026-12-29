@@ -4,6 +4,9 @@
 //! Zero Win32/D3D11 dependencies outside the Windows-only shader compile test.
 
 use super::artwork::RgbaImage;
+use super::extension::{
+    EXT_FIELD_H, ExtensionAnalysis, ExtensionMetrics, analyze_extension_fast,
+};
 
 /// HLSL source for `vs_main`, `ps_poster_blend`, and `ps_copy` (`shaders/fusion.hlsl`).
 #[cfg(any(test, not(oly_precompiled_shaders)))]
@@ -21,7 +24,7 @@ pub const VIDEO_SUSTAINED_SHIFT_COOLDOWN_MS: f64 = 4800.0;
 pub const DEFAULT_POSTER_WOBBLE: f32 = 0.55;
 
 /// Constant buffer layout for `cbuffer PosterBlendParams : register(b1)` in
-/// `shaders/fusion.hlsl` (96 bytes, 16-byte aligned).
+/// `shaders/fusion.hlsl` (112 bytes, 16-byte aligned).
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct PosterBlendParams {
@@ -35,13 +38,15 @@ pub struct PosterBlendParams {
     pub spill: [f32; 4],
     /// `(lyrics_x_norm, center_t, poster_b_alpha, enter_alpha)`
     pub layout: [f32; 4],
-    /// `(poster_b_w, poster_b_h, extended_glass_mix, 0.0)`
+    /// `(poster_b_w, poster_b_h, extended_glass_mix, hdr_16f)`
     pub poster_b_dims: [f32; 4],
+    /// `(grain_strength, drift_allowance, right_edge_inset, ext_v2_active)`
+    pub ext_style: [f32; 4],
 }
 
 impl PosterBlendParams {
-    pub fn to_bytes(self) -> [u8; 96] {
-        let mut out = [0u8; 96];
+    pub fn to_bytes(self) -> [u8; 112] {
+        let mut out = [0u8; 112];
         let mut at = 0;
         for row in [
             self.dims,
@@ -50,14 +55,258 @@ impl PosterBlendParams {
             self.spill,
             self.layout,
             self.poster_b_dims,
+            self.ext_style,
         ] {
             for v in row {
                 out[at..at + 4].copy_from_slice(&v.to_le_bytes());
                 at += 4;
             }
         }
-        debug_assert_eq!(at, 96);
+        debug_assert_eq!(at, 112);
         out
+    }
+}
+
+/// 3-zone adaptive stage polarity driving lyrics ink, bottom caption/playbar
+/// polarity + smart scrim need, and top-right window caption buttons.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StagePolarity {
+    pub lyrics_light_t: f32,
+    pub lyrics_ink_rgb: [f32; 3],
+    pub bottom_light_t: f32,
+    pub bottom_scrim_need: f32,
+    pub top_right_light_t: f32,
+}
+
+impl Default for StagePolarity {
+    fn default() -> Self {
+        Self {
+            lyrics_light_t: 0.0,
+            lyrics_ink_rgb: [1.0, 1.0, 1.0],
+            bottom_light_t: 0.0,
+            bottom_scrim_need: 0.0,
+            top_right_light_t: 0.0,
+        }
+    }
+}
+
+impl StagePolarity {
+    pub fn quantized(self) -> Self {
+        let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() / 255.0;
+        Self {
+            lyrics_light_t: q(self.lyrics_light_t),
+            lyrics_ink_rgb: [
+                q(self.lyrics_ink_rgb[0]),
+                q(self.lyrics_ink_rgb[1]),
+                q(self.lyrics_ink_rgb[2]),
+            ],
+            bottom_light_t: q(self.bottom_light_t),
+            bottom_scrim_need: q(self.bottom_scrim_need),
+            top_right_light_t: q(self.top_right_light_t),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct StagePolaritySmoother {
+    current: StagePolarity,
+    lyrics_is_light: bool,
+    bottom_is_light: bool,
+    top_right_is_light: bool,
+    animating: bool,
+}
+
+impl StagePolaritySmoother {
+    pub fn current(&self) -> StagePolarity {
+        self.current
+    }
+
+    pub fn is_animating(&self) -> bool {
+        self.animating
+    }
+
+    fn evaluate_targets(
+        &mut self,
+        extended_gate: f32,
+        center_t: f32,
+        metrics: Option<&ExtensionMetrics>,
+    ) -> StagePolarity {
+        let gate = extended_gate.clamp(0.0, 1.0);
+        let center_t = center_t.clamp(0.0, 1.0);
+        let Some(m) = metrics.filter(|_| gate > 0.001) else {
+            self.lyrics_is_light = false;
+            self.bottom_is_light = false;
+            self.top_right_is_light = false;
+            return StagePolarity::default();
+        };
+
+        if self.lyrics_is_light {
+            if m.right_luma_srgb < 0.46 {
+                self.lyrics_is_light = false;
+            }
+        } else if m.right_luma_srgb > 0.56 {
+            self.lyrics_is_light = true;
+        }
+
+        let eff_bot_luma =
+            m.bottom_left_luma_srgb + (m.bottom_center_luma_srgb - m.bottom_left_luma_srgb) * center_t;
+        if self.bottom_is_light {
+            if eff_bot_luma < 0.48 {
+                self.bottom_is_light = false;
+            }
+        } else if eff_bot_luma > 0.58 {
+            self.bottom_is_light = true;
+        }
+
+        if self.top_right_is_light {
+            if m.top_right_luma_srgb < 0.46 {
+                self.top_right_is_light = false;
+            }
+        } else if m.top_right_luma_srgb > 0.56 {
+            self.top_right_is_light = true;
+        }
+
+        let lyrics_t = if self.lyrics_is_light { gate } else { 0.0 };
+        let bottom_t = if self.bottom_is_light { gate } else { 0.0 };
+        let top_right_t = if self.top_right_is_light { gate } else { 0.0 };
+        let eff_bot_contrast = m.bottom_left_contrast
+            + (m.bottom_center_contrast - m.bottom_left_contrast) * center_t;
+        let scrim_need = smoothstep_f32(0.10, 0.28, eff_bot_contrast) * gate;
+        let ink = [
+            1.0 + (m.right_ink_rgb[0] - 1.0) * lyrics_t,
+            1.0 + (m.right_ink_rgb[1] - 1.0) * lyrics_t,
+            1.0 + (m.right_ink_rgb[2] - 1.0) * lyrics_t,
+        ];
+        StagePolarity {
+            lyrics_light_t: lyrics_t,
+            lyrics_ink_rgb: ink,
+            bottom_light_t: bottom_t,
+            bottom_scrim_need: scrim_need,
+            top_right_light_t: top_right_t,
+        }
+    }
+
+    pub fn snap(
+        &mut self,
+        extended_gate: f32,
+        center_t: f32,
+        metrics: Option<&ExtensionMetrics>,
+    ) {
+        self.lyrics_is_light = false;
+        self.bottom_is_light = false;
+        self.top_right_is_light = false;
+        self.current = self.evaluate_targets(extended_gate, center_t, metrics);
+        self.animating = false;
+    }
+
+    pub fn step(
+        &mut self,
+        dt_ms: f64,
+        is_motion: bool,
+        extended_gate: f32,
+        center_t: f32,
+        metrics: Option<&ExtensionMetrics>,
+    ) -> StagePolarity {
+        let target = self.evaluate_targets(extended_gate, center_t, metrics);
+        let tau = if is_motion { 600.0 } else { 260.0 };
+        let ease = (1.0 - (-dt_ms.clamp(0.0, 200.0) / tau).exp()).clamp(0.01, 0.45) as f32;
+        let mut moving = false;
+        let mut approach = |cur: &mut f32, tgt: f32| {
+            let next = *cur + (tgt - *cur) * ease;
+            if (next - tgt).abs() < 0.002 {
+                *cur = tgt;
+            } else {
+                *cur = next;
+                moving = true;
+            }
+        };
+        approach(&mut self.current.lyrics_light_t, target.lyrics_light_t);
+        for c in 0..3 {
+            approach(&mut self.current.lyrics_ink_rgb[c], target.lyrics_ink_rgb[c]);
+        }
+        approach(&mut self.current.bottom_light_t, target.bottom_light_t);
+        approach(&mut self.current.bottom_scrim_need, target.bottom_scrim_need);
+        approach(&mut self.current.top_right_light_t, target.top_right_light_t);
+        self.animating = moving;
+        self.current
+    }
+}
+
+/// Temporally smoothed content-aware extension tracker for live 64×64 motion frames.
+#[derive(Default)]
+pub struct MotionExtensionSync {
+    current: Option<ExtensionAnalysis>,
+    last_t_ms: Option<f64>,
+    generation: u64,
+}
+
+impl MotionExtensionSync {
+    pub fn reset(&mut self) {
+        self.current = None;
+        self.last_t_ms = None;
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub fn current(&self) -> Option<&ExtensionAnalysis> {
+        self.current.as_ref()
+    }
+
+    pub fn ingest_frame(
+        &mut self,
+        t_ms: f64,
+        frame: &RgbaImage,
+        cut_x: f32,
+    ) -> &ExtensionAnalysis {
+        let raw = analyze_extension_fast(frame, cut_x);
+        if let Some(cur) = self.current.as_mut() {
+            let dt = self
+                .last_t_ms
+                .map_or(VIDEO_LIVE_SAMPLE_MS, |prev| (t_ms - prev).clamp(16.0, 1000.0));
+            let a_field = (1.0 - (-dt / 500.0).exp()).clamp(0.02, 0.35) as f32;
+            let a_lut = (1.0 - (-dt / 650.0).exp()).clamp(0.02, 0.30) as f32;
+            let a_metrics = (1.0 - (-dt / 550.0).exp()).clamp(0.02, 0.32) as f32;
+
+            cur.cut_x = raw.cut_x;
+            for (dst, src) in cur.field.iter_mut().zip(raw.field.iter()) {
+                for ch in 0..4 {
+                    dst[ch] += (src[ch] - dst[ch]) * a_field;
+                }
+            }
+            for r in 0..EXT_FIELD_H {
+                for ch in 0..4 {
+                    cur.left_edge_rgb[r][ch] +=
+                        (raw.left_edge_rgb[r][ch] - cur.left_edge_rgb[r][ch]) * a_field;
+                    cur.seam_lut[r][ch] += (raw.seam_lut[r][ch] - cur.seam_lut[r][ch]) * a_lut;
+                }
+            }
+            let cm = &mut cur.metrics;
+            let rm = raw.metrics;
+            cm.edge_inset_x += (rm.edge_inset_x - cm.edge_inset_x) * a_metrics;
+            cm.right_luma_srgb += (rm.right_luma_srgb - cm.right_luma_srgb) * a_metrics;
+            for ch in 0..3 {
+                cm.right_ink_rgb[ch] += (rm.right_ink_rgb[ch] - cm.right_ink_rgb[ch]) * a_metrics;
+            }
+            cm.top_right_luma_srgb += (rm.top_right_luma_srgb - cm.top_right_luma_srgb) * a_metrics;
+            cm.bottom_left_luma_srgb +=
+                (rm.bottom_left_luma_srgb - cm.bottom_left_luma_srgb) * a_metrics;
+            cm.bottom_left_contrast +=
+                (rm.bottom_left_contrast - cm.bottom_left_contrast) * a_metrics;
+            cm.bottom_center_luma_srgb +=
+                (rm.bottom_center_luma_srgb - cm.bottom_center_luma_srgb) * a_metrics;
+            cm.bottom_center_contrast +=
+                (rm.bottom_center_contrast - cm.bottom_center_contrast) * a_metrics;
+            cm.grain_strength += (rm.grain_strength - cm.grain_strength) * a_metrics;
+            cm.drift_allowance += (rm.drift_allowance - cm.drift_allowance) * a_metrics;
+        } else {
+            self.current = Some(raw);
+        }
+        self.last_t_ms = Some(t_ms);
+        self.generation = self.generation.wrapping_add(1);
+        self.current.as_ref().expect("set above")
     }
 }
 
@@ -488,8 +737,117 @@ mod tests {
 
     #[test]
     fn poster_blend_params_is_16_byte_aligned() {
-        assert_eq!(std::mem::size_of::<PosterBlendParams>(), 96);
+        assert_eq!(std::mem::size_of::<PosterBlendParams>(), 112);
         assert_eq!(std::mem::size_of::<PosterBlendParams>() % 16, 0);
+    }
+
+    #[test]
+    fn stage_polarity_hysteresis_prevents_strobing_and_relaxes_when_disabled() {
+        let mut sm = StagePolaritySmoother::default();
+        let make_m = |luma: f32| ExtensionMetrics {
+            right_luma_srgb: luma,
+            right_ink_rgb: [0.10, 0.10, 0.12],
+            top_right_luma_srgb: luma,
+            bottom_left_luma_srgb: luma,
+            bottom_left_contrast: 0.04,
+            bottom_center_luma_srgb: luma,
+            bottom_center_contrast: 0.04,
+            ..ExtensionMetrics::default()
+        };
+        // Oscillating inside [0.46, 0.56] hysteresis band must never flip to light stage.
+        for i in 0..40 {
+            let l = if i % 2 == 0 { 0.50 } else { 0.55 };
+            let p = sm.step(50.0, false, 1.0, 0.0, Some(&make_m(l)));
+            assert!(p.lyrics_light_t < 0.01, "false flip inside hysteresis: {p:?}");
+        }
+        // Bright white cover flips smoothly to dark ink.
+        let bright = make_m(0.92);
+        for _ in 0..60 {
+            sm.step(50.0, false, 1.0, 0.0, Some(&bright));
+        }
+        let p_bright = sm.current().quantized();
+        assert_eq!(p_bright.lyrics_light_t, 1.0);
+        let ink_luma = 0.2126 * p_bright.lyrics_ink_rgb[0]
+            + 0.7152 * p_bright.lyrics_ink_rgb[1]
+            + 0.0722 * p_bright.lyrics_ink_rgb[2];
+        assert!(ink_luma <= 0.14, "dark ink too bright: {ink_luma}");
+
+        // Oscillating back down to 0.48 stays in light stage until crossing < 0.46.
+        let p_hold = sm.step(50.0, false, 1.0, 0.0, Some(&make_m(0.48)));
+        assert!(p_hold.lyrics_light_t > 0.95, "dropped out of light stage above 0.46: {p_hold:?}");
+
+        // Switching to Classic / Fusion (`extended_gate = 0.0`) must relax back to pure white ink.
+        for _ in 0..60 {
+            sm.step(50.0, false, 0.0, 0.0, Some(&bright));
+        }
+        let p_off = sm.current().quantized();
+        assert_eq!(p_off.lyrics_light_t, 0.0);
+        assert_eq!(p_off.lyrics_ink_rgb, [1.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn stage_polarity_quantized_settles_to_exact_steady_state() {
+        let mut sm = StagePolaritySmoother::default();
+        let bright = ExtensionMetrics {
+            right_luma_srgb: 0.92,
+            right_ink_rgb: [0.11, 0.10, 0.12],
+            top_right_luma_srgb: 0.90,
+            bottom_left_luma_srgb: 0.90,
+            ..ExtensionMetrics::default()
+        };
+        sm.step(16.0, false, 1.0, 0.0, Some(&bright));
+        assert!(sm.is_animating(), "should be animating right after polarity change");
+        for _ in 0..160 {
+            sm.step(16.0, false, 1.0, 0.0, Some(&bright));
+        }
+        assert!(!sm.is_animating(), "failed to settle to steady state: {:?}", sm.current());
+        assert_eq!(sm.current().quantized().lyrics_light_t, 1.0);
+    }
+
+    #[test]
+    fn stage_polarity_bottom_scrim_and_center_mode_routing() {
+        let mut sm = StagePolaritySmoother::default();
+        let clean_white = ExtensionMetrics {
+            bottom_left_luma_srgb: 0.94,
+            bottom_left_contrast: 0.04,
+            bottom_center_luma_srgb: 0.12,
+            bottom_center_contrast: 0.34,
+            ..ExtensionMetrics::default()
+        };
+        sm.snap(1.0, 0.0, Some(&clean_white));
+        let p_side = sm.current();
+        assert_eq!(p_side.bottom_light_t, 1.0);
+        assert_eq!(p_side.bottom_scrim_need, 0.0);
+
+        sm.snap(1.0, 1.0, Some(&clean_white));
+        let p_center = sm.current();
+        assert_eq!(p_center.bottom_light_t, 0.0);
+        assert!(p_center.bottom_scrim_need > 0.70, "busy bottom_center should request scrim: {}", p_center.bottom_scrim_need);
+    }
+
+    #[test]
+    fn motion_extension_sync_damps_fast_cuts_smoothly() {
+        use super::super::extension::EXT_FIELD_W;
+        let make_solid = |v: u8| -> RgbaImage {
+            let mut px = vec![0u8; 64 * 64 * 4];
+            for c in px.chunks_exact_mut(4) {
+                c[0] = v;
+                c[1] = v;
+                c[2] = v;
+                c[3] = 255;
+            }
+            RgbaImage::new(64, 64, px)
+        };
+        let black = make_solid(4);
+        let white = make_solid(246);
+        let mut sync = MotionExtensionSync::default();
+        let first = sync.ingest_frame(0.0, &black, 1.0).field[32 * EXT_FIELD_W + 32][0];
+        assert!(first < 0.02);
+        let second = sync.ingest_frame(120.0, &white, 1.0).field[32 * EXT_FIELD_W + 32][0];
+        assert!(
+            second > first && (second - first) < 0.30,
+            "motion cut was not smoothly damped: first={first} second={second}"
+        );
     }
 
     #[cfg(target_os = "windows")]
