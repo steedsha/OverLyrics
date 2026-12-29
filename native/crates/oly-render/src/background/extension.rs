@@ -1,7 +1,9 @@
 //! Content-aware right/left cover edge analyzer and stratified 2D extension field
 //! builder for landscape Extended Fusion (`shaders/fusion.hlsl`).
 //!
-//! Pure Rust, zero Win32/D3D11 dependencies, fully unit-testable.
+//! Combines perimeter backdrop consensus, non-monotonic vertical stripe detection,
+//! sticker/badge rejection, one-way clean->outlier vertical diffusion, and
+//! native-pitch film-grain estimation. Pure Rust, zero Win32/D3D11 dependencies.
 
 use super::artwork::RgbaImage;
 
@@ -40,7 +42,7 @@ impl Default for ExtensionMetrics {
         Self {
             edge_inset_x: 0.015,
             right_luma_srgb: 0.25,
-            right_ink_rgb: [0.10, 0.10, 0.12],
+            right_ink_rgb: [0.08, 0.085, 0.10],
             top_right_luma_srgb: 0.25,
             bottom_left_luma_srgb: 0.25,
             bottom_left_contrast: 0.0,
@@ -67,7 +69,7 @@ impl Default for ExtensionAnalysis {
             cut_x: 1.0,
             field: vec![[0.0; 4]; EXT_FIELD_W * EXT_FIELD_H],
             left_edge_rgb: [[0.0; 4]; EXT_FIELD_H],
-            seam_lut: [[0.0, 0.032, 0.0, 0.0]; EXT_FIELD_H],
+            seam_lut: [[0.0, 0.026, 0.0, 0.0]; EXT_FIELD_H],
             metrics: ExtensionMetrics::default(),
         }
     }
@@ -94,6 +96,15 @@ fn linear_to_srgb_rgb(c: [f32; 3]) -> [f32; 3] {
         linear_to_srgb(c[0]),
         linear_to_srgb(c[1]),
         linear_to_srgb(c[2]),
+    ]
+}
+
+#[inline]
+fn srgb_to_linear_rgb(c: [f32; 3]) -> [f32; 3] {
+    [
+        srgb_to_linear(c[0]),
+        srgb_to_linear(c[1]),
+        srgb_to_linear(c[2]),
     ]
 }
 
@@ -201,9 +212,10 @@ impl ExtensionWorkingGrid {
     }
 }
 
-/// Measures analog photographic grain inside flat low-macro-gradient background
-/// tiles directly at native pixel pitch so high-res covers don't lose fine grain
-/// to downsampling.
+/// Measures analog photographic film grain across 9 distributed native-pitch
+/// patches using a 5×5 box smooth so 1–3 px photographic grain (including slightly
+/// upscaled or JPEG-compressed covers) registers cleanly while pure digital solid
+/// backdrops stay at `0.0`.
 fn measure_film_grain(img: &RgbaImage) -> f32 {
     let w = img.width as usize;
     let h = img.height as usize;
@@ -211,96 +223,99 @@ fn measure_film_grain(img: &RgbaImage) -> f32 {
         return 0.0;
     }
 
-    // Sample up to four 48×48 native-pitch patches around the outer corners/edges
-    // where real background texture lives.
     let patch_w = w.min(48);
     let patch_h = h.min(48);
-    let origins = [
-        (0usize, 0usize),
-        (w.saturating_sub(patch_w), 0),
-        (0, h.saturating_sub(patch_h)),
-        (w.saturating_sub(patch_w), h.saturating_sub(patch_h)),
+    let xs = [
+        (w / 16).min(w.saturating_sub(patch_w)),
+        (w / 2).saturating_sub(patch_w / 2),
+        w.saturating_sub(patch_w + w / 16),
+    ];
+    let ys = [
+        (h / 16).min(h.saturating_sub(patch_h)),
+        (h / 2).saturating_sub(patch_h / 2),
+        h.saturating_sub(patch_h + h / 16),
     ];
 
-    let mut tile_mads = Vec::with_capacity(64);
+    let mut tile_mads = Vec::with_capacity(96);
     let mut luma_buf = vec![0.0f32; patch_w * patch_h];
     let mut smooth_buf = vec![0.0f32; patch_w * patch_h];
 
-    for (ox, oy) in origins {
-        for py in 0..patch_h {
-            let row = (oy + py) * w;
-            for px in 0..patch_w {
-                let off = (row + ox + px) * 4;
-                let r = img.pixels[off] as f32 / 255.0;
-                let g = img.pixels[off + 1] as f32 / 255.0;
-                let b = img.pixels[off + 2] as f32 / 255.0;
-                luma_buf[py * patch_w + px] = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-            }
-        }
-        // 3×3 box smooth isolates macro structure from high-frequency film grain.
-        for py in 0..patch_h {
-            let y0 = py.saturating_sub(1);
-            let y1 = (py + 1).min(patch_h - 1);
-            for px in 0..patch_w {
-                let x0 = px.saturating_sub(1);
-                let x1 = (px + 1).min(patch_w - 1);
-                let mut sum = 0.0f32;
-                let mut cnt = 0.0f32;
-                for yy in y0..=y1 {
-                    for xx in x0..=x1 {
-                        sum += luma_buf[yy * patch_w + xx];
-                        cnt += 1.0;
-                    }
+    for &oy in &ys {
+        for &ox in &xs {
+            for py in 0..patch_h {
+                let row = (oy + py) * w;
+                for px in 0..patch_w {
+                    let off = (row + ox + px) * 4;
+                    let r = img.pixels[off] as f32 / 255.0;
+                    let g = img.pixels[off + 1] as f32 / 255.0;
+                    let b = img.pixels[off + 2] as f32 / 255.0;
+                    luma_buf[py * patch_w + px] = 0.2126 * r + 0.7152 * g + 0.0722 * b;
                 }
-                smooth_buf[py * patch_w + px] = sum / cnt.max(1.0);
             }
-        }
+            // 5×5 box smooth separates macro shading from 1–3 px photographic grain.
+            for py in 0..patch_h {
+                let y0 = py.saturating_sub(2);
+                let y1 = (py + 2).min(patch_h - 1);
+                for px in 0..patch_w {
+                    let x0 = px.saturating_sub(2);
+                    let x1 = (px + 2).min(patch_w - 1);
+                    let mut sum = 0.0f32;
+                    let mut cnt = 0.0f32;
+                    for yy in y0..=y1 {
+                        for xx in x0..=x1 {
+                            sum += luma_buf[yy * patch_w + xx];
+                            cnt += 1.0;
+                        }
+                    }
+                    smooth_buf[py * patch_w + px] = sum / cnt.max(1.0);
+                }
+            }
 
-        let tile = 8usize;
-        let mut ty = 2;
-        while ty + tile + 2 <= patch_h {
-            let mut tx = 2;
-            while tx + tile + 2 <= patch_w {
-                let mut macro_grad = 0.0f32;
-                let mut mean_l = 0.0f32;
-                let mut residuals = [0.0f32; 64];
-                let mut idx = 0usize;
-                for dy in 0..tile {
-                    let py = ty + dy;
-                    for dx in 0..tile {
-                        let px = tx + dx;
-                        let gx = (smooth_buf[py * patch_w + px + 1]
-                            - smooth_buf[py * patch_w + px - 1])
-                            .abs();
-                        let gy = (smooth_buf[(py + 1) * patch_w + px]
-                            - smooth_buf[(py - 1) * patch_w + px])
-                            .abs();
-                        macro_grad += (gx + gy) * 0.5;
-                        let s = smooth_buf[py * patch_w + px];
-                        mean_l += s;
-                        residuals[idx] = (luma_buf[py * patch_w + px] - s).abs();
-                        idx += 1;
+            let tile = 8usize;
+            let mut ty = 3;
+            while ty + tile + 3 <= patch_h {
+                let mut tx = 3;
+                while tx + tile + 3 <= patch_w {
+                    let mut macro_grad = 0.0f32;
+                    let mut mean_l = 0.0f32;
+                    let mut residuals = [0.0f32; 64];
+                    let mut idx = 0usize;
+                    for dy in 0..tile {
+                        let py = ty + dy;
+                        for dx in 0..tile {
+                            let px = tx + dx;
+                            let gx = (smooth_buf[py * patch_w + px + 1]
+                                - smooth_buf[py * patch_w + px - 1])
+                                .abs();
+                            let gy = (smooth_buf[(py + 1) * patch_w + px]
+                                - smooth_buf[(py - 1) * patch_w + px])
+                                .abs();
+                            macro_grad += (gx + gy) * 0.5;
+                            let s = smooth_buf[py * patch_w + px];
+                            mean_l += s;
+                            residuals[idx] = (luma_buf[py * patch_w + px] - s).abs();
+                            idx += 1;
+                        }
                     }
+                    macro_grad /= 64.0;
+                    mean_l /= 64.0;
+                    if macro_grad < 0.042 && mean_l > 0.025 && mean_l < 0.968 {
+                        residuals.sort_by(|a, b| a.total_cmp(b));
+                        tile_mads.push(residuals[32]);
+                    }
+                    tx += tile;
                 }
-                macro_grad /= 64.0;
-                mean_l /= 64.0;
-                // Only count genuinely smooth background tiles (not pure black clipped or pure white clipped).
-                if macro_grad < 0.032 && mean_l > 0.03 && mean_l < 0.965 {
-                    residuals.sort_by(|a, b| a.total_cmp(b));
-                    tile_mads.push(residuals[32]);
-                }
-                tx += tile;
+                ty += tile;
             }
-            ty += tile;
         }
     }
 
-    if tile_mads.is_empty() {
+    if tile_mads.len() < 8 {
         return 0.0;
     }
     tile_mads.sort_by(|a, b| a.total_cmp(b));
     let median_mad = tile_mads[tile_mads.len() / 2];
-    smoothstep(0.0035, 0.022, median_mad)
+    smoothstep(0.0018, 0.013, median_mad)
 }
 
 fn measure_region_luma_contrast(
@@ -437,6 +452,93 @@ fn detect_straight_border_inset(srgb: &[[f32; 3]], w: usize, h: usize, from_righ
     }
 }
 
+/// Estimates the dominant perimeter backdrop mode (`dom_srgb`) and its consensus
+/// coverage fraction (`uniform_conf ∈ [0, 1]`) across top, left, bottom, and
+/// right outer bands (skipping high-gradient foreground pixels and stickers).
+fn analyze_perimeter_backdrop(
+    srgb: &[[f32; 3]],
+    grad: &[f32],
+    sticker: &[f32],
+    w: usize,
+    h: usize,
+    left_col: usize,
+    col_edge: usize,
+) -> ([f32; 3], f32) {
+    let mut pts: Vec<[f32; 3]> = Vec::with_capacity(256);
+    let step_x = ((col_edge.saturating_sub(left_col)) / 32).max(1);
+    let step_y = (h / 32).max(1);
+    let y_top = (h / 16).max(2).min(h - 1);
+    let y_bot = h.saturating_sub((h / 16).max(2));
+    let x_l = (left_col + 2).min(w - 1);
+    let x_r = col_edge.saturating_sub(1).max(x_l);
+
+    let mut push_if_calm = |x: usize, y: usize| {
+        let idx = y * w + x;
+        if grad[idx] < 0.14 && sticker[idx] < 0.15 {
+            pts.push(srgb[idx]);
+        }
+    };
+
+    // Top & bottom perimeter strips
+    let mut x = x_l;
+    while x <= x_r {
+        push_if_calm(x, y_top);
+        push_if_calm(x, y_top / 2);
+        push_if_calm(x, y_bot);
+        x += step_x;
+    }
+    // Left & right perimeter strips (weighted strongly because horizontal continuity matters most)
+    let mut y = y_top;
+    while y <= y_bot {
+        push_if_calm(x_l, y);
+        push_if_calm((x_l + 3).min(w - 1), y);
+        push_if_calm(x_r, y);
+        y += step_y;
+    }
+
+    if pts.len() < 8 {
+        return ([0.15, 0.15, 0.15], 0.0);
+    }
+
+    // Kernel-density medoid: exact mode with zero histogram bin quantization.
+    let inv_2s2 = 0.5 / (0.10f32 * 0.10f32);
+    let mut best_idx = 0usize;
+    let mut best_score = -1.0f32;
+    let stride = (pts.len() / 160).max(1);
+    for (i, &pi) in pts.iter().enumerate().step_by(stride) {
+        let mut score = 0.0f32;
+        for &pj in pts.iter().step_by(stride) {
+            let d = rgb_dist(pi, pj);
+            score += (-(d * d) * inv_2s2).exp();
+        }
+        if score > best_score {
+            best_score = score;
+            best_idx = i;
+        }
+    }
+    let mode_seed = pts[best_idx];
+
+    // Refine mode as mean of inliers within sRGB distance < 0.14.
+    let mut sum = [0.0f32; 3];
+    let mut inliers = 0usize;
+    for &p in &pts {
+        if rgb_dist(p, mode_seed) < 0.14 {
+            sum[0] += p[0];
+            sum[1] += p[1];
+            sum[2] += p[2];
+            inliers += 1;
+        }
+    }
+    let dom = if inliers > 0 {
+        let inv = 1.0 / inliers as f32;
+        [sum[0] * inv, sum[1] * inv, sum[2] * inv]
+    } else {
+        mode_seed
+    };
+    let uniform_conf = (inliers as f32 / pts.len() as f32).clamp(0.0, 1.0);
+    (dom, uniform_conf)
+}
+
 pub fn analyze_extension_from_grid(grid: &ExtensionWorkingGrid, cut_x: f32) -> ExtensionAnalysis {
     let w = grid.width;
     let h = grid.height;
@@ -463,7 +565,7 @@ pub fn analyze_extension_from_grid(grid: &ExtensionWorkingGrid, cut_x: f32) -> E
     };
     let left_inset_x = detect_straight_border_inset(&srgb, w, h, false);
 
-    // Precompute per-pixel gradient magnitude & 5x5 bimodal sticker probability in sRGB.
+    // Per-pixel gradient magnitude & 5×5 bimodal sticker probability in sRGB.
     let mut grad = vec![0.0f32; w * h];
     for y in 0..h {
         let ym = y.saturating_sub(1);
@@ -507,15 +609,65 @@ pub fn analyze_extension_from_grid(grid: &ExtensionWorkingGrid, cut_x: f32) -> E
         }
     }
 
-    // Extract per-row right-edge background color, clutter score, and sticker score.
     let x_edge = (cut_x - edge_inset_x).clamp(0.05, 0.995);
     let col_edge = ((x_edge * (w - 1) as f32).round() as usize).clamp(2, w - 1);
-    let band_w = ((0.14 * w as f32).round() as usize).clamp(4, col_edge);
+    let band_w = ((0.12 * w as f32).round() as usize).clamp(4, col_edge);
     let col_start = col_edge.saturating_sub(band_w);
     let outer_start = col_edge.saturating_sub((band_w / 2).max(2));
 
+    let left_col = ((left_inset_x * (w - 1) as f32).round() as usize).clamp(0, w - 3);
+    let left_band_end = (left_col + band_w).min(w - 1);
+
+    // 1. Dominant perimeter backdrop consensus (detects white studios, black voids,
+    //    and deep uniform backdrops even when foreground hair/gloves/text touch the cut edge).
+    let (dom_perim_srgb, uniform_backdrop_conf) =
+        analyze_perimeter_backdrop(&srgb, &grad, &sticker, w, h, left_col, col_edge);
+    let dom_perim_lin = srgb_to_linear_rgb(dom_perim_srgb);
+
+    // 2. Extract symmetric left-edge profile + cleanliness (for both Centered wings
+    //    and left-right background continuity checks).
+    let mut left_edge_rgb = [[0.0f32; 4]; EXT_FIELD_H];
+    let mut left_edge_srgb = [[0.0f32; 3]; EXT_FIELD_H];
+    let mut left_clutter = [0.0f32; EXT_FIELD_H];
+    for r in 0..EXT_FIELD_H {
+        let y0 = (r * h) / EXT_FIELD_H;
+        let y1 = (((r + 1) * h) / EXT_FIELD_H).max(y0 + 1).min(h);
+        let mut w_sum = 0.0f32;
+        let mut c_sum = [0.0f32; 3];
+        let mut g_sum = 0.0f32;
+        let mut g_cnt = 0.0f32;
+        for y in y0..y1 {
+            let row = y * w;
+            for x in left_col..=left_band_end {
+                let idx = row + x;
+                let prox = 0.35
+                    + 0.65
+                        * (1.0
+                            - (x - left_col) as f32
+                                / (left_band_end - left_col).max(1) as f32);
+                let wt = (-7.5 * grad[idx]).exp() * (1.0 - 0.95 * sticker[idx]) * prox;
+                let lin = grid.linear_rgb[idx];
+                c_sum[0] += lin[0] * wt;
+                c_sum[1] += lin[1] * wt;
+                c_sum[2] += lin[2] * wt;
+                w_sum += wt;
+                g_sum += grad[idx];
+                g_cnt += 1.0;
+            }
+        }
+        let rgb = if w_sum > 1e-4 {
+            [c_sum[0] / w_sum, c_sum[1] / w_sum, c_sum[2] / w_sum]
+        } else {
+            grid.linear_rgb[y0 * w + left_col]
+        };
+        left_edge_rgb[r] = [rgb[0], rgb[1], rgb[2], 1.0];
+        left_edge_srgb[r] = linear_to_srgb_rgb(rgb);
+        left_clutter[r] = smoothstep(0.055, 0.24, g_sum / g_cnt.max(1.0));
+    }
+
+    // 3. Extract per-row right-edge color, local 2D clutter, and sticker energy.
     let mut edge_rgb = [[0.0f32; 3]; EXT_FIELD_H];
-    let mut clutter = [0.0f32; EXT_FIELD_H];
+    let mut local_clutter = [0.0f32; EXT_FIELD_H];
     let mut row_sticker = [0.0f32; EXT_FIELD_H];
 
     for r in 0..EXT_FIELD_H {
@@ -609,26 +761,25 @@ pub fn analyze_extension_from_grid(grid: &ExtensionWorkingGrid, cut_x: f32) -> E
         );
 
         row_sticker[r] = (outer_sticker * inv_o).clamp(0.0, 1.0);
-        clutter[r] = (smoothstep(0.055, 0.25, mean_grad) * 0.55
+        local_clutter[r] = (smoothstep(0.055, 0.25, mean_grad) * 0.55
             + smoothstep(0.05, 0.22, spread) * 0.45
             + smoothstep(0.10, 0.34, h_disc) * 0.25)
             .clamp(0.0, 1.0);
     }
 
-    // Localized sticker band repair: narrow vertical runs (<= 22% height) carrying
-    // high-contrast sticker energy surrounded by clean background rows are repaired
-    // to the surrounding clean sky/backdrop color and marked low-clutter.
+    // 4. Localized sticker band repair (e.g., Parental Advisory label in sky).
     let max_sticker_span = ((EXT_FIELD_H as f32) * 0.22).round() as usize;
     let mut r = 0usize;
     while r < EXT_FIELD_H {
-        let is_sticker_row = row_sticker[r] > 0.14 || (row_sticker[r] > 0.05 && clutter[r] > 0.30);
+        let is_sticker_row =
+            row_sticker[r] > 0.14 || (row_sticker[r] > 0.05 && local_clutter[r] > 0.30);
         if !is_sticker_row {
             r += 1;
             continue;
         }
         let run_start = r;
         while r < EXT_FIELD_H
-            && (row_sticker[r] > 0.10 || (row_sticker[r] > 0.03 && clutter[r] > 0.25))
+            && (row_sticker[r] > 0.10 || (row_sticker[r] > 0.03 && local_clutter[r] > 0.25))
         {
             r += 1;
         }
@@ -638,10 +789,10 @@ pub fn analyze_extension_from_grid(grid: &ExtensionWorkingGrid, cut_x: f32) -> E
             let above = (0..run_start)
                 .rev()
                 .take(4)
-                .find(|&idx| clutter[idx] < 0.22 && row_sticker[idx] < 0.05);
+                .find(|&idx| local_clutter[idx] < 0.22 && row_sticker[idx] < 0.05);
             let below = (run_end..EXT_FIELD_H)
                 .take(4)
-                .find(|&idx| clutter[idx] < 0.22 && row_sticker[idx] < 0.05);
+                .find(|&idx| local_clutter[idx] < 0.22 && row_sticker[idx] < 0.05);
             if above.is_some() || below.is_some() {
                 for row_i in run_start..run_end {
                     let repaired = match (above, below) {
@@ -654,160 +805,272 @@ pub fn analyze_extension_from_grid(grid: &ExtensionWorkingGrid, cut_x: f32) -> E
                         (None, None) => edge_rgb[row_i],
                     };
                     edge_rgb[row_i] = repaired;
-                    clutter[row_i] = (clutter[row_i] * 0.12).min(0.10);
+                    local_clutter[row_i] = (local_clutter[row_i] * 0.12).min(0.10);
                 }
             }
         }
     }
 
-    // Light clutter smoothing without raising clean rows above sharp horizons.
-    let raw_clutter = clutter;
-    for r in 0..EXT_FIELD_H {
-        let up = raw_clutter[r.saturating_sub(1)];
-        let dn = raw_clutter[(r + 1).min(EXT_FIELD_H - 1)];
-        if raw_clutter[r] < 0.18 {
-            clutter[r] = raw_clutter[r];
-        } else {
-            clutter[r] = (0.20 * up + 0.60 * raw_clutter[r] + 0.20 * dn).clamp(0.0, 1.0);
-        }
-    }
+    // 5. Compute foreground-outlier probability per row: catches locally-smooth
+    //    foreground objects touching the right edge (white glove, silver car trim,
+    //    black hair, cream sleeve, couch, yellow script, cyan glow tip) without
+    //    destroying genuine monotonic vertical gradients (sky->slate, navy->pool floor).
+    let edge_srgb: [[f32; 3]; EXT_FIELD_H] = std::array::from_fn(|i| linear_to_srgb_rgb(edge_rgb[i]));
+    let mut v_chaos = [0.0f32; EXT_FIELD_H];
+    let mut bump = [0.0f32; EXT_FIELD_H];
+    let mut perim_dev = [0.0f32; EXT_FIELD_H];
+    let mut fg_outlier = [0.0f32; EXT_FIELD_H];
 
-    // Build far-right ambient anchor per row with one-way clean->cluttered vertical diffusion.
-    let mut anchor_rgb = edge_rgb;
-    let amb_start = ((x_edge - 0.35).max(0.45) * (w - 1) as f32).round() as usize;
-    let amb_start = amb_start.min(col_start);
-    for r in 0..EXT_FIELD_H {
-        if clutter[r] < 0.25 {
-            continue;
-        }
-        let y0 = (r * h) / EXT_FIELD_H;
-        let y1 = (((r + 1) * h) / EXT_FIELD_H).max(y0 + 1).min(h);
-        let mut w_sum = 0.0f32;
-        let mut c_sum = [0.0f32; 3];
-        for y in y0..y1 {
-            let row = y * w;
-            for x in amb_start..=col_edge {
-                let idx = row + x;
-                let g = grad[idx];
-                let l = srgb_luma[idx];
-                // Suppress sharp bright foreground highlights (gloves, chrome) in cluttered bands.
-                let highlight_damp = 1.0 - 0.72 * smoothstep(0.55, 0.90, l);
-                let weight = (-9.0 * g).exp() * (1.0 - 0.95 * sticker[idx]) * highlight_damp;
-                let lin = grid.linear_rgb[idx];
-                c_sum[0] += lin[0] * weight;
-                c_sum[1] += lin[1] * weight;
-                c_sum[2] += lin[2] * weight;
-                w_sum += weight;
+    let dom_perim_luma = rgb_luma(dom_perim_srgb);
+    let dom_perim_chroma = dom_perim_srgb[0]
+        .max(dom_perim_srgb[1])
+        .max(dom_perim_srgb[2])
+        - dom_perim_srgb[0]
+            .min(dom_perim_srgb[1])
+            .min(dom_perim_srgb[2]);
+    let is_achromatic_backdrop =
+        dom_perim_luma < 0.09 || (dom_perim_luma > 0.82 && dom_perim_chroma < 0.10);
+    let perim_gate = if is_achromatic_backdrop {
+        smoothstep(0.42, 0.68, uniform_backdrop_conf)
+    } else {
+        smoothstep(0.76, 0.90, uniform_backdrop_conf)
+    };
+
+    // Calm top & bottom edge anchors for triangle-inequality mid-column bump detection.
+    let anchor_mean = |range: std::ops::Range<usize>, fallback: usize| -> [f32; 3] {
+        let mut s = [0.0f32; 3];
+        let mut n = 0.0f32;
+        for k in range {
+            if local_clutter[k] < 0.22 {
+                s[0] += edge_srgb[k][0];
+                s[1] += edge_srgb[k][1];
+                s[2] += edge_srgb[k][2];
+                n += 1.0;
             }
         }
-        if w_sum > 1e-4 {
-            let amb = [c_sum[0] / w_sum, c_sum[1] / w_sum, c_sum[2] / w_sum];
-            anchor_rgb[r] = lerp_rgb(edge_rgb[r], amb, smoothstep(0.25, 0.70, clutter[r]));
+        if n > 0.0 {
+            [s[0] / n, s[1] / n, s[2] / n]
+        } else {
+            edge_srgb[fallback]
+        }
+    };
+    let top_anchor = anchor_mean(0..10, 0);
+    let bot_anchor = anchor_mean((EXT_FIELD_H - 10)..EXT_FIELD_H, EXT_FIELD_H - 1);
+    let d_tb = rgb_dist(top_anchor, bot_anchor);
+
+    for r in 0..EXT_FIELD_H {
+        let d_lr = rgb_dist(edge_srgb[r], left_edge_srgb[r]);
+        let c_r = edge_srgb[r][0].max(edge_srgb[r][1]).max(edge_srgb[r][2])
+            - edge_srgb[r][0].min(edge_srgb[r][1]).min(edge_srgb[r][2]);
+        let c_l = left_edge_srgb[r][0]
+            .max(left_edge_srgb[r][1])
+            .max(left_edge_srgb[r][2])
+            - left_edge_srgb[r][0]
+                .min(left_edge_srgb[r][1])
+                .min(left_edge_srgb[r][2]);
+        let d_lr_eff = d_lr.max((c_r - c_l).abs() * 1.6);
+        let lr_horizon_agree = (1.0 - smoothstep(0.03, 0.12, d_lr_eff))
+            * (1.0 - smoothstep(0.10, 0.28, left_clutter[r]))
+            * (1.0 - smoothstep(0.10, 0.28, local_clutter[r]));
+
+        // (a) Non-monotonic vertical total variation over ±14 rows:
+        //     0 on real smooth/monotonic sky/water gradients, high on stacked foreground stripes.
+        let r0 = r.saturating_sub(14);
+        let r1 = (r + 14).min(EXT_FIELD_H - 1);
+        let mut tv = 0.0f32;
+        for k in r0..r1 {
+            tv += rgb_dist(edge_srgb[k], edge_srgb[k + 1]);
+        }
+        let net = rgb_dist(edge_srgb[r0], edge_srgb[r1]);
+        let non_mono = (tv - net).max(0.0);
+        let self_far_from_perim = smoothstep(0.07, 0.22, rgb_dist(edge_srgb[r], dom_perim_srgb));
+        let local_jump = rgb_dist(edge_srgb[r], edge_srgb[r.saturating_sub(2)])
+            .max(rgb_dist(edge_srgb[r], edge_srgb[(r + 2).min(EXT_FIELD_H - 1)]));
+        v_chaos[r] = (smoothstep(0.20, 0.66, non_mono)
+            * self_far_from_perim.max(smoothstep(0.16, 0.42, local_jump))
+            * (1.0 - lr_horizon_agree))
+            .clamp(0.0, 1.0);
+
+        // (b) Global mid-column bump excess (triangle inequality against top->bottom chord):
+        //     0 on any monotonic gradient or 2-layer split; fires on broad foreground objects
+        //     (silver trim + white glove, dim cyan streak) flanked by calm backdrop above & below.
+        if (3..(EXT_FIELD_H - 3)).contains(&r) {
+            let excess = (rgb_dist(edge_srgb[r], top_anchor)
+                + rgb_dist(edge_srgb[r], bot_anchor)
+                - d_tb)
+                .max(0.0);
+            bump[r] = (smoothstep(0.11, 0.38, excess) * (1.0 - lr_horizon_agree)).clamp(0.0, 1.0);
+        }
+
+        // (c) Deviation from strong dominant perimeter backdrop (achromatic white studio /
+        //     jet-black void, or >=76% uniform chromatic backdrop). Never overwrites a genuine
+        //     full-width horizontal horizon/floor band where left & right edges agree.
+        let dist_perim = rgb_dist(edge_srgb[r], dom_perim_srgb);
+        let perim_step = if dom_perim_luma < 0.06 {
+            smoothstep(0.045, 0.16, dist_perim)
+        } else {
+            smoothstep(0.10, 0.28, dist_perim)
+        };
+        perim_dev[r] = (perim_gate * perim_step * (1.0 - lr_horizon_agree)).clamp(0.0, 1.0);
+
+        fg_outlier[r] = local_clutter[r]
+            .max(v_chaos[r])
+            .max(bump[r])
+            .max(perim_dev[r])
+            .clamp(0.0, 1.0);
+    }
+
+    // Light smoothing on outlier score without lifting clean rows across a sharp horizon.
+    let raw_out = fg_outlier;
+    for r in 0..EXT_FIELD_H {
+        if raw_out[r] < 0.18 {
+            fg_outlier[r] = raw_out[r];
+        } else {
+            let up = raw_out[r.saturating_sub(1)];
+            let dn = raw_out[(r + 1).min(EXT_FIELD_H - 1)];
+            fg_outlier[r] = (0.20 * up + 0.60 * raw_out[r] + 0.20 * dn).clamp(0.0, 1.0);
         }
     }
 
-    // One-way diffusion: clean rows diffuse gently into cluttered neighbors;
-    // clean rows themselves stay locked (zero upward bleed into dark skies).
-    for _ in 0..12 {
-        let prev = anchor_rgb;
+    // 6. Reconstruct clean far-right equilibrium `far_target[r]` strictly from
+    //    true background anchors (never copying unrelated left-edge foreground!).
+    let mut far_target = edge_rgb;
+
+    let mut is_clean_anchor = [false; EXT_FIELD_H];
+    let mut clean_count = 0usize;
+    for r in 0..EXT_FIELD_H {
+        if fg_outlier[r] < 0.25 {
+            is_clean_anchor[r] = true;
+            clean_count += 1;
+        }
+    }
+
+    if clean_count == 0 {
         for r in 0..EXT_FIELD_H {
-            if clutter[r] < 0.25 {
+            far_target[r] = dom_perim_lin;
+        }
+    } else {
+        for r in 0..EXT_FIELD_H {
+            if is_clean_anchor[r] {
+                if perim_gate > 0.45 && is_achromatic_backdrop {
+                    let d_p = rgb_dist(edge_srgb[r], dom_perim_srgb);
+                    let d_lr = rgb_dist(edge_srgb[r], left_edge_srgb[r]);
+                    let horizon_keep = (1.0 - smoothstep(0.03, 0.12, d_lr))
+                        * (1.0 - smoothstep(0.10, 0.28, left_clutter[r]))
+                        * smoothstep(0.14, 0.30, d_p);
+                    let pull = perim_gate * (1.0 - horizon_keep) * smoothstep(0.02, 0.12, d_p);
+                    far_target[r] = lerp_rgb(edge_rgb[r], dom_perim_lin, pull);
+                }
                 continue;
             }
-            let mut sum = [prev[r][0] * 0.55, prev[r][1] * 0.55, prev[r][2] * 0.55];
-            let mut w_tot = 0.55f32;
-            if r > 0 {
-                let wn = 0.225 * (1.0 - 0.55 * clutter[r - 1]);
-                for ch in 0..3 {
-                    sum[ch] += prev[r - 1][ch] * wn;
+            let above = (0..r).rev().find(|&k| is_clean_anchor[k]);
+            let below = (r + 1..EXT_FIELD_H).find(|&k| is_clean_anchor[k]);
+            let interp = match (above, below) {
+                (Some(a), Some(b)) => {
+                    let t = (r - a) as f32 / (b - a).max(1) as f32;
+                    lerp_rgb(far_target[a], far_target[b], t)
                 }
-                w_tot += wn;
-            }
-            if r + 1 < EXT_FIELD_H {
-                let wn = 0.225 * (1.0 - 0.55 * clutter[r + 1]);
-                for ch in 0..3 {
-                    sum[ch] += prev[r + 1][ch] * wn;
-                }
-                w_tot += wn;
-            }
-            anchor_rgb[r] = [sum[0] / w_tot, sum[1] / w_tot, sum[2] / w_tot];
+                (Some(a), None) => far_target[a],
+                (None, Some(b)) => far_target[b],
+                (None, None) => dom_perim_lin,
+            };
+            far_target[r] = if perim_dev[r] >= 0.25 {
+                lerp_rgb(interp, dom_perim_lin, smoothstep(0.25, 0.58, perim_dev[r]))
+            } else {
+                interp
+            };
         }
     }
 
-    // Populate 64x64 linear RGB extended field from u = 0..63.
+    // Smooth `far_target` lightly vertically so equilibrium rows never harbor sharp steps.
+    for _ in 0..4 {
+        let prev = far_target;
+        for r in 0..EXT_FIELD_H {
+            let up = prev[r.saturating_sub(1)];
+            let dn = prev[(r + 1).min(EXT_FIELD_H - 1)];
+            for ch in 0..3 {
+                far_target[r][ch] = 0.22 * up[ch] + 0.56 * prev[r][ch] + 0.22 * dn[ch];
+            }
+        }
+    }
+
+    // 7. Solve 2D Screened Harmonic Laplace Diffusion (`∇²I - λ(I - I_target) = 0`):
+    //    - Left Dirichlet boundary (`u = 0`): exact `edge_rgb[r]` (zero seam jump)
+    //    - Right Neumann boundary (`u = 63`, `∂I/∂u = 0`): zero right-edge rebound!
+    //    - Top/Bottom (`r = 0, 63`): zero-flux Neumann boundary.
+    //    - One-way dark-sky / pure-white protection keeps bright/dark foreground
+    //      from bleeding into adjacent clean night sky or white studio regions.
     let mut field_rgb = vec![[0.0f32; 3]; EXT_FIELD_W * EXT_FIELD_H];
     for r in 0..EXT_FIELD_H {
-        let cl = clutter[r];
         let row_off = r * EXT_FIELD_W;
+        let fo = fg_outlier[r];
         for u in 0..EXT_FIELD_W {
             let ut = u as f32 / (EXT_FIELD_W - 1) as f32;
-            let relax = 1.0 - (-ut * (1.4 + 4.8 * cl)).exp();
-            field_rgb[row_off + u] = lerp_rgb(edge_rgb[r], anchor_rgb[r], relax * cl);
+            let init_t = if fo >= 0.25 {
+                1.0 - (-ut * (4.5 + 6.5 * fo)).exp()
+            } else {
+                ut
+            };
+            field_rgb[row_off + u] = lerp_rgb(edge_rgb[r], far_target[r], init_t);
         }
     }
 
-    // Distance-progressive bilateral anisotropic vertical blur:
-    // preserves horizons and locks clean skies against cluttered lower-band bleed.
-    let mut blurred = field_rgb.clone();
-    for u in 1..EXT_FIELD_W {
-        let ut = u as f32 / (EXT_FIELD_W - 1) as f32;
+    let alpha_y = 2.0f32;
+    for _iter in 0..64 {
         for r in 0..EXT_FIELD_H {
-            let cl = clutter[r];
-            let sigma_v = 0.55 + ut * (3.0 + 3.8 * cl);
-            let rad = (sigma_v * 2.2).ceil() as isize;
-            let center = field_rgb[r * EXT_FIELD_W + u];
-            let center_srgb = linear_to_srgb_rgb(center);
-            let inv_2s2 = 0.5 / (sigma_v * sigma_v).max(1e-4);
-            let mut sum = [0.0f32; 3];
-            let mut w_tot = 0.0f32;
-            for dr in -rad..=rad {
-                let nr = (r as isize + dr).clamp(0, (EXT_FIELD_H - 1) as isize) as usize;
-                let nb = field_rgb[nr * EXT_FIELD_W + u];
-                let mut w_g = (-(dr * dr) as f32 * inv_2s2).exp();
-                // Clean-row barrier: never allow cluttered or sharply contrasting bands
-                // to bleed across a horizon into a clean row.
-                if cl < 0.22 {
-                    let nb_srgb = linear_to_srgb_rgb(nb);
-                    let diff = rgb_dist(center_srgb, nb_srgb);
-                    let barrier = (-(diff * diff) / (2.0 * 0.11 * 0.11)).exp();
-                    let clutter_block = if clutter[nr] > 0.30 { 0.05 } else { 1.0 };
-                    w_g *= barrier * clutter_block;
+            let rm = r.saturating_sub(1);
+            let rp = (r + 1).min(EXT_FIELD_H - 1);
+            let fo = fg_outlier[r];
+            let target = far_target[r];
+            let row_luma = srgb_luma_of_linear(edge_rgb[r]);
+            let protect_dark_sky = is_clean_anchor[r] && row_luma < 0.09;
+            let protect_white_studio =
+                is_clean_anchor[r] && row_luma > 0.90 && perim_gate > 0.45;
+            for u in 1..EXT_FIELD_W {
+                let ut = u as f32 / (EXT_FIELD_W - 1) as f32;
+                let left = field_rgb[r * EXT_FIELD_W + (u - 1)];
+                let up = field_rgb[rm * EXT_FIELD_W + u];
+                let dn = field_rgb[rp * EXT_FIELD_W + u];
+                let wy_up = if protect_dark_sky && srgb_luma_of_linear(up) > row_luma + 0.03 {
+                    0.04
+                } else if protect_white_studio && srgb_luma_of_linear(up) < 0.85 {
+                    0.12
+                } else {
+                    alpha_y
+                };
+                let wy_dn = if protect_dark_sky && srgb_luma_of_linear(dn) > row_luma + 0.03 {
+                    0.04
+                } else if protect_white_studio && srgb_luma_of_linear(dn) < 0.85 {
+                    0.12
+                } else {
+                    alpha_y
+                };
+                let screen_w = (0.04 + 0.36 * fo) * smoothstep(0.03, 0.38, ut);
+                if u + 1 < EXT_FIELD_W {
+                    let right = field_rgb[r * EXT_FIELD_W + (u + 1)];
+                    let inv_d = 1.0 / (2.0 + wy_up + wy_dn + screen_w);
+                    field_rgb[r * EXT_FIELD_W + u] = [
+                        (left[0] + right[0] + wy_up * up[0] + wy_dn * dn[0] + screen_w * target[0])
+                            * inv_d,
+                        (left[1] + right[1] + wy_up * up[1] + wy_dn * dn[1] + screen_w * target[1])
+                            * inv_d,
+                        (left[2] + right[2] + wy_up * up[2] + wy_dn * dn[2] + screen_w * target[2])
+                            * inv_d,
+                    ];
+                } else {
+                    // Zero-flux Neumann right boundary (∂I/∂u = 0) prevents far-right rebound.
+                    let inv_d = 1.0 / (1.0 + wy_up + wy_dn + screen_w);
+                    field_rgb[r * EXT_FIELD_W + u] = [
+                        (left[0] + wy_up * up[0] + wy_dn * dn[0] + screen_w * target[0]) * inv_d,
+                        (left[1] + wy_up * up[1] + wy_dn * dn[1] + screen_w * target[1]) * inv_d,
+                        (left[2] + wy_up * up[2] + wy_dn * dn[2] + screen_w * target[2]) * inv_d,
+                    ];
                 }
-                for ch in 0..3 {
-                    sum[ch] += nb[ch] * w_g;
-                }
-                w_tot += w_g;
-            }
-            if w_tot > 1e-6 {
-                blurred[r * EXT_FIELD_W + u] = [sum[0] / w_tot, sum[1] / w_tot, sum[2] / w_tot];
             }
         }
     }
 
-    // Gentle horizontal smoothing for u >= 2 (u = 0 stays exact edge_rgb).
-    field_rgb = blurred.clone();
-    for r in 0..EXT_FIELD_H {
-        let row_off = r * EXT_FIELD_W;
-        for u in 1..EXT_FIELD_W {
-            let ut = u as f32 / (EXT_FIELD_W - 1) as f32;
-            let rad = ((ut * 5.0).round() as isize).clamp(1, 5);
-            let mut sum = [0.0f32; 3];
-            let mut w_tot = 0.0f32;
-            for du in -rad..=rad {
-                let nu = (u as isize + du).clamp(0, (EXT_FIELD_W - 1) as isize) as usize;
-                let w_g = (-(du * du) as f32 / (2.0 * (rad as f32 * 0.55).max(0.6).powi(2))).exp();
-                let c = blurred[row_off + nu];
-                for ch in 0..3 {
-                    sum[ch] += c[ch] * w_g;
-                }
-                w_tot += w_g;
-            }
-            field_rgb[row_off + u] = [sum[0] / w_tot, sum[1] / w_tot, sum[2] / w_tot];
-        }
-    }
-
-    // Measure raw lyrics-zone sRGB luma to choose uniform ink polarity and apply
-    // seam-free mid-grey dead-zone / extreme split-polarity safety guards.
+    // 9. Seam-free mid-grey dead-zone nudge & extreme split-polarity far-right guard.
     let raw_right_luma = measure_field_luma_srgb(&field_rgb, 10, 59, 10, 54);
     let light_bg = raw_right_luma > 0.52;
     let in_mid_grey = (0.45..=0.55).contains(&raw_right_luma);
@@ -830,21 +1093,20 @@ pub fn analyze_extension_from_grid(grid: &ExtensionWorkingGrid, cut_x: f32) -> E
                     (c[2] * m).clamp(0.0, 1.0),
                 ];
             }
-            let ramp = smoothstep(0.14, 0.85, ut);
+            let ramp = smoothstep(0.16, 0.88, ut);
             if ramp > 0.001 {
                 let ls = srgb_luma_of_linear(c);
                 if !light_bg && ls > 0.62 {
-                    // Opposing bright band under white lyrics: compress gently far from seam.
+                    let excess = smoothstep(0.62, 0.85, ls);
                     let target_srgb = 0.56 + (ls - 0.56) * 0.14;
-                    let blended_srgb = ls + (target_srgb - ls) * ramp;
-                    let lin_scale = (srgb_to_linear(blended_srgb)
-                        / srgb_to_linear(ls).max(1e-4))
-                    .clamp(0.0, 1.0);
+                    let blended_srgb = ls + (target_srgb - ls) * ramp * excess;
+                    let lin_scale =
+                        (srgb_to_linear(blended_srgb) / srgb_to_linear(ls).max(1e-4)).clamp(0.0, 1.0);
                     c = [c[0] * lin_scale, c[1] * lin_scale, c[2] * lin_scale];
-                } else if light_bg && ls < 0.36 {
-                    // Opposing dark band under dark-ink lyrics: gently lift far from seam.
-                    let target_srgb = 0.42;
-                    let blended_srgb = ls + (target_srgb - ls) * ramp;
+                } else if light_bg && ls < 0.34 {
+                    let deficit = 1.0 - smoothstep(0.12, 0.34, ls);
+                    let target_srgb = 0.40;
+                    let blended_srgb = ls + (target_srgb - ls) * ramp * deficit;
                     let add_lin = (srgb_to_linear(blended_srgb) - rgb_luma(c)).max(0.0);
                     c = [
                         (c[0] + add_lin).clamp(0.0, 1.0),
@@ -860,10 +1122,9 @@ pub fn analyze_extension_from_grid(grid: &ExtensionWorkingGrid, cut_x: f32) -> E
     let right_luma_srgb = measure_field_luma_srgb(&field_rgb, 10, 59, 10, 54);
     let top_right_luma_srgb = measure_field_luma_srgb(&field_rgb, 28, 64, 0, 9);
 
-    // Pack RGBA32F field (alpha = local clean-background confidence).
     let mut field = Vec::with_capacity(EXT_FIELD_W * EXT_FIELD_H);
     for r in 0..EXT_FIELD_H {
-        let conf = (1.0 - clutter[r]).clamp(0.0, 1.0);
+        let conf = (1.0 - fg_outlier[r]).clamp(0.0, 1.0);
         let row_off = r * EXT_FIELD_W;
         for u in 0..EXT_FIELD_W {
             let c = field_rgb[row_off + u];
@@ -871,48 +1132,19 @@ pub fn analyze_extension_from_grid(grid: &ExtensionWorkingGrid, cut_x: f32) -> E
         }
     }
 
-    // Symmetric left-edge profile for Centered Extended wings.
-    let left_col = ((left_inset_x * (w - 1) as f32).round() as usize).clamp(0, w - 3);
-    let left_band_end = (left_col + band_w).min(w - 1);
-    let mut left_edge_rgb = [[0.0f32; 4]; EXT_FIELD_H];
-    for r in 0..EXT_FIELD_H {
-        let y0 = (r * h) / EXT_FIELD_H;
-        let y1 = (((r + 1) * h) / EXT_FIELD_H).max(y0 + 1).min(h);
-        let mut w_sum = 0.0f32;
-        let mut c_sum = [0.0f32; 3];
-        for y in y0..y1 {
-            let row = y * w;
-            for x in left_col..=left_band_end {
-                let idx = row + x;
-                let prox = 0.35
-                    + 0.65
-                        * (1.0
-                            - (x - left_col) as f32
-                                / (left_band_end - left_col).max(1) as f32);
-                let wt = (-7.5 * grad[idx]).exp() * (1.0 - 0.95 * sticker[idx]) * prox;
-                let lin = grid.linear_rgb[idx];
-                c_sum[0] += lin[0] * wt;
-                c_sum[1] += lin[1] * wt;
-                c_sum[2] += lin[2] * wt;
-                w_sum += wt;
-            }
-        }
-        let rgb = if w_sum > 1e-4 {
-            [c_sum[0] / w_sum, c_sum[1] / w_sum, c_sum[2] / w_sum]
-        } else {
-            grid.linear_rgb[y0 * w + left_col]
-        };
-        left_edge_rgb[r] = [rgb[0], rgb[1], rgb[2], 1.0];
-    }
-
-    // Per-row seam LUT: (clutter, feather_w, seam_end_bias, dof_mix).
+    // 10. Tight, artwork-respecting seam LUT: keeps clean/uniform cover edges
+    //     crisp (~2.2% soft optical join) so typography and badges stay untouched
+    //     while clouds & grain transition smoothly, widening gently (~4-6%) only on
+    //     non-uniform cluttered foreground borders.
+    let uniform_damp = 1.0 - 0.78 * smoothstep(0.55, 0.80, uniform_backdrop_conf);
     let mut seam_lut = [[0.0f32; 4]; EXT_FIELD_H];
     for r in 0..EXT_FIELD_H {
-        let cl = clutter[r];
-        let feather_w = 0.032 + 0.105 * smoothstep(0.15, 0.85, cl);
-        let seam_end_bias = smoothstep(0.20, 0.65, cl);
-        let dof_mix = smoothstep(0.18, 0.70, cl) * 0.85;
-        seam_lut[r] = [cl, feather_w, seam_end_bias, dof_mix];
+        let fo = fg_outlier[r];
+        let feather_w = 0.022 + 0.040 * smoothstep(0.20, 0.85, fo) * uniform_damp;
+        let seam_end_bias = smoothstep(0.22, 0.68, fo)
+            * (1.0 - 0.80 * smoothstep(0.58, 0.82, uniform_backdrop_conf));
+        let dof_mix = smoothstep(0.28, 0.82, fo) * 0.22 * uniform_damp;
+        seam_lut[r] = [fo, feather_w, seam_end_bias, dof_mix];
     }
 
     // Drift allowance: zero on pure black or pure white solid studio backdrops,
@@ -927,6 +1159,8 @@ pub fn analyze_extension_from_grid(grid: &ExtensionWorkingGrid, cut_x: f32) -> E
         .clamp(0.0, 1.0);
     let drift_allowance = (not_pure_black * not_pure_white * richness).clamp(0.0, 1.0);
 
+    let grain_backdrop_gate = smoothstep(0.04, 0.14, right_luma_srgb)
+        * (1.0 - smoothstep(0.90, 0.97, right_luma_srgb));
     let right_ink_rgb = compute_tinted_dark_ink(&srgb);
 
     ExtensionAnalysis {
@@ -943,7 +1177,7 @@ pub fn analyze_extension_from_grid(grid: &ExtensionWorkingGrid, cut_x: f32) -> E
             bottom_left_contrast: grid.bottom_left_contrast,
             bottom_center_luma_srgb: grid.bottom_center_luma_srgb,
             bottom_center_contrast: grid.bottom_center_contrast,
-            grain_strength: grid.grain_strength,
+            grain_strength: (grid.grain_strength * grain_backdrop_gate).clamp(0.0, 1.0),
             drift_allowance,
         },
     }
@@ -1003,9 +1237,9 @@ fn measure_field_richness(field_rgb: &[[f32; 3]]) -> ([f32; 3], f32, f32) {
 }
 
 /// Derives refined deep charcoal ink subtly tinted ~15% toward the cover's dominant
-/// hue, clamped strictly to `sRGB luma <= 0.14` for crisp WCAG contrast on light stages.
+/// hue, clamped strictly to `sRGB luma <= 0.10` for crisp contrast on bright & mid-sky stages.
 fn compute_tinted_dark_ink(srgb: &[[f32; 3]]) -> [f32; 3] {
-    let base = [0.095f32, 0.098, 0.112];
+    let base = [0.075f32, 0.080, 0.095];
     let mut hue_sum = [0.0f32; 3];
     let mut w_sum = 0.0f32;
     for &c in srgb.iter().step_by(4) {
@@ -1027,13 +1261,13 @@ fn compute_tinted_dark_ink(srgb: &[[f32; 3]]) -> [f32; 3] {
     let max_d = dom[0].max(dom[1]).max(dom[2]).max(1e-4);
     let norm = [dom[0] / max_d, dom[1] / max_d, dom[2] / max_d];
     let tinted = [
-        base[0] * 0.85 + norm[0] * 0.14 * 0.15,
-        base[1] * 0.85 + norm[1] * 0.14 * 0.15,
-        base[2] * 0.85 + norm[2] * 0.14 * 0.15,
+        base[0] * 0.85 + norm[0] * 0.11 * 0.15,
+        base[1] * 0.85 + norm[1] * 0.11 * 0.15,
+        base[2] * 0.85 + norm[2] * 0.11 * 0.15,
     ];
     let l = rgb_luma(tinted);
-    if l > 0.14 {
-        let s = 0.14 / l;
+    if l > 0.10 {
+        let s = 0.10 / l;
         [tinted[0] * s, tinted[1] * s, tinted[2] * s]
     } else {
         tinted
@@ -1228,7 +1462,7 @@ mod tests {
             "lower foreground clutter missed: {lower_clutter_avg}"
         );
         assert!(
-            lower_bias_avg > 0.50,
+            lower_bias_avg > 0.45,
             "lower seam_end_bias too low: {lower_bias_avg}"
         );
     }
@@ -1391,6 +1625,211 @@ mod tests {
             assert!(ext.field.iter().all(|p| p.iter().all(|v| v.is_finite())));
             assert!(ext.seam_lut.iter().all(|p| p.iter().all(|v| v.is_finite())));
             assert!(ext.metrics.right_luma_srgb.is_finite());
+        }
+    }
+
+    #[test]
+    fn smooth_foreground_stripes_at_right_edge_do_not_barcode() {
+        let img = make_img(128, 128, |x, y| {
+            if y < 52 {
+                [3, 3, 4, 255]
+            } else if x < 24 {
+                [18, 14, 16, 255]
+            } else if y < 64 {
+                [115, 32, 30, 255]
+            } else if y < 78 {
+                [205, 210, 218, 255]
+            } else if y < 94 {
+                [238, 232, 224, 255]
+            } else if y < 108 {
+                [175, 88, 38, 255]
+            } else {
+                [12, 10, 12, 255]
+            }
+        });
+        let ext = analyze_extension(&img);
+        for row in 0..22 {
+            let c = ext.field[row * EXT_FIELD_W + 48];
+            assert!(
+                c[0] < 0.03 && c[1] < 0.03 && c[2] < 0.03,
+                "sky polluted at row {row}: {c:?}"
+            );
+        }
+        let mut max_lower_srgb = 0.0f32;
+        for row in 28..58 {
+            let l = srgb_luma_of_linear([
+                ext.field[row * EXT_FIELD_W + 48][0],
+                ext.field[row * EXT_FIELD_W + 48][1],
+                ext.field[row * EXT_FIELD_W + 48][2],
+            ]);
+            max_lower_srgb = max_lower_srgb.max(l);
+        }
+        assert!(
+            max_lower_srgb < 0.45,
+            "smooth white glove/silver trim barcoded across far-right lyrics zone: max_lower_srgb={max_lower_srgb}"
+        );
+    }
+
+    #[test]
+    fn uniform_white_studio_with_hair_and_text_at_edge_stays_clean_white() {
+        let img = make_img(128, 128, |x, y| {
+            if x >= 88 && (28..42).contains(&y) {
+                [235, 205, 55, 255]
+            } else if x >= 92 && (42..112).contains(&y) {
+                [72, 48, 36, 255]
+            } else {
+                [247, 246, 244, 255]
+            }
+        });
+        let ext = analyze_extension(&img);
+        for row in 10..56 {
+            let c = ext.field[row * EXT_FIELD_W + 48];
+            let l = srgb_luma_of_linear([c[0], c[1], c[2]]);
+            assert!(
+                l > 0.80,
+                "white studio turned muddy at row {row}: luma={l} rgb={c:?}"
+            );
+            assert!(
+                ext.seam_lut[row][1] <= 0.048,
+                "feather intruded too far inward on uniform white studio at row {row}: {}",
+                ext.seam_lut[row][1]
+            );
+        }
+        assert!(ext.metrics.right_luma_srgb > 0.82);
+    }
+
+    #[test]
+    fn asymmetric_car_left_seat_never_bleeds_to_far_right_and_wide_bump_dissolves() {
+        // Reproduces Archetype 4 (Don't Start Now): giant bright blue moon in top-left
+        // (lowering perimeter uniformity below 0.5), black night sky top-right,
+        // maroon leather car seat on LEFT edge, broad silver trim + white glove
+        // touching RIGHT edge, dark shadow at bottom.
+        let img = make_img(128, 128, |x, y| {
+            let dx = x as f32 - 14.0;
+            let dy = y as f32 - 14.0;
+            if dx * dx + dy * dy < 36.0 * 36.0 {
+                [125, 173, 203, 255]
+            } else if y < 54 {
+                [6, 6, 7, 255]
+            } else if y >= 114 {
+                if x < 92 {
+                    [210, 118, 150, 255]
+                } else {
+                    [18, 11, 12, 255]
+                }
+            } else if x < 38 {
+                if y < 76 {
+                    [64, 79, 82, 255]
+                } else {
+                    [104, 30, 22, 255]
+                }
+            } else if y < 78 {
+                [132, 140, 148, 255]
+            } else {
+                [185, 182, 185, 255]
+            }
+        });
+        let ext = analyze_extension(&img);
+        for row in 0..22 {
+            let c = ext.field[row * EXT_FIELD_W + 56];
+            assert!(
+                c[0] < 0.03 && c[1] < 0.03 && c[2] < 0.03,
+                "night sky polluted at row {row}: {c:?}"
+            );
+        }
+        for row in 28..56 {
+            let far = linear_to_srgb_rgb([
+                ext.field[row * EXT_FIELD_W + 63][0],
+                ext.field[row * EXT_FIELD_W + 63][1],
+                ext.field[row * EXT_FIELD_W + 63][2],
+            ]);
+            let mid = linear_to_srgb_rgb([
+                ext.field[row * EXT_FIELD_W + 40][0],
+                ext.field[row * EXT_FIELD_W + 40][1],
+                ext.field[row * EXT_FIELD_W + 40][2],
+            ]);
+            assert!(
+                rgb_luma(far) < 0.24,
+                "wide silver/glove foreground barcoded to far right at row {row}: srgb={far:?}"
+            );
+            assert!(
+                far[0] - far[1] < 0.06,
+                "left-edge maroon car seat bled into far-right at row {row}: srgb={far:?}"
+            );
+            assert!(
+                rgb_luma(far) <= rgb_luma(mid) + 0.02,
+                "right-border rebound at row {row}: mid={mid:?} far={far:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn underwater_pale_pool_floor_preserved_despite_dark_bottom_left_foreground() {
+        // Reproduces Archetype 2 (Ride): deep navy upper water, dark jeans in bottom-left,
+        // dark shoe bump at y=68..76% on right, smooth pale underwater pool floor at bottom-right.
+        let img = make_img(128, 128, |x, y| {
+            let t = (y as f32 / 127.0).clamp(0.0, 1.0);
+            if y < 86 {
+                let r = (24.0 + 12.0 * t) as u8;
+                let g = (54.0 + 18.0 * t) as u8;
+                let b = (99.0 + 22.0 * t) as u8;
+                [r, g, b, 255]
+            } else if x < 42 {
+                [10, 12, 48, 255]
+            } else if y < 96 && x > 92 {
+                [22, 38, 96, 255]
+            } else {
+                let ft = (y.saturating_sub(92) as f32 / 35.0).clamp(0.0, 1.0);
+                let r = (82.0 + 36.0 * ft) as u8;
+                let g = (100.0 + 30.0 * ft) as u8;
+                let b = (138.0 + 24.0 * ft) as u8;
+                [r, g, b, 255]
+            }
+        });
+        let ext = analyze_extension(&img);
+        let top_luma = srgb_luma_of_linear([
+            ext.field[10 * EXT_FIELD_W + 52][0],
+            ext.field[10 * EXT_FIELD_W + 52][1],
+            ext.field[10 * EXT_FIELD_W + 52][2],
+        ]);
+        let floor_luma = srgb_luma_of_linear([
+            ext.field[58 * EXT_FIELD_W + 52][0],
+            ext.field[58 * EXT_FIELD_W + 52][1],
+            ext.field[58 * EXT_FIELD_W + 52][2],
+        ]);
+        assert!(
+            floor_luma > top_luma + 0.14 && floor_luma > 0.36,
+            "pale pool floor collapsed into navy: top_luma={top_luma:.3} floor_luma={floor_luma:.3}"
+        );
+    }
+
+    #[test]
+    fn dim_cyan_bump_in_jet_black_void_dissolves_without_right_rebound() {
+        // Reproduces Archetype 6 (Bobby) when a faint cyan halo reaches the right cut edge.
+        let img = make_img(128, 128, |x, y| {
+            if (42..64).contains(&y) && x > 24 {
+                if x > 106 {
+                    [4, 18, 21, 255]
+                } else {
+                    [50, 210, 205, 255]
+                }
+            } else {
+                [0, 0, 0, 255]
+            }
+        });
+        let ext = analyze_extension(&img);
+        for row in 20..34 {
+            let mid = ext.field[row * EXT_FIELD_W + 36];
+            let far = ext.field[row * EXT_FIELD_W + 63];
+            let far_srgb = linear_to_srgb_rgb([far[0], far[1], far[2]]);
+            assert!(
+                far_srgb[1] < 0.035 && far_srgb[2] < 0.035,
+                "cyan haze persisted to far right at row {row}: srgb={far_srgb:?}"
+            );
+            assert!(
+                far[2] <= mid[2] + 0.0005,
+                "far-right cyan rebound at row {row}: mid={mid:?} far={far:?}"
+            );
         }
     }
 }

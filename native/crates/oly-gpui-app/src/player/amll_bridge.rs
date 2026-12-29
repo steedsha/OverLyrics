@@ -471,9 +471,9 @@ pub(crate) fn build_style_and_motion(
     .clamp(8.0, 180.0);
     let trans_gap = (m.trans_font * (0.16 + d.inner_gap).max(0.0)).clamp(0.0, 64.0);
     let light_t = polarity.lyrics_light_t.clamp(0.0, 1.0);
-    let unlit_active_alpha = d.unplayed + (0.42 - d.unplayed).max(0.0) * light_t;
-    let inactive_alpha = d.idle + (0.38 - d.idle).max(0.0) * light_t;
-    let trans_inactive_alpha = d.trans_opacity + (0.36 - d.trans_opacity).max(0.0) * light_t;
+    let unlit_active_alpha = d.unplayed + (0.64 - d.unplayed).max(0.0) * light_t;
+    let inactive_alpha = d.idle + (0.60 - d.idle).max(0.0) * light_t;
+    let trans_inactive_alpha = d.trans_opacity + (0.54 - d.trans_opacity).max(0.0) * light_t;
     let style = LyricStyle {
         font_family: d.font_family.to_string(),
         trans_font_family: d.trans_font_family.to_string(),
@@ -664,10 +664,10 @@ mod tests {
         let (style_light, _) =
             build_style_and_motion(&d, &m, Mode::Window, false, false, 18.0, false, light);
         assert_eq!(style_light.text_rgb, [0.11, 0.10, 0.12]);
-        assert!(style_light.inactive_alpha >= 0.38, "inactive={}", style_light.inactive_alpha);
-        assert!(style_light.unlit_active_alpha >= 0.42, "unlit={}", style_light.unlit_active_alpha);
+        assert!(style_light.inactive_alpha >= 0.52, "inactive={}", style_light.inactive_alpha);
+        assert!(style_light.unlit_active_alpha >= 0.56, "unlit={}", style_light.unlit_active_alpha);
         assert!(
-            style_light.trans_inactive_alpha >= 0.36,
+            style_light.trans_inactive_alpha >= 0.48,
             "trans_inactive={}",
             style_light.trans_inactive_alpha
         );
