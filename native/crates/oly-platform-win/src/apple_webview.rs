@@ -7,45 +7,60 @@
 
 #![allow(unsafe_code)]
 
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
 /// Error sentinel returned when Edge WebView2 Runtime is missing so the caller
 /// can gracefully fall back to the manual token paste dialog.
 pub const ERR_WEBVIEW2_UNAVAILABLE: &str = "WEBVIEW2_UNAVAILABLE";
 
+fn default_webview_dir() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .or_else(|| std::env::var_os("APPDATA"))
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("OverLyrics")
+        .join("webview2-apple")
+}
+
+/// Clears the persisted WebView2 Apple Music session directory at `dir`.
+pub fn clear_webview_session_at(dir: &Path) {
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// Clears the persisted WebView2 Apple Music session directory on logout so
 /// subsequent logins prompt for a fresh sign-in instead of reusing old cookies.
 pub fn clear_webview_session() {
-    if let Some(base) = std::env::var_os("LOCALAPPDATA").or_else(|| std::env::var_os("APPDATA")) {
-        let dir = std::path::PathBuf::from(base)
-            .join("OverLyrics")
-            .join("webview2-apple");
-        let _ = std::fs::remove_dir_all(dir);
-    }
+    clear_webview_session_at(&default_webview_dir());
 }
 
-/// Spawns a dedicated STA thread hosting a WebView2 login popup and returns a
-/// receiver that yields either `Ok(media_user_token)` or `Err(reason)`.
-pub fn start_apple_music_login() -> mpsc::Receiver<Result<String, String>> {
+/// Spawns a dedicated STA thread hosting a WebView2 login popup with an explicit
+/// user data directory and returns a receiver yielding `Ok(media_user_token)` or `Err(reason)`.
+pub fn start_apple_music_login_at(user_data_dir: PathBuf) -> mpsc::Receiver<Result<String, String>> {
     let (tx, rx) = mpsc::channel();
     let _ = std::thread::Builder::new()
         .name("oly-apple-login".into())
         .spawn(move || {
-            let res = run_login_window_blocking();
+            let res = run_login_window_blocking(user_data_dir);
             let _ = tx.send(res);
         });
     rx
 }
 
+/// Spawns a dedicated STA thread hosting a WebView2 login popup and returns a
+/// receiver that yields either `Ok(media_user_token)` or `Err(reason)`.
+pub fn start_apple_music_login() -> mpsc::Receiver<Result<String, String>> {
+    start_apple_music_login_at(default_webview_dir())
+}
+
 #[cfg(not(target_os = "windows"))]
-fn run_login_window_blocking() -> Result<String, String> {
+fn run_login_window_blocking(_user_data_dir: PathBuf) -> Result<String, String> {
     Err(ERR_WEBVIEW2_UNAVAILABLE.into())
 }
 
 #[cfg(target_os = "windows")]
-fn run_login_window_blocking() -> Result<String, String> {
+fn run_login_window_blocking(user_data_dir: PathBuf) -> Result<String, String> {
     use std::cell::RefCell;
-    use std::path::PathBuf;
     use std::rc::Rc;
 
     use webview2_com::Microsoft::Web::WebView2::Win32::{
@@ -276,12 +291,6 @@ fn run_login_window_blocking() -> Result<String, String> {
         let _ = SetTimer(Some(hwnd), POLL_TIMER_ID, 800, None);
     }
 
-    let user_data_dir = std::env::var_os("LOCALAPPDATA")
-        .or_else(|| std::env::var_os("APPDATA"))
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("OverLyrics")
-        .join("webview2-apple");
     let _ = std::fs::create_dir_all(&user_data_dir);
     let user_data_w = pwstr_from_str(&user_data_dir.to_string_lossy());
 

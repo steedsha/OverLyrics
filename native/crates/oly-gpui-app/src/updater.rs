@@ -608,6 +608,7 @@ fn spawn_windows_replacer(current_exe: &Path, staged_exe: &Path) -> Result<(), S
     let cur_s = escape_batch_var(&current_exe.display().to_string());
     let new_s = escape_batch_var(&staged_exe.display().to_string());
     let old_s = escape_batch_var(&backup_exe.display().to_string());
+    let logs_s = escape_batch_var(&oly_core::paths::AppPaths::global().logs_dir().display().to_string());
     let args: Vec<String> = std::env::args().skip(1).collect();
     let relaunch_args = args
         .iter()
@@ -623,6 +624,7 @@ fn spawn_windows_replacer(current_exe: &Path, staged_exe: &Path) -> Result<(), S
          set \"CUR={cur_s}\"\r\n\
          set \"NEW={new_s}\"\r\n\
          set \"OLD={old_s}\"\r\n\
+         set \"LOGS={logs_s}\"\r\n\
          for /L %%i in (1,1,60) do (\r\n\
            tasklist /FO CSV /NH /FI \"PID eq {pid}\" 2>NUL | find \"\\\"{pid}\\\"\" >NUL\r\n\
            if errorlevel 1 goto replace\r\n\
@@ -641,12 +643,12 @@ fn spawn_windows_replacer(current_exe: &Path, staged_exe: &Path) -> Result<(), S
          start \"\" \"%CUR%\" {relaunch_args}\r\n\
          goto cleanup\r\n\
          :timeout\r\n\
-         if not exist \"%LOCALAPPDATA%\\OverLyrics\\logs\" mkdir \"%LOCALAPPDATA%\\OverLyrics\\logs\" >NUL 2>&1\r\n\
-         echo updater timed out waiting for pid {pid} to exit>\"%LOCALAPPDATA%\\OverLyrics\\logs\\update-failed.txt\"\r\n\
+         if not exist \"%LOGS%\" mkdir \"%LOGS%\" >NUL 2>&1\r\n\
+         echo updater timed out waiting for pid {pid} to exit>\"%LOGS%\\update-failed.txt\"\r\n\
          goto cleanup\r\n\
          :failed\r\n\
-         if not exist \"%LOCALAPPDATA%\\OverLyrics\\logs\" mkdir \"%LOCALAPPDATA%\\OverLyrics\\logs\" >NUL 2>&1\r\n\
-         echo updater failed to replace executable>\"%LOCALAPPDATA%\\OverLyrics\\logs\\update-failed.txt\"\r\n\
+         if not exist \"%LOGS%\" mkdir \"%LOGS%\" >NUL 2>&1\r\n\
+         echo updater failed to replace executable>\"%LOGS%\\update-failed.txt\"\r\n\
          :cleanup\r\n\
          del /F /Q \"%~f0\" >NUL 2>&1\r\n"
     );
@@ -660,6 +662,57 @@ fn spawn_windows_replacer(current_exe: &Path, staged_exe: &Path) -> Result<(), S
         .spawn()
         .map_err(|e| format!("无法启动更新器({e})，请前往官网下载"))?;
     Ok(())
+}
+
+/// Schedules a clean relaunch of the current executable once this process exits
+/// (so single-instance mutex and file handles are fully released) and marks the
+/// app ready to quit.
+pub fn request_relaunch() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        let current_exe =
+            std::env::current_exe().map_err(|e| format!("无法定位当前程序路径：{e}"))?;
+        let pid = std::process::id();
+        let script_path = std::env::temp_dir().join(format!("overlyrics-relaunch-{pid}.cmd"));
+        let cur_s = escape_batch_var(&current_exe.display().to_string());
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        let relaunch_args = args
+            .iter()
+            .map(|a| escape_cmd_arg(a))
+            .collect::<Vec<_>>()
+            .join(" ");
+
+        let script = format!(
+            "@echo off\r\n\
+             chcp 65001 >NUL\r\n\
+             setlocal\r\n\
+             set \"CUR={cur_s}\"\r\n\
+             for /L %%i in (1,1,45) do (\r\n\
+               tasklist /FO CSV /NH /FI \"PID eq {pid}\" 2>NUL | find \"\\\"{pid}\\\"\" >NUL\r\n\
+               if errorlevel 1 goto launch\r\n\
+               ping -n 2 127.0.0.1 >NUL\r\n\
+             )\r\n\
+             :launch\r\n\
+             start \"\" \"%CUR%\" {relaunch_args}\r\n\
+             del /F /Q \"%~f0\" >NUL 2>&1\r\n"
+        );
+        std::fs::write(&script_path, script.as_bytes())
+            .map_err(|e| format!("无法生成重启脚本：{e}"))?;
+        std::process::Command::new("cmd")
+            .args(["/C", &script_path.display().to_string()])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("无法触发自动重启：{e}"))?;
+        global().restart_ready.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        Err("当前平台暂不支持自动重启，请手动重启应用".into())
+    }
 }
 
 #[cfg(test)]

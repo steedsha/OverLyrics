@@ -700,7 +700,9 @@ impl LyricStage {
         } else {
             input.viewport_h
         };
-        let anchor_y = anchor_h * self.style.anchor_fraction + self.style.anchor_top_pad_px;
+        // Round focal anchor to integer DIPs so settled active lyrics and small
+        // translations land on exact physical pixel rows at 1x/2x/3x DPI.
+        let anchor_y = (anchor_h * self.style.anchor_fraction + self.style.anchor_top_pad_px).round();
         let focal_top = if snap.focus_on_interlude
             && let Some(itop) = interlude_doc_top
         {

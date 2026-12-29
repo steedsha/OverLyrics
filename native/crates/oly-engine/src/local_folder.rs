@@ -162,6 +162,16 @@ impl LocalFolderScanner {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).files.len()
     }
 
+    /// Drops parsed `LyricDoc` copies while keeping the lightweight filename index intact.
+    pub fn clear_parsed_cache(&self) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.parsed_cache.capacity() > 8 {
+            st.parsed_cache = HashMap::new();
+        } else {
+            st.parsed_cache.clear();
+        }
+    }
+
     pub fn matches_for(&self, track: &Track, threshold: f64) -> Vec<LocalFolderMatch> {
         if track.title.trim().is_empty() {
             return Vec::new();

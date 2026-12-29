@@ -242,6 +242,20 @@ impl Candidate {
                     .map(|s| s * 1000.0)
             })
     }
+
+    /// Alternate localized titles supplied by multilingual providers (e.g. AMLLDB `extra.titles`).
+    pub fn alt_titles(&self) -> Vec<&str> {
+        self.extra
+            .as_ref()
+            .and_then(|e| e.get("titles"))
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
 }
 
 /// The currently playing track, as the matcher consumes it.

@@ -444,7 +444,10 @@ pub fn identity_gate(c: &Candidate, song: &Track) -> bool {
     }
     let artists = c.artist_list().unwrap_or_default();
     let want = primary_artist(song);
-    let t_ok = title_ok(&c.title, &song.title, Some(&want));
+    let t_ok = title_ok(&c.title, &song.title, Some(&want))
+        || c.alt_titles()
+            .into_iter()
+            .any(|alt| title_ok(alt, &song.title, Some(&want)));
     let a_ok = artist_ok(&artists, &want);
     if t_ok && (a_ok || (is_cross_script(&want, &artists) && duration_ok(c, song))) {
         return true;

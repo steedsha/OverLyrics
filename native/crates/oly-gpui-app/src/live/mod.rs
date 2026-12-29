@@ -25,9 +25,9 @@ use std::sync::{Arc, Mutex};
 const PLAYER_VOLUME_PS1: &str = include_str!("../../assets/PlayerVolume.ps1");
 
 /// Resolve `PlayerVolume.ps1` beside the binary first, or materialize our bundled copy
-/// under the isolated experiment data root so dev/release builds always support UIA volume.
+/// under the unified runtime path so dev/release builds always support UIA volume.
 #[cfg(windows)]
-pub fn resolve_player_volume_script(data_root: &std::path::Path) -> Option<std::path::PathBuf> {
+pub fn resolve_player_volume_script(dest: &std::path::Path) -> Option<std::path::PathBuf> {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             for rel in ["resources/PlayerVolume.ps1", "PlayerVolume.ps1"] {
@@ -38,26 +38,27 @@ pub fn resolve_player_volume_script(data_root: &std::path::Path) -> Option<std::
             }
         }
     }
-    let dir = data_root.join("resources");
-    if let Err(e) = std::fs::create_dir_all(&dir) {
-        log::warn!("player volume resources dir: {e}");
-        return None;
+    if let Some(dir) = dest.parent() {
+        if let Err(e) = std::fs::create_dir_all(dir) {
+            log::warn!("player volume runtime dir: {e}");
+            return None;
+        }
     }
-    let dest = dir.join("PlayerVolume.ps1");
-    let up_to_date = std::fs::read(&dest)
+    let up_to_date = std::fs::read(dest)
         .map(|existing| existing == PLAYER_VOLUME_PS1.as_bytes())
         .unwrap_or(false);
     if !up_to_date {
-        if let Err(e) = std::fs::write(&dest, PLAYER_VOLUME_PS1.as_bytes()) {
+        if let Err(e) = std::fs::write(dest, PLAYER_VOLUME_PS1.as_bytes()) {
             log::warn!("write PlayerVolume.ps1: {e}");
-            return dest.is_file().then_some(dest);
+            return dest.is_file().then(|| dest.to_path_buf());
         }
     }
-    Some(dest)
+    Some(dest.to_path_buf())
 }
 
 #[cfg(windows)]
 pub struct LiveSession {
+    pub paths: oly_core::paths::AppPaths,
     pub config: Arc<oly_core::config::ConfigStore>,
     pub model: LiveModel,
     pub host: crate::commands::ShellHost,
@@ -192,29 +193,28 @@ impl LiveSession {
         }
     }
     pub fn start() -> anyhow::Result<Self> {
-        let base = std::path::PathBuf::from(
-            std::env::var_os("APPDATA").ok_or_else(|| anyhow::anyhow!("APPDATA unavailable"))?,
-        );
-        anyhow::ensure!(base.is_absolute(), "APPDATA must be absolute");
-        let root = oly_core::config::DataRoot::new(base.join("OverLyrics"));
-        let config = Arc::new(oly_core::config::ConfigStore::load(&root)?);
+        let paths = oly_core::paths::AppPaths::global().clone();
+        let config = Arc::new(oly_core::config::ConfigStore::load(&paths.data_root())?);
         let service_config = config.clone();
-        let service = Arc::new(LyricsService::new(
-            root.as_path(),
-            Arc::new(move || service_config.get()),
-            Arc::new(|message| log::info!("{message}")),
-        ));
+        let service = Arc::new(
+            LyricsService::new(
+                paths.data_dir(),
+                Arc::new(move || service_config.get()),
+                Arc::new(|message| log::info!("{message}")),
+            )
+            .with_cache_dir(paths.lyrics_cache_dir()),
+        );
         service.init();
         let search = SearchWorker::start_with_config(
             service,
             Arc::new(oly_platform_win::http::NativeHttp),
             config.clone(),
         );
-        let root_bg = root.as_path().to_path_buf();
+        let ps1_dest = paths.player_volume_script();
         let _ = std::thread::Builder::new()
             .name("oly-startup-bg".into())
             .spawn(move || {
-                oly_platform_win::smtc::volume::player::init(resolve_player_volume_script(&root_bg));
+                oly_platform_win::smtc::volume::player::init(resolve_player_volume_script(&ps1_dest));
                 crate::updater::cleanup_old_binary();
             });
         crate::updater::global().start_silent_check_once();
@@ -237,7 +237,11 @@ impl LiveSession {
             .and_then(|v| v.as_f64())
             .map(|v| v.clamp(50.0, 4096.0).round() as u64)
             .unwrap_or(500);
+        let artwork = ArtworkWorker::start_with_hd(paths.cover_cache_dir());
+        let motion = MotionWorker::start(paths.motion_cache_dir(), initial_motion_cache_mb);
+        let custom_lyrics = oly_engine::custom_lyrics::CustomLyricsStore::load(paths.data_dir());
         Ok(Self {
+            paths,
             config,
             model: LiveModel::default(),
             host,
@@ -246,12 +250,9 @@ impl LiveSession {
             track: None,
             candidates: Vec::new(),
             status: "等待播放器".into(),
-            artwork: ArtworkWorker::start_with_hd(root.as_path().join("cover-cache")),
-            motion: MotionWorker::start(
-                root.as_path().join("motion-cache"),
-                initial_motion_cache_mb,
-            ),
-            custom_lyrics: oly_engine::custom_lyrics::CustomLyricsStore::load(root.as_path()),
+            artwork,
+            motion,
+            custom_lyrics,
             local_folder: oly_engine::local_folder::LocalFolderScanner::new(local_folder_dir),
             media_sessions: Vec::new(),
             pinned_media_app: None,
@@ -262,14 +263,25 @@ impl LiveSession {
 
     pub fn clear_lyrics_cache(&self) -> usize {
         self.search.clear_cache();
-        remove_dir_contents(&self.config.data_dir().join("lyrics-cache"))
+        let lyrics = remove_dir_contents(&self.paths.lyrics_cache_dir());
+        let translations = remove_dir_contents(&self.paths.translations_cache_dir());
+        lyrics + translations
+    }
+
+    /// Trims bulky transient worker caches during deep-idle/hidden states without
+    /// touching on-disk caches, user source memory, or local folder filename indices.
+    pub fn trim_idle_caches(&self) {
+        self.search.trim_idle();
+        self.local_folder.clear_parsed_cache();
+        self.artwork.trim_expired();
+        self.motion.trim_expired();
     }
 
     pub fn clear_cover_cache(&self) -> usize {
         self.artwork.clear_hd_memory();
         self.motion.clear_memory_and_cache();
-        let cover = remove_dir_contents(&self.config.data_dir().join("cover-cache"));
-        let motion = remove_dir_contents(&self.config.data_dir().join("motion-cache"));
+        let cover = remove_dir_contents(&self.paths.cover_cache_dir());
+        let motion = remove_dir_contents(&self.paths.motion_cache_dir());
         cover + motion
     }
 

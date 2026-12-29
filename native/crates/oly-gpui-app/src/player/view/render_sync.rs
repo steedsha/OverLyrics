@@ -229,15 +229,6 @@ impl PlayerView {
                         self.portrait_header_wake_ms = now_ms;
                     }
                     self.cursor_idle_ms = now_ms;
-                    self.tool.on_mode_changed(target_shape.to_mode());
-                    // Entering portrait Lyrics mode always starts in Lyrics state (1.0).
-                    self.portrait_target = 1.0;
-                    self.portrait_morph.set_position(1.0);
-                    self.portrait_morph.set_target_position(1.0);
-                    self.portrait_drag = None;
-                    self.cover_swipe_spring.set_position(0.0);
-                    self.cover_swipe_spring.set_target_position(0.0);
-                    self.sync_profile_display();
                     let from_shape = self
                         .mode_transition
                         .as_ref()
@@ -247,6 +238,23 @@ impl PlayerView {
                         })
                         .map(|t| t.to_shape)
                         .unwrap_or(cur_logical);
+                    let captured_portrait_morph =
+                        if from_shape == crate::player::transition::WindowShape::Lyrics {
+                            self.portrait_morph.position().clamp(0.0, 1.0) as f32
+                        } else {
+                            1.0
+                        };
+                    self.tool.on_mode_changed(target_shape.to_mode());
+                    if target_shape == crate::player::transition::WindowShape::Lyrics {
+                        // Entering portrait Lyrics mode always starts in Lyrics state (1.0).
+                        self.portrait_target = 1.0;
+                        self.portrait_morph.set_position(1.0);
+                        self.portrait_morph.set_target_position(1.0);
+                    }
+                    self.portrait_drag = None;
+                    self.cover_swipe_spring.set_position(0.0);
+                    self.cover_swipe_spring.set_target_position(0.0);
+                    self.sync_profile_display();
                     let target_area = if target_shape == crate::player::transition::WindowShape::Fullscreen {
                         screen_area.or(work_area)
                     } else {
@@ -262,12 +270,14 @@ impl PlayerView {
                         self.geometry_memory.compact_origin,
                         self.geometry_memory.lyrics_size,
                     );
-                    self.mode_transition = Some(crate::player::transition::ModeTransition::new(
+                    let mut tr = crate::player::transition::ModeTransition::new(
                         from_shape,
                         target_shape,
                         cur_rect,
                         target_rect,
-                    ));
+                    );
+                    tr.start_portrait_morph = captured_portrait_morph;
+                    self.mode_transition = Some(tr);
                 }
             }
         }
@@ -286,11 +296,35 @@ impl PlayerView {
         let mut chrome_alpha = 1.0_f32;
         let step_now = self.now_ms();
         let mut render_fullscreen = window.is_fullscreen();
+        // Release native aspect lock before stepping any mode morph or entering wallpaper/fullscreen
+        // so WM_WINDOWPOSCHANGING / WM_GETMINMAXINFO never clamp transition bounds.
+        if self.aspect_resize_lock.is_some()
+            && (self.mode_transition.is_some()
+                || self.pending_mode.is_some()
+                || self.wp.active
+                || render_fullscreen)
+        {
+            if let Some(hwnd) = self
+                .main_hwnd
+                .or_else(|| oly_ui::win32_window::hwnd_from_window(window))
+            {
+                self.aspect_resize_lock = None;
+                oly_ui::win32_window::set_aspect_resize_lock(hwnd, None, window.scale_factor());
+            }
+        }
+        self.active_compact_morph = None;
         if let Some(tr) = self.mode_transition.as_mut() {
             let step = tr.step(step_now, window.is_fullscreen());
             render_mode = step.render_mode;
             content_alpha = step.content_alpha;
             chrome_alpha = step.chrome_alpha;
+            self.active_compact_morph = step.compact_progress.map(|(p, t)| CompactMorph {
+                from: tr.from_shape,
+                to: tr.to_shape,
+                p,
+                t,
+                start_portrait_morph: tr.start_portrait_morph,
+            });
             render_fullscreen = if step.finished {
                 tr.to_shape == crate::player::transition::WindowShape::Fullscreen
             } else {
@@ -308,8 +342,13 @@ impl PlayerView {
             if step.finished {
                 let landed_lyrics = tr.to_shape == crate::player::transition::WindowShape::Lyrics;
                 self.mode_transition = None;
+                self.active_compact_morph = None;
                 if landed_lyrics {
                     self.chrome_wake_ms = -10_000.0;
+                } else {
+                    self.portrait_target = 1.0;
+                    self.portrait_morph.set_position(1.0);
+                    self.portrait_morph.set_target_position(1.0);
                 }
             }
         }
@@ -338,10 +377,29 @@ impl PlayerView {
             if self.pending_lyrics_size_reset {
                 self.pending_lyrics_size_reset = false;
                 if self.tool.mode() == Some(Mode::Lyrics) && self.mode_transition.is_none() {
-                    window.resize(gpui::size(
-                        px(crate::player::transition::MINI_WIDTH),
-                        px(crate::player::transition::LYRICS_HEIGHT),
-                    ));
+                    let wb = window.bounds();
+                    let cur = crate::player::transition::RectF::new(
+                        f32::from(wb.origin.x),
+                        f32::from(wb.origin.y),
+                        f32::from(wb.size.width),
+                        f32::from(wb.size.height),
+                    );
+                    let target = crate::player::transition::RectF::new(
+                        cur.x,
+                        cur.y,
+                        crate::player::transition::MINI_WIDTH,
+                        crate::player::transition::LYRICS_HEIGHT,
+                    );
+                    if (cur.w - target.w).abs() > 1.0 || (cur.h - target.h).abs() > 1.0 {
+                        let mut tr = crate::player::transition::ModeTransition::new(
+                            crate::player::transition::WindowShape::Lyrics,
+                            crate::player::transition::WindowShape::Lyrics,
+                            cur,
+                            target,
+                        );
+                        tr.morph_ms = 280.0;
+                        self.mode_transition = Some(tr);
+                    }
                 }
             }
             let allow_resize = self.tool.mode() != Some(Mode::Mini);
@@ -350,7 +408,11 @@ impl PlayerView {
             }
             let sf = window.scale_factor();
             let sf_key = (sf * 100.0).round() as u32;
-            let want_aspect_mode = if self.cfg.capture_rgba.is_none() && self.cfg.scenario.is_none() {
+            let want_aspect_mode = if self.mode_transition.is_none()
+                && self.pending_mode.is_none()
+                && self.cfg.capture_rgba.is_none()
+                && self.cfg.scenario.is_none()
+            {
                 match self.tool.mode() {
                     Some(Mode::Album) => Some((Mode::Album, sf_key)),
                     Some(Mode::Lyrics) => Some((Mode::Lyrics, sf_key)),
@@ -363,8 +425,8 @@ impl PlayerView {
                 .main_hwnd
                 .or_else(|| oly_ui::win32_window::hwnd_from_window(window))
             {
-                // Keep native WM_SIZING aspect lock in sync with Album / Lyrics mode so single-edge
-                // drags grow/shrink smoothly within min/max bounds without fighting Windows' resize loop.
+                // Keep native aspect lock in sync with settled Album / Lyrics mode so drags and
+                // Windows snap/arrange heuristics can never collapse or stretch the portrait frame.
                 if self.aspect_resize_lock != want_aspect_mode {
                     self.aspect_resize_lock = want_aspect_mode;
                     let lock = want_aspect_mode.map(|(m, _)| match m {
@@ -382,6 +444,48 @@ impl PlayerView {
                     oly_ui::win32_window::set_aspect_resize_lock(hwnd, lock, sf);
                 }
             }
+            if matches!(self.tool.mode(), Some(Mode::Lyrics | Mode::Album))
+                && self.mode_transition.is_none()
+                && self.pending_mode.is_none()
+                && self.cfg.capture_rgba.is_none()
+                && self.cfg.scenario.is_none()
+                && !oly_ui::win32_window::is_left_mouse_down()
+            {
+                let vp = window.viewport_size();
+                let vw = f32::from(vp.width);
+                let vh = f32::from(vp.height);
+                let (aspect, min_w, mut max_w) = match self.tool.mode() {
+                    Some(Mode::Album) => (
+                        1.0_f32,
+                        crate::player::transition::ALBUM_MIN_SIZE,
+                        crate::player::transition::ALBUM_MAX_SIZE,
+                    ),
+                    _ => (
+                        crate::player::transition::LYRICS_ASPECT,
+                        crate::player::transition::LYRICS_MIN_WIDTH,
+                        crate::player::transition::LYRICS_MAX_WIDTH,
+                    ),
+                };
+                if let Some(hwnd) = self
+                    .main_hwnd
+                    .or_else(|| oly_ui::win32_window::hwnd_from_window(window))
+                {
+                    if let Some((_, (wl, wt, wr, wb))) =
+                        oly_ui::win32_window::window_monitor_work_rect_physical(hwnd)
+                    {
+                        let sf_safe = sf.max(0.5);
+                        let work_w = ((wr - wl).max(200) as f32) / sf_safe;
+                        let work_h = ((wb - wt).max(200) as f32) / sf_safe;
+                        let cap = (work_w * 0.92).min(work_h * 0.92 * aspect);
+                        max_w = max_w.min(cap).max(min_w);
+                    }
+                }
+                let target_w = vw.clamp(min_w, max_w).round();
+                let target_h = (target_w / aspect).round();
+                if (vw - target_w).abs() > 2.5 || (vh - target_h).abs() > 2.5 {
+                    window.resize(gpui::size(px(target_w), px(target_h)));
+                }
+            }
             if self.tool.mode() == Some(Mode::Lyrics)
                 && self.mode_transition.is_none()
                 && self.pending_mode.is_none()
@@ -390,13 +494,15 @@ impl PlayerView {
             {
                 let vp = window.viewport_size();
                 let clamped = crate::player::transition::clamp_lyrics_size(f32::from(vp.width));
-                let saved = self.geometry_memory.lyrics_size.unwrap_or((
-                    crate::player::transition::MINI_WIDTH,
-                    crate::player::transition::LYRICS_HEIGHT,
-                ));
-                if (clamped.0 - saved.0).abs() >= 2.0 {
-                    self.geometry_memory.lyrics_size = Some(clamped);
-                    self.pending_lyrics_size_save = Some((clamped, step_now + 450.0));
+                if (f32::from(vp.height) - clamped.1).abs() <= 4.0 {
+                    let saved = self.geometry_memory.lyrics_size.unwrap_or((
+                        crate::player::transition::MINI_WIDTH,
+                        crate::player::transition::LYRICS_HEIGHT,
+                    ));
+                    if (clamped.0 - saved.0).abs() >= 2.0 {
+                        self.geometry_memory.lyrics_size = Some(clamped);
+                        self.pending_lyrics_size_save = Some((clamped, step_now + 450.0));
+                    }
                 }
             }
             if let Some(((lw, lh), due)) = self.pending_lyrics_size_save {
@@ -413,14 +519,46 @@ impl PlayerView {
                 }
             }
             if self.tool.mode() == Some(Mode::Window)
+                && self.mode_transition.is_none()
+                && self.pending_mode.is_none()
                 && self.cfg.capture_rgba.is_none()
                 && self.cfg.scenario.is_none()
+                && !oly_ui::win32_window::is_left_mouse_down()
             {
                 let vp = window.viewport_size();
                 let vw = f32::from(vp.width);
                 let vh = f32::from(vp.height);
-                if vw < 760.0 || vh < 500.0 {
+                if vw < 758.0 || vh < 498.0 {
                     window.resize(gpui::size(px(vw.max(760.0)), px(vh.max(500.0))));
+                }
+            }
+        }
+        if self.settings_host.is_none() {
+            let sf = window.scale_factor();
+            let sf_key = (sf * 100.0).round() as u32;
+            let want_min_track = if !self.wp.active
+                && !window.is_fullscreen()
+                && self.cfg.capture_rgba.is_none()
+                && self.cfg.scenario.is_none()
+                && self.tool.mode() == Some(Mode::Window)
+                && self.mode_transition.is_none()
+                && self.pending_mode.is_none()
+            {
+                Some(sf_key)
+            } else {
+                None
+            };
+            if self.window_min_track_lock != want_min_track {
+                if let Some(hwnd) = self
+                    .main_hwnd
+                    .or_else(|| oly_ui::win32_window::hwnd_from_window(window))
+                {
+                    self.window_min_track_lock = want_min_track;
+                    oly_ui::win32_window::set_min_track_size(
+                        hwnd,
+                        want_min_track.map(|_| (760.0, 500.0)),
+                        sf,
+                    );
                 }
             }
         }
@@ -444,14 +582,30 @@ impl PlayerView {
         } else {
             (now - self.last_ms).clamp(0.0, 250.0)
         };
+        if self.settings.open
+            || self.settings_host.is_some()
+            || self.frames == 0
+            || self.frames % 120 == 0
+        {
+            let displays = cx.displays();
+            if self.settings_host.is_none() {
+                self.settings.display_count = displays.len().max(1);
+            }
+            self.settings.max_display_hz = displays
+                .into_iter()
+                .filter_map(|d| d.refresh_interval())
+                .chain(window.refresh_interval(cx))
+                .filter_map(|iv| {
+                    let secs = iv.as_secs_f64();
+                    (secs.is_finite() && secs > 0.0).then(|| (1.0 / secs).round() as u32)
+                })
+                .max();
+        }
         if self.settings_host.is_none() {
             self.settings.has_local_lyrics = self
                 .live
                 .as_ref()
                 .is_some_and(|l| l.custom_lyrics.has_any() || l.local_folder.has_any());
-            if self.settings.open || self.frames == 0 || self.frames % 120 == 0 {
-                self.settings.display_count = cx.displays().len().max(1);
-            }
             let cur_wp_disp_val = self.settings.value(oly_core::config::keys::WINDOW_WALLPAPER_DISPLAY);
             let cur_wp_disp = cur_wp_disp_val.as_str().unwrap_or("primary");
             if !self.wp.last_display.is_empty()

@@ -1,10 +1,15 @@
 use super::*;
+use crate::player::ui_v2::more_menu::{paint_brand_app_icon, source_brand_visual};
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn paint_page_rows(
     window: &mut gpui::Window,
+    cx: &gpui::App,
     p: &Presentation,
     rows: &[(usize, Item, Box4)],
+    is_about_page: bool,
+    clip_top: f32,
+    clip_bot: f32,
     dx: f32,
     dy: f32,
     opacity: f32,
@@ -13,6 +18,19 @@ pub(super) fn paint_page_rows(
 ) {
     use crate::player::chrome;
     let color = |a| chrome::text(a * opacity);
+    if is_about_page {
+        if let Some((_, _, first)) = rows.first() {
+            let hero = Box4::new(
+                first.x + dx - 2.0,
+                first.y + dy - 24.0 - Settings::ABOUT_HERO_H + 4.0,
+                first.w + 4.0,
+                62.0,
+            );
+            if hero.bottom() >= clip_top - 4.0 && hero.y <= clip_bot + 4.0 {
+                paint_about_hero_card(window, cx, hero, p.about_icon, p.accent_hex, opacity);
+            }
+        }
+    }
     let mut section_starts: Vec<usize> = Vec::new();
     let mut has_sources = false;
     let mut has_sync = false;
@@ -58,96 +76,87 @@ pub(super) fn paint_page_rows(
         let (_, _, last) = &rows[end - 1];
         let header = if first_item.key.starts_with("lyrics.enabledSources.") {
             Some("歌词来源")
-        } else if first_item.key == ACTIVE_PLAYER_OFFSET_KEY || first_item.key == CUSTOM_PLAYER_OFFSET_KEY {
-            Some("存储与重置")
+        } else if first_item.key == "lyrics.playerSyncOffsets.apple"
+            || first_item.key == ACTIVE_PLAYER_OFFSET_KEY
+            || first_item.key == CUSTOM_PLAYER_OFFSET_KEY
+        {
+            Some("播放器同步")
         } else if matches!(first_item.key, "lyrics.artistAliases" | "lyrics.addArtistAlias") {
             Some("歌手名映射")
         } else {
             Settings::section_label(first_item.key)
         };
-        if let Some(title) = header {
-            chrome::paint_text(
-                window,
-                title,
-                first.x + dx + 6.0,
-                first.y + dy - 20.5,
-                12.0,
-                650.0,
-                color(0.78),
-            );
-        }
         let group_box = Box4::new(
             first.x + dx - 2.0,
             first.y + dy - 3.0,
             first.w + 4.0,
             (last.bottom() - first.y) + 6.0,
         );
-        if chrome::is_light_theme() {
-            chrome::fill_round(
-                window,
-                group_box.x,
-                group_box.y,
-                group_box.w,
-                group_box.h,
-                12.0,
-                gpui::Hsla::from(gpui::rgb(0xFF_FF_FF)).opacity(0.56 * opacity),
-            );
-            chrome::stroke_round(
-                window,
-                group_box.x,
-                group_box.y,
-                group_box.w,
-                group_box.h,
-                12.0,
-                0.75,
-                gpui::Hsla::from(gpui::rgb(0x0F_17_2A)).opacity(0.08 * opacity),
-            );
-        } else if chrome::is_clear_glass() {
-            chrome::fill_round(
-                window,
-                group_box.x,
-                group_box.y,
-                group_box.w,
-                group_box.h,
-                12.0,
-                gpui::Hsla::from(gpui::rgb(0xFF_FF_FF)).opacity(0.05 * opacity),
-            );
-            chrome::stroke_round(
-                window,
-                group_box.x,
-                group_box.y,
-                group_box.w,
-                group_box.h,
-                12.0,
-                0.75,
-                gpui::Hsla::from(gpui::rgb(0xFF_FF_FF)).opacity(0.11 * opacity),
-            );
-        } else {
-            chrome::fill_round(
-                window,
-                group_box.x,
-                group_box.y,
-                group_box.w,
-                group_box.h,
-                12.0,
-                gpui::Hsla::from(gpui::rgb(0xFF_FF_FF)).opacity(0.055 * opacity),
-            );
-            chrome::stroke_round(
-                window,
-                group_box.x,
-                group_box.y,
-                group_box.w,
-                group_box.h,
-                12.0,
-                0.75,
-                gpui::Hsla::from(gpui::rgb(0xFF_FF_FF)).opacity(0.095 * opacity),
-            );
+        if group_box.bottom() < clip_top - 26.0 || group_box.y > clip_bot + 26.0 {
+            continue;
         }
+        if let Some(title) = header {
+            let title_y = first.y + dy - 20.5;
+            if title_y + 18.0 >= clip_top && title_y <= clip_bot {
+                chrome::paint_text(
+                    window,
+                    title,
+                    first.x + dx + 6.0,
+                    title_y,
+                    12.0,
+                    650.0,
+                    color(0.78),
+                );
+            }
+        }
+        paint_section_card_shell(window, group_box, opacity);
+    }
+    // Paint a single restrained vertical guide rail beside indented dependent sub-items
+    // (beat-follow 5 sliders and HDR peak boost) without nested box-in-box clutter.
+    let mut sub_idx = 0;
+    while sub_idx < rows.len() {
+        if Settings::is_sub_item(rows[sub_idx].1.key) {
+            let run_start = sub_idx;
+            while sub_idx + 1 < rows.len() && Settings::is_sub_item(rows[sub_idx + 1].1.key) {
+                sub_idx += 1;
+            }
+            let first = &rows[run_start].2;
+            let last = &rows[sub_idx].2;
+            let rail_y = first.y + dy + 6.0;
+            let rail_h = ((last.bottom() - first.y) - 12.0).max(8.0);
+            if rail_y + rail_h >= clip_top && rail_y <= clip_bot {
+                let rail_a = if chrome::is_light_theme() { 0.48 } else { 0.56 };
+                chrome::fill_round(
+                    window,
+                    first.x + dx + 13.0,
+                    rail_y,
+                    2.0,
+                    rail_h,
+                    1.0,
+                    chrome::accent_rgb(p.accent_hex, rail_a * opacity),
+                );
+            }
+        }
+        sub_idx += 1;
     }
     for (row_pos, (i, item, raw_row)) in rows.iter().enumerate() {
         let row = Box4::new(raw_row.x + dx, raw_row.y + dy, raw_row.w, raw_row.h);
+        if row.bottom() < clip_top - 6.0 || row.y > clip_bot + 6.0 {
+            continue;
+        }
+        let is_sub = Settings::is_sub_item(item.key);
         if row_pos > 0 && !section_starts.contains(&row_pos) {
-            chrome::fill_round(window, row.x + 8.0, row.y - 2.0, row.w - 16.0, 0.75, 0.35, color(0.065));
+            let div_l = if is_sub { 24.0 } else { 8.0 };
+            let div_r = if is_sub { 10.0 } else { 8.0 };
+            chrome::fill_round(
+                window,
+                row.x + div_l,
+                row.y - 2.0,
+                (row.w - div_l - div_r).max(20.0),
+                0.75,
+                0.35,
+                color(0.065),
+            );
         }
         let value = &p.values[item.key];
         match item.control {
@@ -160,15 +169,17 @@ pub(super) fn paint_page_rows(
                 } else {
                     std::borrow::Cow::Borrowed(item.label)
                 };
+                let label_left = if is_sub { row.x + 24.0 } else { row.x + 8.0 };
+                let val_right = if is_sub { row.right() - 10.0 } else { row.right() - 8.0 };
                 let slider_top_cy = row.y + 11.0;
                 chrome::paint_text_vcentred(
                     window,
                     &label,
-                    row.x + 8.,
+                    label_left,
                     slider_top_cy,
-                    12.5,
+                    if is_sub { 12.0 } else { 12.5 },
                     500.,
-                    color(0.82),
+                    color(if is_sub { 0.78 } else { 0.84 }),
                 );
                 let v = value.as_f64().unwrap_or(min);
                 let text = if item.key.starts_with("lyrics.playerSyncOffsets.") {
@@ -211,6 +222,7 @@ pub(super) fn paint_page_rows(
                         | "beatFlashStrength"
                         | "beatWobbleThreshold"
                         | "beatWobbleStrength"
+                        | "hdrPeakBoost"
                 ) {
                     format!("{v:.2}x")
                 } else if max <= 4. {
@@ -222,17 +234,18 @@ pub(super) fn paint_page_rows(
                 chrome::paint_text_vcentred(
                     window,
                     &text,
-                    (row.right() - 8. - vw).max(row.x + 120.),
+                    (val_right - vw).max(label_left + 110.),
                     slider_top_cy,
                     12.,
                     550.,
                     color(0.9),
                 );
+                let (tx, ty, tw) = Settings::slider_track_geom(*item, row);
                 chrome::paint_slider(
                     window,
-                    row.x + 16.,
-                    row.y + 34.,
-                    (row.w - 32.).max(20.),
+                    tx,
+                    ty,
+                    tw,
                     ((v - min) / (max - min)) as f32,
                     chrome::accent_rgb(p.accent_hex, 0.9 * opacity),
                     color(0.18),
@@ -254,7 +267,7 @@ pub(super) fn paint_page_rows(
                         slider_top_cy,
                         12.5,
                         500.,
-                        color(0.82),
+                        color(0.84),
                     );
                     let iv = v.round() as i64;
                     let text = if iv == 0 {
@@ -272,11 +285,12 @@ pub(super) fn paint_page_rows(
                         550.,
                         color(0.9),
                     );
+                    let (tx, ty, tw) = Settings::slider_track_geom(*item, row);
                     chrome::paint_slider(
                         window,
-                        row.x + 16.,
-                        row.y + 34.,
-                        (row.w - 32.).max(20.),
+                        tx,
+                        ty,
+                        tw,
                         ((*v - (-2000.0)) / 4000.0) as f32,
                         chrome::accent_rgb(p.accent_hex, 0.9 * opacity),
                         color(0.18),
@@ -305,15 +319,36 @@ pub(super) fn paint_page_rows(
                 };
                 let grip_x = track.x - 24.0;
                 let label_right = if is_source_row { grip_x - 10.0 } else { track.x - 8.0 };
-                let label_w = (label_right - draw_row.x - 8.0).max(40.0);
+                let source_brand = is_source_row
+                    .then(|| item.key.strip_prefix("lyrics.enabledSources."))
+                    .flatten()
+                    .and_then(source_brand_visual);
+                let label_x = if let Some((top_rgb, bot_rgb, icon)) = source_brand {
+                    let icon_sz = 22.0_f32;
+                    paint_brand_app_icon(
+                        window,
+                        cx,
+                        draw_row.x + 8.0,
+                        draw_row.centre().1 - icon_sz * 0.5,
+                        icon_sz,
+                        top_rgb,
+                        bot_rgb,
+                        icon,
+                        opacity,
+                    );
+                    draw_row.x + 8.0 + icon_sz + 10.0
+                } else {
+                    draw_row.x + 8.0
+                };
+                let label_w = (label_right - label_x).max(40.0);
                 chrome::paint_text_fitted_vcentred(
                     window,
                     item.label,
-                    draw_row.x + 8.,
+                    label_x,
                     draw_row.centre().1,
                     label_w,
                     12.5,
-                    500.,
+                    500.0,
                     color(0.84),
                 );
                 if is_source_row {
@@ -391,6 +426,19 @@ pub(super) fn paint_page_rows(
                 );
             }
             Control::Segmented(options) => {
+                if Settings::is_visual_card_key(item.key) {
+                    paint_visual_card_row(
+                        window,
+                        row,
+                        *item,
+                        options,
+                        value.as_str(),
+                        choice_feedback(*i as u8),
+                        p.accent_hex,
+                        opacity,
+                    );
+                    continue;
+                }
                 let count = options.len().max(1);
                 let fallback_track = Settings::segmented_track_rect(*raw_row, count);
                 let seg = p.segmented.get(item.key);
@@ -483,23 +531,27 @@ pub(super) fn paint_page_rows(
                     row.centre().1,
                     label_w,
                     12.5,
-                    500.,
+                    500.0,
                     color(0.84),
                 );
-                let label = options
-                    .iter()
-                    .find(|(k, _)| Some(*k) == value.as_str())
-                    .map(|(_, v)| *v)
-                    .or_else(|| {
-                        if item.key == "lyrics.aiModel" {
-                            value
-                                .as_str()
-                                .and_then(|cur| p.custom_models.iter().find(|m| m.as_str() == cur).map(String::as_str))
-                        } else {
-                            None
-                        }
-                    })
-                    .unwrap_or("默认");
+                let label = if item.key == "maxFps" {
+                    p.max_fps_label.as_str()
+                } else {
+                    options
+                        .iter()
+                        .find(|(k, _)| Some(*k) == value.as_str())
+                        .map(|(_, v)| *v)
+                        .or_else(|| {
+                            if item.key == "lyrics.aiModel" {
+                                value
+                                    .as_str()
+                                    .and_then(|cur| p.custom_models.iter().find(|m| m.as_str() == cur).map(String::as_str))
+                            } else {
+                                None
+                            }
+                        })
+                        .unwrap_or("默认")
+                };
                 let is_open = p.dropdown.as_ref().is_some_and(|d| d.row_index == *i);
                 chrome::paint_choice_pill_state(
                     window,
@@ -540,7 +592,30 @@ pub(super) fn paint_page_rows(
                     (chrome::measure(window, btn_text, 12.0, 580.0).0 + 24.0).clamp(64.0, 184.0)
                 };
                 let btn = Box4::new(row.right() - 8.0 - btn_w, row.y + (row.h - 28.0) * 0.5, btn_w, 28.0);
-                let label_w = (btn.x - row.x - 16.0).max(40.0);
+                let action_brand = matches!(
+                    item.key,
+                    "action.appleMusicLogin" | "action.appleMusicLogout"
+                )
+                .then(|| source_brand_visual("applemusic"))
+                .flatten();
+                let label_x = if let Some((top_rgb, bot_rgb, icon)) = action_brand {
+                    let icon_sz = 22.0_f32;
+                    paint_brand_app_icon(
+                        window,
+                        cx,
+                        row.x + 8.0,
+                        row.centre().1 - icon_sz * 0.5,
+                        icon_sz,
+                        top_rgb,
+                        bot_rgb,
+                        icon,
+                        opacity,
+                    );
+                    row.x + 8.0 + icon_sz + 10.0
+                } else {
+                    row.x + 8.0
+                };
+                let label_w = (btn.x - label_x - 8.0).max(40.0);
                 let dynamic_row_label: Option<String> = match item.key {
                     "action.appleMusicLogin" => {
                         if oly_engine::apple_music::is_expired() {
@@ -558,15 +633,29 @@ pub(super) fn paint_page_rows(
                     _ => None,
                 };
                 let row_label = dynamic_row_label.as_deref().unwrap_or(item.label);
-                chrome::paint_text_fitted_vcentred(
+                let dynamic_sub: Option<String> = if item.key == "action.pickCustomLyricsDir" {
+                    if p.custom_lyrics_dir.is_empty() {
+                        Some("未设置目录 · 设置后自动扫描本地歌词".into())
+                    } else {
+                        Some(format!("{} · 右键清空目录", p.custom_lyrics_dir))
+                    }
+                } else if item.key == "action.pickDataDir" {
+                    if p.data_dir_is_custom {
+                        Some(format!("{} · 右键恢复默认并重启", p.data_dir_summary))
+                    } else {
+                        Some(format!("{} · 切换后自动迁移并重启", p.data_dir_summary))
+                    }
+                } else {
+                    None
+                };
+                paint_row_label_with_sub(
                     window,
                     row_label,
-                    row.x + 8.,
+                    dynamic_sub.as_deref(),
+                    label_x,
                     row.centre().1,
                     label_w,
-                    12.5,
-                    500.,
-                    color(0.84),
+                    opacity,
                 );
                 chrome::paint_glass_button(
                     window,
@@ -823,7 +912,28 @@ pub(super) fn paint_page_rows(
             let grip_h = 1.5 * scale;
             let grip_gap = 4.2 * scale;
             let grip_x = track.x - 24.0 * scale;
-            let label_x = base_row.x + 8.0 - expand_x * 0.35;
+            let base_label_x = base_row.x + 8.0 - expand_x * 0.35;
+            let label_x = if let Some((top_rgb, bot_rgb, icon)) = item
+                .key
+                .strip_prefix("lyrics.enabledSources.")
+                .and_then(source_brand_visual)
+            {
+                let icon_sz = 22.0 * scale;
+                paint_brand_app_icon(
+                    window,
+                    cx,
+                    base_label_x,
+                    base_row.centre().1 - icon_sz * 0.5,
+                    icon_sz,
+                    top_rgb,
+                    bot_rgb,
+                    icon,
+                    opacity,
+                );
+                base_label_x + icon_sz + 10.0 * scale
+            } else {
+                base_label_x
+            };
             let label_w = (grip_x - 10.0 - label_x).max(40.0);
             chrome::paint_text_fitted_vcentred(
                 window,
@@ -884,5 +994,335 @@ pub(super) fn paint_page_rows(
             );
             chrome::paint_pseudo3d_tilt_sheen(window, sw_box, sw_box.h * 0.5, sf.pull, opacity);
         }
+    }
+}
+
+fn paint_section_card_shell(window: &mut gpui::Window, group_box: Box4, opacity: f32) {
+    use crate::player::chrome;
+    if chrome::is_light_theme() {
+        chrome::fill_round(
+            window,
+            group_box.x,
+            group_box.y,
+            group_box.w,
+            group_box.h,
+            12.0,
+            gpui::Hsla::from(gpui::rgb(0xFF_FF_FF)).opacity(0.78 * opacity),
+        );
+        chrome::stroke_round(
+            window,
+            group_box.x,
+            group_box.y,
+            group_box.w,
+            group_box.h,
+            12.0,
+            0.75,
+            gpui::Hsla::from(gpui::rgb(0x0F_17_2A)).opacity(0.095 * opacity),
+        );
+    } else if chrome::is_clear_glass() {
+        chrome::fill_round(
+            window,
+            group_box.x,
+            group_box.y,
+            group_box.w,
+            group_box.h,
+            12.0,
+            gpui::Hsla::from(gpui::rgb(0xFF_FF_FF)).opacity(0.08 * opacity),
+        );
+        chrome::stroke_round(
+            window,
+            group_box.x,
+            group_box.y,
+            group_box.w,
+            group_box.h,
+            12.0,
+            0.75,
+            gpui::Hsla::from(gpui::rgb(0xFF_FF_FF)).opacity(0.17 * opacity),
+        );
+    } else {
+        chrome::fill_round(
+            window,
+            group_box.x,
+            group_box.y,
+            group_box.w,
+            group_box.h,
+            12.0,
+            gpui::Hsla::from(gpui::rgb(0xFF_FF_FF)).opacity(0.055 * opacity),
+        );
+        chrome::stroke_round(
+            window,
+            group_box.x,
+            group_box.y,
+            group_box.w,
+            group_box.h,
+            12.0,
+            0.75,
+            gpui::Hsla::from(gpui::rgb(0xFF_FF_FF)).opacity(0.095 * opacity),
+        );
+    }
+}
+
+fn paint_row_label_with_sub(
+    window: &mut gpui::Window,
+    label: &str,
+    sub: Option<&str>,
+    x: f32,
+    cy: f32,
+    max_w: f32,
+    opacity: f32,
+) {
+    use crate::player::chrome;
+    if let Some(sub_text) = sub {
+        chrome::paint_text_fitted_vcentred(
+            window,
+            label,
+            x,
+            cy - 7.5,
+            max_w,
+            12.5,
+            500.0,
+            chrome::text(0.86 * opacity),
+        );
+        chrome::paint_text_fitted_vcentred(
+            window,
+            sub_text,
+            x,
+            cy + 8.5,
+            max_w,
+            10.5,
+            450.0,
+            chrome::text(0.48 * opacity),
+        );
+    } else {
+        chrome::paint_text_fitted_vcentred(
+            window,
+            label,
+            x,
+            cy,
+            max_w,
+            12.5,
+            500.0,
+            chrome::text(0.84 * opacity),
+        );
+    }
+}
+
+fn paint_about_hero_card(
+    window: &mut gpui::Window,
+    cx: &gpui::App,
+    hero: Box4,
+    about_icon: Option<gpui::CustomSurfaceHandle>,
+    accent_hex: u32,
+    opacity: f32,
+) {
+    use crate::player::chrome;
+    use gpui::{BorderStyle, Corners, Edges, Hsla, bounds, linear_color_stop, linear_gradient, point, px, quad, rgb, size};
+
+    paint_section_card_shell(window, hero, opacity);
+    let icon_sz = 40.0_f32;
+    let ix = hero.x + 14.0;
+    let iy = hero.centre().1 - icon_sz * 0.5;
+    if let Some(handle) = about_icon {
+        let icon_bounds = bounds(point(px(ix), px(iy)), size(px(icon_sz), px(icon_sz)));
+        if opacity < 0.995 {
+            window.paint_custom_surface_rounded_opacity(icon_bounds, px(0.0), handle, opacity);
+        } else {
+            window.paint_custom_surface_rounded(icon_bounds, px(0.0), handle);
+        }
+    } else {
+        window.paint_quad(quad(
+            bounds(point(px(ix), px(iy)), size(px(icon_sz), px(icon_sz))),
+            Corners::all(px(10.0)),
+            linear_gradient(
+                135.0,
+                linear_color_stop(Hsla::from(rgb(0x38_BD_F8)).opacity(opacity), 0.0),
+                linear_color_stop(Hsla::from(rgb(0x4F_46_E5)).opacity(opacity), 1.0),
+            ),
+            Edges::all(px(0.8)),
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.28 * opacity),
+            BorderStyle::Solid,
+        ));
+        crate::player::icons::paint(
+            window,
+            cx,
+            crate::player::icons::Icon::MusicNote,
+            Box4::new(ix + 10.0, iy + 10.0, 20.0, 20.0),
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.96 * opacity),
+        );
+    }
+    let tx = ix + icon_sz + 14.0;
+    let title_y = hero.centre().1;
+    chrome::paint_text_vcentred(
+        window,
+        "OverLyrics",
+        tx,
+        title_y,
+        16.0,
+        700.0,
+        chrome::text(0.95 * opacity),
+    );
+    let title_w = chrome::measure(window, "OverLyrics", 16.0, 700.0).0;
+    let ver = concat!("v", env!("CARGO_PKG_VERSION"));
+    let ver_w = chrome::measure(window, ver, 10.5, 600.0).0 + 12.0;
+    let badge = Box4::new(tx + title_w + 8.0, title_y - 9.0, ver_w, 18.0);
+    let fill_a = if chrome::is_light_theme() { 0.13 } else { 0.20 };
+    chrome::fill_round(
+        window,
+        badge.x,
+        badge.y,
+        badge.w,
+        badge.h,
+        6.0,
+        chrome::accent_rgb(accent_hex, fill_a * opacity),
+    );
+    chrome::stroke_round(
+        window,
+        badge.x,
+        badge.y,
+        badge.w,
+        badge.h,
+        6.0,
+        0.75,
+        chrome::accent_rgb(accent_hex, 0.36 * opacity),
+    );
+    chrome::paint_text_box_centred(
+        window,
+        ver,
+        badge,
+        10.5,
+        600.0,
+        chrome::segmented_active_text(accent_hex, 0.96 * opacity),
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_visual_card_row(
+    window: &mut gpui::Window,
+    row: Box4,
+    item: Item,
+    options: &[(&str, &str)],
+    current: Option<&str>,
+    fb: crate::player::interaction::Feedback,
+    accent_hex: u32,
+    opacity: f32,
+) {
+    use crate::player::chrome;
+    use gpui::{BorderStyle, Corners, Edges, Hsla, bounds, linear_color_stop, linear_gradient, point, px, quad, rgb, size};
+
+    chrome::paint_text_fitted_vcentred(
+        window,
+        item.label,
+        row.x + 8.0,
+        row.y + 13.0,
+        (row.w - 16.0).max(60.0),
+        12.5,
+        520.0,
+        chrome::text(0.88 * opacity),
+    );
+    let count = options.len().max(1);
+    let cards = Settings::visual_card_rects(row, count);
+    let hovered_slot = if fb.hover > 0.02 {
+        let norm = ((fb.focus[0] + 1.0) * 0.5).clamp(0.0, 0.999);
+        Some((norm * count as f32) as usize)
+    } else {
+        None
+    };
+    let light = chrome::is_light_theme();
+    for (idx, (&(opt_key, opt_label), card)) in options.iter().zip(cards).enumerate() {
+        let selected = current == Some(opt_key);
+        let hovered = hovered_slot == Some(idx);
+        let fill = if selected {
+            chrome::accent_rgb(accent_hex, (if light { 0.12 } else { 0.18 }) * opacity)
+        } else if hovered {
+            chrome::text((if light { 0.055 } else { 0.085 }) * opacity)
+        } else {
+            chrome::text((if light { 0.028 } else { 0.035 }) * opacity)
+        };
+        let border = if selected {
+            chrome::accent_rgb(accent_hex, 0.85 * opacity)
+        } else if hovered {
+            chrome::text(0.24 * opacity)
+        } else {
+            chrome::text(0.11 * opacity)
+        };
+        chrome::fill_round(window, card.x, card.y, card.w, card.h, 10.0, fill);
+        chrome::stroke_round(
+            window,
+            card.x,
+            card.y,
+            card.w,
+            card.h,
+            10.0,
+            if selected { 1.4 } else { 0.85 },
+            border,
+        );
+        let thumb = Box4::new(card.x + 5.0, card.y + 5.0, (card.w - 10.0).max(20.0), (card.h - 27.0).max(24.0));
+        let (c0, c1, inner_fill, inner_rim): (u32, u32, Option<(u32, f32)>, u32) = match (item.key, opt_key) {
+            ("themeMode", "glass") => (0x0E_A5_E9, 0x63_66_F1, Some((0xFF_FF_FF, 0.24)), 0xFF_FF_FF),
+            ("themeMode", "light") => (0xD8_E6_F8, 0xF3_F6_FB, Some((0xFF_FF_FF, 0.92)), 0x0F_17_2A),
+            ("themeMode", _) => (0x15_18_21, 0x26_2B_38, Some((0x2B_2E_39, 0.90)), 0xFF_FF_FF),
+            ("ddaGlassStyle", "clear") => (0x38_BD_F8, 0x63_66_F1, Some((0xFF_FF_FF, 0.16)), 0xFF_FF_FF),
+            ("ddaGlassStyle", "frost") => (0x94_A3_B8, 0x47_55_69, Some((0xFF_FF_FF, 0.30)), 0xFF_FF_FF),
+            ("ddaGlassStyle", "lens") => (0x60_A5_FA, 0x1E_29_3B, Some((0xFF_FF_FF, 0.22)), 0xFF_FF_FF),
+            ("ddaGlassStyle", _) => (0xF4_72_B6, 0x38_BD_F8, Some((0xFF_FF_FF, 0.22)), 0xFF_FF_FF),
+            ("fusionStyle", "fusion") => (0x1D_4E_89, 0x1C_16_35, None, 0xFF_FF_FF),
+            ("fusionStyle", _) => (0x1D_4E_89, 0x2E_68_8E, None, 0xFF_FF_FF),
+            _ => (0x24_28_34, 0x18_1B_24, None, 0xFF_FF_FF),
+        };
+        let angle = if item.key == "fusionStyle" { 90.0 } else { 135.0 };
+        window.paint_quad(quad(
+            bounds(point(px(thumb.x), px(thumb.y)), size(px(thumb.w), px(thumb.h))),
+            Corners::all(px(6.5)),
+            linear_gradient(
+                angle,
+                linear_color_stop(Hsla::from(rgb(c0)).opacity(0.95 * opacity), 0.0),
+                linear_color_stop(Hsla::from(rgb(c1)).opacity(0.95 * opacity), 1.0),
+            ),
+            Edges::all(px(0.65)),
+            Hsla::from(rgb(inner_rim)).opacity((if opt_key == "light" { 0.12 } else { 0.24 }) * opacity),
+            BorderStyle::Solid,
+        ));
+        if let Some((fill_rgb, fill_a)) = inner_fill {
+            let inset = Box4::new(thumb.x + 6.0, thumb.y + 6.0, (thumb.w - 12.0).max(8.0), (thumb.h - 12.0).max(8.0));
+            chrome::fill_round(
+                window,
+                inset.x,
+                inset.y,
+                inset.w,
+                inset.h,
+                4.5,
+                Hsla::from(rgb(fill_rgb)).opacity(fill_a * opacity),
+            );
+            chrome::stroke_round(
+                window,
+                inset.x,
+                inset.y,
+                inset.w,
+                inset.h,
+                4.5,
+                0.65,
+                Hsla::from(rgb(inner_rim)).opacity((if opt_key == "light" { 0.14 } else { 0.36 }) * opacity),
+            );
+        } else if item.key == "fusionStyle" {
+            // Miniature lyric bars on the right half distinguish cover-to-fluid vs cover-extension.
+            let lx = thumb.x + thumb.w * 0.52;
+            let lw = (thumb.w * 0.38).max(16.0);
+            chrome::fill_round(window, lx, thumb.y + 10.0, lw * 0.88, 3.0, 1.5, Hsla::from(rgb(0xFF_FF_FF)).opacity(0.82 * opacity));
+            chrome::fill_round(window, lx, thumb.y + 17.0, lw * 0.62, 2.5, 1.25, Hsla::from(rgb(0xFF_FF_FF)).opacity(0.45 * opacity));
+            chrome::fill_round(window, lx, thumb.y + 24.0, lw * 0.74, 2.5, 1.25, Hsla::from(rgb(0xFF_FF_FF)).opacity(0.32 * opacity));
+        }
+        let label_r = Box4::new(card.x + 2.0, thumb.bottom() + 1.0, (card.w - 4.0).max(16.0), (card.bottom() - thumb.bottom() - 2.0).max(14.0));
+        chrome::paint_text_box_centred(
+            window,
+            opt_label,
+            label_r,
+            11.0,
+            if selected { 620.0 } else { 500.0 },
+            if selected {
+                chrome::segmented_active_text(accent_hex, 0.98 * opacity)
+            } else {
+                chrome::text((0.72 + 0.18 * if hovered { 1.0 } else { 0.0 }) * opacity)
+            },
+        );
     }
 }

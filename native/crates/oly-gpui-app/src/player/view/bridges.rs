@@ -89,6 +89,9 @@ impl PlayerView {
         if let Some(old_prev) = self.prev_cover_surface.take() {
             window.destroy_custom_surface(old_prev);
         }
+        if let Some(old_icon) = self.about_icon_surface.take() {
+            window.destroy_custom_surface(old_icon);
+        }
         self.motion_art.cover_fade = 1.0;
         if let Some(scene) = self.scene.as_mut() {
             scene.pause_audio();
@@ -109,9 +112,167 @@ impl PlayerView {
         self.amll_hidden_since_ms = None;
         self.window_shadow.detach();
         self.prepare_main_window_dda_reset();
-        self.shaper.clear();
+        self.shaper.clear_and_shrink();
         if let Some(scene) = self.scene.as_ref() {
             scene.flush_and_trim();
+        }
+    }
+
+    /// Drives the tiered memory lifecycle (`Active -> SoftIdle -> DeepIdle -> Hidden`)
+    /// on both visible render frames and hidden/minimized window-handle wakeups.
+    pub(super) fn step_memory_lifecycle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_host.is_some()
+            || self.quitting
+            || self.cfg.capture_rgba.is_some()
+            || self.cfg.scenario.is_some()
+        {
+            return;
+        }
+        let visible = window.is_visible();
+        let has_track = self.source != Source::Live
+            || self.live.as_ref().is_some_and(|l| l.track.is_some());
+        let target_accent_hex = if self.display.accent_auto {
+            self.cover_accent_hex.unwrap_or(self.display.accent_hex)
+        } else {
+            self.display.accent_hex
+        };
+        let interacting = self.has_active_press()
+            || self.mode_transition.is_some()
+            || self.presence.is_animating(target_accent_hex, self.duration_ms)
+            || self.settings.open
+            || self.picker_open
+            || self.tool.panels().any_open()
+            || self.amll.is_browsing()
+            || self.browse_state.is_some();
+        let input = oly_core::MemoryInput {
+            visible,
+            playing: self.playing,
+            has_track,
+            interacting,
+            wallpaper_occluded: self.wp.should_release_gpu(),
+        };
+        let actions = self.memory_lifecycle.step(self.now_ms(), input);
+
+        if actions.enter_hidden {
+            self.release_hidden_main_window_resources(window);
+            window.trim_gpu_memory(true, false);
+            if let Some(live) = self.live.as_ref() {
+                live.trim_idle_caches();
+            }
+            if self.wp.should_release_gpu()
+                && let Some(bar) = self
+                    .children
+                    .wallpaper_control_bar_view
+                    .as_ref()
+                    .and_then(WeakEntity::upgrade)
+            {
+                bar.update(cx, |b, cx| {
+                    b.reclaim_idle_popovers(std::time::Duration::ZERO, cx);
+                });
+            }
+        } else if actions.enter_deep_idle {
+            if let Some(old_bg) = self.bg_surface.take() {
+                window.destroy_custom_surface(old_bg);
+            }
+            self.bg_size = (0, 0);
+            self.clear_motion_surface(window);
+            if let Some(scene) = self.scene.as_mut() {
+                scene.release_deep_idle();
+            }
+            self.amll.clear(window);
+            self.shaper.clear_and_shrink();
+            self.shrink_idle_row_buffers();
+            window.trim_gpu_memory(false, false);
+            if let Some(live) = self.live.as_ref() {
+                live.trim_idle_caches();
+            }
+        } else if actions.enter_soft_idle {
+            let mut trimmed = self.amll.release_idle_scratch();
+            if let Some(scene) = self.scene.as_mut() {
+                trimmed |= scene.release_soft_idle();
+            }
+            if let Some(p) = self.glass.button_lens.as_mut() {
+                trimmed |= p.maybe_release_idle_scratch(std::time::Duration::ZERO);
+            }
+            if let Some(p) = self.glass.segmented_lens.as_mut() {
+                trimmed |= p.maybe_release_idle_scratch(std::time::Duration::ZERO);
+            }
+            if let Some(p) = self.glass.tab_lens.as_mut() {
+                trimmed |= p.maybe_release_idle_scratch(std::time::Duration::ZERO);
+            }
+            if trimmed && let Some(scene) = self.scene.as_ref() {
+                scene.flush_and_trim();
+            }
+        }
+
+        if actions.suspend_swap_chain && (!window.is_visible() || self.wp.should_release_gpu()) {
+            window.trim_gpu_memory(true, true);
+        }
+
+        if actions.trim_working_set {
+            #[cfg(windows)]
+            {
+                let cooldown = std::time::Duration::from_millis(
+                    oly_platform_win::memory::DEFAULT_TRIM_COOLDOWN_MS,
+                );
+                oly_platform_win::memory::request_process_working_set_trim(cooldown);
+            }
+        }
+
+        if let Some(wait_ms) = actions.next_wakeup_ms
+            && !self.memory_timer_pending
+        {
+            self.memory_timer_pending = true;
+            let handle = window.window_handle();
+            let timer = cx
+                .background_executor()
+                .timer(std::time::Duration::from_millis(wait_ms));
+            cx.spawn(async move |view, cx| {
+                timer.await;
+                let updated = handle.update(cx, |_, w, cx| {
+                    let _ = view.update(cx, |pv, cx| {
+                        pv.memory_timer_pending = false;
+                        pv.step_memory_lifecycle(w, cx);
+                    });
+                });
+                if updated.is_err() {
+                    let _ = view.update(cx, |pv, _| {
+                        pv.memory_timer_pending = false;
+                    });
+                }
+            })
+            .detach();
+        }
+    }
+
+    /// Releases oversized empty row/spring Vec capacities during deep idle without
+    /// thrashing normal track switches.
+    fn shrink_idle_row_buffers(&mut self) {
+        const CAP_THRESHOLD: usize = 128;
+        if self.rows.is_empty() && self.rows.capacity() > CAP_THRESHOLD {
+            self.rows = Vec::new();
+        }
+        if self.lines.is_empty() && self.lines.capacity() > CAP_THRESHOLD {
+            self.lines = Vec::new();
+        }
+        if self.group_motion.is_empty() && self.group_motion.capacity() > CAP_THRESHOLD {
+            self.group_motion = Vec::new();
+        }
+        if self.group_bg_slide.is_empty() && self.group_bg_slide.capacity() > CAP_THRESHOLD {
+            self.group_bg_slide = Vec::new();
+        }
+        if self.group_bg_alpha.is_empty() && self.group_bg_alpha.capacity() > CAP_THRESHOLD {
+            self.group_bg_alpha = Vec::new();
+        }
+        if self.group_passed_alpha.is_empty() && self.group_passed_alpha.capacity() > CAP_THRESHOLD
+        {
+            self.group_passed_alpha = Vec::new();
+        }
+        if self.main_scale.is_empty() && self.main_scale.capacity() > CAP_THRESHOLD {
+            self.main_scale = Vec::new();
+        }
+        if self.bg_scale.is_empty() && self.bg_scale.capacity() > CAP_THRESHOLD {
+            self.bg_scale = Vec::new();
         }
     }
 
@@ -163,7 +324,7 @@ impl PlayerView {
     }
 
     pub(super) fn open_standalone_settings_window(&mut self, page: usize, cx: &mut Context<Self>) {
-        let (sw, sh) = (632.0_f32, 496.0_f32);
+        let (sw, sh) = (660.0_f32, 520.0_f32);
         let (dx, dy, dw, dh, display_id) = cx
             .displays()
             .into_iter()

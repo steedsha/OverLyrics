@@ -98,6 +98,7 @@ pub enum DesktopCommand {
         key: String,
         fallback_index: usize,
     },
+    ClearSmartTranslation,
     RefreshLyrics,
     ImportLyrics,
     ImportLyricPath(std::path::PathBuf),

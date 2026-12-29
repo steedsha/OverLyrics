@@ -352,10 +352,11 @@ impl PlayerView {
                     if sf.press > 0.04 {
                         let v = sp.values[item.key].as_f64().unwrap_or(min);
                         let frac = ((v - min) / (max - min)).clamp(0.0, 1.0) as f32;
+                        let (tx, ty, tw) = Settings::slider_track_geom(*item, *row);
                         let kr = chrome::slider_knob_rect(
-                            row.x + 16.0,
-                            row.y + 34.0,
-                            (row.w - 32.0).max(20.0),
+                            tx,
+                            ty,
+                            tw,
                             frac,
                             sf,
                         );

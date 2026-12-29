@@ -137,6 +137,8 @@ pub struct DesktopLyricsView {
     tooltip_hover: Option<(Btn, f64)>,
     tooltip_alpha: f32,
     idle_poll_pending: bool,
+    trackless_since_ms: Option<f64>,
+    idle_gpu_released: bool,
     // Taskbar docking & show/hide animation state.
     taskbar_vis: f32,
     taskbar_target_vis: f32,
@@ -237,6 +239,16 @@ impl DesktopLyricsView {
             })
             .detach();
         }
+        cx.observe_window_visibility(window, |dl, visibility, w, cx| {
+            if !visibility.is_visible() {
+                dl.amll.release_gpu(w);
+                dl.shaper.clear_and_shrink();
+                w.trim_gpu_memory(true, false);
+            } else {
+                cx.notify();
+            }
+        })
+        .detach();
         Self {
             bridge,
             parent,
@@ -304,6 +316,8 @@ impl DesktopLyricsView {
             tooltip_hover: None,
             tooltip_alpha: 0.0,
             idle_poll_pending: false,
+            trackless_since_ms: None,
+            idle_gpu_released: false,
             taskbar_vis: 1.0,
             taskbar_target_vis: 1.0,
             taskbar_hwnd_hidden: false,

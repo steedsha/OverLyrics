@@ -517,9 +517,9 @@ pub fn paint_segmented_lens_styled(
     }
     let r_pill = r.h * 0.5;
     let light = is_light_theme();
-    let elev = if light { 0.34 } else { 0.24 };
-    elevation(window, r, r_pill, elev * vis);
     if has_gpu_refraction {
+        let elev = if light { 0.34 } else { 0.24 };
+        elevation(window, r, r_pill, elev * vis);
         let top_alpha = (0.03 * swell + 0.018 * f.hover) * strength * opacity;
         let bot_alpha = (0.008 * swell + 0.006 * f.hover) * strength * opacity;
         window.paint_subpixel_quad(quad(
@@ -536,6 +536,17 @@ pub fn paint_segmented_lens_styled(
         ));
         return;
     }
+    // Tight shadow inside compact sidecar capsules so the blur never bleeds outside the pill rim.
+    window.paint_drop_shadows(
+        bounds(point(px(r.x), px(r.y)), size(px(r.w), px(r.h))),
+        Corners::all(px(r_pill)),
+        &[BoxShadow::new(
+            px(0.0),
+            px(1.5),
+            Hsla::from(rgb(0x00_00_00)).opacity((if light { 0.10 } else { 0.18 }) * vis),
+        )
+        .blur_radius(px(5.0))],
+    );
     // High-clarity 2D Liquid Glass droplet fallback when no GPU refraction pass sits beneath it.
     let (top_fill, bot_fill, rim, sheen) = if light {
         (

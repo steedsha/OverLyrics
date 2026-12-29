@@ -198,7 +198,39 @@ pub(super) struct QuadGlobals {
     pub(super) mask_only: u32,
     pub(super) base_instance: u32,
     pub(super) bottom_fade_inset_px: f32,
-    pub(super) _pad_bot: [f32; 3],
+    pub(super) enhanced_contrast: f32,
+    pub(super) _pad_bot: [f32; 2],
+    pub(super) gamma_ratios: [f32; 4],
+}
+
+/// DirectWrite polynomial alpha-correction coefficients for single-pass gamma blending
+/// on linear `A8_UNORM` coverage (`gamma` clamped to `1.0..=2.2`, linearly interpolated).
+pub(super) fn gamma_correction_ratios(gamma: f32) -> [f32; 4] {
+    const TABLE: [[f32; 4]; 13] = [
+        [0.0000, 0.0000, 0.0000, 0.0000],   // 1.0
+        [0.0166, -0.0807, 0.2227, -0.0751], // 1.1
+        [0.0350, -0.1760, 0.4325, -0.1370], // 1.2
+        [0.0543, -0.2821, 0.6302, -0.1876], // 1.3
+        [0.0739, -0.3963, 0.8167, -0.2287], // 1.4
+        [0.0933, -0.5161, 0.9926, -0.2616], // 1.5
+        [0.1121, -0.6395, 1.1588, -0.2877], // 1.6
+        [0.1300, -0.7649, 1.3159, -0.3080], // 1.7
+        [0.1469, -0.8911, 1.4644, -0.3234], // 1.8
+        [0.1627, -1.0170, 1.6051, -0.3347], // 1.9
+        [0.1773, -1.1420, 1.7385, -0.3426], // 2.0
+        [0.1908, -1.2652, 1.8650, -0.3476], // 2.1
+        [0.2031, -1.3864, 1.9851, -0.3501], // 2.2
+    ];
+    let pos = (gamma.clamp(1.0, 2.2) - 1.0) * 10.0;
+    let lo = (pos.floor() as usize).min(12);
+    let hi = (lo + 1).min(12);
+    let t = (pos - lo as f32).clamp(0.0, 1.0);
+    [
+        TABLE[lo][0] + (TABLE[hi][0] - TABLE[lo][0]) * t,
+        TABLE[lo][1] + (TABLE[hi][1] - TABLE[lo][1]) * t,
+        TABLE[lo][2] + (TABLE[hi][2] - TABLE[lo][2]) * t,
+        TABLE[lo][3] + (TABLE[hi][3] - TABLE[lo][3]) * t,
+    ]
 }
 
 pub(super) const QUAD_MODE_MONO_A8: f32 = 0.0;

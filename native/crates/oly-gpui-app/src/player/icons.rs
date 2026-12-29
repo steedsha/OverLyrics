@@ -49,6 +49,8 @@ pub enum Icon {
     BrandSpotify,
     BrandLocalLyric,
     BrandEditedLyric,
+    Labs,
+    Info,
 }
 pub fn paint(window: &mut Window, cx: &App, icon: Icon, r: Box4, color: Hsla) {
     paint_transformed(window, cx, icon, r, color, TransformationMatrix::unit());
@@ -245,6 +247,14 @@ fn paint_transformed(
         Icon::BrandEditedLyric => (
             "legacy/brand_edited_lyric.svg",
             include_bytes!("../../assets/icons/brand_edited_lyric.svg"),
+        ),
+        Icon::Labs => (
+            "legacy/flask.svg",
+            include_bytes!("../../assets/icons/flask.svg"),
+        ),
+        Icon::Info => (
+            "legacy/info.svg",
+            include_bytes!("../../assets/icons/info.svg"),
         ),
     };
     if let Err(error) = window.paint_svg(

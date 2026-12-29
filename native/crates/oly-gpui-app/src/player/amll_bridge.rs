@@ -131,6 +131,14 @@ impl AmllLyricsBridge {
         released
     }
 
+    /// Releases transient DoF blur & bloom scratch targets while keeping the
+    /// rendered lyric surface visible on screen (zero flicker during long pause).
+    pub fn release_idle_scratch(&mut self) -> bool {
+        self.renderer
+            .as_mut()
+            .is_some_and(LyricSurfaceRenderer::release_idle_scratch)
+    }
+
     /// Clears lyrics and layout cache (e.g. on track unload).
     pub fn clear(&mut self, window: &mut Window) {
         self.stage.clear();

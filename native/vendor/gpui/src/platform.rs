@@ -1573,6 +1573,10 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
         false
     }
 
+    // [OLY-PATCH: OLY-07]
+    /// Trims idle GPU sprite-atlas pages and optionally suspends a hidden window's swapchain.
+    fn trim_gpu_memory(&self, _clear_all_atlas: bool, _suspend_swap_chain: bool) {}
+
     fn update_ime_position(&self, _bounds: Bounds<Pixels>);
 
     // Mobile platform methods.

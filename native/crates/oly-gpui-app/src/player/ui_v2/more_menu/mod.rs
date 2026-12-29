@@ -19,9 +19,9 @@ pub(in crate::player) use paint::{
 };
 pub use primitives::format_sync_short;
 pub(in crate::player) use primitives::{
-    entry_brand_visual, entry_tooltip_text, paint_dock_anchor_and_div, paint_dock_pill_toggle,
-    paint_dock_root_tile, paint_dock_segmented_3, paint_dock_stepper_well,
-    paint_liquid_bubble_shell,
+    entry_brand_visual, entry_tooltip_text, paint_brand_app_icon, paint_dock_anchor_and_div,
+    paint_dock_pill_toggle, paint_dock_root_tile, paint_dock_segmented_3, paint_dock_stepper_well,
+    paint_liquid_bubble_shell, source_brand_visual,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -55,6 +55,7 @@ pub enum MoreDockTarget {
 pub struct MoreDockLayout {
     pub page: MoreDockPage,
     pub expand_right: bool,
+    pub opens_below: bool,
     pub narrow_split: bool,
     pub full_width: f32,
     pub bar: Box4,

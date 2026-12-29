@@ -275,6 +275,9 @@ pub fn ensure_window_glass_spec(
     spec.drop1_alpha = 0.0;
     spec.drop2_alpha = 0.0;
     spec.corner_radius = radius;
+    if radius >= h * 0.45 {
+        spec.corner_smoothing = 0.0;
+    }
     spec.opacity = opacity.clamp(0.0, 1.0);
     panel.set_figma_glass(Some(spec), scale);
     panel.set_shape(
@@ -444,22 +447,37 @@ pub fn paint_dwm_surface(
         return;
     }
     let is_modal = role == GlassRole::Modal;
+    let lerp_rgb = |c0: u32, c1: u32, t: f32| -> u32 {
+        let ch = |sh: u32| -> u32 {
+            let a0 = ((c0 >> sh) & 0xFF) as f32;
+            let a1 = ((c1 >> sh) & 0xFF) as f32;
+            ((a0 + (a1 - a0) * t).round() as u32).min(255) << sh
+        };
+        ch(16) | ch(8) | ch(0)
+    };
     let (tint, rim, sheen_top) = match theme_mode {
-        UiThemeMode::Light => (
-            Hsla::from(rgb(0xF6_F9_FD)).opacity((if is_modal { 0.76 } else { 0.60 }) * a),
-            Hsla::from(rgb(0x0F_17_2A)).opacity(0.13 * a),
-            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.26 * a),
-        ),
-        UiThemeMode::Dark => (
-            Hsla::from(rgb(0x1A_1C_22)).opacity((if is_modal { 0.72 } else { 0.52 }) * a),
-            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.20 * a),
-            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.13 * a),
-        ),
         UiThemeMode::Clear => (
             Hsla::from(rgb(0x1B_1D_22)).opacity((if is_modal { 0.46 } else { 0.32 }) * a),
             Hsla::from(rgb(0xFF_FF_FF)).opacity(0.24 * a),
             Hsla::from(rgb(0xFF_FF_FF)).opacity(0.12 * a),
         ),
+        UiThemeMode::Light | UiThemeMode::Dark => {
+            let lb = oly_ui::chrome::light_blend();
+            let tint_rgb = lerp_rgb(0x1A_1C_22, 0xF6_F9_FD, lb);
+            let tint_a = if is_modal {
+                0.72 + (0.76 - 0.72) * lb
+            } else {
+                0.52 + (0.60 - 0.52) * lb
+            };
+            let rim_rgb = lerp_rgb(0xFF_FF_FF, 0x0F_17_2A, lb);
+            let rim_a = 0.20 + (0.13 - 0.20) * lb;
+            let sheen_a = 0.13 + (0.26 - 0.13) * lb;
+            (
+                Hsla::from(rgb(tint_rgb)).opacity(tint_a * a),
+                Hsla::from(rgb(rim_rgb)).opacity(rim_a * a),
+                Hsla::from(rgb(0xFF_FF_FF)).opacity(sheen_a * a),
+            )
+        }
     };
     paint_frosted_shell(window, rect, radius, tint, rim, sheen_top);
 }

@@ -8,8 +8,8 @@ use windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_READ, D3D11_CULL_NONE,
     D3D11_FILL_SOLID, D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_MAP_FLAG_DO_NOT_WAIT, D3D11_MAP_READ,
-    D3D11_MAPPED_SUBRESOURCE, D3D11_RASTERIZER_DESC, D3D11_SAMPLER_DESC, D3D11_SUBRESOURCE_DATA,
-    D3D11_TEXTURE2D_DESC, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_USAGE_DEFAULT, D3D11_USAGE_IMMUTABLE,
+    D3D11_MAPPED_SUBRESOURCE, D3D11_RASTERIZER_DESC, D3D11_RESOURCE_MISC_GENERATE_MIPS,
+    D3D11_SAMPLER_DESC, D3D11_TEXTURE2D_DESC, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_USAGE_DEFAULT,
     D3D11_USAGE_STAGING, D3D11_VIEWPORT, ID3D11BlendState, ID3D11DepthStencilView, ID3D11Device,
     ID3D11DeviceContext, ID3D11InputLayout, ID3D11PixelShader, ID3D11RasterizerState,
     ID3D11RenderTargetView, ID3D11SamplerState, ID3D11ShaderResourceView, ID3D11Texture2D,
@@ -33,10 +33,11 @@ pub struct StaticCoverTexture {
 }
 
 impl StaticCoverTexture {
-    /// Uploads an RGBA8 cover into a BGRA8 GPU texture, swizzling R↔B in-place
+    /// Uploads an RGBA8 cover into a mipmapped BGRA8 GPU texture, swizzling R↔B in-place
     /// on `pixels` to avoid allocating a second 9–16 MB staging buffer.
     pub fn from_rgba_in_place(
         device: &ID3D11Device,
+        context: &ID3D11DeviceContext,
         width: u32,
         height: u32,
         pixels: &mut [u8],
@@ -47,7 +48,7 @@ impl StaticCoverTexture {
         for px in pixels.chunks_exact_mut(4) {
             px.swap(0, 2);
         }
-        let res = Self::upload_bgra(device, width, height, pixels, avg_luma, bottom_luma);
+        let res = Self::upload_bgra(device, context, width, height, pixels, avg_luma, bottom_luma);
         // Restore RGBA order in case a caller inspects `pixels` afterwards (e.g. fallback path).
         for px in pixels.chunks_exact_mut(4) {
             px.swap(0, 2);
@@ -55,7 +56,11 @@ impl StaticCoverTexture {
         res
     }
 
-    pub fn from_rgba(device: &ID3D11Device, img: &RgbaImage) -> Result<Self> {
+    pub fn from_rgba(
+        device: &ID3D11Device,
+        context: &ID3D11DeviceContext,
+        img: &RgbaImage,
+    ) -> Result<Self> {
         let width = img.width.max(1);
         let height = img.height.max(1);
         let (avg_luma, bottom_luma) = analyze_cover_luma(&img.pixels, width, height);
@@ -69,51 +74,60 @@ impl StaticCoverTexture {
             dst[2] = src[0];
             dst[3] = src[3];
         }
-        Self::upload_bgra(device, width, height, &bgra, avg_luma, bottom_luma)
+        Self::upload_bgra(device, context, width, height, &bgra, avg_luma, bottom_luma)
     }
 
     fn upload_bgra(
         device: &ID3D11Device,
+        context: &ID3D11DeviceContext,
         width: u32,
         height: u32,
         bgra: &[u8],
         avg_luma: f32,
         bottom_luma: f32,
     ) -> Result<Self> {
+        // Full hardware mipmap chain eliminates aliasing when large covers (e.g. 1024px)
+        // are sampled down to 38–56px Mini/Island thumbnails via trilinear filtering.
         let desc = D3D11_TEXTURE2D_DESC {
             Width: width,
             Height: height,
-            MipLevels: 1,
+            MipLevels: 0,
             ArraySize: 1,
             Format: DXGI_FORMAT_B8G8R8A8_UNORM,
             SampleDesc: DXGI_SAMPLE_DESC {
                 Count: 1,
                 Quality: 0,
             },
-            Usage: D3D11_USAGE_IMMUTABLE,
-            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: (D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET).0 as u32,
             CPUAccessFlags: 0,
-            MiscFlags: 0,
-        };
-        let init = D3D11_SUBRESOURCE_DATA {
-            pSysMem: bgra.as_ptr() as *const c_void,
-            SysMemPitch: width * 4,
-            SysMemSlicePitch: 0,
+            MiscFlags: D3D11_RESOURCE_MISC_GENERATE_MIPS.0 as u32,
         };
         let mut tex = None;
         unsafe {
             device
-                .CreateTexture2D(&desc, Some(&init), Some(&mut tex))
+                .CreateTexture2D(&desc, None, Some(&mut tex))
                 .context("creating fusion static cover texture")?;
         }
         let tex = tex.context("CreateTexture2D returned no static cover texture")?;
         let mut srv = None;
         unsafe {
+            context.UpdateSubresource(
+                &tex,
+                0,
+                None,
+                bgra.as_ptr() as *const c_void,
+                width * 4,
+                0,
+            );
             device
                 .CreateShaderResourceView(&tex, None, Some(&mut srv))
                 .context("creating fusion static cover SRV")?;
         }
         let srv = srv.context("CreateShaderResourceView returned no static cover SRV")?;
+        unsafe {
+            context.GenerateMips(&srv);
+        }
         Ok(Self {
             texture: tex,
             srv,

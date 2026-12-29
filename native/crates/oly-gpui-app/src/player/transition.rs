@@ -21,12 +21,12 @@ pub fn clamp_lyrics_size(width: f32) -> (f32, f32) {
     let h = (w / LYRICS_ASPECT).round();
     (w, h)
 }
-pub const COMPACT_MORPH_MS: f32 = 380.0;
-pub const CROSS_FADE_OUT_MS: f32 = 50.0;
-pub const CROSS_MORPH_MS: f32 = 250.0;
-pub const CROSS_FADE_IN_MS: f32 = 80.0;
-pub const FULLSCREEN_FADE_OUT_MS: f32 = 70.0;
-pub const FULLSCREEN_FADE_IN_MS: f32 = 120.0;
+pub const COMPACT_MORPH_MS: f32 = 420.0;
+pub const CROSS_FADE_OUT_MS: f32 = 100.0;
+pub const CROSS_MORPH_MS: f32 = 230.0;
+pub const CROSS_FADE_IN_MS: f32 = 140.0;
+pub const FULLSCREEN_FADE_OUT_MS: f32 = 90.0;
+pub const FULLSCREEN_FADE_IN_MS: f32 = 140.0;
 pub const FULLSCREEN_SETTLE_TIMEOUT_MS: f64 = 1500.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -209,6 +209,9 @@ pub struct TransitionStep {
     pub render_mode: Mode,
     pub content_alpha: f32,
     pub chrome_alpha: f32,
+    /// Present during cross-shape compact morphs (`Mini <-> Lyrics`, `Mini <-> Album`,
+    /// `Album <-> Lyrics`) so shared elements interpolate continuously as `(raw_p, eased_t)`.
+    pub compact_progress: Option<(f32, f32)>,
     pub trigger_fullscreen_toggle: bool,
     pub waiting_fullscreen: bool,
     pub finished: bool,
@@ -229,6 +232,8 @@ pub struct ModeTransition {
     pub fullscreen_sent_ms: Option<f64>,
     pub fullscreen_settled_ms: Option<f64>,
     pub fullscreen_bounds_applied: bool,
+    /// Captured `portrait_morph` (`0.0 = Record`, `1.0 = Lyrics`) when leaving `Mode::Lyrics`.
+    pub start_portrait_morph: f32,
 }
 
 impl ModeTransition {
@@ -243,8 +248,8 @@ impl ModeTransition {
                 TransitionKind::FullscreenFade
             }
             (
-                WindowShape::Mini | WindowShape::Lyrics,
-                WindowShape::Mini | WindowShape::Lyrics,
+                WindowShape::Mini | WindowShape::Album | WindowShape::Lyrics,
+                WindowShape::Mini | WindowShape::Album | WindowShape::Lyrics,
             ) => TransitionKind::Compact,
             _ => TransitionKind::CrossFadeMorph,
         };
@@ -271,6 +276,7 @@ impl ModeTransition {
             fullscreen_sent_ms: None,
             fullscreen_settled_ms: None,
             fullscreen_bounds_applied: false,
+            start_portrait_morph: 1.0,
         }
     }
 
@@ -305,8 +311,22 @@ impl ModeTransition {
                 let eased = quintic(p);
                 let bounds = interpolate_bounds(self.from_bounds, self.to_bounds, eased);
                 self.current_bounds = bounds;
-                const FADE_OUT_END: f32 = 0.18;
-                const FADE_IN_START: f32 = 0.76;
+                let finished = p >= 1.0;
+                if self.from_shape == self.to_shape {
+                    // Same-shape geometry resize (e.g. resetLyricsSize): keep chrome steady.
+                    return TransitionStep {
+                        bounds: Some(bounds),
+                        render_mode: self.to_shape.to_mode(),
+                        content_alpha: 1.0,
+                        chrome_alpha: 1.0,
+                        compact_progress: None,
+                        trigger_fullscreen_toggle: false,
+                        waiting_fullscreen: false,
+                        finished,
+                    };
+                }
+                const FADE_OUT_END: f32 = 0.24;
+                const FADE_IN_START: f32 = 0.60;
                 let (render_shape, chrome_alpha) = if p < FADE_OUT_END {
                     (self.from_shape, (1.0 - p / FADE_OUT_END).clamp(0.0, 1.0))
                 } else if p < FADE_IN_START {
@@ -320,7 +340,6 @@ impl ModeTransition {
                         quintic(((p - FADE_IN_START) / (1.0 - FADE_IN_START)).clamp(0.0, 1.0)),
                     )
                 };
-                let finished = p >= 1.0;
                 TransitionStep {
                     bounds: Some(bounds),
                     render_mode: if finished {
@@ -330,6 +349,7 @@ impl ModeTransition {
                     },
                     content_alpha: 1.0,
                     chrome_alpha: if finished { 1.0 } else { chrome_alpha },
+                    compact_progress: if finished { None } else { Some((p, eased)) },
                     trigger_fullscreen_toggle: false,
                     waiting_fullscreen: false,
                     finished,
@@ -344,6 +364,7 @@ impl ModeTransition {
                         render_mode: self.from_shape.to_mode(),
                         content_alpha: alpha,
                         chrome_alpha: alpha,
+                        compact_progress: None,
                         trigger_fullscreen_toggle: false,
                         waiting_fullscreen: false,
                         finished: false,
@@ -359,6 +380,7 @@ impl ModeTransition {
                         render_mode: self.to_shape.to_mode(),
                         content_alpha: 0.0,
                         chrome_alpha: 0.0,
+                        compact_progress: None,
                         trigger_fullscreen_toggle: false,
                         waiting_fullscreen: false,
                         finished: false,
@@ -384,6 +406,7 @@ impl ModeTransition {
                         render_mode: self.to_shape.to_mode(),
                         content_alpha: if finished { 1.0 } else { alpha },
                         chrome_alpha: if finished { 1.0 } else { alpha },
+                        compact_progress: None,
                         trigger_fullscreen_toggle: false,
                         waiting_fullscreen: false,
                         finished,
@@ -399,6 +422,7 @@ impl ModeTransition {
                         render_mode: self.from_shape.to_mode(),
                         content_alpha: alpha,
                         chrome_alpha: alpha,
+                        compact_progress: None,
                         trigger_fullscreen_toggle: false,
                         waiting_fullscreen: false,
                         finished: false,
@@ -415,6 +439,7 @@ impl ModeTransition {
                         render_mode: self.to_shape.to_mode(),
                         content_alpha: 0.0,
                         chrome_alpha: 0.0,
+                        compact_progress: None,
                         trigger_fullscreen_toggle: false,
                         waiting_fullscreen: false,
                         finished: false,
@@ -447,6 +472,7 @@ impl ModeTransition {
                             render_mode: self.to_shape.to_mode(),
                             content_alpha: 0.0,
                             chrome_alpha: 0.0,
+                            compact_progress: None,
                             trigger_fullscreen_toggle: trigger_toggle,
                             waiting_fullscreen: true,
                             finished: false,
@@ -470,6 +496,7 @@ impl ModeTransition {
                         render_mode: self.to_shape.to_mode(),
                         content_alpha: 0.0,
                         chrome_alpha: 0.0,
+                        compact_progress: None,
                         trigger_fullscreen_toggle: trigger_toggle,
                         waiting_fullscreen: false,
                         finished: true,
@@ -484,6 +511,7 @@ impl ModeTransition {
                     render_mode: self.to_shape.to_mode(),
                     content_alpha: if finished { 1.0 } else { alpha },
                     chrome_alpha: if finished { 1.0 } else { alpha },
+                    compact_progress: None,
                     trigger_fullscreen_toggle: trigger_toggle,
                     waiting_fullscreen: false,
                     finished,
@@ -639,29 +667,61 @@ mod tests {
         let start = tr.step(1000.0, false);
         assert_eq!(start.content_alpha, 1.0);
         assert_eq!(start.render_mode, Mode::Mini);
+        assert_eq!(start.compact_progress, Some((0.0, 0.0)));
         assert!(!start.finished);
 
-        let fade_old = tr.step(1040.0, false);
+        let fade_old = tr.step(1045.0, false);
         assert_eq!(fade_old.content_alpha, 1.0);
         assert_eq!(fade_old.render_mode, Mode::Mini);
         assert!(fade_old.chrome_alpha < 0.7);
+        assert!(fade_old.compact_progress.unwrap().1 > 0.0);
 
-        let mid = tr.step(1190.0, false);
+        let mid = tr.step(1000.0 + COMPACT_MORPH_MS as f64 * 0.5, false);
         assert_eq!(mid.content_alpha, 1.0);
         assert_eq!(mid.render_mode, Mode::Lyrics);
         let b = mid.bounds.unwrap();
         assert!((b.h - 413.0).abs() < 1.0);
         assert_eq!(mid.chrome_alpha, 0.0);
+        assert!((mid.compact_progress.unwrap().1 - 0.5).abs() < 0.01);
 
-        let fade_in = tr.step(1340.0, false);
+        let fade_in = tr.step(1000.0 + COMPACT_MORPH_MS as f64 * 0.85, false);
         assert_eq!(fade_in.render_mode, Mode::Lyrics);
         assert!(fade_in.chrome_alpha > 0.0 && fade_in.chrome_alpha < 1.0);
 
-        let end = tr.step(1380.0, false);
+        let end = tr.step(1000.0 + COMPACT_MORPH_MS as f64, false);
         assert!(end.finished);
         assert_eq!(end.bounds, Some(to));
         assert_eq!(end.chrome_alpha, 1.0);
+        assert_eq!(end.compact_progress, None);
         assert_eq!(end.render_mode, Mode::Lyrics);
+    }
+
+    #[test]
+    fn mini_to_album_uses_compact_shared_cover_morph() {
+        let mini = RectF::new(100.0, 100.0, 380.0, 176.0);
+        let album = RectF::new(100.0, 100.0, 350.0, 350.0);
+        let mut tr = ModeTransition::new(WindowShape::Mini, WindowShape::Album, mini, album);
+        assert!(tr.is_compact());
+        let start = tr.step(0.0, false);
+        assert_eq!(start.content_alpha, 1.0);
+        let mid = tr.step(COMPACT_MORPH_MS as f64 * 0.5, false);
+        assert_eq!(mid.content_alpha, 1.0);
+        assert!(mid.compact_progress.is_some());
+        let done = tr.step(COMPACT_MORPH_MS as f64, false);
+        assert!(done.finished);
+        assert_eq!(done.render_mode, Mode::Album);
+    }
+
+    #[test]
+    fn same_shape_resize_keeps_chrome_visible() {
+        let from = RectF::new(100.0, 100.0, 460.0, 787.0);
+        let to = RectF::new(100.0, 100.0, 380.0, 650.0);
+        let mut tr = ModeTransition::new(WindowShape::Lyrics, WindowShape::Lyrics, from, to);
+        assert!(tr.is_compact());
+        let mid = tr.step(COMPACT_MORPH_MS as f64 * 0.5, false);
+        assert_eq!(mid.chrome_alpha, 1.0);
+        assert_eq!(mid.content_alpha, 1.0);
+        assert_eq!(mid.compact_progress, None);
     }
 
     #[test]

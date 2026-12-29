@@ -57,6 +57,15 @@ impl<T: Clone> MemoryMemo<T> {
         self.entries.clear();
     }
 
+    fn prune_expired(&mut self, now_ms: f64) {
+        self.entries.retain(|_, (_, exp)| *exp > now_ms);
+        self.order.retain(|k| self.entries.contains_key(k));
+        if self.entries.is_empty() && self.entries.capacity() > 16 {
+            self.entries = HashMap::new();
+            self.order = VecDeque::new();
+        }
+    }
+
     fn touch_order(&mut self, key: &str) {
         self.order.retain(|k| k != key);
         self.order.push_back(key.to_string());
@@ -159,6 +168,13 @@ impl<S: MotionStore> MotionCoverResolver<S> {
         self.album_hit.clear();
         self.album_miss.clear();
         self.store.clear_dir(&self.dir)
+    }
+
+    pub fn prune_expired(&mut self) {
+        let now = now_unix_ms();
+        self.url_memo.prune_expired(now);
+        self.album_hit.prune_expired(now);
+        self.album_miss.prune_expired(now);
     }
 
     pub fn prune(&self, max_cache_mb: u64) {

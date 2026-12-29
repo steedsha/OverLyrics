@@ -494,18 +494,54 @@ mod separation_tests {
         );
         settings.page = 0;
 
-        // Tooltip ring waits 500ms before spinning and finishes at 1100ms.
+        // Tooltip ring waits 500ms before spinning and finishes at 1100ms, only on narrow targets.
         let rect = Box4::new(0.0, 0.0, 620.0, 480.0);
         let first_row = settings.rows(rect)[0].2;
-        let pos = Some((first_row.x + 12.0, first_row.y + first_row.h * 0.5));
-        settings.step_tooltip(rect, pos, 100.0, 16.0);
-        settings.step_tooltip(rect, pos, 599.0, 16.0);
+        let cards = Settings::visual_card_rects(first_row, 2);
+        let pos0 = Some(cards[0].centre());
+        settings.step_tooltip(rect, pos0, 100.0, 16.0);
+        settings.step_tooltip(rect, pos0, 599.0, 16.0);
         assert_eq!(settings.tooltip_progress, 0.0);
-        settings.step_tooltip(rect, pos, 900.0, 16.0);
+        settings.step_tooltip(rect, pos0, 900.0, 16.0);
         assert!((settings.tooltip_progress - 0.5).abs() < 0.01);
-        settings.step_tooltip(rect, pos, 1200.0, 16.0);
+        settings.step_tooltip(rect, pos0, 1200.0, 16.0);
         assert_eq!(settings.tooltip_progress, 1.0);
         assert!(settings.tooltip_alpha > 0.0);
+
+        // Switching directly to the sibling option card resets dwell progress (re-wait) and target.
+        let prev_target = settings.tooltip_target;
+        let pos1 = Some(cards[1].centre());
+        settings.step_tooltip(rect, pos1, 1250.0, 16.0);
+        assert_ne!(settings.tooltip_target, prev_target);
+        assert_eq!(settings.tooltip_progress, 0.0);
+        assert_eq!(settings.tooltip_alpha, 0.0);
+
+        // Hovering empty whitespace in a toggle row does not trigger a tooltip.
+        let (_, auto_hide_item, auto_hide_row) = settings
+            .rows(rect)
+            .into_iter()
+            .find(|(_, i, _)| i.key == "autoHideWindowControls")
+            .unwrap();
+        assert!(
+            Settings::tooltip_hit_for_row(
+                auto_hide_item,
+                auto_hide_row,
+                auto_hide_row.x + auto_hide_row.w * 0.65,
+                auto_hide_row.centre().1,
+            )
+            .is_none()
+        );
+        // Hovering near the row label DOES trigger the row tooltip.
+        assert_eq!(
+            Settings::tooltip_hit_for_row(
+                auto_hide_item,
+                auto_hide_row,
+                auto_hide_row.x + 20.0,
+                auto_hide_row.centre().1,
+            )
+            .map(|(t, _)| t),
+            Some(TooltipTarget::Row("autoHideWindowControls"))
+        );
 
         let row = Box4::new(100.0, 40.0, 380.0, 40.0);
         let track = Settings::segmented_track_rect(row, 4);
@@ -514,5 +550,96 @@ mod separation_tests {
             "4-option segmented track should stay compact: {}",
             track.w
         );
+    }
+
+    #[test]
+    fn v130_settings_sections_visual_cards_and_preview_geometry() {
+        let mut settings = Settings::default();
+        settings.set_kind(SettingsKind::Application);
+        let panel = Settings::panel_for(SettingsKind::Application, 1280.0, 800.0);
+        assert_eq!(panel.w, 660.0);
+        assert_eq!(panel.h, 520.0);
+
+        // Visual card slot selection on Appearance page (`themeMode` with DDA enabled -> 3 cards).
+        settings.set("desktopRefraction", json!(true), 0.0, false);
+        settings.page = 0;
+        let (_, theme_item, theme_row) = settings.rows(panel)[0];
+        assert!(Settings::is_visual_card_key(theme_item.key));
+        let cards = Settings::visual_card_rects(theme_row, 3);
+        assert_eq!(cards.len(), 3);
+        assert!(cards[1].x > cards[0].right());
+        assert!(settings.select_visual_card_at(0, cards[0].centre().0, theme_row, 1.0));
+        assert_eq!(settings.value("themeMode"), json!("glass"));
+        assert!(settings.select_visual_card_at(0, cards[2].centre().0, theme_row, 2.0));
+        assert_eq!(settings.value("themeMode"), json!("dark"));
+
+        // Dependent sub-items indent cleanly and keep right knob bounds strictly inside the row.
+        settings.page = 1;
+        let page1 = settings.row_rects(panel);
+        let (_, beat_item, beat_row) = page1.iter().find(|(_, i, _)| i.key == "beatFlashThreshold").copied().unwrap();
+        let (_, rad_item, rad_row) = page1.iter().find(|(_, i, _)| i.key == "coverRadius").copied().unwrap();
+        let (beat_tx, _, beat_tw) = Settings::slider_track_geom(beat_item, beat_row);
+        let (rad_tx, _, _) = Settings::slider_track_geom(rad_item, rad_row);
+        assert!(beat_tx > rad_tx);
+        // Max knob outer edge (radius 8px) must stay strictly inside the card right margin.
+        assert!(beat_tx + beat_tw + 8.0 <= beat_row.right() - 8.0);
+
+        // Fusion style visual cards provide distinct per-card tooltips and reject the gap between cards.
+        let (_, fusion_item, fusion_row) = page1.iter().find(|(_, i, _)| i.key == "fusionStyle").copied().unwrap();
+        let fcards = Settings::visual_card_rects(fusion_row, 2);
+        let t0 = Settings::tooltip_hit_for_row(fusion_item, fusion_row, fcards[0].centre().0, fcards[0].centre().1);
+        let t1 = Settings::tooltip_hit_for_row(fusion_item, fusion_row, fcards[1].centre().0, fcards[1].centre().1);
+        let gap_x = (fcards[0].right() + fcards[1].x) * 0.5;
+        assert_eq!(t0.map(|(t, _)| t), Some(TooltipTarget::Option("fusionStyle", "fusion")));
+        assert_eq!(t1.map(|(t, _)| t), Some(TooltipTarget::Option("fusionStyle", "extended")));
+        assert!(Settings::tooltip_hit_for_row(fusion_item, fusion_row, gap_x, fcards[0].centre().1).is_none());
+
+        // Lyrics page uses the full content viewport directly (pinned preview removed).
+        settings.set_page_immediate(2);
+        let c_lyrics = Settings::content_for(SettingsKind::Application, panel);
+        assert!(settings.row_rects(panel)[0].2.y < c_lyrics.y + 40.0);
+
+        // Program page splits `播放器同步` and `存储与重置` into distinct section headers.
+        assert_eq!(Settings::section_label("lyrics.playerSyncOffsets.apple"), Some("播放器同步"));
+        assert_eq!(Settings::section_label("lyrics.lyricsCacheMB"), Some("存储与重置"));
+
+        // About page reserves top hero space above the first item.
+        settings.set_page_immediate(7);
+        let about_rows = settings.row_rects(panel);
+        let c_about = Settings::content_for(SettingsKind::Application, panel);
+        assert!(about_rows[0].2.y >= c_about.y + Settings::ABOUT_HERO_H);
+    }
+
+    #[test]
+    fn max_fps_choice_lists_descending_numeric_options_and_persists_to_display() {
+        let mut settings = Settings::default();
+        settings.set_kind(SettingsKind::Application);
+        settings.page = 5;
+        let fps_item = settings
+            .items()
+            .into_iter()
+            .find(|i| i.key == "maxFps")
+            .expect("maxFps choice should live on Program page");
+        let Control::Choice(opts) = fps_item.control else {
+            panic!("maxFps should be a choice control");
+        };
+        let parsed: Vec<u32> = opts
+            .iter()
+            .map(|(k, _)| k.parse::<u32>().expect("numeric fps option"))
+            .collect();
+        assert!(parsed.windows(2).all(|w| w[0] > w[1]));
+        assert_eq!(settings.value("maxFps"), json!("600"));
+
+        // On a 144Hz monitor, default 600 displays as 144 FPS and only shows <=144 options.
+        settings.max_display_hz = Some(144);
+        assert_eq!(settings.max_fps_display_label(), "144 FPS");
+        let shown: Vec<String> = settings.max_fps_options().into_iter().map(|(k, _, _)| k).collect();
+        assert_eq!(shown, vec!["144", "120", "90", "75", "60", "30"]);
+        let fps_row = settings.items().iter().position(|i| i.key == "maxFps").unwrap();
+        settings.open_choice = Some(fps_row);
+        assert!(settings.select_choice_option(4, 0.));
+        assert_eq!(settings.config["display"]["maxFps"], json!("60"));
+        assert_eq!(settings.max_fps_display_label(), "60 FPS");
+        assert_eq!(crate::player::model::Display::from_config(&settings.config).max_fps, 60);
     }
 }

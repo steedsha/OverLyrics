@@ -43,7 +43,7 @@ pub fn pick_lyric_file() -> Option<PathBuf> {
 
 /// Opens a native Windows folder picker dialog (`IFileOpenDialog` + `FOS_PICKFOLDERS`).
 #[cfg(windows)]
-pub fn pick_lyrics_folder() -> Option<PathBuf> {
+pub fn pick_folder(dialog_title: &str) -> Option<PathBuf> {
     use windows::Win32::System::Com::{
         CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
         CoTaskMemFree, CoUninitialize,
@@ -65,7 +65,7 @@ pub fn pick_lyrics_folder() -> Option<PathBuf> {
                     opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR,
                 )
                 .ok()?;
-            let title: Vec<u16> = "选择本地歌词目录\0".encode_utf16().collect();
+            let title: Vec<u16> = format!("{dialog_title}\0").encode_utf16().collect();
             let _ = dialog.SetTitle(windows::core::PCWSTR(title.as_ptr()));
             dialog.Show(None).ok()?;
             let item = dialog.GetResult().ok()?;
@@ -79,6 +79,12 @@ pub fn pick_lyrics_folder() -> Option<PathBuf> {
         }
         res
     }
+}
+
+/// Opens a native Windows folder picker dialog for selecting the local lyrics scan directory.
+#[cfg(windows)]
+pub fn pick_lyrics_folder() -> Option<PathBuf> {
+    pick_folder("选择本地歌词目录")
 }
 
 /// Opens a native Windows Save File dialog allowing the user to export TTML (filter 1),
@@ -153,6 +159,11 @@ pub fn save_lyric_file(default_stem: &str) -> Option<(PathBuf, u32)> {
 
 #[cfg(not(windows))]
 pub fn pick_lyric_file() -> Option<PathBuf> {
+    None
+}
+
+#[cfg(not(windows))]
+pub fn pick_folder(_dialog_title: &str) -> Option<PathBuf> {
     None
 }
 

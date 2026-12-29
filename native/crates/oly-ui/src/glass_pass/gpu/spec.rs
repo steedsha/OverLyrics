@@ -364,6 +364,53 @@ impl FigmaGlassSpec {
         spec
     }
 
+    /// Linearly interpolates optical glass parameters between two styles for smooth style transitions.
+    pub fn lerp(a: Self, b: Self, t: f32) -> Self {
+        let t = t.clamp(0.0, 1.0);
+        let m = |x: f32, y: f32| x + (y - x) * t;
+        Self {
+            corner_smoothing: m(a.corner_smoothing, b.corner_smoothing),
+            frost_radius: m(a.frost_radius, b.frost_radius),
+            refraction: m(a.refraction, b.refraction),
+            depth: m(a.depth, b.depth),
+            dispersion: m(a.dispersion, b.dispersion),
+            splay: m(a.splay, b.splay),
+            light_angle_deg: m(a.light_angle_deg, b.light_angle_deg),
+            light_intensity: m(a.light_intensity, b.light_intensity),
+            fill_alpha: m(a.fill_alpha, b.fill_alpha),
+            stroke_weight: m(a.stroke_weight, b.stroke_weight),
+            stroke_top_alpha: m(a.stroke_top_alpha, b.stroke_top_alpha),
+            stroke_mid_alpha: m(a.stroke_mid_alpha, b.stroke_mid_alpha),
+            stroke_bot_alpha: m(a.stroke_bot_alpha, b.stroke_bot_alpha),
+            inner_top_alpha: m(a.inner_top_alpha, b.inner_top_alpha),
+            inner_bot_alpha: m(a.inner_bot_alpha, b.inner_bot_alpha),
+            drop1_y: m(a.drop1_y, b.drop1_y),
+            drop1_blur: m(a.drop1_blur, b.drop1_blur),
+            drop1_alpha: m(a.drop1_alpha, b.drop1_alpha),
+            drop2_y: m(a.drop2_y, b.drop2_y),
+            drop2_blur: m(a.drop2_blur, b.drop2_blur),
+            drop2_alpha: m(a.drop2_alpha, b.drop2_alpha),
+            lens_mode: if t < 0.5 { a.lens_mode } else { b.lens_mode },
+            tint_rgb: [
+                m(a.tint_rgb[0], b.tint_rgb[0]),
+                m(a.tint_rgb[1], b.tint_rgb[1]),
+                m(a.tint_rgb[2], b.tint_rgb[2]),
+            ],
+        }
+    }
+
+    /// Approximate equality check so exponential smoothing terminates cleanly with zero idle wakeup.
+    pub fn approx_eq(&self, other: &Self) -> bool {
+        (self.frost_radius - other.frost_radius).abs() < 0.08
+            && (self.refraction - other.refraction).abs() < 0.004
+            && (self.depth - other.depth).abs() < 0.15
+            && (self.dispersion - other.dispersion).abs() < 0.004
+            && (self.splay - other.splay).abs() < 0.004
+            && (self.light_angle_deg - other.light_angle_deg).abs() < 0.2
+            && (self.light_intensity - other.light_intensity).abs() < 0.004
+            && (self.fill_alpha - other.fill_alpha).abs() < 0.003
+    }
+
     /// Signature high-refraction Liquid Glass water droplet for interactive pills & segmented lenses.
     /// Uses true Euclidean pill SDF (`corner_smoothing = 0.0`) and minimal fill so labels underneath
     /// stay sharp and optically magnified while dragging.

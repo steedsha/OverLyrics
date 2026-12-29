@@ -40,7 +40,7 @@ use super::quads::{
 };
 use super::shaders::{
     BlurParams, CompositeParams, GpuPipeline, OutputAlphaMode, QuadGlobals, QuadInstance,
-    upload_cbuffer,
+    gamma_correction_ratios, upload_cbuffer,
 };
 use super::targets::{BLUR_LUT_HEIGHT, SurfaceTargets, TexTarget, fill_blur_lut};
 
@@ -292,6 +292,25 @@ impl LyricSurfaceRenderer {
         self.applied_crispness = None;
     }
 
+    /// Releases DoF blur & bloom scratch pyramids while keeping `present` intact
+    /// on screen for zero-flicker sustained pause reclamation.
+    pub fn release_idle_scratch(&mut self) -> bool {
+        let released = self
+            .targets
+            .as_ref()
+            .is_some_and(|t| t.blur.is_some() || t.bloom.is_some());
+        if released {
+            unsafe { self.unbind_shader_io() };
+            if let Some(targets) = self.targets.as_mut() {
+                targets.release_blur();
+                targets.release_bloom();
+            }
+            self.defocus_cache_key = None;
+            self.bloom_idle_frames = 0;
+        }
+        released
+    }
+
     /// Ensure offscreen targets exist for `(width, height)` at 1.0x DPI scale.
     pub fn resize(&mut self, width: u32, height: u32) -> Result<()> {
         self.resize_scaled(width, height, 1.0)
@@ -462,35 +481,39 @@ impl LyricSurfaceRenderer {
     }
 
     pub(super) fn ensure_rendering_params(&mut self, style: &LyricStyle) {
-        if self.applied_crispness == Some(style.font_crispness) {
+        self.applied_crispness = Some(style.font_crispness);
+        if self.rendering_params.is_some() && self.outline_rendering_params.is_some() {
             return;
         }
-        let (gamma, enhanced_contrast) = style.font_crispness.dwrite_params();
-        if let Ok(params) = unsafe {
-            self.dwrite_factory.CreateCustomRenderingParams(
-                gamma,
-                enhanced_contrast,
-                0.0,
-                DWRITE_PIXEL_GEOMETRY_FLAT,
-                DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,
-            )
-        } {
+        // Rasterize pure linear coverage (gamma=1.0, contrast=0.0) into A8_UNORM so
+        // `sample_atlas_filtered` averages linear area coverage and `lyric_quad.hlsl`
+        // applies single-pass calibrated gamma without double-boosting AA edges.
+        if self.rendering_params.is_none()
+            && let Ok(params) = unsafe {
+                self.dwrite_factory.CreateCustomRenderingParams(
+                    1.0,
+                    0.0,
+                    0.0,
+                    DWRITE_PIXEL_GEOMETRY_FLAT,
+                    DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,
+                )
+            }
+        {
             self.rendering_params = Some(params);
         }
-        if let Ok(outline_params) = unsafe {
-            self.dwrite_factory.CreateCustomRenderingParams(
-                gamma,
-                enhanced_contrast,
-                0.0,
-                DWRITE_PIXEL_GEOMETRY_FLAT,
-                DWRITE_RENDERING_MODE_OUTLINE,
-            )
-        } {
+        if self.outline_rendering_params.is_none()
+            && let Ok(outline_params) = unsafe {
+                self.dwrite_factory.CreateCustomRenderingParams(
+                    1.0,
+                    0.0,
+                    0.0,
+                    DWRITE_PIXEL_GEOMETRY_FLAT,
+                    DWRITE_RENDERING_MODE_OUTLINE,
+                )
+            }
+        {
             self.outline_rendering_params = Some(outline_params);
         }
-        self.applied_crispness = Some(style.font_crispness);
-        self.atlas.clear_slots();
-        self.defocus_cache_key = None;
     }
 
     /// Render the lyric frame into the offscreen BGRA8 `present` texture using the
@@ -635,6 +658,7 @@ impl LyricSurfaceRenderer {
                     blur.defocus.height,
                 )
             };
+            let dpi_scale = self.dpi_scale();
             self.quad_scratch.clear();
             for &ri in &self.defocus_indices {
                 emit_row_quads(
@@ -647,6 +671,7 @@ impl LyricSurfaceRenderer {
                     style,
                     motion,
                     vw,
+                    dpi_scale,
                     false,
                     false,
                 );
@@ -745,6 +770,7 @@ impl LyricSurfaceRenderer {
         }
 
         // Pass 4: Sharp foreground instanced quads directly onto `present` (1 DrawInstanced for page 0!).
+        let dpi_scale = self.dpi_scale();
         self.quad_scratch.clear();
         for &ri in &self.sharp_indices {
             emit_row_quads(
@@ -757,6 +783,7 @@ impl LyricSurfaceRenderer {
                 style,
                 motion,
                 vw,
+                dpi_scale,
                 true,
                 frame.hovered_row == Some(ri),
             );
@@ -1041,6 +1068,10 @@ impl LyricSurfaceRenderer {
                     _ => break,
                 }
             }
+            let (gamma, enhanced_contrast) = self
+                .applied_crispness
+                .unwrap_or(FontCrispness::Balanced)
+                .dwrite_params();
             let globals = QuadGlobals {
                 viewport_size: [vw, vh],
                 inv_viewport: [1.0 / vw.max(1.0), 1.0 / vh.max(1.0)],
@@ -1049,7 +1080,9 @@ impl LyricSurfaceRenderer {
                 mask_only: u32::from(mask_only),
                 base_instance: i as u32,
                 bottom_fade_inset_px,
-                _pad_bot: [0.0; 3],
+                enhanced_contrast,
+                _pad_bot: [0.0; 2],
+                gamma_ratios: gamma_correction_ratios(gamma),
             };
             let atlas_srv = cur_page.and_then(|p| self.atlas.page_srv(p).cloned());
             let ps_srvs = [atlas_srv];

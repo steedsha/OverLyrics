@@ -158,11 +158,16 @@ impl PlayerView {
                 .iter()
                 .find(|c| c.selected)
                 .is_some_and(|c| !c.has_translation && !c.smart_translation_key.is_empty());
+        let more_dock_anchor = if let Some((ir, _)) = island_plan {
+            Box4::new(chrome.more.x, ir.y, chrome.more.w, ir.h)
+        } else {
+            chrome.more
+        };
         if dock_visible {
             use crate::player::ui_v2::more_menu::{compute_more_dock_layout, MoreDockPage};
             let target_layout = compute_more_dock_layout(
                 self.more_dock_page,
-                chrome.more,
+                more_dock_anchor,
                 m.win_w,
                 m.win_h,
                 self.more_dock_expand,
@@ -193,7 +198,7 @@ impl PlayerView {
                 .clamp(0.0, target_layout.max_scroll_x);
             let layout = compute_more_dock_layout(
                 self.more_dock_page,
-                chrome.more,
+                more_dock_anchor,
                 m.win_w,
                 m.win_h,
                 self.more_dock_expand,
@@ -440,14 +445,19 @@ impl PlayerView {
             let surface_alpha = presentation.surface_alpha();
             let anchor_box = more_anchor_rect
                 .map(|a| Box4::new(a.left as f32, a.top as f32, a.width as f32, a.height as f32))
-                .unwrap_or(chrome.more);
+                .unwrap_or(more_dock_anchor);
             let expand_right = more_dock
                 .as_ref()
                 .map(|d| d.expand_right)
                 .unwrap_or_else(|| chrome.more.centre().0 < m.win_w * 0.5);
+            let prefer_below = more_dock
+                .as_ref()
+                .map(|d| d.opens_below)
+                .unwrap_or_else(|| island_plan.is_some());
             let mut cs = compute_compact_search_layout(
                 anchor_box,
                 expand_right,
+                prefer_below,
                 m.win_w,
                 m.win_h,
                 manual_search_entries.len(),
@@ -687,9 +697,10 @@ impl PlayerView {
                         }
                         for (i, item, row) in self.settings.rows(r) {
                             let hit_opt = if item.control.slider_bounds().is_some() {
+                                let (tx, ty, tw) = Settings::slider_track_geom(item, row);
                                 Some((
                                     Hot::SettingSlider(i as u8),
-                                    Box4::new(row.x + 16.0, row.y + 22.0, (row.w - 32.0).max(20.0), 26.0),
+                                    Box4::new(tx, ty - 12.0, tw, 26.0),
                                 ))
                             } else {
                                 let rect = match item.control {
@@ -701,7 +712,11 @@ impl PlayerView {
                                         }
                                     }
                                     Control::Segmented(options) => {
-                                        Some(Settings::segmented_track_rect(row, options.len()))
+                                        if Settings::is_visual_card_key(item.key) {
+                                            Some(Settings::visual_card_area(row))
+                                        } else {
+                                            Some(Settings::segmented_track_rect(row, options.len()))
+                                        }
                                     }
                                     Control::Choice(_) | Control::Text { .. } => {
                                         Some(Settings::choice_pill_rect(row))
@@ -792,6 +807,11 @@ impl PlayerView {
                 self.settings.step_tooltip(r, self.cursor, now, dt);
                 settings_paint = Some(self.settings.presentation(r));
                 if let Some(sp) = settings_paint.as_mut() {
+                    if sp.kind == settings::SettingsKind::Application
+                        && (sp.page == 7 || sp.outgoing_page == Some(7))
+                    {
+                        sp.about_icon = self.ensure_about_icon_surface(window);
+                    }
                     if let Some(modal) = &sp.modal {
                         sp.modal_offset = [0.0, 0.0];
                         let modal_box =

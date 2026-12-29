@@ -207,10 +207,7 @@ impl SyncState {
     /// AppData directory.
     pub fn with_root(persistent: bool, root: Option<PathBuf>) -> Self {
         let worker = persistent.then(|| {
-            let dir = root.or_else(|| {
-                std::env::var_os("APPDATA")
-                    .map(|root| PathBuf::from(root).join("OverLyrics"))
-            });
+            let dir = root.or_else(|| Some(oly_core::paths::AppPaths::global().data_dir().to_path_buf()));
             let (requests, receiver) = mpsc::channel::<WorkerCmd>();
             let (sender, receipts) = mpsc::channel::<Receipt>();
             // One owner means saves remain ordered and never race on the

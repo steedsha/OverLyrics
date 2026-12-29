@@ -3,6 +3,65 @@
 use super::*;
 
 impl PlayerView {
+    /// Decodes the embedded OverLyrics application icon (`128×128` PNG entry inside
+    /// `assets/icon.ico`) once per process and uploads it as a reusable custom surface.
+    pub(super) fn ensure_about_icon_surface(
+        &mut self,
+        window: &mut Window,
+    ) -> Option<CustomSurfaceHandle> {
+        if let Some(handle) = self.about_icon_surface {
+            return Some(handle);
+        }
+        static ICON_RGBA: std::sync::OnceLock<Option<(u32, u32, Vec<u8>)>> =
+            std::sync::OnceLock::new();
+        let decoded = ICON_RGBA.get_or_init(|| {
+            const ICO: &[u8] = include_bytes!("../../../assets/icon.ico");
+            if ICO.len() < 6 {
+                return None;
+            }
+            let count = u16::from_le_bytes([ICO[4], ICO[5]]) as usize;
+            let mut best: Option<(u32, &[u8])> = None;
+            for i in 0..count {
+                let base = 6 + i * 16;
+                if base + 16 > ICO.len() {
+                    break;
+                }
+                let w = if ICO[base] == 0 { 256u32 } else { ICO[base] as u32 };
+                let sz = u32::from_le_bytes([ICO[base + 8], ICO[base + 9], ICO[base + 10], ICO[base + 11]]) as usize;
+                let off = u32::from_le_bytes([ICO[base + 12], ICO[base + 13], ICO[base + 14], ICO[base + 15]]) as usize;
+                let Some(slice) = ICO.get(off..off.saturating_add(sz)) else {
+                    continue;
+                };
+                if !slice.starts_with(&[0x89, b'P', b'N', b'G']) {
+                    continue;
+                }
+                // Prefer 128px (sharp at 1x–3x DPI for a 40px icon), falling back to largest PNG frame.
+                let prefer = match best {
+                    None => true,
+                    Some((bw, _)) => w == 128 || (bw != 128 && w > bw),
+                };
+                if prefer {
+                    best = Some((w, slice));
+                }
+            }
+            let (_, png) = best?;
+            let img = image::load_from_memory_with_format(png, image::ImageFormat::Png).ok()?;
+            let rgba = img.to_rgba8();
+            Some((rgba.width(), rgba.height(), rgba.into_raw()))
+        });
+        let (w, h, bytes) = decoded.as_ref()?;
+        match window.create_custom_surface(*w, *h, bytes) {
+            Ok(handle) => {
+                self.about_icon_surface = Some(handle);
+                Some(handle)
+            }
+            Err(error) => {
+                log::warn!("about icon surface: {error:#}");
+                None
+            }
+        }
+    }
+
     /// Re-registers the background surface when the renderer rebuilt its
     /// target. Handles stay valid until the texture behind them is replaced,
     /// which `resize` does.
@@ -226,44 +285,6 @@ impl PlayerView {
             Err(error) => {
                 log::warn!("glass {kind:?}: {error:#}");
                 false
-            }
-        }
-    }
-
-    pub(super) fn style_popover_glass(panel: &mut GlassPanel, kind: PanelKind, immersion: bool, theme_mode: model::ThemeMode) {
-        match theme_mode {
-            model::ThemeMode::Light => {
-                panel.set_tint(
-                    [0.98, 0.99, 1.0],
-                    if kind == PanelKind::More { 0.80 } else { 0.86 },
-                    [1.0, 1.0, 1.0, 0.85],
-                    [0.0, 0.0, 0.0, 0.12],
-                );
-            }
-            model::ThemeMode::Dark => {
-                panel.set_tint(
-                    [0.06, 0.07, 0.09],
-                    if kind == PanelKind::More { 0.86 } else { 0.92 },
-                    [1.0, 1.0, 1.0, 0.42],
-                    [0.0, 0.0, 0.0, 0.32],
-                );
-            }
-            model::ThemeMode::LiquidGlass => {
-                if immersion {
-                    panel.set_tint(
-                        [0.20, 0.22, 0.26],
-                        if kind == PanelKind::More { 0.14 } else { 0.17 },
-                        [1.0, 1.0, 1.0, 0.62],
-                        [1.0, 1.0, 1.0, 0.14],
-                    );
-                } else {
-                    panel.set_tint(
-                        [0.18, 0.20, 0.24],
-                        if kind == PanelKind::More { 0.16 } else { 0.20 },
-                        [1.0, 1.0, 1.0, 0.64],
-                        [1.0, 1.0, 1.0, 0.14],
-                    );
-                }
             }
         }
     }

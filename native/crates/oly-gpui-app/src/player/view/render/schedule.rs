@@ -52,8 +52,14 @@ impl PlayerView {
                 && window.is_visible()
                 && self.glass.dda_visible_frames < 2
                 && (!inp.immersion || self.settings_host.is_some()));
+        let target_accent_hex = if self.display.accent_auto {
+            self.cover_accent_hex.unwrap_or(self.display.accent_hex)
+        } else {
+            self.display.accent_hex
+        };
         let animating = self.settings.animating()
             || dda_warming_up
+            || self.presence.is_animating(target_accent_hex, self.duration_ms)
             || inp.tooltip_animating
             || inp.toast_animating
             || inp.marquee_animating
@@ -67,9 +73,9 @@ impl PlayerView {
             || !self.cover_vis_spring.arrived()
             || !self.fusion_mix_spring.arrived()
             || !self.extended_mix_spring.arrived()
+            || !self.lyrics_fusion_morph.arrived()
             || !self.portrait_morph.arrived()
             || !self.cover_swipe_spring.arrived()
-            || (inp.render_mode == Mode::Window && self.fusion_enter_alpha < 0.999)
             || self.mode_lens.pending()
             || self.cover_lens.pending()
             || (self.portrait_fusion_header_alpha > 0.001 && self.portrait_fusion_header_alpha < 0.999)

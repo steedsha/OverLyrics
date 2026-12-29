@@ -138,6 +138,11 @@ impl PlayerView {
                     self.sync_smart_translation();
                     candidates_dirty = true;
                 }
+                crate::player::desktop_lyrics::DesktopCommand::ClearSmartTranslation => {
+                    self.picker_kind = PickerKind::Lyrics;
+                    self.clear_smart_translation_current();
+                    candidates_dirty = true;
+                }
                 crate::player::desktop_lyrics::DesktopCommand::RefreshLyrics => {
                     self.picker_kind = PickerKind::Lyrics;
                     self.trigger_picker_refresh();

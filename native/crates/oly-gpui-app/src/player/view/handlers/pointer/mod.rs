@@ -141,11 +141,13 @@ impl PlayerView {
                     return;
                 }
                 if let Control::Segmented(options) = item.control {
-                    let seg_track = Settings::segmented_track_rect(row, options.len());
-                    if seg_track.contains(x, y) {
-                        self.segmented_drag = Some((index as usize, item.key, seg_track, options.len()));
-                        self.settings.begin_segmented_drag(item.key, x, seg_track, options.len());
-                        return;
+                    if !Settings::is_visual_card_key(item.key) {
+                        let seg_track = Settings::segmented_track_rect(row, options.len());
+                        if seg_track.contains(x, y) {
+                            self.segmented_drag = Some((index as usize, item.key, seg_track, options.len()));
+                            self.settings.begin_segmented_drag(item.key, x, seg_track, options.len());
+                            return;
+                        }
                     }
                 }
             }

@@ -229,14 +229,15 @@ impl DesktopLyricsView {
         if toggle && self.bridge.was_color_recently_closed() {
             return;
         }
-        let (card_w, card_h) = (240.0_f32, 214.0_f32);
+        let (card_w, card_h) = (COLOR_SWATCH_W, COLOR_SWATCH_H);
         let (pw, ph) = (card_w + POPOVER_ELASTIC_PAD * 2.0, card_h + POPOVER_ELASTIC_PAD * 2.0);
+        let prefer_below = self.cfg.orientation != DesktopOrientation::Taskbar;
         let pos = crate::player::ui_v2::stacked_capsule_origin(
             parent_card_screen,
             card_w,
             card_h,
             crate::player::ui_v2::DockAnchorAlign::Center,
-            true,
+            prefer_below,
             window,
             cx,
         );
@@ -418,6 +419,11 @@ impl DesktopLyricsView {
         if !picker_vis {
             self.bridge.picker_popover_open.store(false, Ordering::SeqCst);
         }
+        let ttl = crate::player::ui_v2::POPOVER_IDLE_DESTROY_TTL;
+        self.volume_popover.reclaim_if_idle(ttl, cx);
+        self.more_popover.reclaim_if_idle(ttl, cx);
+        self.color_popover.reclaim_if_idle(ttl, cx);
+        self.picker_popover.reclaim_if_idle(ttl, cx);
         (vol_vis || more_vis || color_vis || picker_vis, vol_vis, more_vis)
     }
 }

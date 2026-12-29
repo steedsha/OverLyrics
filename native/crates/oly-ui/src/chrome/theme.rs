@@ -1,6 +1,6 @@
 use gpui::*;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 /// The body text colour (Apple neutral off-white for dark surfaces).
 pub const TEXT_HEX: u32 = 0xF5_F5_F7;
@@ -10,11 +10,36 @@ pub const LIGHT_TEXT_HEX: u32 = 0x15_18_1E;
 pub const ACCENT_HEX: u32 = 0x0A_84_FF;
 
 static LIGHT_THEME: AtomicBool = AtomicBool::new(false);
+static LIGHT_BLEND: AtomicU32 = AtomicU32::new(0);
 static CLEAR_GLASS: AtomicBool = AtomicBool::new(false);
+
+#[inline]
+fn lerp_rgb_hex(dark: u32, light: u32, t: f32) -> u32 {
+    let t = t.clamp(0.0, 1.0);
+    if t <= 0.001 {
+        return dark;
+    }
+    if t >= 0.999 {
+        return light;
+    }
+    let ch = |a: u32, b: u32, shift: u32| -> u32 {
+        let af = ((a >> shift) & 0xFF) as f32;
+        let bf = ((b >> shift) & 0xFF) as f32;
+        ((af + (bf - af) * t).round() as u32).min(255) << shift
+    };
+    ch(dark, light, 16) | ch(dark, light, 8) | ch(dark, light, 0)
+}
+
+/// Current continuous Light-theme blend (`0.0 = Dark/Clear`, `1.0 = Light`).
+#[inline]
+pub fn light_blend() -> f32 {
+    f32::from_bits(LIGHT_BLEND.load(Ordering::Relaxed)).clamp(0.0, 1.0)
+}
 
 /// Set active UI theme for the current paint pass.
 pub fn set_light_theme(light: bool) {
     LIGHT_THEME.store(light, Ordering::Relaxed);
+    LIGHT_BLEND.store((if light { 1.0_f32 } else { 0.0_f32 }).to_bits(), Ordering::Relaxed);
 }
 
 /// Runs `f` with the global light-theme flag set to `light`, restoring the
@@ -26,16 +51,25 @@ pub fn with_light_theme<R>(light: bool, f: impl FnOnce() -> R) -> R {
 /// Runs `f` with both `light` and `clear_glass` theme flags set, restoring both
 /// automatically via RAII even on early return or panic.
 pub fn with_theme<R>(light: bool, clear_glass: bool, f: impl FnOnce() -> R) -> R {
-    struct Guard(bool, bool);
+    with_theme_blend(if light { 1.0 } else { 0.0 }, clear_glass, f)
+}
+
+/// Runs `f` with a continuous `light_blend` (`0.0 = Dark`, `1.0 = Light`) so theme toggles
+/// crossfade ink, borders, and surfaces smoothly instead of snapping in 1 frame.
+pub fn with_theme_blend<R>(blend: f32, clear_glass: bool, f: impl FnOnce() -> R) -> R {
+    struct Guard(bool, u32, bool);
     impl Drop for Guard {
         fn drop(&mut self) {
             LIGHT_THEME.store(self.0, Ordering::Relaxed);
-            CLEAR_GLASS.store(self.1, Ordering::Relaxed);
+            LIGHT_BLEND.store(self.1, Ordering::Relaxed);
+            CLEAR_GLASS.store(self.2, Ordering::Relaxed);
         }
     }
-    let prev_light = LIGHT_THEME.swap(light, Ordering::Relaxed);
+    let clamped = blend.clamp(0.0, 1.0);
+    let prev_light = LIGHT_THEME.swap(clamped >= 0.5, Ordering::Relaxed);
+    let prev_blend = LIGHT_BLEND.swap(clamped.to_bits(), Ordering::Relaxed);
     let prev_clear = CLEAR_GLASS.swap(clear_glass, Ordering::Relaxed);
-    let _guard = Guard(prev_light, prev_clear);
+    let _guard = Guard(prev_light, prev_blend, prev_clear);
     f()
 }
 
@@ -87,19 +121,19 @@ pub fn lyric_text_rgb() -> u32 {
 
 /// Frosted panel surface colour (neutral dark obsidian in dark mode, bright snow-white in light mode).
 pub fn themed_surface(alpha: f32) -> Hsla {
-    let hex = if is_light_theme() { 0xFA_FC_FF } else { 0x1C_1C_1F };
+    let hex = lerp_rgb_hex(0x1C_1C_1F, 0xFA_FC_FF, light_blend());
     Hsla::from(rgb(hex)).opacity(alpha)
 }
 
 /// Subtle hairline border colour for panels and cards.
 pub fn themed_border(alpha: f32) -> Hsla {
-    let hex = if is_light_theme() { 0x00_00_00 } else { TEXT_HEX };
+    let hex = lerp_rgb_hex(TEXT_HEX, 0x00_00_00, light_blend());
     Hsla::from(rgb(hex)).opacity(alpha)
 }
 
 /// Text at `alpha` of `--text`.
 pub fn text(alpha: f32) -> Hsla {
-    let hex = if is_light_theme() { LIGHT_TEXT_HEX } else { TEXT_HEX };
+    let hex = lerp_rgb_hex(TEXT_HEX, LIGHT_TEXT_HEX, light_blend());
     Hsla::from(rgb(hex)).opacity(alpha)
 }
 

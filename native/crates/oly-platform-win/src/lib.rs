@@ -16,6 +16,7 @@ pub mod audio;
 pub mod file_dialog;
 pub mod hotkey;
 pub mod media;
+pub mod memory;
 pub mod smtc;
 pub mod tray;
 pub mod volume;

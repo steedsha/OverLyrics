@@ -778,3 +778,41 @@ fn intermediate_weight_650_matches_bold_700_for_cjk() {
         counts[0], counts[1]
     );
 }
+
+#[test]
+fn linear_a8_rendering_params_avoid_double_gamma_and_shader_ratios_are_monotonic() {
+    let Ok(mut renderer) = LyricSurfaceRenderer::new_own() else {
+        return;
+    };
+    let style = LyricStyle::default();
+    renderer.ensure_rendering_params(&style);
+    let params = renderer
+        .rendering_params()
+        .expect("ensure_rendering_params must populate linear A8 params");
+    unsafe {
+        assert!((params.GetGamma() - 1.0).abs() < 1e-4, "A8 atlas must store linear gamma=1.0");
+        assert!(
+            params.GetEnhancedContrast().abs() < 1e-4,
+            "A8 atlas must store linear enhanced_contrast=0.0"
+        );
+    }
+
+    let g = super::shaders::gamma_correction_ratios(1.85);
+    let eval = |cov: f32, brightness: f32| -> f32 {
+        let corr = (g[0] * brightness + g[1]) * cov + (g[2] * brightness + g[3]);
+        (cov + cov * (1.0 - cov) * corr).clamp(0.0, 1.0)
+    };
+    let mut prev = 0.0f32;
+    for step in 1..=10 {
+        let c = step as f32 / 10.0;
+        let out = eval(c, 1.0);
+        assert!(out >= prev, "white-on-dark curve must be monotonic at cov={c}");
+        prev = out;
+    }
+    // Single-pass gamma=1.85 lifts 50% white coverage near 0.5^(1/1.85) ~= 0.69 (never double-boosted >0.75).
+    let mid = eval(0.5, 1.0);
+    assert!(
+        (0.64..=0.73).contains(&mid),
+        "expected single-pass 50% white lift in 0.64..=0.73, got {mid}"
+    );
+}

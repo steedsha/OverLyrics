@@ -1347,16 +1347,16 @@ float3 apply_alpha_correction3(float3 a, float3 b, float4 g) {
 }
 
 float apply_contrast_and_gamma_correction(float sample, float3 color, float enhanced_contrast_factor, float4 gamma_ratios) {
-    // Keep neutral dark text crisp and solid on light glass surfaces, gently damp contrast on
-    // saturated accent colors so blue labels never bloat, and keep a lift floor for white text.
+    // Keep neutral dark text crisp on light glass surfaces and damp contrast on
+    // saturated accent colors so blue labels stay clean; white text relies on
+    // gamma correction alone so anti-aliased edges stay smooth rather than harsh.
     float brightness = color_brightness(color);
     float raw_contrast = light_on_dark_contrast(enhanced_contrast_factor, color);
     float max_ch = max(color.r, max(color.g, color.b));
     float min_ch = min(color.r, min(color.g, color.b));
     float chroma = max_ch - min_ch;
     float chroma_damp = lerp(0.96f, 0.78f, saturate(chroma * 1.4f));
-    float floor_contrast = max(enhanced_contrast_factor, 0.5f) * 0.38f * smoothstep(0.45f, 0.90f, brightness);
-    float enhanced_contrast = max(raw_contrast * chroma_damp, floor_contrast);
+    float enhanced_contrast = raw_contrast * chroma_damp;
 
     float contrasted = enhance_contrast(sample, enhanced_contrast);
     return apply_alpha_correction(contrasted, brightness, gamma_ratios);
@@ -1378,23 +1378,21 @@ float4 monochrome_sprite_fragment(MonochromeSpriteFragmentInput input): SV_Targe
     float2 lo = input.lyric_sample_bounds.xy + guard;
     float2 hi = max(input.lyric_sample_bounds.zw - guard, lo);
     float2 clamped_uv = clamp(input.tile_position, lo, hi);
+    float2 dx = ddx(input.tile_position);
+    float2 dy = ddy(input.tile_position);
+    float footprint = max(length(dx * texture_size), length(dy * texture_size));
     float sample = t_sprite.Sample(s_sprite, clamped_uv).r;
-    if (input.lyric_mask.x > 0.5) {
-        float2 dx = ddx(input.tile_position);
-        float2 dy = ddy(input.tile_position);
-        float footprint = max(length(dx * texture_size), length(dy * texture_size));
+    if (footprint > 1.02) {
         float filter_weight = saturate((footprint - 1.0) * 2.0);
-        if (filter_weight > 0.0) {
-            float2 ox = dx * 0.25;
-            float2 oy = dy * 0.25;
-            float coverage = (
-                t_sprite.Sample(s_sprite, clamp(input.tile_position - ox - oy, lo, hi)).r +
-                t_sprite.Sample(s_sprite, clamp(input.tile_position + ox - oy, lo, hi)).r +
-                t_sprite.Sample(s_sprite, clamp(input.tile_position - ox + oy, lo, hi)).r +
-                t_sprite.Sample(s_sprite, clamp(input.tile_position + ox + oy, lo, hi)).r
-            ) * 0.25;
-            sample = lerp(sample, coverage, filter_weight);
-        }
+        float2 ox = dx * 0.25;
+        float2 oy = dy * 0.25;
+        float coverage = (
+            t_sprite.SampleLevel(s_sprite, clamp(input.tile_position - ox - oy, lo, hi), 0.0).r +
+            t_sprite.SampleLevel(s_sprite, clamp(input.tile_position + ox - oy, lo, hi), 0.0).r +
+            t_sprite.SampleLevel(s_sprite, clamp(input.tile_position - ox + oy, lo, hi), 0.0).r +
+            t_sprite.SampleLevel(s_sprite, clamp(input.tile_position + ox + oy, lo, hi), 0.0).r
+        ) * 0.25;
+        sample = lerp(sample, coverage, filter_weight);
     }
     float alpha_corrected = apply_contrast_and_gamma_correction(sample, input.color.rgb, grayscale_enhanced_contrast, gamma_ratios);
     float opacity = 1.0;

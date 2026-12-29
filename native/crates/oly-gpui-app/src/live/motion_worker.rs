@@ -29,6 +29,7 @@ struct MotionJob {
 struct MotionState {
     job: Option<MotionJob>,
     clear_requested: bool,
+    trim_expired: bool,
     prune_mb: Option<u64>,
     stop: bool,
 }
@@ -81,12 +82,13 @@ impl MotionWorker {
                     oly_engine::motion_cover::MotionCoverResolver::new(cache_dir, store);
                 resolver.prune(initial_max_cache_mb);
                 loop {
-                    let (job, clear_cache, prune_mb) = {
+                    let (job, clear_cache, trim_expired, prune_mb) = {
                         let (lock, wake) = &*p;
                         let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
                         while !state.stop
                             && state.job.is_none()
                             && !state.clear_requested
+                            && !state.trim_expired
                             && state.prune_mb.is_none()
                         {
                             state = wake.wait(state).unwrap_or_else(|e| e.into_inner());
@@ -95,11 +97,14 @@ impl MotionWorker {
                             return;
                         }
                         let clear = std::mem::take(&mut state.clear_requested);
+                        let trim_expired = std::mem::take(&mut state.trim_expired);
                         let prune = state.prune_mb.take();
-                        (state.job.take(), clear, prune)
+                        (state.job.take(), clear, trim_expired, prune)
                     };
                     if clear_cache {
                         let _ = resolver.clear_cache();
+                    } else if trim_expired {
+                        resolver.prune_expired();
                     }
                     if let Some(mb) = prune_mb {
                         resolver.prune(mb.max(50));
@@ -227,6 +232,14 @@ impl MotionWorker {
         lock.lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear_requested = true;
+        wake.notify_one();
+    }
+
+    pub fn trim_expired(&self) {
+        let (lock, wake) = &*self.pending;
+        lock.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .trim_expired = true;
         wake.notify_one();
     }
 

@@ -11,7 +11,9 @@ cbuffer QuadGlobals : register(b0) {
     uint mask_only;         // 1 = output coverage into R8_UNORM (defocus/bloom)
     uint base_instance;     // starting offset into `instances` for multi-page runs
     float bottom_fade_inset_px; // bottom fade-out inset in DIPs (0 = disabled)
-    float3 _pad_bot;
+    float enhanced_contrast;    // DirectWrite grayscale enhanced contrast (0..1)
+    float2 _pad_bot;
+    float4 gamma_ratios;        // DirectWrite alpha-correction polynomial coefficients
 };
 
 struct QuadInstance {
@@ -91,11 +93,11 @@ float4 sample_atlas_filtered(float2 uv) {
     if (footprint <= 1.02) {
         return center;
     }
-    // 4-tap screen-space subpixel area filter matching 2x supersampled crisp glyphs.
-    float4 s0 = atlas_tex.Sample(linear_clamp, uv + (-0.25 * dx - 0.25 * dy));
-    float4 s1 = atlas_tex.Sample(linear_clamp, uv + ( 0.25 * dx - 0.25 * dy));
-    float4 s2 = atlas_tex.Sample(linear_clamp, uv + (-0.25 * dx + 0.25 * dy));
-    float4 s3 = atlas_tex.Sample(linear_clamp, uv + ( 0.25 * dx + 0.25 * dy));
+    // 4-tap screen-space subpixel area filter matching 2x supersampled linear coverage.
+    float4 s0 = atlas_tex.SampleLevel(linear_clamp, uv + (-0.25 * dx - 0.25 * dy), 0.0);
+    float4 s1 = atlas_tex.SampleLevel(linear_clamp, uv + ( 0.25 * dx - 0.25 * dy), 0.0);
+    float4 s2 = atlas_tex.SampleLevel(linear_clamp, uv + (-0.25 * dx + 0.25 * dy), 0.0);
+    float4 s3 = atlas_tex.SampleLevel(linear_clamp, uv + ( 0.25 * dx + 0.25 * dy), 0.0);
     float4 filtered = (s0 + s1 + s2 + s3) * 0.25;
     float blend = saturate((footprint - 1.0) * 2.0);
     return lerp(center, filtered, blend);
@@ -152,15 +154,15 @@ float4 ps_quad(VsOut i) : SV_TARGET {
     float cov = 0.0;
 
     if (mode < 0.5) {
-        // Mode 0: Monochrome coverage in A8_UNORM (.a channel).
+        // Mode 0: Linear monochrome coverage in A8_UNORM (.a channel).
         cov = sample_atlas_filtered(i.uv).a;
         if (mask_only == 0) {
-            // Match GPUI's light-on-dark gamma & contrast compensation (gamma=1.8 ratios)
-            // so static Medium CJK faces keep classic stroke fullness in dark mode.
+            // Single-pass DirectWrite light-on-dark gamma & contrast compensation
+            // applied AFTER linear 4-tap supersampled area integration.
             float brightness = dot(rgb, float3(0.30, 0.59, 0.11));
-            float k = 0.5 * saturate(4.0 * (0.75 - brightness));
+            float k = enhanced_contrast * saturate(4.0 * (0.75 - brightness));
             float contrasted = cov * (k + 1.0) / (cov * k + 1.0);
-            float4 g = float4(0.14805, -0.89459, 1.47590, -0.32467);
+            float4 g = gamma_ratios;
             float correction = (g.x * brightness + g.y) * contrasted + (g.z * brightness + g.w);
             cov = saturate(contrasted + contrasted * (1.0 - contrasted) * correction);
         }

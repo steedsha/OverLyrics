@@ -360,13 +360,121 @@ mod window_lyrics_toggle_tests {
         assert!(port_lyrics.bar.right() - port_lyrics.strip_clip.right() >= 16.0);
 
         // Compact search starts as a single 46px full-pill capsule and expands only when results arrive.
-        let cs_idle = compute_compact_search_layout(port_lyrics.bar, false, 380.0, 650.0, 0, false, false);
+        let cs_idle = compute_compact_search_layout(
+            port_lyrics.bar,
+            false,
+            port_lyrics.opens_below,
+            380.0,
+            650.0,
+            0,
+            false,
+            false,
+        );
         assert_eq!(cs_idle.rect.h, COMPACT_SEARCH_BAR_H);
         assert_eq!(cs_idle.radius, COMPACT_SEARCH_BAR_H * 0.5);
         assert!(cs_idle.list_rect.is_none());
-        let cs_results = compute_compact_search_layout(port_lyrics.bar, false, 380.0, 650.0, 3, false, true);
+        let cs_results = compute_compact_search_layout(
+            port_lyrics.bar,
+            false,
+            port_lyrics.opens_below,
+            380.0,
+            650.0,
+            3,
+            false,
+            true,
+        );
         assert!(cs_results.rect.h > COMPACT_SEARCH_BAR_H + 120.0);
         assert!(cs_results.list_rect.is_some());
+
+        // Top Dynamic Island: MoreDock floats cleanly below the island, and both CompactSearch
+        // and split tools bars drop below MoreDock so they never overlap the island.
+        let island_anchor = Box4::new(620.0, 14.0, 28.0, 56.0);
+        let top_lyrics = compute_more_dock_layout(
+            MoreDockPage::Lyrics,
+            island_anchor,
+            900.0,
+            560.0,
+            1.0,
+            None,
+            false,
+            4,
+            true,
+            false,
+            false,
+            0.0,
+        );
+        assert!(top_lyrics.opens_below);
+        assert!(top_lyrics.bar.y >= island_anchor.bottom() + 8.0);
+        let cs_top_idle = compute_compact_search_layout(
+            top_lyrics.bar,
+            top_lyrics.expand_right,
+            top_lyrics.opens_below,
+            900.0,
+            560.0,
+            0,
+            false,
+            false,
+        );
+        assert!(cs_top_idle.rect.y >= top_lyrics.bar.bottom() + 6.0);
+        let cs_top_results = compute_compact_search_layout(
+            top_lyrics.bar,
+            top_lyrics.expand_right,
+            top_lyrics.opens_below,
+            900.0,
+            560.0,
+            3,
+            false,
+            true,
+        );
+        assert!(cs_top_results.rect.y >= top_lyrics.bar.bottom() + 6.0);
+        assert!(cs_top_results.rect.bottom() <= 560.0);
+
+        let top_narrow = compute_more_dock_layout(
+            MoreDockPage::Lyrics,
+            Box4::new(380.0, 14.0, 28.0, 56.0),
+            460.0,
+            560.0,
+            1.0,
+            None,
+            false,
+            6,
+            true,
+            false,
+            false,
+            0.0,
+        );
+        assert!(top_narrow.opens_below && top_narrow.narrow_split);
+        let top_tb = top_narrow.tools_bar.expect("narrow top-island Lyrics dock splits tools");
+        assert!(top_tb.y >= top_narrow.bar.bottom() + 6.0);
+    }
+
+    #[::std::prelude::v1::test]
+    fn compact_meta_pose_interpolates_continuously_between_mini_and_lyrics_fusion() {
+        let d = Display::default();
+        let mini = compute_compact_meta_pose(Mode::Mini, 380.0, 176.0, &d, 1.0, 1.0, 0.0, false, None);
+        let lyr = compute_compact_meta_pose(Mode::Lyrics, 380.0, 650.0, &d, 1.0, 1.0, 0.0, false, None);
+        assert!((mini.x - 85.0).abs() < 0.01);
+        assert!((lyr.x - 20.0).abs() < 0.01);
+
+        let cm_start = CompactMorph {
+            from: crate::player::transition::WindowShape::Mini,
+            to: crate::player::transition::WindowShape::Lyrics,
+            p: 0.0,
+            t: 0.0,
+            start_portrait_morph: 1.0,
+        };
+        let cm_mid = CompactMorph { p: 0.5, t: 0.5, ..cm_start };
+        let cm_end = CompactMorph { p: 1.0, t: 1.0, ..cm_start };
+
+        let p0 = compute_compact_meta_pose(Mode::Mini, 380.0, 176.0, &d, 1.0, 1.0, 0.0, false, Some(cm_start));
+        let pm = compute_compact_meta_pose(Mode::Lyrics, 380.0, 413.0, &d, 1.0, 1.0, 0.0, false, Some(cm_mid));
+        let p1 = compute_compact_meta_pose(Mode::Lyrics, 380.0, 650.0, &d, 1.0, 1.0, 0.0, false, Some(cm_end));
+        assert!((p0.x - mini.x).abs() < 0.01 && (p0.title_y - mini.title_y).abs() < 0.01);
+        assert!((p1.x - lyr.x).abs() < 0.01 && (p1.title_y - lyr.title_y).abs() < 0.01);
+        assert!((pm.x - (mini.x + lyr.x) * 0.5).abs() < 0.01);
+        // Mid-morph keeps base_size fixed and uses GPU scale_ratio to avoid glyph cache churn.
+        assert_eq!(pm.title_base_size, 19.0);
+        assert!(pm.title_scale < 1.0 && pm.title_scale > 0.85);
     }
 
     #[::std::prelude::v1::test]

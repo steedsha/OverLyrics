@@ -34,9 +34,10 @@ pub fn compute_more_dock_layout(
         MoreDockPage::Lyrics | MoreDockPage::Media => 62.0_f32,
     };
     let lift_offset = (1.0 - eased) * 7.0;
-    let bar_y = if anchor.y < bar_h + 18.0 {
+    let opens_below = anchor.y < bar_h + 18.0;
+    let bar_y = if opens_below {
         // Top Dynamic Island (or tight top edge): float cleanly beneath the anchor pill.
-        (anchor.bottom() + 12.0 - lift_offset).clamp(8.0, (win_h - bar_h - 8.0).max(8.0))
+        (anchor.bottom() + 10.0 - lift_offset).clamp(8.0, (win_h - bar_h - 8.0).max(8.0))
     } else {
         // Float cleanly above the playbar so transport buttons remain unobstructed.
         (anchor.y - bar_h - 10.0 + lift_offset).clamp(8.0, (win_h - bar_h - 8.0).max(8.0))
@@ -130,6 +131,7 @@ pub fn compute_more_dock_layout(
     let mut out = MoreDockLayout {
         page,
         expand_right,
+        opens_below,
         narrow_split,
         full_width: target_full_w,
         bar,
@@ -292,10 +294,10 @@ pub fn compute_more_dock_layout(
                 } else {
                     (bar.right() - tw).clamp(8.0, (win_w - tw - 8.0).max(8.0))
                 };
-                let ty = if bar_y >= th + 16.0 {
-                    bar_y - th - 8.0
-                } else {
+                let ty = if opens_below || bar_y < th + 16.0 {
                     (bar.bottom() + 8.0).min((win_h - th - 8.0).max(8.0))
+                } else {
+                    bar_y - th - 8.0
                 };
                 let tb = Box4::new(tx, ty, tw, th);
                 out.tools_bar = Some(tb);
@@ -322,9 +324,11 @@ pub fn compute_more_dock_layout(
 
 /// Computes the streamlined main-window manual search capsule:
 /// a single 46px Liquid Glass pill before searching, expanding cleanly when results or status appear.
+#[allow(clippy::too_many_arguments)]
 pub fn compute_compact_search_layout(
     anchor: Box4,
     expand_right: bool,
+    prefer_below: bool,
     win_w: f32,
     win_h: f32,
     cand_count: usize,
@@ -341,17 +345,25 @@ pub fn compute_compact_search_layout(
     } else {
         0.0
     };
-    let h = (COMPACT_SEARCH_BAR_H + body_h).min((win_h - 16.0).max(COMPACT_SEARCH_BAR_H));
+    let below_y = anchor.bottom() + 8.0;
+    let max_h = if prefer_below {
+        (win_h - below_y - 8.0).max(COMPACT_SEARCH_BAR_H)
+    } else {
+        (win_h - 16.0).max(COMPACT_SEARCH_BAR_H)
+    };
+    let h = (COMPACT_SEARCH_BAR_H + body_h).min(max_h);
     let radius = if !has_body { h * 0.5 } else { 20.0 };
     let x = if expand_right {
         anchor.x.clamp(8.0, (win_w - w - 8.0).max(8.0))
     } else {
         (anchor.right() - w).clamp(8.0, (win_w - w - 8.0).max(8.0))
     };
-    let y = if anchor.y >= h + 16.0 {
+    let y = if prefer_below {
+        below_y.min((win_h - h - 8.0).max(8.0))
+    } else if anchor.y >= h + 16.0 {
         anchor.y - h - 8.0
     } else {
-        (anchor.bottom() + 8.0).min((win_h - h - 8.0).max(8.0))
+        below_y.min((win_h - h - 8.0).max(8.0))
     };
     let rect = Box4::new(x, y, w, h);
     let submit_w = 54.0_f32;
@@ -546,7 +558,7 @@ pub(in crate::player) fn step_dock_segmented_lens_3(
         slot_w,
         clamp_left,
         clamp_right,
-        card_h + 2.0,
+        (card_h - 4.0).max(well.h),
     );
     (clamped, lens.swell())
 }

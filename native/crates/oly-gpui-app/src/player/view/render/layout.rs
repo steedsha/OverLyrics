@@ -7,6 +7,7 @@ pub(super) struct FrameSprings {
     pub(super) cover_vis: f32,
     pub(super) cover_scale: f32,
     pub(super) fusion_mix_raw: f32,
+    pub(super) lyrics_fusion_morph: f32,
     pub(super) center_t: f32,
     pub(super) lyrics_alpha: f32,
     pub(super) portrait_morph: f32,
@@ -187,10 +188,10 @@ impl PlayerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> FrameSprings {
-        let has_any_cover = self.has_any_cover();
-        let effective_fusion = self.display.uses_fusion() && has_any_cover;
+        let has_active_cover = self.has_active_cover();
+        let effective_fusion = self.display.uses_fusion() && has_active_cover;
         let target_morph = if self.playing { 1.0 } else { 0.0 };
-        let target_cover_scale = if !has_any_cover {
+        let target_cover_scale = if !has_active_cover {
             // Keep idle placeholder flush with title, progress rail, and transport bar.
             1.0
         } else if render_mode == Mode::Lyrics {
@@ -203,21 +204,27 @@ impl PlayerView {
         let target_cover_vis = if self.display.show_cover { 1.0 } else { 0.0 };
         let target_fusion_mix = if effective_fusion { 1.0 } else { 0.0 };
         let target_extended_mix =
-            if self.display.uses_extended_glass() && has_any_cover { 1.0 } else { 0.0 };
-        if self.frames <= 1 || (self.cfg.capture_rgba.is_some() && !self.playing) {
+            if self.display.uses_extended_glass() && has_active_cover { 1.0 } else { 0.0 };
+        let target_lyrics_fusion = if self.is_lyrics_fusion(Mode::Lyrics) { 1.0 } else { 0.0 };
+        let in_compact_lyrics_morph = self
+            .active_compact_morph
+            .is_some_and(|cm| cm.mini_lyrics_t().is_some() || cm.album_lyrics_t().is_some());
+        let snap_springs = self.frames <= 1 || self.cfg.capture_rgba.is_some();
+        if snap_springs || (self.cfg.capture_rgba.is_some() && !self.playing) {
             self.play_morph = crate::player::interaction::state_icon_spring(target_morph);
             self.cover_scale_spring.set_position(target_cover_scale);
             self.cover_vis_spring.set_position(target_cover_vis);
             self.fusion_mix_spring.set_position(target_fusion_mix);
             self.extended_mix_spring.set_position(target_extended_mix);
-            if render_mode != Mode::Lyrics {
+            self.lyrics_fusion_morph.set_position(target_lyrics_fusion);
+            self.lyrics_fusion_morph.set_target_position(target_lyrics_fusion);
+            if render_mode != Mode::Lyrics && !in_compact_lyrics_morph {
                 self.portrait_target = 1.0;
                 self.portrait_morph.set_position(1.0);
                 self.portrait_morph.set_target_position(1.0);
             }
             self.cover_swipe_spring.set_position(0.0);
             self.cover_swipe_spring.set_target_position(0.0);
-            self.fusion_enter_alpha = if render_mode == Mode::Window { 1.0 } else { 0.0 };
         } else {
             self.play_morph.set_target_position(target_morph);
             self.play_morph.update(dt / 1000.0);
@@ -229,10 +236,17 @@ impl PlayerView {
             self.fusion_mix_spring.update(dt / 1000.0);
             self.extended_mix_spring.set_target_position(target_extended_mix);
             self.extended_mix_spring.update(dt / 1000.0);
+            if render_mode == Mode::Lyrics || in_compact_lyrics_morph {
+                self.lyrics_fusion_morph.set_target_position(target_lyrics_fusion);
+                self.lyrics_fusion_morph.update(dt / 1000.0);
+            } else {
+                self.lyrics_fusion_morph.set_position(target_lyrics_fusion);
+                self.lyrics_fusion_morph.set_target_position(target_lyrics_fusion);
+            }
             if render_mode == Mode::Lyrics {
                 self.portrait_morph.set_target_position(self.portrait_target);
                 self.portrait_morph.update(dt / 1000.0);
-            } else {
+            } else if !in_compact_lyrics_morph {
                 self.portrait_target = 1.0;
                 self.portrait_morph.set_position(1.0);
                 self.portrait_morph.set_target_position(1.0);
@@ -244,9 +258,9 @@ impl PlayerView {
                 self.cover_swipe_spring.set_target_position(0.0);
                 self.cover_swipe_spring.update(dt / 1000.0);
             }
-            self.fusion_enter_alpha = if render_mode == Mode::Window { 1.0 } else { 0.0 };
         }
 
+        let lyrics_fusion_morph = self.lyrics_fusion_morph.position().clamp(0.0, 1.0) as f32;
         let portrait_morph = if render_mode == Mode::Lyrics {
             self.portrait_morph.position().clamp(0.0, 1.0) as f32
         } else {
@@ -276,13 +290,38 @@ impl PlayerView {
         };
         let fusion_mix_raw = if render_mode == Mode::Window {
             self.fusion_mix_spring.position().clamp(0.0, 1.0) as f32
-        } else if self.is_lyrics_fusion(render_mode) {
-            let base = self.fusion_mix_spring.position().clamp(0.0, 1.0) as f32;
+        } else if render_mode == Mode::Lyrics && lyrics_fusion_morph > 0.001 {
             let pm_fade = oly_ui::color::smoothstep01(((portrait_morph - 0.20) / 0.75).clamp(0.0, 1.0));
-            base * pm_fade
+            lyrics_fusion_morph * pm_fade
         } else {
             0.0
         };
+        if render_mode == Mode::Lyrics && lyrics_fusion_morph > 0.001 && lyrics_fusion_morph < 0.999 {
+            let m_c = model::compact_metrics(m.win_w, m.win_h, true, &self.display);
+            let m_f = model::compact_lyrics_fusion_metrics(m.win_w, m.win_h, &self.display);
+            let t = lyrics_fusion_morph;
+            let lerp_f = |a: f32, b: f32| a + (b - a) * t;
+            let lerp_box = |a: Box4, b: Box4| {
+                Box4::new(
+                    lerp_f(a.x, b.x),
+                    lerp_f(a.y, b.y),
+                    lerp_f(a.w, b.w),
+                    lerp_f(a.h, b.h),
+                )
+            };
+            m.wide_left = lerp_f(m_c.wide_left, m_f.wide_left);
+            m.column = lerp_f(m_c.column, m_f.column);
+            m.cover_meta_top = lerp_f(m_c.cover_meta_top, m_f.cover_meta_top);
+            m.progress = lerp_box(m_c.progress, m_f.progress);
+            m.toolbar = lerp_box(m_c.toolbar, m_f.toolbar);
+            m.lyric_viewport = lerp_box(m_c.lyric_viewport, m_f.lyric_viewport);
+            m.lyrics = model::lyric_content(m.lyric_viewport, m.font, m.win_w, &self.display);
+            m.feather_px = lerp_f(m_c.feather_px, m_f.feather_px);
+            m.anchor_px = lerp_f(m_c.anchor_px, m_f.anchor_px);
+            // Keep the 56px Classic cover card alive while `fusion_mix_raw` crossfades it out.
+            m.cover = m_c.cover;
+            m.art_height = m_c.art_height;
+        }
         if render_mode == Mode::Lyrics && portrait_morph < 0.999 {
             let m_rec = model::compact_lyrics_record_metrics(m.win_w, m.win_h, &self.display);
             let t = portrait_morph;
@@ -300,7 +339,7 @@ impl PlayerView {
             m.cover_meta_top = lerp_f(m_rec.cover_meta_top, m.cover_meta_top);
             m.progress = lerp_box(m_rec.progress, m.progress);
             m.toolbar = lerp_box(m_rec.toolbar, m.toolbar);
-            if self.is_lyrics_fusion(render_mode) {
+            if lyrics_fusion_morph > 0.5 {
                 // In Fusion Lyrics state the full-bleed GPU pass takes over the cover; keep the
                 // centered square card anchored while it crossfades out into the Fusion poster.
                 m.cover = m_rec.cover;
@@ -313,7 +352,6 @@ impl PlayerView {
         if render_mode == Mode::Window
             && fusion_mix_raw > 0.001
             && fusion_mix_raw < 0.999
-            && self.display.immersion_background
             && self.display.show_cover
         {
             let vp_size = window.viewport_size();
@@ -411,9 +449,11 @@ impl PlayerView {
         } else {
             0.0
         };
-        if self.frames <= 1 {
+        if snap_springs {
             self.lyrics_center.set_position(center_target);
-            self.lyrics_reveal_alpha = if render_mode == Mode::Window && self.lyrics_hidden() {
+            self.lyrics_reveal_alpha = if (render_mode == Mode::Window && self.lyrics_hidden())
+                || (render_mode == Mode::Lyrics && (self.lyrics_hidden() || self.rows.is_empty()))
+            {
                 0.0
             } else {
                 1.0
@@ -427,13 +467,25 @@ impl PlayerView {
         } else {
             0.0
         };
-        if render_mode == Mode::Window && self.frames > 1 {
-            let reveal_target = if !self.lyrics_hidden() && center_t <= 0.03 {
+        if !snap_springs && matches!(render_mode, Mode::Window | Mode::Lyrics) {
+            let reveal_target = if render_mode == Mode::Window {
+                if !self.lyrics_hidden()
+                    && !self.presence.pending_idle_lyrics_clear
+                    && center_t <= 0.03
+                {
+                    1.0
+                } else {
+                    0.0
+                }
+            } else if !self.lyrics_hidden()
+                && !self.presence.pending_idle_lyrics_clear
+                && !self.rows.is_empty()
+            {
                 1.0
             } else {
                 0.0
             };
-            let duration_ms = if reveal_target > 0.5 { 220.0 } else { 140.0 };
+            let duration_ms = if reveal_target > 0.5 { 240.0 } else { 180.0 };
             self.lyrics_reveal_alpha = model::step_opacity(
                 self.lyrics_reveal_alpha,
                 reveal_target,
@@ -441,13 +493,18 @@ impl PlayerView {
                 duration_ms,
                 false,
             );
-        } else if render_mode != Mode::Window {
-            self.lyrics_reveal_alpha = 1.0;
+        } else if !matches!(render_mode, Mode::Window | Mode::Lyrics) {
+            self.lyrics_reveal_alpha = if self.presence.pending_idle_lyrics_clear { 0.0 } else { 1.0 };
+        }
+        if self.presence.pending_idle_lyrics_clear && self.lyrics_reveal_alpha <= 0.005 {
+            self.presence.pending_idle_lyrics_clear = false;
+            self.clear_lyrics_document_state(true);
         }
         let lyrics_alpha = if render_mode == Mode::Window {
             crate::player::transition::quintic(self.lyrics_reveal_alpha)
         } else if render_mode == Mode::Lyrics {
-            oly_ui::color::smoothstep01(((portrait_morph - 0.35) / 0.65).clamp(0.0, 1.0))
+            crate::player::transition::quintic(self.lyrics_reveal_alpha)
+                * oly_ui::color::smoothstep01(((portrait_morph - 0.35) / 0.65).clamp(0.0, 1.0))
         } else {
             1.0
         };
@@ -457,6 +514,7 @@ impl PlayerView {
             cover_vis,
             cover_scale,
             fusion_mix_raw,
+            lyrics_fusion_morph,
             center_t,
             lyrics_alpha,
             portrait_morph,
@@ -694,10 +752,12 @@ impl PlayerView {
         let island_ready = nocover_island
             && cover_vis <= 0.01
             && self.cover_gone_at_ms.is_some_and(|t| now - t >= 200.0);
-        let island_w = 520.0_f32.min((m.win_w - 220.0).max(280.0));
-        let island_h = 54.0_f32;
+        let island_w = 604.0_f32
+            .min((m.win_w - 140.0).max(360.0))
+            .min((m.win_w - 24.0).max(280.0));
+        let island_h = 56.0_f32;
         let island_x = (m.win_w - island_w) * 0.5;
-        let island_wake_zone = Box4::new(island_x - 24.0, 0.0, island_w + 48.0, 76.0);
+        let island_wake_zone = Box4::new(island_x - 24.0, 0.0, island_w + 48.0, 80.0);
         let island_awake = island_ready
             && ((now - self.island_wake_ms < 3600.0)
                 || self.cursor.is_some_and(|(cx, cy)| island_wake_zone.contains(cx, cy))
@@ -716,15 +776,27 @@ impl PlayerView {
             let eased = crate::player::transition::quintic(self.island_drop);
             let iy = -island_h + (island_h + 14.0) * eased;
             let ir = Box4::new(island_x, iy, island_w, island_h);
-            chrome.more = Box4::new(ir.right() - 36.0, iy + 10.0, 28.0, 28.0);
-            chrome.volume = Box4::new(ir.right() - 68.0, iy + 10.0, 28.0, 28.0);
-            chrome.translate_toggle = Box4::new(ir.right() - 100.0, iy + 10.0, 28.0, 28.0);
-            chrome.next = Box4::new(ir.right() - 134.0, iy + 9.0, 30.0, 30.0);
-            chrome.play = Box4::new(ir.right() - 172.0, iy + 7.0, 34.0, 34.0);
-            chrome.prev = Box4::new(ir.right() - 206.0, iy + 9.0, 30.0, 30.0);
+            // Zone 3 (right): grouped transport [Prev|Play|Next] | [Translate|Volume|More].
+            chrome.more = Box4::new(ir.right() - 40.0, iy + 14.0, 28.0, 28.0);
+            chrome.volume = Box4::new(chrome.more.x - 30.0, iy + 14.0, 28.0, 28.0);
+            chrome.translate_toggle = Box4::new(chrome.volume.x - 30.0, iy + 14.0, 28.0, 28.0);
+            chrome.next = Box4::new(chrome.translate_toggle.x - 42.0, iy + 14.0, 28.0, 28.0);
+            chrome.play = Box4::new(chrome.next.x - 35.0, iy + 11.0, 34.0, 34.0);
+            chrome.prev = Box4::new(chrome.play.x - 29.0, iy + 14.0, 28.0, 28.0);
             chrome.lyrics_toggle = Box4::default();
-            chrome.progress =
-                Box4::new(ir.x + 16.0, iy + island_h - 8.5, (ir.w - 32.0).max(1.0), 2.5);
+            // Zone 2 (center): track title·artist above a dedicated 5px interactive progress rail.
+            let center_x = if self.cover_surface.is_some() {
+                ir.x + 58.0
+            } else {
+                ir.x + 22.0
+            };
+            let center_right = chrome.prev.x - 14.0;
+            let center_w = (center_right - center_x).max(40.0);
+            chrome.progress = if center_w >= 170.0 {
+                Box4::new(center_x + 34.0, iy + 36.5, (center_w - 72.0).max(40.0), 5.0)
+            } else {
+                Box4::new(center_x, iy + 36.5, center_w, 5.0)
+            };
             Some((ir, eased))
         } else {
             if nocover_island && cover_vis <= 0.01 {
@@ -803,19 +875,20 @@ impl PlayerView {
                 }
             }
         }
-        let prog_h = chrome.progress.h.clamp(14.0, 18.0);
+        let prog_h = if island_plan.is_some() { 16.0 } else { chrome.progress.h.clamp(14.0, 18.0) };
         let prog_y = chrome.progress.y + (chrome.progress.h - prog_h) * 0.5;
+        let prog_overhang = if island_plan.is_some() { 6.0 } else { 13.0 };
         let mut hot: Vec<(Hot, Box4)> = vec![
             (Hot::Prev, chrome.prev),
             (Hot::Play, chrome.play),
             (Hot::Next, chrome.next),
-            // The rail overhangs by 13px on each side to match `.lg-slider`.
+            // The rail overhangs on each side to keep scrub endpoints comfortable.
             (
                 Hot::Progress,
                 Box4::new(
-                    chrome.progress.x - 13.0,
+                    chrome.progress.x - prog_overhang,
                     prog_y,
-                    chrome.progress.w + 26.0,
+                    chrome.progress.w + prog_overhang * 2.0,
                     prog_h,
                 ),
             ),
@@ -909,10 +982,10 @@ impl PlayerView {
             }
         }
         if let Some((ir, ia)) = island_plan {
-            if ia >= 0.08 {
+            if ia >= 0.08 && self.cover_surface.is_some() {
                 hot.push((
                     Hot::IslandCoverRestore,
-                    Box4::new(ir.x + 10.0, ir.y + 8.0, 36.0, 36.0),
+                    Box4::new(ir.x + 10.0, ir.y + 9.0, 38.0, 38.0),
                 ));
             }
         }
@@ -1029,7 +1102,12 @@ impl PlayerView {
         } else {
             self.window_controls_alpha = 0.0;
         }
-        if render_mode == Mode::Lyrics && self.is_lyrics_fusion(render_mode) && self.settings_host.is_none() && !self.wp.active {
+        if render_mode == Mode::Lyrics
+            && self.is_lyrics_fusion(render_mode)
+            && self.settings_host.is_none()
+            && !self.wp.active
+            && self.active_compact_morph.is_none()
+        {
             let top_hover = self.cursor.is_some_and(|(_, cy)| cy <= 88.0 * m.ui_scale);
             let header_wake = (now - self.portrait_header_wake_ms < 3000.0)
                 || top_hover

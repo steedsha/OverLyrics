@@ -25,6 +25,20 @@ pub fn format_sync_short(ms: i64) -> String {
     }
 }
 
+/// Canonical brand gradient and icon for a lyric source key.
+pub(in crate::player) fn source_brand_visual(source: &str) -> Option<(u32, u32, Icon)> {
+    Some(match source {
+        "kugou" => (0x25_8C_FF, 0x00_68_E8, Icon::BrandKugou),
+        "qq" => (0x24_C7_75, 0x0F_9D_58, Icon::BrandQqMusic),
+        "netease" => (0xF0_22_38, 0xD3_00_20, Icon::BrandNetease),
+        "apple" | "applemusic" | "am" => (0xFC_3C_44, 0xFA_23_3B, Icon::BrandAppleMusic),
+        "amlldb" | "amll" => (0x8B_5C_F6, 0x6D_28_D9, Icon::BrandAmll),
+        "lrclib" => (0x63_66_F1, 0x4F_46_E5, Icon::BrandLrclib),
+        "custom" => (0x14_B8_A6, 0x0F_76_6E, Icon::BrandLocalLyric),
+        _ => return None,
+    })
+}
+
 /// Brand visual style for a lyric source or SMTC media session tile:
 /// `(top_rgb, bottom_rgb, icon, short_label)`.
 pub(in crate::player) fn entry_brand_visual(
@@ -60,27 +74,24 @@ pub(in crate::player) fn entry_brand_visual(
         let short: String = entry.title.chars().take(5).collect();
         return (0x64_74_8B, 0x47_55_69, Icon::Play, short);
     }
-    match entry.source.as_str() {
-        "kugou" => (0x25_8C_FF, 0x00_68_E8, Icon::BrandKugou, "酷狗".into()),
-        "qq" => (0x24_C7_75, 0x0F_9D_58, Icon::BrandQqMusic, "QQ".into()),
-        "netease" => (0xF0_22_38, 0xD3_00_20, Icon::BrandNetease, "网易云".into()),
-        "apple" | "applemusic" | "am" => {
-            (0xFC_3C_44, 0xFA_23_3B, Icon::BrandAppleMusic, "Apple".into())
-        }
-        "amlldb" | "amll" => (0x8B_5C_F6, 0x6D_28_D9, Icon::BrandAmll, "AMLL".into()),
-        "lrclib" => (0x63_66_F1, 0x4F_46_E5, Icon::BrandLrclib, "LRCLIB".into()),
-        "custom" => {
-            if entry.id.starts_with("edited-") {
-                (0x14_B8_A6, 0x0D_94_88, Icon::BrandEditedLyric, "已编辑".into())
-            } else {
-                (0x14_B8_A6, 0x0F_76_6E, Icon::BrandLocalLyric, "本地".into())
-            }
-        }
-        _ => {
-            let short: String = entry.title.chars().take(4).collect();
-            (0x64_74_8B, 0x47_55_69, Icon::Lyrics, short)
-        }
+    if entry.source == "custom" && entry.id.starts_with("edited-") {
+        return (0x14_B8_A6, 0x0D_94_88, Icon::BrandEditedLyric, "已编辑".into());
     }
+    if let Some((top, bot, icon)) = source_brand_visual(entry.source.as_str()) {
+        let label = match entry.source.as_str() {
+            "kugou" => "酷狗",
+            "qq" => "QQ",
+            "netease" => "网易云",
+            "apple" | "applemusic" | "am" => "Apple",
+            "amlldb" | "amll" => "AMLL",
+            "lrclib" => "LRCLIB",
+            "custom" => "本地",
+            _ => "",
+        };
+        return (top, bot, icon, label.into());
+    }
+    let short: String = entry.title.chars().take(4).collect();
+    (0x64_74_8B, 0x47_55_69, Icon::Lyrics, short)
 }
 
 /// Returns a delayed tooltip ONLY when a tile has extra information not already visible
@@ -154,37 +165,31 @@ fn paint_corner_badge_pill(
     font_sz: f32,
     alpha: f32,
 ) {
-    let x = cx_b - w * 0.5;
-    let y = cy_b - h * 0.5;
-    let rad = h * 0.5;
     let ring = 1.4_f32;
-    // Crisp cutout ring separates the badge cleanly from colorful brand icons beneath it.
-    chrome::fill_round(
-        window,
-        x - ring,
-        y - ring,
-        w + ring * 2.0,
-        h + ring * 2.0,
-        rad + ring,
-        cutout_col,
-    );
+    let total_w = w + ring * 2.0;
+    let total_h = h + ring * 2.0;
+    let x = cx_b - total_w * 0.5;
+    let y = cy_b - total_h * 0.5;
+    let rad = total_h * 0.5;
+    // Draw cutout ring and inner gradient circle inside a single quad SDF so sub-pixel
+    // hover hop/pull snapping can never detach the bright outer ring from the fill.
     window.paint_quad(quad(
-        bounds(point(px(x), px(y)), size(px(w), px(h))),
+        bounds(point(px(x), px(y)), size(px(total_w), px(total_h))),
         Corners::all(px(rad)),
         linear_gradient(
             180.0,
             linear_color_stop(Hsla::from(rgb(top_rgb)).opacity(0.98 * alpha), 0.0),
             linear_color_stop(Hsla::from(rgb(bot_rgb)).opacity(0.98 * alpha), 1.0),
         ),
-        Edges::all(px(0.6)),
-        Hsla::from(rgb(0xFF_FF_FF)).opacity(0.32 * alpha),
+        Edges::all(px(ring)),
+        cutout_col,
         BorderStyle::Solid,
     ));
     if !label.is_empty() {
         chrome::paint_text_box_centred(
             window,
             label,
-            Box4::new(x, y - 0.25, w, h),
+            Box4::new(x + ring, y + ring - 0.25, w, h),
             font_sz,
             560.0,
             Hsla::from(rgb(0xFF_FF_FF)).opacity(0.98 * alpha),
@@ -193,8 +198,8 @@ fn paint_corner_badge_pill(
 }
 
 /// Paints refined corner badges attached to a 24px brand app icon:
-/// - Top-right: native translation (`译`, emerald) or active AI translation (`AI`, indigo/accent)
-/// - Bottom-right: word-timed (`字`, sky blue), or emerald playing dot for media tiles
+/// - Top-right: native translation (`译`, emerald) or succeeded AI translation on the active source (`AI`, indigo/accent)
+/// - Bottom-right: word-timed (`逐`, sky blue), or emerald playing dot for media tiles
 /// - Top-left: amber mismatch dot when `language_mismatch` is flagged
 #[allow(clippy::too_many_arguments)]
 pub(in crate::player) fn paint_icon_corner_badges(
@@ -209,9 +214,9 @@ pub(in crate::player) fn paint_icon_corner_badges(
     alpha: f32,
 ) {
     let cutout = if light_panel {
-        Hsla::from(rgb(0xEE_F2_F7)).opacity(0.94 * alpha)
+        Hsla::from(rgb(0xEE_F2_F7)).opacity(0.98 * alpha)
     } else {
-        Hsla::from(rgb(0x1E_20_26)).opacity(0.94 * alpha)
+        Hsla::from(rgb(0x1E_20_26)).opacity(0.98 * alpha)
     };
     if is_media {
         if entry.timing_badge == Some("播放中") {
@@ -252,9 +257,9 @@ pub(in crate::player) fn paint_icon_corner_badges(
 
     let is_word = entry.timing_badge == Some("逐字");
     let has_native = entry.has_translation;
-    let has_ai = !has_native && entry.smart_translation;
+    let has_ai = !has_native && entry.selected && entry.ai_translated;
 
-    // Top-right primary badge: native translation (`译`) or AI translation (`AI`).
+    // Top-right primary badge: native translation (`译`) or active AI translation (`AI`).
     if has_native {
         paint_corner_badge_pill(
             window,
@@ -285,7 +290,7 @@ pub(in crate::player) fn paint_icon_corner_badges(
         );
     }
 
-    // Bottom-right secondary badge: word-by-word (`字`).
+    // Bottom-right secondary badge: word-by-word (`逐`).
     if is_word {
         paint_corner_badge_pill(
             window,
@@ -296,7 +301,7 @@ pub(in crate::player) fn paint_icon_corner_badges(
             0x38_BD_F8,
             0x02_84_C7,
             cutout,
-            "字",
+            "逐",
             8.8,
             alpha,
         );

@@ -10,10 +10,11 @@ use std::{
 
 use anyhow::{Context, Result};
 use gpui::{
-    AtlasTextureId, Bounds, ContentMask, CustomSurfaceHandle, DevicePixels, GpuSpecs, HookContext,
-    MonochromeSprite, PaintSurface, PaintedPath, PathCurve, PathPaint, PathTile, PlatformAtlas,
-    PolychromeSprite, PresentStatistics, PrimitiveBatch, Quad, ScaledPixels, Scene, Shadow, Size,
-    SubpixelSprite, Underline, WindowBackgroundAppearance, quad_depth, quad_depth_scale,
+    AtlasKey, AtlasTextureId, Bounds, ContentMask, CustomSurfaceHandle, DevicePixels, GpuSpecs,
+    HookContext, MonochromeSprite, PaintSurface, PaintedPath, PathCurve, PathPaint, PathTile,
+    PlatformAtlas, PolychromeSprite, PresentStatistics, PrimitiveBatch, Quad, ScaledPixels, Scene,
+    Shadow, Size, SubpixelSprite, Underline, WindowBackgroundAppearance, quad_depth,
+    quad_depth_scale,
 };
 use gpui_util::ResultExt;
 #[cfg(feature = "test-support")]
@@ -65,7 +66,7 @@ use windows::{
                 DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_FRAME_STATISTICS, DXGI_PRESENT, DXGI_SCALING_NONE,
                 DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG,
                 DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIAdapter1,
-                IDXGIDevice, IDXGIFactory6, IDXGISwapChain1, IDXGISwapChain3,
+                IDXGIDevice, IDXGIDevice3, IDXGIFactory6, IDXGISwapChain1, IDXGISwapChain3,
             },
         },
     },
@@ -110,6 +111,9 @@ pub struct D3D11Renderer {
     hdr_sdr_white_scale: f32,
     hdr_peak_boost: f32,
     hdr_blit: Option<HdrBlitPipeline>,
+
+    // [OLY-PATCH: OLY-07] Saved physical swapchain size while shrunk to 1x1 during hidden sleep.
+    suspended_size: Option<(u32, u32)>,
 
     // [UPSTREAM-CHERRY-PICK: #707]
     /// Declared last because dropping it flushes the context, which has to happen
@@ -294,7 +298,43 @@ impl D3D11Renderer {
             hdr_sdr_white_scale: 2.5,
             hdr_peak_boost: 1.35,
             hdr_blit: None,
+            suspended_size: None,
         })
+    }
+
+    // [OLY-PATCH: OLY-07]
+    /// Reclaims idle GPUI sprite-atlas pages and optionally shrinks a hidden window's
+    /// swapchain/depth/HDR backing buffers to 1x1 until the next rendered frame.
+    pub fn trim_gpu_memory(&mut self, clear_all_atlas: bool, suspend_swap_chain: bool) {
+        if clear_all_atlas {
+            self.atlas.remove_where(&mut |k| {
+                matches!(
+                    k,
+                    AtlasKey::BlurredGlyph(..) | AtlasKey::Glyph(..) | AtlasKey::Svg(..)
+                )
+            });
+        } else {
+            self.atlas
+                .remove_where(&mut |k| matches!(k, AtlasKey::BlurredGlyph(..)));
+        }
+        if suspend_swap_chain && (self.width > 1 || self.height > 1) {
+            let prev = (self.width, self.height);
+            let tiny = Size {
+                width: DevicePixels(1),
+                height: DevicePixels(1),
+            };
+            if self.try_resize(tiny).is_ok() {
+                self.suspended_size = Some(prev);
+            }
+        }
+        if let Some(devices) = self.devices.as_ref() {
+            unsafe {
+                devices.device_context.Flush();
+                if let Ok(dxgi) = devices.device.cast::<IDXGIDevice3>() {
+                    dxgi.Trim();
+                }
+            }
+        }
     }
 
     // [OLY-PATCH: OLY-04]
@@ -501,6 +541,10 @@ impl D3D11Renderer {
     }
 
     fn handle_device_lost_impl(&mut self, directx_devices: &DirectXDevices) -> Result<()> {
+        if let Some((rw, rh)) = self.suspended_size.take() {
+            self.width = rw;
+            self.height = rh;
+        }
         let disable_direct_composition = self.direct_composition.is_none();
 
         unsafe {
@@ -597,6 +641,15 @@ impl D3D11Renderer {
         scene: &Scene,
         background_appearance: WindowBackgroundAppearance,
     ) -> Result<()> {
+        // [OLY-PATCH: OLY-07] Transparently restore swapchain before first visible frame.
+        if let Some((rw, rh)) = self.suspended_size.take() {
+            if self.width != rw || self.height != rh {
+                self.try_resize(Size {
+                    width: DevicePixels(rw as i32),
+                    height: DevicePixels(rh as i32),
+                })?;
+            }
+        }
         let depth_scale = quad_depth_scale(scene.quads.len());
         self.pre_draw(
             &match background_appearance {
@@ -806,6 +859,7 @@ impl D3D11Renderer {
     fn try_resize(&mut self, new_size: Size<DevicePixels>) -> Result<()> {
         let width = new_size.width.0.max(1) as u32;
         let height = new_size.height.0.max(1) as u32;
+        self.suspended_size = None;
         if self.width == width && self.height == height {
             return Ok(());
         }

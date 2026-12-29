@@ -31,10 +31,10 @@ use crate::net::{self, HttpError, Transport};
 use crate::sources::{LrclibEntry, amlldb_title_related, lrclib_map_entries};
 use crate::types::{Candidate, Track};
 
-mod amlldb;
+pub(crate) mod amlldb;
 mod kugou;
 mod lrclib;
-mod netease;
+pub(crate) mod netease;
 mod qq;
 
 pub use amlldb::AmlldbSource;

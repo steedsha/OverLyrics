@@ -142,6 +142,16 @@ impl Settings {
             self.set(item.key, json!(key), now, false);
             return true;
         }
+        if item.key == "maxFps" {
+            let opts = self.max_fps_options();
+            let Some((key, _, _)) = opts.get(opt_index).cloned() else {
+                self.close_choice();
+                return false;
+            };
+            self.set(item.key, json!(key), now, false);
+            self.close_choice();
+            return true;
+        }
         let Some((key, _)) = options.get(opt_index).copied() else {
             self.close_choice();
             return false;
@@ -159,10 +169,12 @@ impl Settings {
         let dynamic_opts: Vec<(String, String, bool)> = if item.key == "lyrics.aiModel" {
             let provider = self.value("lyrics.aiPreset").as_str().unwrap_or("deepseek").to_owned();
             self.model_options_for(&provider)
+        } else if item.key == "maxFps" {
+            self.max_fps_options()
         } else {
             opts.iter().map(|&(k, l)| (k.to_string(), l.to_string(), false)).collect()
         };
-        let c = self.content_box(panel_rect);
+        let c = Self::content_for(self.kind, panel_rect);
         let (_, _, row) = self.row_rects(panel_rect).into_iter().find(|(i, _, _)| *i == row_idx)?;
         if row.bottom() < c.y || row.y > c.bottom() {
             return None;
@@ -200,10 +212,14 @@ impl Settings {
         let max_scroll = (total_h - list_h).max(0.0);
         let scroll = self.choice_scroll.clamp(0.0, max_scroll);
         let current_val = self.value(item.key);
-        let selected_idx = dynamic_opts
-            .iter()
-            .position(|(k, _, _)| Some(k.as_str()) == current_val.as_str())
-            .unwrap_or(0);
+        let selected_idx = if item.key == "maxFps" {
+            self.max_fps_selected_index(&dynamic_opts)
+        } else {
+            dynamic_opts
+                .iter()
+                .position(|(k, _, _)| Some(k.as_str()) == current_val.as_str())
+                .unwrap_or(0)
+        };
         let is_color = item.key == "uiAccentColor";
         let right_inset = if max_scroll > 0.5 { 12.0 } else { PAD };
         let opt_w = (rect.w - PAD - right_inset).max(20.0);
@@ -333,6 +349,14 @@ impl Settings {
                 Control::Switch => {
                     self.set(item.key, json!(!v.as_bool().unwrap_or(false)), now, false)
                 }
+                Control::Choice(_) if item.key == "maxFps" => {
+                    let opts = self.max_fps_options();
+                    if !opts.is_empty() {
+                        let current = self.max_fps_selected_index(&opts);
+                        let next_key = opts[(current + 1) % opts.len()].0.clone();
+                        self.set(item.key, json!(next_key), now, false);
+                    }
+                }
                 Control::Segmented(options) | Control::Choice(options) => {
                     let current = options
                         .iter()
@@ -444,9 +468,41 @@ impl Settings {
             };
         }
     }
+    pub fn select_visual_card_at(&mut self, index: usize, x: f32, row: Box4, now: f64) -> bool {
+        let Some(item) = self.items().get(index).copied() else {
+            return false;
+        };
+        let Control::Segmented(options) = item.control else {
+            return false;
+        };
+        if options.is_empty() {
+            return false;
+        }
+        let cards = Self::visual_card_rects(row, options.len());
+        let slot = cards
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| {
+                let da = (x - a.centre().0).abs();
+                let db = (x - b.centre().0).abs();
+                da.total_cmp(&db)
+            })
+            .map(|(i, _)| i)
+            .unwrap_or(0);
+        if let Some((key, _)) = options.get(slot).copied() {
+            self.close_choice();
+            self.set(item.key, json!(key), now, false);
+            return true;
+        }
+        false
+    }
+
     pub fn step_segmented(&mut self, rect: Box4, dt_ms: f64) {
         for (_, item, row) in self.row_rects(rect) {
             if let Control::Segmented(options) = item.control {
+                if Self::is_visual_card_key(item.key) {
+                    continue;
+                }
                 let count = options.len().max(1);
                 let track = Self::segmented_track_rect(row, count);
                 let val = self.value(item.key);
@@ -532,8 +588,8 @@ impl Settings {
         let count = self.pages().len() as f32;
         if self.kind == SettingsKind::Application {
             let cell_h = 38.0;
-            let slot_y = self.page as f32 * cell_h + 3.0;
-            self.tab_lens.step(slot_y, 28.0, held, dt_ms);
+            let slot_y = self.page as f32 * cell_h + 1.0;
+            self.tab_lens.step(slot_y, 32.0, held, dt_ms);
         } else {
             let track_w = rect.w - 24.0;
             let cell_w = track_w / count;

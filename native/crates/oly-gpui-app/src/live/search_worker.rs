@@ -776,6 +776,10 @@ impl SearchWorker {
         self.service.clear_search_cache();
     }
 
+    pub fn trim_idle(&self) {
+        self.service.trim_idle_caches();
+    }
+
     pub fn clear_source_memory(&self) -> usize {
         self.service.clear_source_memory()
     }

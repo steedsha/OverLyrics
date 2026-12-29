@@ -3,10 +3,181 @@
 use super::*;
 
 impl Settings {
+    pub const ABOUT_HERO_H: f32 = 76.0;
+
+    pub fn is_visual_card_key(key: &str) -> bool {
+        matches!(key, "themeMode" | "ddaGlassStyle" | "fusionStyle")
+    }
+
+    pub fn is_sub_item(key: &str) -> bool {
+        matches!(
+            key,
+            "beatFlashThreshold"
+                | "beatFlashStrength"
+                | "beatWobbleThreshold"
+                | "beatWobbleStrength"
+                | "posterBeatWobble"
+                | "hdrPeakBoost"
+        )
+    }
+
+    pub fn row_has_subtitle(item: Item) -> bool {
+        matches!(item.key, "action.pickCustomLyricsDir" | "action.pickDataDir")
+    }
+
+    pub fn visual_card_area(row: Box4) -> Box4 {
+        Box4::new(
+            row.x + 8.0,
+            row.y + 28.0,
+            (row.w - 16.0).max(80.0),
+            (row.h - 34.0).max(52.0),
+        )
+    }
+
+    pub fn visual_card_rects(row: Box4, count: usize) -> Vec<Box4> {
+        let count = count.max(1);
+        let area = Self::visual_card_area(row);
+        let gap = 8.0_f32;
+        let card_w = ((area.w - gap * (count - 1) as f32) / count as f32).max(40.0);
+        (0..count)
+            .map(|i| Box4::new(area.x + i as f32 * (card_w + gap), area.y, card_w, area.h))
+            .collect()
+    }
+
+    pub fn slider_track_geom(item: Item, row: Box4) -> (f32, f32, f32) {
+        let (left, right) = if Self::is_sub_item(item.key) {
+            (32.0, 18.0)
+        } else {
+            (16.0, 16.0)
+        };
+        let y = if Self::row_has_subtitle(item) {
+            row.y + 44.0
+        } else {
+            row.y + 34.0
+        };
+        (row.x + left, y, (row.w - left - right).max(20.0))
+    }
+
+    /// Estimates visible width of a setting title without requiring a GPU window handle.
+    fn estimate_label_width(label: &str, font_sz: f32) -> f32 {
+        label
+            .chars()
+            .map(|ch| if ch as u32 > 0x7F { font_sz } else { font_sz * 0.56 })
+            .sum::<f32>()
+    }
+
+    /// Narrow tooltip hit-test: triggers only on an individual visual card / segmented option,
+    /// near the row title text, or over the actual interactive control — never on empty row space.
+    pub fn tooltip_hit_for_row(item: Item, row: Box4, mx: f32, my: f32) -> Option<(TooltipTarget, Box4)> {
+        if !row.contains(mx, my) {
+            return None;
+        }
+        // 1. Visual card options: each card shows its own tooltip; gaps between cards do not trigger.
+        if let Control::Segmented(options) = item.control {
+            if Self::is_visual_card_key(item.key) {
+                for (&(opt_key, _), card) in
+                    options.iter().zip(Self::visual_card_rects(row, options.len()))
+                {
+                    if card.contains(mx, my) {
+                        return schema::option_tooltip(item.key, opt_key)
+                            .map(|_| (TooltipTarget::Option(item.key, opt_key), card));
+                    }
+                }
+            } else {
+                let track = Self::segmented_track_rect(row, options.len());
+                if track.contains(mx, my) {
+                    let count = options.len().max(1);
+                    let cell_w = track.w / count as f32;
+                    let slot = (((mx - track.x) / cell_w.max(1.0)).floor() as isize)
+                        .clamp(0, count.saturating_sub(1) as isize) as usize;
+                    if let Some(&(opt_key, _)) = options.get(slot) {
+                        let slot_rect = Box4::new(
+                            track.x + slot as f32 * cell_w,
+                            track.y,
+                            cell_w,
+                            track.h,
+                        );
+                        if schema::option_tooltip(item.key, opt_key).is_some() {
+                            return Some((TooltipTarget::Option(item.key, opt_key), slot_rect));
+                        }
+                    }
+                    if schema::item_tooltip(item.key).is_some() {
+                        return Some((TooltipTarget::Row(item.key), track));
+                    }
+                    return None;
+                }
+            }
+        }
+
+        if schema::item_tooltip(item.key).is_none() {
+            return None;
+        }
+
+        // 2. Tight label area near the setting name.
+        let is_sub = Self::is_sub_item(item.key);
+        let has_brand_icon = item.key.starts_with("lyrics.enabledSources.")
+            || matches!(item.key, "action.appleMusicLogin" | "action.appleMusicLogout");
+        let label_x = row.x + if is_sub { 24.0 } else if has_brand_icon { 40.0 } else { 8.0 };
+        let font_sz = if is_sub { 12.0 } else { 12.5 };
+        let max_label_w = match item.control {
+            Control::Segmented(opts) if !Self::is_visual_card_key(item.key) => {
+                (Self::segmented_track_rect(row, opts.len()).x - label_x - 8.0).max(40.0)
+            }
+            Control::Choice(_) | Control::Text { .. } => {
+                (Self::choice_pill_rect(row).x - label_x - 8.0).max(40.0)
+            }
+            Control::Switch => {
+                let tr = if item.key.starts_with("lyrics.enabledSources.") {
+                    Self::source_switch_track(row)
+                } else {
+                    oly_ui::details::switch_track(row)
+                };
+                (tr.x - label_x - 8.0).max(40.0)
+            }
+            _ => (row.right() - 16.0 - label_x).max(40.0),
+        };
+        let label_w = Self::estimate_label_width(item.label, font_sz).min(max_label_w);
+        let label_rect = if Self::is_visual_card_key(item.key) {
+            Box4::new(label_x - 4.0, row.y + 3.0, label_w + 14.0, 20.0)
+        } else if item.control.slider_bounds().is_some() {
+            Box4::new(label_x - 4.0, row.y + 2.0, label_w + 14.0, 20.0)
+        } else {
+            Box4::new(label_x - 4.0, row.y + 8.0, label_w + 14.0, (row.h - 16.0).max(20.0))
+        };
+        if label_rect.contains(mx, my) {
+            return Some((TooltipTarget::Row(item.key), label_rect));
+        }
+
+        // 3. Actual interactive control hit area only (no empty middle whitespace).
+        let ctrl_rect = if item.control.slider_bounds().is_some() {
+            let (tx, ty, tw) = Self::slider_track_geom(item, row);
+            Some(Box4::new(tx - 8.0, ty - 11.0, tw + 16.0, 22.0))
+        } else {
+            match item.control {
+                Control::Switch => Some(if item.key.starts_with("lyrics.enabledSources.") {
+                    Self::source_switch_track(row)
+                } else {
+                    oly_ui::details::switch_track(row)
+                }),
+                Control::Choice(_) | Control::Text { .. } => Some(Self::choice_pill_rect(row)),
+                Control::Action { .. } => Some(Box4::new(
+                    row.right() - 8.0 - 92.0,
+                    row.y + (row.h - 28.0) * 0.5,
+                    92.0,
+                    28.0,
+                )),
+                _ => None,
+            }
+        };
+        ctrl_rect
+            .filter(|r| r.contains(mx, my))
+            .map(|r| (TooltipTarget::Row(item.key), r))
+    }
+
     pub fn sidebar_width_for(kind: SettingsKind, r: Box4) -> f32 {
         match kind {
             SettingsKind::Lyrics => 0.0,
-            SettingsKind::Application => (r.w * 0.24).clamp(96.0, 126.0),
+            SettingsKind::Application => (r.w * 0.20).clamp(104.0, 116.0),
         }
     }
     pub fn panel_for(kind: SettingsKind, w: f32, h: f32) -> Box4 {
@@ -24,8 +195,8 @@ impl Settings {
                 if w <= 580.0 {
                     Box4::new(0., 0., w, h)
                 } else {
-                    let pw = 632.0_f32.min((w - 24.0).max(320.0)).min(w);
-                    let ph = 496.0_f32.min((h - 24.0).max(280.0)).min(h);
+                    let pw = 660.0_f32.min((w - 24.0).max(320.0)).min(w);
+                    let ph = 520.0_f32.min((h - 24.0).max(280.0)).min(h);
                     Box4::new(12.0, ((h - ph) * 0.5).max(12.0), pw, ph)
                 }
             }
@@ -63,9 +234,9 @@ impl Settings {
             SettingsKind::Application => {
                 let sw = Self::sidebar_width_for(kind, r);
                 Box4::new(
-                    r.x + 14.0,
+                    r.x + 12.0,
                     r.y + 52.0 + i as f32 * 38.0,
-                    (sw - 24.0).max(40.0),
+                    (sw - 22.0).max(48.0),
                     34.0,
                 )
             }
@@ -97,8 +268,14 @@ impl Settings {
         Self::content_for(self.kind, rect)
     }
     pub fn row_height(item: Item) -> f32 {
-        if item.control.slider_bounds().is_some() {
-            56.0
+        if Self::is_visual_card_key(item.key) {
+            104.0
+        } else if item.control.slider_bounds().is_some() {
+            if Self::row_has_subtitle(item) {
+                66.0
+            } else {
+                56.0
+            }
         } else if matches!(item.control, Control::Segmented(_)) {
             50.0
         } else if matches!(item.control, Control::PollQuestion) {
@@ -107,6 +284,8 @@ impl Settings {
             40.0
         } else if matches!(item.control, Control::PollSubmit) {
             46.0
+        } else if Self::row_has_subtitle(item) {
+            54.0
         } else {
             44.0
         }
@@ -128,7 +307,8 @@ impl Settings {
             "lyrics.autoTranslate" => Some("基础设置"),
             "lyrics.aiPreset" => Some("AI 服务配置"),
             "window.closeAction" => Some("运行与行为"),
-            "lyrics.playerSyncOffsets.apple" => Some("存储与重置"),
+            "lyrics.playerSyncOffsets.apple" => Some("播放器同步"),
+            "lyrics.lyricsCacheMB" => Some("存储与重置"),
             "desktopRefraction" => Some("实验性功能"),
             "poll.question" => Some("社区投票"),
             "about.author" => Some("关于 OverLyrics"),
@@ -137,8 +317,11 @@ impl Settings {
         }
     }
     pub(super) fn row_rects_for(&self, page: usize, rect: Box4, scroll: f32) -> Vec<(usize, Item, Box4)> {
-        let c = self.content_box(rect);
+        let c = Self::content_for(self.kind, rect);
         let mut y = c.y - scroll;
+        if self.kind == SettingsKind::Application && page == 7 {
+            y += Self::ABOUT_HERO_H;
+        }
         let items = self.items_on(page);
         let mut out = Vec::with_capacity(items.len());
         let mut has_sources_header = false;
@@ -158,7 +341,7 @@ impl Settings {
             {
                 if !has_sync_header {
                     has_sync_header = true;
-                    Some("存储与重置")
+                    Some("播放器同步")
                 } else {
                     None
                 }
@@ -192,14 +375,14 @@ impl Settings {
         self.row_rects_for(self.page, rect, self.scroll)
     }
     pub(super) fn rows_for(&self, page: usize, rect: Box4, scroll: f32) -> Vec<(usize, Item, Box4)> {
-        let c = self.content_box(rect);
+        let c = Self::content_for(self.kind, rect);
         self.row_rects_for(page, rect, scroll)
             .into_iter()
             .filter(|(_, _, r)| r.bottom() > c.y && r.y < c.bottom())
             .collect()
     }
     pub fn max_scroll(&self, rect: Box4) -> f32 {
-        let c = self.content_box(rect);
+        let c = Self::content_for(self.kind, rect);
         let rects = self.row_rects_for(self.page, rect, 0.0);
         let total_bottom = rects.last().map(|(_, _, r)| r.bottom() + 18.0).unwrap_or(c.y);
         (total_bottom - c.y - c.h).max(0.0)

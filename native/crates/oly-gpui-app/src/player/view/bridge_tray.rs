@@ -2,7 +2,7 @@
 use super::*;
 
 impl PlayerView {
-    pub(super) fn minimize_to_tray(&mut self, window: &mut Window, cx: &mut App) {
+    pub(super) fn minimize_to_tray(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(child) = self.children.settings_child.take() {
             let _ = child.update(cx, |_, w, _| w.remove_window());
         }
@@ -15,6 +15,10 @@ impl PlayerView {
         self.pending_mode = None;
         self.mode_transition = None;
         self.release_hidden_main_window_resources(window);
+        window.trim_gpu_memory(true, false);
+        if let Some(live) = self.live.as_ref() {
+            live.trim_idle_caches();
+        }
         let hwnd = self
             .main_hwnd
             .or_else(|| oly_ui::win32_window::hwnd_from_window(window));
@@ -22,6 +26,8 @@ impl PlayerView {
             self.main_hwnd = Some(h);
             oly_ui::win32_window::set_window_visible(h, false);
         }
+        self.memory_lifecycle.mark_hidden_immediate(self.now_ms());
+        self.step_memory_lifecycle(window, cx);
     }
 
     fn show_main_from_tray(&mut self, cx: &mut Context<Self>) {

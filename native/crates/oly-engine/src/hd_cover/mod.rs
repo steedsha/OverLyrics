@@ -220,6 +220,17 @@ impl HdCoverResolver {
         self.misses.clear();
     }
 
+    pub fn prune_expired(&mut self, now_ms: u64) {
+        prune_memo(&mut self.hits, now_ms);
+        prune_memo(&mut self.misses, now_ms);
+        if self.hits.is_empty() && self.hits.capacity() > 16 {
+            self.hits = HashMap::new();
+        }
+        if self.misses.is_empty() && self.misses.capacity() > 16 {
+            self.misses = HashMap::new();
+        }
+    }
+
     fn write_cache(&self, path: &Path, bytes: &[u8]) {
         static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         if fs::create_dir_all(&self.cache_dir).is_err() {

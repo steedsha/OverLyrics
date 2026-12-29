@@ -94,6 +94,7 @@
     "showRomanization": false,
     "showProgress": true,
     "showLyricFps": false,
+    "maxFps": "600",
     "accentColor": "#ffffff",
     "uiAccentColor": "#0a84ff",
     "backdropStyle": "neutral",

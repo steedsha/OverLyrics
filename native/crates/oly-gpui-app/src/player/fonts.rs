@@ -94,10 +94,7 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
 }
 
 fn font_cache_dir() -> Option<PathBuf> {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .or_else(|| std::env::var_os("APPDATA"))
-        .map(PathBuf::from)?;
-    Some(base.join("OverLyrics").join("cache").join("fonts"))
+    Some(oly_core::paths::AppPaths::global().fonts_cache_dir())
 }
 
 /// Decompresses an embedded `.ttf.gz` once into `cache_dir` so DirectWrite can

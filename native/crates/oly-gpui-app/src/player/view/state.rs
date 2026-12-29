@@ -234,6 +234,179 @@ impl Default for MotionSurfaceState {
     }
 }
 
+/// Continuous presence, backdrop dissolve, track metadata crossfade, progress decay,
+/// and accent color smoothing for idle <-> playing and immersion <-> glass transitions.
+pub(super) struct PresenceState {
+    /// `0.0` = glass/DDA/idle dark backdrop, `1.0` = immersion/fusion fully opaque.
+    pub(super) immersion_alpha: f32,
+    /// `0.0` = blank note placeholder, `1.0` = real cover artwork visible.
+    pub(super) cover_presence: f32,
+    /// True while playing -> idle cover/background teardown waits for fade-out to reach 0.
+    pub(super) pending_cover_clear: bool,
+    /// True while playing -> idle lyric teardown waits for `lyrics_reveal_alpha` to reach 0.
+    pub(super) pending_idle_lyrics_clear: bool,
+    /// Crossfade progress (`0.0..=1.0`) for track title / artist swaps.
+    pub(super) meta_fade: f32,
+    pub(super) prev_meta: (String, String),
+    pub(super) last_meta: (String, String),
+    pub(super) meta_initialized: bool,
+    /// Smoothed `[0..=1]` progress fraction so stopping playback glides back to 0 cleanly.
+    pub(super) display_progress_frac: f32,
+    /// Smoothed `[r, g, b]` in `0..=1` for auto/manual accent transitions.
+    pub(super) smoothed_accent: Option<[f32; 3]>,
+}
+
+impl PresenceState {
+    pub(super) fn new(start_idle: bool) -> Self {
+        Self {
+            immersion_alpha: if start_idle { 0.0 } else { 1.0 },
+            cover_presence: if start_idle { 0.0 } else { 1.0 },
+            pending_cover_clear: false,
+            pending_idle_lyrics_clear: false,
+            meta_fade: 1.0,
+            prev_meta: (String::new(), String::new()),
+            last_meta: (String::new(), String::new()),
+            meta_initialized: false,
+            display_progress_frac: 0.0,
+            smoothed_accent: None,
+        }
+    }
+
+    pub(super) fn step_immersion(&mut self, want_visual: bool, dt_ms: f64, snap: bool) {
+        let target = if want_visual { 1.0 } else { 0.0 };
+        if snap {
+            self.immersion_alpha = target;
+            return;
+        }
+        let duration = if want_visual { 420.0 } else { 360.0 };
+        self.immersion_alpha = crate::player::model::step_opacity(
+            self.immersion_alpha,
+            target,
+            dt_ms,
+            duration,
+            false,
+        );
+    }
+
+    pub(super) fn step_cover_presence(&mut self, want_cover: bool, dt_ms: f64, snap: bool) {
+        let target = if want_cover { 1.0 } else { 0.0 };
+        if snap {
+            self.cover_presence = target;
+            return;
+        }
+        let duration = if want_cover { 380.0 } else { 320.0 };
+        self.cover_presence = crate::player::model::step_opacity(
+            self.cover_presence,
+            target,
+            dt_ms,
+            duration,
+            false,
+        );
+    }
+
+    /// True once a deferred playing -> idle cover/background fade-out has finished
+    /// and GPU resources are safe to release without a visual snap.
+    pub(super) fn ready_to_finalize_cover_clear(&self) -> bool {
+        self.pending_cover_clear
+            && self.immersion_alpha <= 0.002
+            && self.cover_presence <= 0.002
+    }
+
+    pub(super) fn step_meta(&mut self, title: &str, artist: &str, dt_ms: f64, snap: bool) {
+        if !self.meta_initialized || snap {
+            self.last_meta.0.clear();
+            self.last_meta.0.push_str(title);
+            self.last_meta.1.clear();
+            self.last_meta.1.push_str(artist);
+            self.prev_meta.0.clear();
+            self.prev_meta.1.clear();
+            self.meta_fade = 1.0;
+            self.meta_initialized = true;
+            return;
+        }
+        if self.last_meta.0 != title || self.last_meta.1 != artist {
+            self.prev_meta = std::mem::take(&mut self.last_meta);
+            self.last_meta = (title.to_string(), artist.to_string());
+            self.meta_fade = 0.0;
+        }
+        if self.meta_fade < 1.0 {
+            self.meta_fade =
+                crate::player::model::step_opacity(self.meta_fade, 1.0, dt_ms, 240.0, false);
+        }
+    }
+
+    pub(super) fn step_progress_frac(
+        &mut self,
+        duration_ms: f64,
+        position_ms: f64,
+        dt_ms: f64,
+        snap: bool,
+    ) -> f32 {
+        if duration_ms > 0.0 {
+            let live = (position_ms / duration_ms).clamp(0.0, 1.0) as f32;
+            self.display_progress_frac = live;
+        } else if snap || self.display_progress_frac <= 0.002 {
+            self.display_progress_frac = 0.0;
+        } else {
+            let k = 1.0 - (-(dt_ms.clamp(0.0, 100.0) as f32) / 85.0).exp();
+            self.display_progress_frac *= (1.0 - k).max(0.0);
+            if self.display_progress_frac <= 0.002 {
+                self.display_progress_frac = 0.0;
+            }
+        }
+        self.display_progress_frac
+    }
+
+    pub(super) fn step_accent(&mut self, target_hex: u32, dt_ms: f64, snap: bool) -> u32 {
+        let tr = ((target_hex >> 16) & 0xFF) as f32 / 255.0;
+        let tg = ((target_hex >> 8) & 0xFF) as f32 / 255.0;
+        let tb = (target_hex & 0xFF) as f32 / 255.0;
+        let cur = match self.smoothed_accent {
+            Some(c) if !snap => {
+                let k = 1.0 - (-(dt_ms.clamp(0.0, 100.0) as f32) / 95.0).exp();
+                let mut next = [
+                    c[0] + (tr - c[0]) * k,
+                    c[1] + (tg - c[1]) * k,
+                    c[2] + (tb - c[2]) * k,
+                ];
+                if (next[0] - tr).abs() < 0.002
+                    && (next[1] - tg).abs() < 0.002
+                    && (next[2] - tb).abs() < 0.002
+                {
+                    next = [tr, tg, tb];
+                }
+                next
+            }
+            _ => [tr, tg, tb],
+        };
+        self.smoothed_accent = Some(cur);
+        let r = (cur[0].clamp(0.0, 1.0) * 255.0).round() as u32;
+        let g = (cur[1].clamp(0.0, 1.0) * 255.0).round() as u32;
+        let b = (cur[2].clamp(0.0, 1.0) * 255.0).round() as u32;
+        (r << 16) | (g << 8) | b
+    }
+
+    pub(super) fn accent_animating(&self, target_hex: u32) -> bool {
+        let Some(c) = self.smoothed_accent else {
+            return false;
+        };
+        let tr = ((target_hex >> 16) & 0xFF) as f32 / 255.0;
+        let tg = ((target_hex >> 8) & 0xFF) as f32 / 255.0;
+        let tb = (target_hex & 0xFF) as f32 / 255.0;
+        (c[0] - tr).abs() >= 0.002 || (c[1] - tg).abs() >= 0.002 || (c[2] - tb).abs() >= 0.002
+    }
+
+    pub(super) fn is_animating(&self, target_accent_hex: u32, duration_ms: f64) -> bool {
+        self.pending_cover_clear
+            || self.pending_idle_lyrics_clear
+            || (self.immersion_alpha > 0.001 && self.immersion_alpha < 0.999)
+            || (self.cover_presence > 0.001 && self.cover_presence < 0.999)
+            || self.meta_fade < 0.999
+            || (duration_ms <= 0.0 && self.display_progress_frac > 0.002)
+            || self.accent_animating(target_accent_hex)
+    }
+}
+
 pub(super) fn should_retire_motion(
     update_background: bool,
     frozen_for_switch: bool,
@@ -333,5 +506,74 @@ mod tests {
         vol.clear_read();
         assert!(!vol.is_read_timed_out(9999.0));
         assert!(vol.read_id.is_none());
+    }
+
+    #[test]
+    fn presence_state_defers_clear_and_supports_midflight_reversal() {
+        let mut p = PresenceState::new(false);
+        assert_eq!(p.immersion_alpha, 1.0);
+        assert_eq!(p.cover_presence, 1.0);
+
+        // Playing -> Idle: defers GPU clear while fading out smoothly.
+        p.pending_cover_clear = true;
+        p.step_immersion(false, 180.0, false);
+        p.step_cover_presence(false, 180.0, false);
+        assert!(p.immersion_alpha > 0.2 && p.immersion_alpha < 0.8);
+        assert!(p.cover_presence > 0.2 && p.cover_presence < 0.8);
+        assert!(!p.ready_to_finalize_cover_clear());
+
+        // Mid-flight reversal (user re-opens player): cancels clear and rises seamlessly.
+        let mid_imm = p.immersion_alpha;
+        p.pending_cover_clear = false;
+        p.step_immersion(true, 100.0, false);
+        assert!(p.immersion_alpha > mid_imm);
+
+        // Full fade-out reaches finalization gate cleanly.
+        p.pending_cover_clear = true;
+        for _ in 0..30 {
+            p.step_immersion(false, 30.0, false);
+            p.step_cover_presence(false, 30.0, false);
+        }
+        assert!(p.ready_to_finalize_cover_clear());
+        assert_eq!(p.immersion_alpha, 0.0);
+        assert_eq!(p.cover_presence, 0.0);
+
+        // Idle -> Playing fade-in rises monotonically from 0 -> 1.
+        p.pending_cover_clear = false;
+        p.step_immersion(true, 210.0, false);
+        p.step_cover_presence(true, 190.0, false);
+        assert!(p.immersion_alpha > 0.4 && p.immersion_alpha < 0.6);
+        assert!(p.cover_presence > 0.4 && p.cover_presence < 0.6);
+    }
+
+    #[test]
+    fn presence_meta_progress_and_accent_converge_to_zero_steady_wakeup() {
+        let mut p = PresenceState::new(true);
+        p.step_meta("Song A", "Artist A", 16.0, false);
+        assert_eq!(p.meta_fade, 1.0);
+        p.step_meta("未在播放", "", 16.0, false);
+        assert_eq!(p.prev_meta, ("Song A".into(), "Artist A".into()));
+        assert!(p.meta_fade < 0.2);
+        for _ in 0..20 {
+            p.step_meta("未在播放", "", 20.0, false);
+        }
+        assert_eq!(p.meta_fade, 1.0);
+
+        assert!((p.step_progress_frac(100_000.0, 50_000.0, 16.0, false) - 0.5).abs() < 1e-4);
+        let mid = p.step_progress_frac(0.0, 0.0, 60.0, false);
+        assert!(mid > 0.1 && mid < 0.45);
+        for _ in 0..30 {
+            p.step_progress_frac(0.0, 0.0, 30.0, false);
+        }
+        assert_eq!(p.display_progress_frac, 0.0);
+
+        let _ = p.step_accent(0x00_7A_FF, 16.0, true);
+        let mid_col = p.step_accent(0xFF_6A_2B, 50.0, false);
+        assert_ne!(mid_col, 0x00_7A_FF);
+        assert_ne!(mid_col, 0xFF_6A_2B);
+        for _ in 0..40 {
+            p.step_accent(0xFF_6A_2B, 30.0, false);
+        }
+        assert!(!p.is_animating(0xFF_6A_2B, 0.0));
     }
 }

@@ -624,18 +624,23 @@ impl Render for WallpaperMorePopover {
                         return;
                     }
                     let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
-                    if let Some(WpHit::Candidate(i)) =
-                        this.hits.iter().find(|(_, r)| r.contains(x, y)).map(|(h, _)| *h)
-                    {
-                        let snap = this.dl_bridge.read_snapshot();
-                        if let Some(entry) = snap
-                            .candidates
-                            .get(i)
-                            .filter(|e| e.source == "custom" && e.path.as_os_str().is_empty())
-                        {
-                            this.dl_bridge.push(DesktopCommand::DeleteCustomLyric(entry.id.clone()));
+                    match this.hits.iter().find(|(_, r)| r.contains(x, y)).map(|(h, _)| *h) {
+                        Some(WpHit::Candidate(i)) => {
+                            let snap = this.dl_bridge.read_snapshot();
+                            if let Some(entry) = snap
+                                .candidates
+                                .get(i)
+                                .filter(|e| e.source == "custom" && e.path.as_os_str().is_empty())
+                            {
+                                this.dl_bridge.push(DesktopCommand::DeleteCustomLyric(entry.id.clone()));
+                                cx.notify();
+                            }
+                        }
+                        Some(WpHit::AiTranslate) => {
+                            this.dl_bridge.push(DesktopCommand::ClearSmartTranslation);
                             cx.notify();
                         }
+                        _ => {}
                     }
                 }),
             )

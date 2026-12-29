@@ -1,0 +1,2292 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark" data-bg="dark">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>OverLyrics v1.3.0 — 全形态液态玻璃交互设计 Demo</title>
+<style>
+  :root {
+    --accent: #0A84FF;
+    --accent-text: #4DA6FF;
+    --accent-soft: rgba(10, 132, 255, 0.20);
+    --accent-border: rgba(10, 132, 255, 0.48);
+    --win-radius: 20px;
+    --cover-radius: 20px;
+    --spring: cubic-bezier(0.22, 1, 0.36, 1);
+
+    /* Dark Smoked Glass (default) */
+    --panel-bg: rgba(28, 28, 32, 0.84);
+    --panel-blur: 30px;
+    --card-bg: rgba(255, 255, 255, 0.048);
+    --card-border: rgba(255, 255, 255, 0.09);
+    --panel-rim: rgba(255, 255, 255, 0.16);
+    --panel-sheen: rgba(255, 255, 255, 0.12);
+    --panel-shadow: 0 22px 54px rgba(0, 0, 0, 0.56), 0 4px 14px rgba(0, 0, 0, 0.32);
+    --popover-bg: rgba(30, 31, 36, 0.86);
+    --popover-shadow: 0 14px 36px rgba(0, 0, 0, 0.48), 0 3px 10px rgba(0, 0, 0, 0.28);
+    --well-bg: rgba(0, 0, 0, 0.30);
+    --well-rim: rgba(255, 255, 255, 0.08);
+    --lens-bg: rgba(255, 255, 255, 0.16);
+    --lens-rim: rgba(255, 255, 255, 0.24);
+    --lens-shadow: 0 2px 10px rgba(0, 0, 0, 0.34);
+    --hover-bg: rgba(255, 255, 255, 0.08);
+    --active-bg: rgba(255, 255, 255, 0.14);
+    --fg: rgba(245, 245, 247, 0.95);
+    --fg-sub: rgba(245, 245, 247, 0.64);
+    --fg-muted: rgba(245, 245, 247, 0.44);
+    --div: rgba(255, 255, 255, 0.09);
+    --input-bg: rgba(255, 255, 255, 0.07);
+    --switch-off: rgba(255, 255, 255, 0.18);
+    --slider-track: rgba(255, 255, 255, 0.16);
+    --danger: #FF453A;
+    --danger-bg: rgba(255, 69, 58, 0.15);
+    --danger-border: rgba(255, 69, 58, 0.36);
+    --green: #34C759;
+  }
+
+  [data-theme="light"] {
+    --accent-text: var(--accent);
+    --accent-soft: rgba(10, 132, 255, 0.13);
+    --accent-border: rgba(10, 132, 255, 0.42);
+    --panel-bg: rgba(250, 252, 255, 0.86);
+    --panel-blur: 36px;
+    --card-bg: rgba(255, 255, 255, 0.78);
+    --card-border: rgba(20, 24, 31, 0.085);
+    --panel-rim: rgba(20, 24, 31, 0.12);
+    --panel-sheen: rgba(255, 255, 255, 0.82);
+    --panel-shadow: 0 22px 54px rgba(15, 23, 42, 0.18), 0 4px 14px rgba(15, 23, 42, 0.08);
+    --popover-bg: rgba(248, 250, 254, 0.88);
+    --popover-shadow: 0 14px 34px rgba(15, 23, 42, 0.18), 0 2px 8px rgba(15, 23, 42, 0.08);
+    --well-bg: rgba(20, 24, 31, 0.065);
+    --well-rim: rgba(255, 255, 255, 0.78);
+    --lens-bg: rgba(255, 255, 255, 0.94);
+    --lens-rim: rgba(20, 24, 31, 0.08);
+    --lens-shadow: 0 2px 8px rgba(15, 23, 42, 0.10), 0 0.5px 1px rgba(15, 23, 42, 0.08);
+    --hover-bg: rgba(20, 24, 31, 0.055);
+    --active-bg: rgba(20, 24, 31, 0.095);
+    --fg: rgba(21, 24, 30, 0.94);
+    --fg-sub: rgba(21, 24, 30, 0.60);
+    --fg-muted: rgba(21, 24, 30, 0.42);
+    --div: rgba(20, 24, 31, 0.09);
+    --input-bg: rgba(20, 24, 31, 0.05);
+    --switch-off: rgba(20, 24, 31, 0.16);
+    --slider-track: rgba(20, 24, 31, 0.14);
+    --danger: #D92D20;
+    --danger-bg: rgba(217, 45, 32, 0.10);
+    --danger-border: rgba(217, 45, 32, 0.28);
+    --green: #16A34A;
+  }
+
+  [data-theme="clear"] {
+    --accent-text: #74BEFF;
+    --accent-soft: rgba(77, 163, 255, 0.24);
+    --accent-border: rgba(255, 255, 255, 0.36);
+    --panel-bg: rgba(22, 26, 36, 0.34);
+    --panel-blur: 14px;
+    --card-bg: rgba(255, 255, 255, 0.095);
+    --card-border: rgba(255, 255, 255, 0.20);
+    --panel-rim: rgba(255, 255, 255, 0.34);
+    --panel-sheen: rgba(255, 255, 255, 0.26);
+    --panel-shadow: 0 22px 54px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.32);
+    --popover-bg: rgba(24, 28, 38, 0.38);
+    --popover-shadow: 0 16px 40px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+    --well-bg: rgba(255, 255, 255, 0.11);
+    --well-rim: rgba(255, 255, 255, 0.22);
+    --lens-bg: rgba(255, 255, 255, 0.22);
+    --lens-rim: rgba(255, 255, 255, 0.38);
+    --lens-shadow: 0 3px 12px rgba(0, 0, 0, 0.24);
+    --hover-bg: rgba(255, 255, 255, 0.12);
+    --active-bg: rgba(255, 255, 255, 0.20);
+    --fg: rgba(245, 245, 247, 0.97);
+    --fg-sub: rgba(245, 245, 247, 0.76);
+    --fg-muted: rgba(245, 245, 247, 0.56);
+    --div: rgba(255, 255, 255, 0.18);
+    --input-bg: rgba(255, 255, 255, 0.12);
+    --switch-off: rgba(255, 255, 255, 0.24);
+    --slider-track: rgba(255, 255, 255, 0.24);
+    --danger: #FF5A52;
+    --danger-bg: rgba(255, 69, 58, 0.22);
+    --danger-border: rgba(255, 110, 100, 0.45);
+    --green: #4ADE80;
+  }
+
+  [data-theme="clear"][data-bg="light"] {
+    --panel-bg: rgba(18, 24, 38, 0.56);
+    --popover-bg: rgba(18, 24, 38, 0.62);
+    --card-bg: rgba(255, 255, 255, 0.12);
+    --accent-text: #8CCBFF;
+  }
+
+  * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+  html, body { margin: 0; min-height: 100vh; }
+  body {
+    font-family: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+    background: #0B0E14;
+    color: #E6EDF3;
+    display: flex;
+    flex-direction: column;
+  }
+  button, input, select { font-family: inherit; }
+
+  /* ===== Top Workbench Header ===== */
+  .wb-header {
+    position: sticky; top: 0; z-index: 200;
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 12px; padding: 10px 20px; flex-wrap: wrap;
+    background: rgba(11, 14, 20, 0.88);
+    backdrop-filter: blur(20px);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  }
+  .wb-brand { display: flex; align-items: center; gap: 9px; }
+  .wb-logo {
+    width: 26px; height: 26px; border-radius: 7px;
+    background: linear-gradient(135deg, #38BDF8, #0A84FF 55%, #6366F1);
+    display: grid; place-items: center; font-weight: 800; font-size: 13px; color: #fff;
+    box-shadow: 0 3px 10px rgba(10, 132, 255, 0.35);
+  }
+  .wb-brand h1 { margin: 0; font-size: 13.5px; font-weight: 650; color: #F5F5F7; letter-spacing: -0.01em; }
+  .wb-ver {
+    font-size: 10.5px; font-weight: 600; padding: 2px 7px; border-radius: 99px;
+    background: rgba(10, 132, 255, 0.18); color: #60A5FA; border: 1px solid rgba(10, 132, 255, 0.28);
+  }
+  .wb-pills {
+    display: flex; align-items: center; gap: 2px; padding: 3px; border-radius: 99px;
+    background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.09);
+  }
+  .wb-tab {
+    border: none; background: transparent; color: rgba(255, 255, 255, 0.68);
+    font-size: 12px; font-weight: 550; padding: 5px 12px; border-radius: 99px;
+    cursor: pointer; transition: all 0.2s var(--spring); white-space: nowrap;
+  }
+  .wb-tab:hover:not(.active) { color: #fff; background: rgba(255, 255, 255, 0.08); }
+  .wb-tab.active { background: #F5F5F7; color: #111827; font-weight: 620; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28); }
+  .wb-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .wb-mini-pill {
+    display: flex; align-items: center; gap: 2px; padding: 2px; border-radius: 99px;
+    background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.08);
+  }
+  .wb-mini-btn {
+    border: none; background: transparent; color: rgba(255, 255, 255, 0.65);
+    font-size: 11px; padding: 4px 9px; border-radius: 99px; cursor: pointer;
+    transition: all 0.18s var(--spring);
+  }
+  .wb-mini-btn.active { background: rgba(255, 255, 255, 0.18); color: #fff; font-weight: 600; }
+
+  /* ===== Canvas Backdrop ===== */
+  .canvas-host {
+    flex: 1; position: relative; padding: 22px 24px 36px;
+    display: flex; flex-direction: column; align-items: center; gap: 18px;
+    overflow-x: auto; transition: background 0.35s ease;
+  }
+  [data-bg="dark"] .canvas-host {
+    background:
+      radial-gradient(ellipse 68% 58% at 18% 22%, rgba(28, 72, 132, 0.42), transparent 64%),
+      radial-gradient(ellipse 56% 52% at 84% 76%, rgba(88, 38, 128, 0.32), transparent 62%),
+      radial-gradient(ellipse 46% 42% at 52% 48%, rgba(16, 108, 124, 0.22), transparent 60%),
+      linear-gradient(155deg, #090D16 0%, #0E1525 50%, #111322 100%);
+  }
+  [data-bg="light"] .canvas-host {
+    background:
+      radial-gradient(ellipse 62% 55% at 22% 20%, rgba(147, 197, 253, 0.62), transparent 62%),
+      radial-gradient(ellipse 58% 54% at 80% 78%, rgba(253, 213, 177, 0.56), transparent 62%),
+      radial-gradient(ellipse 48% 48% at 58% 34%, rgba(196, 181, 253, 0.44), transparent 58%),
+      linear-gradient(145deg, #DCE8F8 0%, #EDF2F9 52%, #E5E8F5 100%);
+  }
+  [data-bg="vivid"] .canvas-host {
+    background:
+      radial-gradient(circle at 20% 28%, #0EA5E9 0%, transparent 44%),
+      radial-gradient(circle at 78% 26%, #8B5CF6 0%, transparent 46%),
+      radial-gradient(circle at 52% 82%, #F97316 0%, transparent 48%),
+      radial-gradient(circle at 86% 78%, #10B981 0%, transparent 44%),
+      linear-gradient(135deg, #0F172A 0%, #1E1B4B 100%);
+  }
+
+  .sub-bar {
+    display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap;
+    padding: 6px 12px; border-radius: 99px;
+    background: rgba(15, 18, 26, 0.62); backdrop-filter: blur(18px);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    color: rgba(255, 255, 255, 0.84); font-size: 11.5px;
+  }
+  .sub-btn {
+    border: 1px solid transparent; background: rgba(255, 255, 255, 0.06);
+    color: rgba(255, 255, 255, 0.78); font-size: 11.5px; padding: 4px 11px;
+    border-radius: 99px; cursor: pointer; transition: all 0.18s var(--spring);
+  }
+  .sub-btn:hover { background: rgba(255, 255, 255, 0.14); color: #fff; }
+  .sub-btn.active { background: var(--accent); color: #fff; font-weight: 600; }
+  .sub-sep { width: 1px; height: 14px; background: rgba(255, 255, 255, 0.16); margin: 0 2px; }
+  .sub-hint { color: rgba(255, 255, 255, 0.56); font-size: 11px; padding: 0 4px; }
+
+  .view-section { display: none; width: 100%; flex-direction: column; align-items: center; gap: 16px; }
+  .view-section.active { display: flex; }
+
+  /* ===== Shared Liquid Glass Primitives ===== */
+  .glass-surface {
+    background: var(--panel-bg);
+    backdrop-filter: blur(var(--panel-blur)) saturate(1.45);
+    -webkit-backdrop-filter: blur(var(--panel-blur)) saturate(1.45);
+    border: 1px solid var(--panel-rim);
+    box-shadow: var(--panel-shadow), inset 0 1px 0 var(--panel-sheen);
+    color: var(--fg);
+  }
+  .glass-capsule {
+    background: var(--popover-bg);
+    backdrop-filter: blur(26px) saturate(1.5);
+    -webkit-backdrop-filter: blur(26px) saturate(1.5);
+    border: 1px solid var(--panel-rim);
+    box-shadow: var(--popover-shadow), inset 0 1px 0 var(--panel-sheen);
+    color: var(--fg);
+  }
+  .close-circle {
+    width: 28px; height: 28px; border-radius: 99px; border: none;
+    background: transparent; color: var(--fg-sub);
+    display: grid; place-items: center; cursor: pointer;
+    transition: all 0.18s var(--spring);
+  }
+  .close-circle:hover { background: var(--hover-bg); color: var(--fg); transform: scale(1.06); }
+  .close-circle:active { transform: scale(0.94); }
+
+  /* Segmented Lens */
+  .seg-well {
+    position: relative; display: inline-flex; align-items: center; padding: 2px;
+    border-radius: 99px; background: var(--well-bg);
+    box-shadow: inset 0 0 0 0.8px var(--well-rim);
+  }
+  .seg-btn {
+    position: relative; z-index: 1; border: none; background: transparent;
+    color: var(--fg-sub); font-size: 11.5px; font-weight: 520;
+    padding: 4px 11px; border-radius: 99px; cursor: pointer;
+    transition: color 0.18s ease, background 0.18s ease; white-space: nowrap;
+  }
+  .seg-btn:hover:not(.active) { color: var(--fg); }
+  .seg-btn.active {
+    background: var(--lens-bg); color: var(--accent-text); font-weight: 620;
+    box-shadow: var(--lens-shadow), inset 0 0.5px 0 var(--lens-rim);
+  }
+
+  /* Switch */
+  .oly-switch {
+    position: relative; width: 38px; height: 22px; border-radius: 99px; border: none;
+    background: var(--switch-off); cursor: pointer; padding: 0; flex-shrink: 0;
+    transition: background 0.22s var(--spring);
+  }
+  .oly-switch.on { background: var(--accent); }
+  .oly-switch::after {
+    content: ""; position: absolute; top: 2.5px; left: 2.5px;
+    width: 17px; height: 17px; border-radius: 99px; background: #fff;
+    box-shadow: 0 2px 5px rgba(0, 0, 0, 0.26);
+    transition: transform 0.24s var(--spring), width 0.15s ease;
+  }
+  .oly-switch.on::after { transform: translateX(16px); }
+  .oly-switch:active::after { width: 20px; }
+  .oly-switch.on:active::after { transform: translateX(13px); }
+
+  /* Slider */
+  .oly-slider {
+    -webkit-appearance: none; appearance: none; width: 100%; height: 5px;
+    border-radius: 99px; background: var(--slider-track); outline: none; cursor: pointer;
+  }
+  .oly-slider::-webkit-slider-thumb {
+    -webkit-appearance: none; appearance: none; width: 15px; height: 15px; border-radius: 99px;
+    background: #fff; border: 1.5px solid rgba(0, 0, 0, 0.12);
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.30); transition: transform 0.16s var(--spring);
+  }
+  .oly-slider::-webkit-slider-thumb:hover { transform: scale(1.16); }
+
+  /* Glass Action Button / Input / Select */
+  .g-btn {
+    border: 1px solid var(--card-border); background: var(--hover-bg); color: var(--fg);
+    font-size: 11.5px; font-weight: 560; padding: 5px 12px; border-radius: 8px;
+    cursor: pointer; transition: all 0.18s var(--spring); white-space: nowrap;
+  }
+  .g-btn:hover { background: var(--active-bg); transform: translateY(-0.5px); }
+  .g-btn.primary { background: var(--accent); border-color: transparent; color: #fff; }
+  .g-btn.primary:hover { filter: brightness(1.08); }
+  .g-btn.danger { background: var(--danger-bg); border-color: var(--danger-border); color: var(--danger); }
+  .g-btn.danger.armed { background: var(--danger); color: #fff; border-color: transparent; }
+  .g-btn.emerald { background: rgba(52, 199, 89, 0.16); border-color: rgba(52, 199, 89, 0.34); color: var(--green); }
+  .g-input, .g-select {
+    background: var(--input-bg); border: 1px solid var(--card-border); color: var(--fg);
+    font-size: 11.5px; padding: 5px 10px; border-radius: 8px; outline: none;
+    transition: border-color 0.16s ease;
+  }
+  .g-input:focus, .g-select:focus { border-color: var(--accent); }
+  .g-select option { background: #1E2028; color: #F5F5F7; }
+
+  /* Brand Square Icons (v1.3.0 source_brand_visual) */
+  .brand-sq {
+    width: 22px; height: 22px; border-radius: 6px; flex-shrink: 0;
+    display: grid; place-items: center; color: #fff; font-size: 10px; font-weight: 760;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.24), inset 0 0.5px 0 rgba(255, 255, 255, 0.34);
+    position: relative;
+  }
+  .brand-sq.lg { width: 26px; height: 26px; border-radius: 7px; font-size: 11px; }
+  .b-amll { background: linear-gradient(180deg, #8B5CF6, #6D28D9); }
+  .b-apple { background: linear-gradient(180deg, #FC3C44, #FA233B); }
+  .b-qq { background: linear-gradient(180deg, #24C775, #0F9D58); }
+  .b-kugou { background: linear-gradient(180deg, #258CFF, #0068E8); }
+  .b-netease { background: linear-gradient(180deg, #F02238, #D30020); }
+  .b-lrclib { background: linear-gradient(180deg, #6366F1, #4F46E5); }
+  .b-local { background: linear-gradient(180deg, #14B8A6, #0F766E); }
+  .b-badge {
+    position: absolute; font-size: 7.5px; font-weight: 760; line-height: 1;
+    padding: 1.5px 3px; border-radius: 4px; color: #fff;
+    box-shadow: 0 0 0 1.4px rgba(24, 26, 32, 0.88);
+  }
+  .b-badge.tr { top: -4px; right: -5px; background: linear-gradient(180deg, #34D399, #059669); }
+  .b-badge.ai { top: -4px; right: -6px; background: linear-gradient(180deg, #60A5FA, #4F46E5); }
+  .b-badge.br { bottom: -4px; right: -5px; background: linear-gradient(180deg, #38BDF8, #0284C7); }
+
+  /* ===== TAB 1: SETTINGS STUDIO ===== */
+  .settings-sheet {
+    position: relative; width: 660px; height: 520px;
+    border-radius: clamp(14px, var(--win-radius), 22px);
+    display: grid; grid-template-columns: 128px 1fr; overflow: hidden;
+    transition: width 0.28s var(--spring), height 0.28s var(--spring), border-radius 0.2s ease;
+  }
+  .settings-sheet.compact-sz { width: 632px; height: 496px; grid-template-columns: 120px 1fr; }
+  .st-sidebar {
+    padding: 14px 10px 12px; border-right: 1px solid var(--div);
+    display: flex; flex-direction: column; gap: 4px; position: relative;
+  }
+  .st-side-title {
+    font-size: 12.5px; font-weight: 600; color: var(--fg-muted);
+    padding: 4px 10px 10px; letter-spacing: 0.01em;
+  }
+  .st-nav-list { position: relative; display: flex; flex-direction: column; gap: 3px; }
+  .st-nav-lens {
+    position: absolute; left: 0; right: 0; height: 34px; border-radius: 10px;
+    background: var(--lens-bg); border: 1px solid var(--lens-rim);
+    box-shadow: var(--lens-shadow); pointer-events: none;
+    transition: transform 0.28s var(--spring);
+  }
+  .st-nav-btn {
+    position: relative; z-index: 1; height: 34px; border: none; background: transparent;
+    color: var(--fg-sub); border-radius: 10px; padding: 0 10px;
+    display: flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 520;
+    cursor: pointer; transition: color 0.16s ease, background 0.16s ease;
+  }
+  .st-nav-btn:hover:not(.active) { color: var(--fg); background: var(--hover-bg); }
+  .st-nav-btn.active { color: var(--accent-text); font-weight: 620; }
+  .st-nav-btn svg { width: 15px; height: 15px; flex-shrink: 0; opacity: 0.85; }
+  .st-nav-btn.active svg { opacity: 1; }
+
+  .st-main { display: flex; flex-direction: column; min-width: 0; height: 100%; }
+  .st-header {
+    height: 50px; padding: 0 14px 0 18px; display: flex; align-items: center;
+    justify-content: space-between; flex-shrink: 0;
+  }
+  .st-header-left { display: flex; align-items: center; gap: 9px; }
+  .st-page-title { font-size: 16.5px; font-weight: 700; color: var(--fg); margin: 0; }
+  .st-scope-pill {
+    font-size: 10.5px; font-weight: 560; padding: 2px 8px; border-radius: 6px;
+    background: var(--hover-bg); color: var(--fg-sub); border: 1px solid var(--card-border);
+  }
+  .st-scope-pill.mode { background: var(--accent-soft); color: var(--accent-text); border-color: var(--accent-border); }
+  .st-scroll {
+    flex: 1; overflow-y: auto; padding: 2px 16px 18px 18px;
+    display: flex; flex-direction: column; gap: 14px;
+  }
+  .st-scroll::-webkit-scrollbar { width: 4px; }
+  .st-scroll::-webkit-scrollbar-thumb { background: var(--fg-muted); border-radius: 99px; opacity: 0.4; }
+  .st-sec-title { font-size: 11.5px; font-weight: 650; color: var(--fg-sub); margin: 0 0 6px 4px; }
+  .st-card {
+    background: var(--card-bg); border: 1px solid var(--card-border);
+    border-radius: 12px; padding: 2px 12px;
+    display: flex; flex-direction: column;
+  }
+  .st-row {
+    min-height: 42px; display: flex; align-items: center; justify-content: space-between;
+    gap: 12px; padding: 7px 0; border-bottom: 1px solid var(--div);
+  }
+  .st-row:last-child { border-bottom: none; }
+  .st-row.col { flex-direction: column; align-items: stretch; gap: 7px; padding: 9px 0; }
+  .st-row-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .st-label-wrap { display: flex; flex-direction: column; gap: 1.5px; min-width: 0; }
+  .st-label { font-size: 12.5px; font-weight: 520; color: var(--fg); white-space: nowrap; }
+  .st-sub { font-size: 10.5px; color: var(--fg-muted); line-height: 1.3; }
+  .st-val { font-size: 11.5px; font-weight: 600; color: var(--fg-sub); font-variant-numeric: tabular-nums; }
+
+  /* Visual Mini Cards in Settings */
+  .visual-grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; padding: 4px 0 6px; }
+  .visual-grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; padding: 4px 0 6px; }
+  .visual-grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 9px; padding: 4px 0 6px; }
+  .v-card {
+    border: 1.5px solid var(--card-border); border-radius: 10px; padding: 6px;
+    background: var(--hover-bg); cursor: pointer; display: flex; flex-direction: column;
+    align-items: center; gap: 5px; transition: all 0.2s var(--spring); color: var(--fg-sub);
+  }
+  .v-card:hover { border-color: var(--fg-muted); color: var(--fg); }
+  .v-card.active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); font-weight: 620; }
+  .v-thumb {
+    width: 100%; height: 42px; border-radius: 7px; position: relative; overflow: hidden;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+  }
+  .v-card span { font-size: 11px; }
+
+  /* Indented Sub-Well (Beat / HDR) */
+  .sub-well {
+    margin: 2px 0 8px 6px; padding: 8px 10px 8px 12px;
+    border-left: 2px solid var(--accent-border);
+    background: var(--well-bg); border-radius: 0 10px 10px 0;
+    display: grid; grid-template-columns: 1fr 1fr; gap: 8px 14px;
+  }
+  .sub-well.single { grid-template-columns: 1fr; }
+  .mini-sl { display: flex; flex-direction: column; gap: 4px; }
+  .mini-sl-top { display: flex; justify-content: space-between; font-size: 11px; color: var(--fg-sub); }
+
+  /* Sticky Live Lyric Preview in Settings Tab 2 */
+  .lyric-live-box {
+    position: sticky; top: 0; z-index: 5;
+    padding: 12px 14px; border-radius: 12px;
+    background: linear-gradient(135deg, rgba(24, 34, 52, 0.92), rgba(40, 26, 48, 0.92));
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.28);
+    display: flex; flex-direction: column; gap: 4px;
+  }
+  .lyric-live-main { font-weight: 750; color: #fff; line-height: 1.2; transition: all 0.15s ease; }
+  .lyric-live-main .unsung { color: rgba(255, 255, 255, 0.42); }
+  .lyric-live-trans { color: rgba(255, 255, 255, 0.72); font-weight: 500; transition: all 0.15s ease; }
+  .lyric-live-rom { color: rgba(147, 197, 253, 0.72); font-size: 10.5px; }
+  .jump-pills { display: flex; gap: 6px; }
+  .jump-pill {
+    border: 1px solid var(--card-border); background: var(--card-bg); color: var(--fg-sub);
+    font-size: 11px; padding: 3px 10px; border-radius: 99px; cursor: pointer;
+  }
+  .jump-pill:hover { color: var(--fg); border-color: var(--accent-border); }
+
+  /* Source Drag Rows */
+  .src-row-left { display: flex; align-items: center; gap: 9px; min-width: 0; }
+  .src-row-right { display: flex; align-items: center; gap: 8px; }
+  .grip { display: flex; flex-direction: column; gap: 2.5px; opacity: 0.42; cursor: grab; padding: 3px; }
+  .grip i { display: block; width: 12px; height: 1.4px; border-radius: 2px; background: var(--fg); }
+
+  /* Inline Settings Modal (Privacy / Alias) */
+  .st-modal-backdrop {
+    position: absolute; inset: 0; z-index: 30; background: rgba(0, 0, 0, 0.36);
+    backdrop-filter: blur(4px); display: none; place-items: center; padding: 16px;
+  }
+  .st-modal-backdrop.open { display: grid; }
+  .st-modal-card {
+    width: 390px; max-width: 100%; border-radius: 16px; padding: 16px 18px;
+    display: flex; flex-direction: column; gap: 10px;
+  }
+
+  /* Settings Toast */
+  .st-toast {
+    position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%) translateY(10px);
+    padding: 6px 14px; border-radius: 99px; font-size: 11.5px; font-weight: 560;
+    background: rgba(20, 22, 28, 0.90); color: #fff; border: 1px solid rgba(255, 255, 255, 0.16);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.36); opacity: 0; pointer-events: none;
+    transition: all 0.22s var(--spring); z-index: 40;
+  }
+  .st-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+  /* ===== TAB 2: WIDE MAIN STAGE (Mode::Window) ===== */
+  .wide-window {
+    position: relative; width: 1040px; height: 610px;
+    border-radius: var(--win-radius); overflow: hidden;
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    box-shadow: 0 28px 72px rgba(0, 0, 0, 0.56);
+    color: #F5F5F7; background: #1A1715;
+    transition: border-radius 0.2s ease;
+  }
+  .wide-bg-classic {
+    position: absolute; inset: 0;
+    background:
+      radial-gradient(circle at 22% 38%, rgba(182, 114, 62, 0.68), transparent 56%),
+      radial-gradient(circle at 76% 68%, rgba(78, 52, 38, 0.72), transparent 58%),
+      linear-gradient(135deg, #3A271D 0%, #241914 55%, #16110E 100%);
+  }
+  .wide-bg-fusion {
+    position: absolute; inset: 0;
+    background:
+      radial-gradient(circle at 76% 24%, rgba(136, 74, 168, 0.58), transparent 50%),
+      radial-gradient(circle at 84% 80%, rgba(186, 108, 72, 0.46), transparent 52%),
+      radial-gradient(circle at 56% 52%, rgba(28, 72, 118, 0.54), transparent 58%),
+      linear-gradient(125deg, #0D1E34 0%, #1B1C34 56%, #141222 100%);
+  }
+  .wide-bg-extended {
+    position: absolute; inset: 0;
+    background:
+      radial-gradient(ellipse 64% 88% at 62% 38%, rgba(196, 206, 218, 0.34), transparent 62%),
+      radial-gradient(ellipse 68% 72% at 66% 78%, rgba(112, 160, 198, 0.44), transparent 64%),
+      linear-gradient(90deg, #0F2744 0%, #1E446E 46%, #244F7A 76%, #183656 100%);
+  }
+  /* Left editorial artwork portrait for Fusion/Extended */
+  .fusion-poster {
+    position: absolute; top: 0; bottom: 0; left: 0; width: 55%;
+    background:
+      radial-gradient(ellipse 46% 42% at 44% 34%, rgba(236, 224, 208, 0.90), rgba(176, 198, 220, 0.45) 48%, transparent 72%),
+      radial-gradient(ellipse 36% 48% at 46% 72%, rgba(244, 232, 214, 0.84), rgba(162, 186, 208, 0.30) 56%, transparent 76%),
+      linear-gradient(160deg, #0D223C 0%, #16385E 42%, #0B192C 100%);
+    -webkit-mask-image: linear-gradient(90deg, #000 0%, #000 62%, transparent 100%);
+    mask-image: linear-gradient(90deg, #000 0%, #000 62%, transparent 100%);
+    transition: opacity 0.35s ease, width 0.42s var(--spring);
+  }
+  .fusion-scrim {
+    position: absolute; left: 0; right: 0; bottom: 0; height: 240px;
+    background: linear-gradient(180deg, transparent 0%, rgba(0, 0, 0, 0.48) 100%);
+    pointer-events: none;
+  }
+  .wide-top-chrome {
+    position: absolute; top: 10px; right: 12px; z-index: 30;
+    display: flex; align-items: center; gap: 4px;
+  }
+  .cap-btn {
+    width: 28px; height: 28px; border-radius: 99px; border: none; background: transparent;
+    color: rgba(255, 255, 255, 0.80); display: grid; place-items: center; cursor: pointer;
+    transition: all 0.16s var(--spring);
+  }
+  .cap-btn:hover { background: rgba(255, 255, 255, 0.14); color: #fff; }
+  .cap-btn.close:hover { background: rgba(255, 69, 58, 0.78); }
+  .mode-capsule {
+    height: 36px; border-radius: 99px; padding: 3px 5px; display: flex; align-items: center; gap: 5px;
+    transition: all 0.24s var(--spring);
+  }
+  .mode-capsule .m-ext {
+    border: none; background: transparent; color: var(--fg-sub); font-size: 11.5px;
+    padding: 4px 8px; border-radius: 99px; cursor: pointer;
+  }
+  .mode-capsule .m-ext:hover { background: var(--hover-bg); color: var(--fg); }
+
+  /* Classic Album Card */
+  .album-art-evermore {
+    background:
+      radial-gradient(circle at 62% 28%, rgba(232, 186, 134, 0.72), transparent 46%),
+      radial-gradient(circle at 38% 68%, rgba(164, 96, 52, 0.82), transparent 56%),
+      linear-gradient(145deg, #7C5236 0%, #4E3121 48%, #261812 100%);
+    position: relative; overflow: hidden;
+  }
+  .album-art-evermore::after {
+    content: ""; position: absolute; inset: 0;
+    background: radial-gradient(circle at 50% 42%, rgba(255, 232, 200, 0.24), transparent 52%);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  }
+  .wide-left-col {
+    position: absolute; left: 68px; top: 56px; width: 320px; z-index: 10;
+    display: flex; flex-direction: column; transition: all 0.42s var(--spring);
+  }
+  .wide-left-col.centered { left: 360px; }
+  .wide-left-col.fusion-pose { left: 64px; top: auto; bottom: 26px; width: 344px; }
+  .wide-left-col.fusion-pose.centered { left: 348px; }
+  .wide-cover-box {
+    width: 320px; height: 320px; border-radius: var(--cover-radius);
+    box-shadow: 0 22px 44px rgba(0, 0, 0, 0.48), 0 8px 18px rgba(0, 0, 0, 0.34);
+    border: 0.85px solid rgba(255, 255, 255, 0.16); cursor: context-menu;
+    transition: transform 0.36s var(--spring), opacity 0.28s ease, border-radius 0.2s ease;
+    position: relative;
+  }
+  .wide-cover-box.paused { transform: scale(0.76); }
+  .meta-block {
+    margin-top: 20px; display: flex; flex-direction: column; gap: 3px;
+    transition: all 0.38s var(--spring);
+  }
+  .meta-block.glided { align-items: center; text-align: center; transform: translateY(68px); }
+  .meta-title { font-size: 20px; font-weight: 700; letter-spacing: -0.02em; color: rgba(255, 255, 255, 0.96); text-shadow: 0 1px 8px rgba(0, 0, 0, 0.35); }
+  .meta-artist { font-size: 14px; font-weight: 460; color: rgba(255, 255, 255, 0.68); text-shadow: 0 1px 6px rgba(0, 0, 0, 0.35); }
+  .playbar-wrap { margin-top: 16px; transition: opacity 0.28s ease, transform 0.28s var(--spring); }
+  .playbar-wrap.hidden { opacity: 0; pointer-events: none; transform: translateY(8px); }
+  .prog-rail {
+    height: 5px; border-radius: 99px; background: rgba(255, 255, 255, 0.18);
+    position: relative; cursor: pointer;
+  }
+  .prog-fill {
+    height: 100%; width: 51%; border-radius: 99px;
+    background: linear-gradient(90deg, rgba(255, 255, 255, 0.76), #fff);
+    box-shadow: 0 0 10px rgba(255, 255, 255, 0.45);
+  }
+  .prog-times {
+    display: flex; justify-content: space-between; margin-top: 6px;
+    font-size: 11px; color: rgba(255, 255, 255, 0.56); font-variant-numeric: tabular-nums;
+  }
+  /* Strictly borderless 2+3+2 controls */
+  .transport-232 {
+    margin-top: 12px; display: flex; align-items: center; justify-content: space-between;
+  }
+  .t-icon {
+    border: none; background: transparent; color: rgba(255, 255, 255, 0.72);
+    width: 34px; height: 34px; border-radius: 99px; display: grid; place-items: center;
+    cursor: pointer; transition: all 0.16s var(--spring);
+  }
+  .t-icon:hover { background: rgba(255, 255, 255, 0.12); color: #fff; transform: scale(1.08); }
+  .t-icon:active { transform: scale(0.92); }
+  .t-icon.main { color: rgba(255, 255, 255, 0.96); width: 42px; height: 42px; }
+  .t-icon.active { color: #fff; }
+  .t-icon.accent { color: var(--accent-text); }
+
+  /* Right Lyrics Column */
+  .wide-lyrics {
+    position: absolute; left: 486px; right: 56px; top: 52px; bottom: 52px; z-index: 8;
+    display: flex; flex-direction: column; justify-content: center; gap: 22px;
+    -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000 16%, #000 84%, transparent 100%);
+    mask-image: linear-gradient(180deg, transparent 0%, #000 16%, #000 84%, transparent 100%);
+    transition: all 0.36s var(--spring);
+  }
+  .wide-lyrics.nocover { left: 110px; right: 110px; align-items: center; text-align: center; }
+  .wide-lyrics.hidden { opacity: 0; pointer-events: none; transform: translateX(22px); }
+  .l-pair { display: flex; flex-direction: column; gap: 4px; cursor: pointer; padding: 4px 8px; border-radius: 10px; transition: background 0.18s ease; }
+  .l-pair:hover { background: rgba(255, 255, 255, 0.06); }
+  .l-pair.dim { opacity: 0.34; }
+  .l-pair.faded { opacity: 0.14; }
+  .l-en { font-size: 27px; font-weight: 760; letter-spacing: -0.02em; line-height: 1.18; color: #fff; }
+  .l-en .rest { color: rgba(255, 255, 255, 0.44); }
+  .l-en .glow { text-shadow: 0 0 18px rgba(255, 255, 255, 0.42); }
+  .l-zh { font-size: 14.5px; font-weight: 500; color: rgba(255, 255, 255, 0.72); }
+
+  /* Top Dynamic Island (No-Cover Mode) */
+  .top-island {
+    position: absolute; top: 14px; left: 50%; transform: translateX(-50%);
+    width: 520px; height: 54px; border-radius: 18px; padding: 0 10px; z-index: 25;
+    display: flex; align-items: center; gap: 10px; overflow: hidden;
+    transition: transform 0.3s var(--spring), opacity 0.25s ease;
+  }
+  .top-island.sleeping { transform: translateX(-50%) translateY(-68px); opacity: 0; pointer-events: none; }
+  .island-thumb {
+    width: 36px; height: 36px; border-radius: 8px; flex-shrink: 0; position: relative; cursor: pointer;
+    border: 0.75px solid rgba(255, 255, 255, 0.18);
+  }
+  .island-thumb .ov {
+    position: absolute; inset: 0; border-radius: 8px; background: rgba(0, 0, 0, 0.54);
+    display: grid; place-items: center; opacity: 0; color: #fff; transition: opacity 0.16s ease;
+  }
+  .island-thumb:hover .ov { opacity: 1; }
+  .island-prog {
+    position: absolute; left: 16px; right: 16px; bottom: 5px; height: 2.5px;
+    border-radius: 99px; background: var(--slider-track); overflow: hidden;
+  }
+  .island-prog i { display: block; height: 100%; width: 52%; background: var(--fg); border-radius: 99px; }
+
+  /* Floating MoreDock / CoverBar / Volume */
+  .dock-bar {
+    height: 54px; border-radius: 99px; padding: 0 7px;
+    display: inline-flex; align-items: center; gap: 5px;
+    transition: all 0.24s var(--spring);
+  }
+  .dock-bar.h46 { height: 46px; }
+  .dock-bar.h62 { height: 62px; }
+  .dock-bar.h40 { height: 40px; padding: 0 10px; gap: 8px; }
+  .dock-bar.h34 { height: 34px; padding: 0 6px; gap: 4px; }
+  .dock-div { width: 1px; height: 18px; background: var(--div); margin: 0 3px; flex-shrink: 0; }
+  .dock-circle {
+    width: 34px; height: 34px; border-radius: 99px; border: none; background: transparent;
+    color: var(--fg-sub); display: grid; place-items: center; cursor: pointer; flex-shrink: 0;
+    transition: all 0.16s var(--spring);
+  }
+  .dock-circle:hover { background: var(--hover-bg); color: var(--fg); }
+  .dock-tile {
+    width: 54px; height: 44px; border-radius: 14px; border: none; background: transparent;
+    color: var(--fg-sub); display: flex; flex-direction: column; align-items: center;
+    justify-content: center; gap: 3px; cursor: pointer; transition: all 0.16s var(--spring);
+  }
+  .dock-tile:hover { background: var(--hover-bg); color: var(--fg); }
+  .dock-tile.active { background: var(--accent-soft); color: var(--accent-text); }
+  .dock-tile.danger:hover { background: var(--danger-bg); color: var(--danger); }
+  .dock-tile span { font-size: 10px; font-weight: 560; line-height: 1; }
+  .dock-src-tile {
+    width: 54px; height: 50px; border-radius: 14px; border: 1px solid transparent; background: transparent;
+    color: var(--fg-sub); display: flex; flex-direction: column; align-items: center;
+    justify-content: center; gap: 4px; cursor: pointer; transition: all 0.16s var(--spring);
+  }
+  .dock-src-tile:hover { background: var(--hover-bg); color: var(--fg); }
+  .dock-src-tile.active { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent-text); }
+  .dock-src-tile span { font-size: 9.5px; font-weight: 580; line-height: 1; }
+
+  .stepper-well {
+    height: 34px; border-radius: 99px; padding: 2px; background: var(--well-bg);
+    box-shadow: inset 0 0 0 0.8px var(--well-rim);
+    display: inline-flex; align-items: center; gap: 2px;
+  }
+  .step-btn {
+    width: 28px; height: 28px; border-radius: 99px; border: none; background: transparent;
+    color: var(--fg); font-size: 14px; cursor: pointer; display: grid; place-items: center;
+  }
+  .step-btn:hover { background: var(--hover-bg); }
+  .step-val {
+    min-width: 58px; text-align: center; font-size: 11.5px; font-weight: 620;
+    color: var(--fg); cursor: pointer; font-variant-numeric: tabular-nums;
+  }
+  .step-val.nz { color: var(--accent-text); }
+
+  /* ===== TAB 3: PORTRAIT Mode::Lyrics (380×650) ===== */
+  .portrait-row { display: flex; gap: 16px; align-items: flex-start; justify-content: center; flex-wrap: wrap; }
+  @media (min-width: 1200px) { .portrait-row { flex-wrap: nowrap; } }
+  .portrait-col { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+  .portrait-cap {
+    font-size: 11.5px; font-weight: 600; color: rgba(255, 255, 255, 0.86);
+    padding: 3px 10px; border-radius: 99px; background: rgba(0, 0, 0, 0.34);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+  }
+  .portrait-win {
+    position: relative; width: 380px; height: 650px; border-radius: var(--win-radius);
+    overflow: hidden; border: 1px solid rgba(255, 255, 255, 0.16);
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.56); color: #F5F5F7;
+  }
+  .pf-cover-top {
+    position: absolute; left: 0; right: 0; top: 0; height: 61%;
+    background:
+      radial-gradient(ellipse 52% 48% at 50% 34%, rgba(242, 228, 206, 0.92), rgba(164, 192, 220, 0.46) 46%, transparent 72%),
+      radial-gradient(ellipse 44% 52% at 50% 80%, rgba(246, 232, 212, 0.86), rgba(132, 166, 202, 0.32) 56%, transparent 76%),
+      linear-gradient(180deg, #0D223C 0%, #173B64 48%, #0E233C 100%);
+  }
+  .pf-frost-lower {
+    position: absolute; left: 0; right: 0; top: 44%; bottom: 0;
+    background: linear-gradient(180deg, rgba(16, 30, 48, 0) 0%, rgba(18, 34, 54, 0.72) 28%, rgba(14, 24, 38, 0.92) 100%);
+    backdrop-filter: blur(26px) saturate(1.35);
+    -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000 30%, #000 100%);
+    mask-image: linear-gradient(180deg, transparent 0%, #000 30%, #000 100%);
+  }
+  .fold-pill {
+    position: absolute; bottom: 6px; left: 50%; transform: translateX(-50%);
+    width: 34px; height: 3.5px; border-radius: 99px; background: rgba(255, 255, 255, 0.56);
+    cursor: pointer; transition: all 0.2s var(--spring);
+  }
+  .fold-pill:hover { width: 46px; height: 4.5px; background: rgba(255, 255, 255, 0.92); }
+
+  /* ===== TAB 4: MINI / ALBUM / DIALOGS ===== */
+  .suite-grid {
+    display: flex; gap: 26px; align-items: flex-start; justify-content: center; flex-wrap: wrap;
+    max-width: 1120px;
+  }
+  .suite-col { display: flex; flex-direction: column; align-items: center; gap: 18px; }
+  .mini-win {
+    position: relative; width: 380px; height: 176px; border-radius: var(--win-radius);
+    overflow: hidden; padding: 16px; color: #F5F5F7;
+    background: radial-gradient(circle at 18% 24%, rgba(168, 102, 58, 0.58), transparent 62%),
+                linear-gradient(135deg, #2E1F18, #191310);
+    border: 1px solid rgba(255, 255, 255, 0.16); box-shadow: 0 18px 46px rgba(0, 0, 0, 0.52);
+  }
+  .album-win {
+    position: relative; width: 350px; height: 350px; border-radius: var(--win-radius);
+    overflow: hidden; box-shadow: 0 24px 60px rgba(0, 0, 0, 0.56); color: #F5F5F7;
+  }
+  .album-win .album-hover-layer {
+    position: absolute; inset: 0; opacity: 0; transition: opacity 0.26s ease;
+    display: flex; flex-direction: column; justify-content: space-between; padding: 12px 16px 14px;
+    background: linear-gradient(180deg, rgba(0,0,0,0.48) 0%, transparent 26%, transparent 50%, rgba(0,0,0,0.78) 100%);
+  }
+  .album-win:hover .album-hover-layer, .album-win.awake .album-hover-layer { opacity: 1; }
+
+  .close-dialog-card {
+    width: 272px; height: 140px; border-radius: 18px; padding: 13px 16px 14px;
+    display: flex; flex-direction: column; justify-content: space-between;
+  }
+  .tray-menu-card {
+    width: 216px; border-radius: 16px; padding: 6px;
+    display: flex; flex-direction: column; gap: 2px;
+  }
+  .tray-item {
+    height: 32px; border: none; background: transparent; color: var(--fg);
+    border-radius: 9px; padding: 0 10px; display: flex; align-items: center;
+    justify-content: space-between; font-size: 12px; cursor: pointer;
+    transition: background 0.15s ease;
+  }
+  .tray-item:hover { background: var(--hover-bg); }
+  .tray-item.danger { color: var(--danger); }
+  .tray-item.danger:hover { background: var(--danger-bg); }
+  .tray-div { height: 1px; background: var(--div); margin: 4px 6px; }
+
+  /* ===== TAB 5 & 6: DESKTOP LYRICS / TASKBAR / WALLPAPER ===== */
+  .desktop-sim {
+    position: relative; width: 1080px; height: 610px; border-radius: 18px; overflow: hidden;
+    border: 1px solid rgba(255, 255, 255, 0.14); box-shadow: 0 26px 70px rgba(0, 0, 0, 0.56);
+    background:
+      radial-gradient(circle at 26% 24%, rgba(30, 114, 184, 0.54), transparent 52%),
+      radial-gradient(circle at 76% 68%, rgba(20, 128, 122, 0.44), transparent 52%),
+      linear-gradient(145deg, #0D1B2A 0%, #162B42 48%, #0E1826 100%);
+  }
+  .win11-taskbar {
+    position: absolute; left: 0; right: 0; bottom: 0; height: 48px;
+    background: rgba(18, 22, 30, 0.78); backdrop-filter: blur(24px);
+    border-top: 1px solid rgba(255, 255, 255, 0.10);
+    display: flex; align-items: center; justify-content: space-between; padding: 0 14px;
+  }
+  .tb-icons { display: flex; gap: 8px; align-items: center; }
+  .tb-app {
+    width: 30px; height: 30px; border-radius: 6px; background: rgba(255, 255, 255, 0.08);
+    display: grid; place-items: center; font-size: 12px; color: rgba(255, 255, 255, 0.85);
+  }
+  .tb-lyric-slot {
+    max-width: 340px; padding: 3px 10px; border-radius: 8px; cursor: pointer;
+    border: 1px solid rgba(255, 255, 255, 0.14); background: rgba(255, 255, 255, 0.05);
+    display: flex; flex-direction: column; line-height: 1.25;
+  }
+  .dl-toolbar-7 {
+    display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px;
+  }
+  .dl-tbtn {
+    width: 28px; height: 28px; border-radius: 99px; border: none; background: transparent;
+    color: rgba(255, 255, 255, 0.94); display: grid; place-items: center; cursor: pointer;
+    filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.68));
+    transition: all 0.16s var(--spring);
+  }
+  .dl-tbtn:hover { background: rgba(255, 255, 255, 0.16); transform: scale(1.08); }
+  .dl-tbtn.active { background: rgba(10, 132, 255, 0.34); box-shadow: inset 0 0 0 1px rgba(10, 132, 255, 0.62); }
+  .dl-tdiv { width: 1px; height: 14px; background: rgba(255, 255, 255, 0.34); margin: 0 3px; box-shadow: 0.8px 0.8px 0 rgba(0,0,0,0.42); }
+  .swatch-dot {
+    width: 22px; height: 22px; border-radius: 99px; border: 2px solid transparent;
+    cursor: pointer; transition: transform 0.16s var(--spring), border-color 0.16s ease;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.30);
+  }
+  .swatch-dot:hover { transform: scale(1.16); }
+  .swatch-dot.active { border-color: var(--accent); transform: scale(1.12); box-shadow: 0 0 0 2px rgba(255,255,255,0.85); }
+  .swatch-rainbow {
+    background: conic-gradient(#FF3B30, #FF9F0A, #34C759, #0A84FF, #AF52DE, #FF3B30);
+  }
+  .hsv-card {
+    width: 232px; border-radius: 16px; padding: 12px; display: flex; flex-direction: column; gap: 9px;
+  }
+  .hsv-sv {
+    height: 82px; border-radius: 9px; position: relative; cursor: crosshair;
+    background: linear-gradient(180deg, transparent, #000), linear-gradient(90deg, #fff, #0A84FF);
+    border: 1px solid var(--card-border);
+  }
+  .hsv-hue {
+    height: 14px; border-radius: 99px; cursor: pointer;
+    background: linear-gradient(90deg, #ff0000, #ffff00, #00ff00, #00ffff, #0000ff, #ff00ff, #ff0000);
+  }
+
+  /* Wallpaper Collapsible Control Bar */
+  .wp-bar-shell {
+    position: absolute; top: 18px; left: 50%; transform: translateX(-50%); z-index: 20;
+    border-radius: 99px; cursor: pointer;
+    transition: width 0.32s var(--spring), height 0.32s var(--spring), padding 0.25s ease;
+    overflow: hidden; display: flex; flex-direction: column; justify-content: center;
+  }
+  .wp-bar-shell.collapsed { width: 148px; height: 12px; padding: 0; }
+  .wp-bar-shell.expanded { width: 316px; height: 74px; border-radius: 22px; padding: 8px 14px 10px; gap: 8px; }
+</style>
+</head>
+<body>
+
+<header class="wb-header">
+  <div class="wb-brand">
+    <div class="wb-logo">O</div>
+    <h1>OverLyrics 全形态交互设计 Demo</h1>
+    <span class="wb-ver">v1.3.0 源码 1:1 映射</span>
+  </div>
+
+  <nav class="wb-pills" id="viewNav">
+    <button class="wb-tab active" data-view="settings">设置中心 (8页)</button>
+    <button class="wb-tab" data-view="wide">宽屏主舞台</button>
+    <button class="wb-tab" data-view="portrait">竖屏 380×650</button>
+    <button class="wb-tab" data-view="suite">迷你 · 封面 · 弹窗</button>
+    <button class="wb-tab" data-view="desktop">桌面歌词 · 任务栏</button>
+    <button class="wb-tab" data-view="wallpaper">壁纸模式</button>
+  </nav>
+
+  <div class="wb-right">
+    <div class="wb-mini-pill" id="themeSwitch" title="切换真实 ThemeMode">
+      <button class="wb-mini-btn active" data-th="dark">深色</button>
+      <button class="wb-mini-btn" data-th="light">浅色</button>
+      <button class="wb-mini-btn" data-th="clear">全透</button>
+    </div>
+    <div class="wb-mini-pill" id="accentSwitch" title="切换强调色">
+      <button class="wb-mini-btn active" data-ac="#0A84FF">蓝</button>
+      <button class="wb-mini-btn" data-ac="#FF9F0A">橙</button>
+      <button class="wb-mini-btn" data-ac="#D99B66">封面</button>
+    </div>
+    <div class="wb-mini-pill" id="bgSwitch" title="切换测试壁纸底色">
+      <button class="wb-mini-btn active" data-bgv="dark">暗底</button>
+      <button class="wb-mini-btn" data-bgv="light">亮底</button>
+      <button class="wb-mini-btn" data-bgv="vivid">彩底</button>
+    </div>
+  </div>
+</header>
+
+<main class="canvas-host">
+  <!-- 1. SETTINGS STUDIO -->
+  <section class="view-section active" id="view-settings">
+    <div class="sub-bar">
+      <span>窗口尺寸对比：</span>
+      <button class="sub-btn active" id="sz660">建议 660×520</button>
+      <button class="sub-btn" id="sz632">现行 632×496</button>
+      <span class="sub-sep"></span>
+      <span class="sub-hint">点左侧 8 标签切页 · 改「外观」实时联动全局主题/圆角 · 改「歌词」实时驱动顶部预览</span>
+    </div>
+    <div class="settings-sheet glass-surface" id="settingsSheet">
+      <aside class="st-sidebar">
+        <div class="st-side-title">设置</div>
+        <div class="st-nav-list" id="stNavList">
+          <div class="st-nav-lens" id="stNavLens"></div>
+        </div>
+      </aside>
+      <div class="st-main">
+        <div class="st-header">
+          <div class="st-header-left">
+            <h2 class="st-page-title" id="stPageTitle">外观</h2>
+            <span class="st-scope-pill" id="stScopePill" style="display:none"></span>
+          </div>
+          <button class="close-circle" title="关闭窗口 (Win11 单关闭按钮)" onclick="showToast('已模拟关闭设置窗口')">
+            <svg width="13" height="13" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3 3l8 8M11 3l-8 8"/></svg>
+          </button>
+        </div>
+        <div class="st-scroll" id="stContent"></div>
+      </div>
+      <div class="st-modal-backdrop" id="stModal"></div>
+      <div class="st-toast" id="stToast"></div>
+    </div>
+  </section>
+
+  <!-- 2. WIDE MAIN STAGE -->
+  <section class="view-section" id="view-wide">
+    <div class="sub-bar" id="wideControls"></div>
+    <div class="wide-window" id="wideWindow"></div>
+  </section>
+
+  <!-- 3. PORTRAIT Mode::Lyrics -->
+  <section class="view-section" id="view-portrait">
+    <div class="sub-bar" id="portraitControls"></div>
+    <div class="portrait-row" id="portraitStage"></div>
+  </section>
+
+  <!-- 4. MINI / ALBUM / DIALOGS -->
+  <section class="view-section" id="view-suite">
+    <div class="sub-bar">
+      <span class="sub-hint">真实 1:1 逻辑像素比例：悬停迷你封面进入专辑态 · 悬停底边唤出 Fold 条 · 悬停正方形封面显示 5 键控制</span>
+    </div>
+    <div class="suite-grid" id="suiteStage"></div>
+  </section>
+
+  <!-- 5. DESKTOP LYRICS + TASKBAR -->
+  <section class="view-section" id="view-desktop">
+    <div class="sub-bar" id="desktopControls"></div>
+    <div class="desktop-sim" id="desktopStage"></div>
+  </section>
+
+  <!-- 6. WALLPAPER MODE -->
+  <section class="view-section" id="view-wallpaper">
+    <div class="sub-bar" id="wallpaperControls"></div>
+    <div class="desktop-sim" id="wallpaperStage"></div>
+  </section>
+</main>
+
+<script>
+(() => {
+  const $ = (s, r = document) => r.querySelector(s);
+  const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+
+  // ===== Shared SVG Icons (matching Oly icons.rs style) =====
+  const IC = {
+    palette: `<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="9" cy="9" r="6.8"/><circle cx="6.6" cy="7.2" r="1" fill="currentColor" stroke="none"/><circle cx="9.6" cy="5.8" r="1" fill="currentColor" stroke="none"/><circle cx="12.2" cy="7.6" r="1" fill="currentColor" stroke="none"/><path d="M10.8 11.4a1.6 1.6 0 1 0 2.6 1.2c.6-.5 1.8-1 2.2-2.2"/></svg>`,
+    visual: `<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2.5" y="3" width="13" height="12" rx="3"/><path d="M2.5 11.8l3.5-3.2 2.8 2.4 2.5-2.2 4.2 3.4"/><circle cx="11.8" cy="6.6" r="1.2"/></svg>`,
+    lyrics: `<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M3.5 5h11M3.5 9h8.5M3.5 13h6"/></svg>`,
+    sources: `<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="4" cy="5" r="1.1" fill="currentColor" stroke="none"/><path d="M7.2 5h7.3"/><circle cx="4" cy="9" r="1.1" fill="currentColor" stroke="none"/><path d="M7.2 9h7.3"/><circle cx="4" cy="13" r="1.1" fill="currentColor" stroke="none"/><path d="M7.2 13h7.3"/></svg>`,
+    translate: `<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.8 5h6.6M6.1 3.2V5c0 3-1.4 5.4-3.3 6.8M4.5 7.4c.8 1.5 2 2.8 3.6 3.7"/><path d="M10.2 14.2l2.6-6.8 2.6 6.8M11 12.2h3.6"/></svg>`,
+    app: `<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2.8" y="3.2" width="12.4" height="11.6" rx="2.6"/><path d="M2.8 6.8h12.4"/></svg>`,
+    labs: `<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M7 2.8h4M7.8 2.8v4.2L4.2 13a1.8 1.8 0 0 0 1.5 2.7h6.6A1.8 1.8 0 0 0 13.8 13l-3.6-6V2.8"/><path d="M5.8 11.4h6.4"/></svg>`,
+    about: `<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="9" cy="9" r="6.8"/><path d="M9 8.2v4.1"/><circle cx="9" cy="5.8" r="0.9" fill="currentColor" stroke="none"/></svg>`,
+    prev: `<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg>`,
+    next: `<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>`,
+    pause: `<svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4.5" width="4.4" height="15" rx="1.6"/><rect x="13.6" y="4.5" width="4.4" height="15" rx="1.6"/></svg>`,
+    play: `<svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.8v14.4c0 1 .9 1.6 1.8 1.1l11.2-7.2a1.3 1.3 0 0 0 0-2.2L8.8 3.7C7.9 3.2 7 3.8 7 4.8z"/></svg>`,
+    vol: `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5L6 9H3v6h3l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.6 6a8.5 8.5 0 0 1 0 12"/></svg>`,
+    more: `<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><circle cx="5.5" cy="12" r="1.9"/><circle cx="12" cy="12" r="1.9"/><circle cx="18.5" cy="12" r="1.9"/></svg>`,
+    sync: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l2.8 2"/></svg>`,
+    media: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>`,
+    search: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.8-3.8"/></svg>`,
+    plus: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>`,
+    refresh: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M20 11a8 8 0 1 0 2 5.3"/><path d="M20 4v7h-7"/></svg>`,
+    back: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>`,
+    close: `<svg width="13" height="13" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M3 3l8 8M11 3l-8 8"/></svg>`,
+    pin: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 17v5M8 4h8l-1.5 6 2.5 3H7l2.5-3z"/></svg>`,
+    min: `<svg width="13" height="13" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3 7h8"/></svg>`,
+    fs: `<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M3 6V3h3M13 6V3h-3M3 10v3h3M13 10v3h-3"/></svg>`,
+    layout: `<svg width="14" height="14" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="2.5" y="3" width="13" height="12" rx="2.5"/><path d="M7.5 3v12"/></svg>`,
+    lock: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 1 1 8 0v3"/></svg>`,
+    expand: `<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M10 2.5h3.5V6M6 13.5H2.5V10M13.5 2.5L9.5 6.5M2.5 13.5l4-4"/></svg>`,
+    collapse: `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M6.5 9.5H3V13M9.5 6.5H13V3M3 13l3.5-3.5M13 3L9.5 6.5"/></svg>`
+  };
+
+  // ===== Global Application State =====
+  const S = {
+    view: 'settings',
+    theme: 'dark',
+    accent: '#0A84FF',
+    bg: 'dark',
+    // Settings state (real v1.3.0 options)
+    stPage: 0,
+    stCompact: false,
+    ddaStyle: 'frost',
+    autoHideCtrl: false,
+    cornerRadius: 20,
+    winBg: 'immersion',
+    immersionCompact: true,
+    beatFollow: true,
+    beatFlashTh: 1.08, beatFlashSt: 1.15, beatWobTh: 1.10, beatWobSt: 1.20, posterWob: 0.40,
+    hdCover: true, motionHevc: false, fusionStyle: 'extended', coverShadow: true, coverRadius: 20,
+    lyricEngine: 'amll', spring: true, springFeel: 'standard', enableScale: true,
+    hidePassed: false, blurMax: false, edgeFeather: 108,
+    fontFamily: 'Pretendard', transFontFamily: '檎风黑体 CHS',
+    fontSize: 100, transFontSize: 100, align: 'left', lineBreak: 'balanced',
+    lineGap: 0.0, innerGap: 0.0, topOffset: 37,
+    showTrans: true, showRom: false, romScale: 50, bgScale: 70, bgTransScale: 70,
+    idleOp: 20, unplayedOp: 60, transOp: 20,
+    sources: [
+      { id: 'amlldb', cls: 'b-amll', glyph: 'A', name: 'AMLL 歌词库', on: true },
+      { id: 'apple', cls: 'b-apple', glyph: '♪', name: 'Apple Music', on: true },
+      { id: 'qq', cls: 'b-qq', glyph: 'Q', name: 'QQ 音乐', on: true },
+      { id: 'kugou', cls: 'b-kugou', glyph: 'K', name: '酷狗音乐', on: true },
+      { id: 'netease', cls: 'b-netease', glyph: '网', name: '网易云音乐', on: true },
+      { id: 'lrclib', cls: 'b-lrclib', glyph: 'L', name: 'LRCLIB', on: false },
+      { id: 'custom', cls: 'b-local', glyph: '本', name: '本地歌词', on: true }
+    ],
+    tierPref: 'word', matchThreshold: 68,
+    aliases: [{ from: 'Taylor Swift', to: '泰勒·斯威夫特' }],
+    autoTranslate: true, translateEngine: 'ai', translateTarget: 'zh-CHS',
+    aiPreset: 'deepseek', aiModel: 'deepseek-flash', aiUrl: 'https://api.deepseek.com/v1', aiFallback: true,
+    closeAction: 'ask', wpDisplay: 'primary', wpPauseOcclude: true, ignoreBrowser: false, autoStart: 'tray',
+    appleOffset: 0, neteaseOffset: 150, lyricCacheMB: 100, motionCacheMB: 500, resetArmed: false,
+    ddaRefraction: true, hdrOut: true, hdrBoost: 1.35, lyricEditor: true, showFps: false,
+    pollChoice: 'swatch', pollVoted: false,
+    // Wide stage state
+    wideCover: 'classic', // classic | fusion | extended | nocover
+    widePlaying: true, wideAutoHide: false, wideLyricsHidden: false,
+    wideModeBar: false, wideCoverBar: false, wideMotion: true,
+    wideDock: null, // null | root | sync | lyrics | media
+    wideSearch: false, wideVolume: false, wideSyncMs: 0, wideVolVal: 72,
+    wideSourceSel: 'apple', wideAiTrans: false, islandAwake: true,
+    // Portrait state
+    portraitView: 'single', // single | all3
+    portraitPose: 'fusion', // record | fusion | classic
+    portraitHover: false, portraitCoverBar: false, portraitDock: false,
+    // Desktop Lyrics state
+    dlMode: 'all', // horiz | vert | taskbar | all
+    dlDock: 'style', // null | root | orient | sync | style | lyrics
+    dlColorOpen: true, dlHsvOpen: false, dlTaskbarStyle: true,
+    dlColor: '#CBEAFF', dlLines: 2, dlFont: 36, dlAutoScroll: true, dlSyncMs: 0, dlShowTrans: true,
+    // Wallpaper state
+    wpExpanded: true, wpDock: 'root' // null | root | sync | cover | lyrics
+  };
+
+  const COLOR_PRESETS = [
+    { hex: '#F4F6F8', name: '纯白' },
+    { hex: '#CBEAFF', name: '冰川蓝' },
+    { hex: '#7FD6C0', name: '薄荷青' },
+    { hex: '#FFE59E', name: '琥珀金' },
+    { hex: '#FFD1DC', name: '樱花粉' }
+  ];
+
+  // ===== Global Theme / Accent / Bg Sync =====
+  function applyTheme(th) {
+    S.theme = th;
+    document.documentElement.setAttribute('data-theme', th);
+    $$('#themeSwitch .wb-mini-btn').forEach(b => b.classList.toggle('active', b.dataset.th === th));
+    if (th === 'light') applyBg('light');
+    else if (th === 'clear') applyBg('vivid');
+    else if (th === 'dark' && S.bg === 'light') applyBg('dark');
+  }
+  function applyAccent(hex) {
+    S.accent = hex;
+    document.documentElement.style.setProperty('--accent', hex);
+    document.documentElement.style.setProperty('--accent-text', S.theme === 'light' ? hex : (hex === '#0A84FF' ? '#4DA6FF' : hex));
+    $$('#accentSwitch .wb-mini-btn').forEach(b => b.classList.toggle('active', b.dataset.ac === hex));
+  }
+  function applyBg(v) {
+    S.bg = v;
+    document.documentElement.setAttribute('data-bg', v);
+    $$('#bgSwitch .wb-mini-btn').forEach(b => b.classList.toggle('active', b.dataset.bgv === v));
+  }
+
+  let toastTimer = null;
+  window.showToast = (msg) => {
+    const el = $('#stToast');
+    if (!el) return;
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove('show'), 2100);
+  };
+
+  // ===== Top Navigation Bindings =====
+  $$('#viewNav .wb-tab').forEach(btn => btn.addEventListener('click', () => {
+    S.view = btn.dataset.view;
+    $$('#viewNav .wb-tab').forEach(b => b.classList.toggle('active', b === btn));
+    $$('.view-section').forEach(sec => sec.classList.toggle('active', sec.id === 'view-' + S.view));
+    renderActiveView();
+  }));
+  $$('#themeSwitch .wb-mini-btn').forEach(b => b.addEventListener('click', () => { applyTheme(b.dataset.th); renderSettings(); }));
+  $$('#accentSwitch .wb-mini-btn').forEach(b => b.addEventListener('click', () => { applyAccent(b.dataset.ac); renderSettings(); }));
+  $$('#bgSwitch .wb-mini-btn').forEach(b => b.addEventListener('click', () => applyBg(b.dataset.bgv)));
+
+  $('#sz660').addEventListener('click', () => {
+    S.stCompact = false; $('#settingsSheet').classList.remove('compact-sz');
+    $('#sz660').classList.add('active'); $('#sz632').classList.remove('active');
+  });
+  $('#sz632').addEventListener('click', () => {
+    S.stCompact = true; $('#settingsSheet').classList.add('compact-sz');
+    $('#sz632').classList.add('active'); $('#sz660').classList.remove('active');
+  });
+
+  // ===== 1. SETTINGS STUDIO (All 8 Real Tabs) =====
+  const ST_TABS = [
+    { label: '外观', icon: IC.palette, scope: null },
+    { label: '画面', icon: IC.visual, scope: { text: '全局画质', mode: false } },
+    { label: '歌词', icon: IC.lyrics, scope: { text: '窗口模式', mode: true } },
+    { label: '词源', icon: IC.sources, scope: null },
+    { label: '翻译', icon: IC.translate, scope: null },
+    { label: '程序', icon: IC.app, scope: null },
+    { label: '实验', icon: IC.labs, scope: { text: '实验性', mode: false } },
+    { label: '关于', icon: IC.about, scope: null }
+  ];
+
+  function initSettingsNav() {
+    const list = $('#stNavList');
+    ST_TABS.forEach((t, i) => {
+      const btn = document.createElement('button');
+      btn.className = 'st-nav-btn' + (i === S.stPage ? ' active' : '');
+      btn.innerHTML = `${t.icon}<span>${t.label}</span>`;
+      btn.addEventListener('click', () => {
+        S.stPage = i;
+        updateSettingsNav();
+        renderSettings();
+      });
+      list.appendChild(btn);
+    });
+    updateSettingsNav();
+  }
+  function updateSettingsNav() {
+    $$('#stNavList .st-nav-btn').forEach((b, i) => b.classList.toggle('active', i === S.stPage));
+    $('#stNavLens').style.transform = `translateY(${S.stPage * 37}px)`;
+    const tab = ST_TABS[S.stPage];
+    $('#stPageTitle').textContent = tab.label;
+    const pill = $('#stScopePill');
+    if (tab.scope) {
+      pill.style.display = 'inline-flex';
+      pill.textContent = tab.scope.text;
+      pill.className = 'st-scope-pill' + (tab.scope.mode ? ' mode' : '');
+    } else {
+      pill.style.display = 'none';
+    }
+  }
+
+  function segHTML(id, opts, cur) {
+    return `<div class="seg-well" data-seg="${id}">${opts.map(([v, l]) =>
+      `<button class="seg-btn${v === cur ? ' active' : ''}" data-val="${v}">${l}</button>`
+    ).join('')}</div>`;
+  }
+  function swHTML(id, on) {
+    return `<button class="oly-switch${on ? ' on' : ''}" data-sw="${id}" aria-pressed="${on}"></button>`;
+  }
+
+  function renderSettings() {
+    const c = $('#stContent');
+    c.scrollTop = 0;
+    if (S.stPage === 0) {
+      c.innerHTML = `
+        <div>
+          <div class="st-sec-title">窗口与主题</div>
+          <div class="st-card">
+            <div class="st-row col">
+              <div class="st-row-top"><span class="st-label">主题配色</span><span class="st-sub">实时联动本页所有浮层</span></div>
+              <div class="visual-grid-3">
+                <button class="v-card${S.theme === 'clear' ? ' active' : ''}" data-set-theme="clear">
+                  <div class="v-thumb" style="background:linear-gradient(135deg,#0EA5E9,#6366F1,#F97316);"><div style="position:absolute;inset:6px;border-radius:5px;background:rgba(255,255,255,0.22);backdrop-filter:blur(4px);border:1px solid rgba(255,255,255,0.45)"></div></div>
+                  <span>玻璃 (DDA)</span>
+                </button>
+                <button class="v-card${S.theme === 'light' ? ' active' : ''}" data-set-theme="light">
+                  <div class="v-thumb" style="background:linear-gradient(135deg,#E2ECF8,#F8FAFC);"><div style="position:absolute;inset:6px;border-radius:5px;background:rgba(255,255,255,0.92);border:1px solid rgba(15,23,42,0.12)"></div></div>
+                  <span>浅色</span>
+                </button>
+                <button class="v-card${S.theme === 'dark' ? ' active' : ''}" data-set-theme="dark">
+                  <div class="v-thumb" style="background:linear-gradient(135deg,#181A20,#262934);"><div style="position:absolute;inset:6px;border-radius:5px;background:rgba(38,40,48,0.88);border:1px solid rgba(255,255,255,0.16)"></div></div>
+                  <span>深色</span>
+                </button>
+              </div>
+            </div>
+            <div class="st-row col">
+              <div class="st-row-top"><span class="st-label">主窗口玻璃质感</span><span class="st-sub">开启实时桌面折射后生效</span></div>
+              <div class="visual-grid-4">
+                ${[
+                  ['clear', '清透', 'background:linear-gradient(135deg,rgba(56,189,248,.35),rgba(139,92,246,.3));border-color:rgba(255,255,255,.4)'],
+                  ['frost', '柔雾', 'background:linear-gradient(135deg,rgba(255,255,255,.32),rgba(148,163,184,.25));filter:blur(0px)'],
+                  ['lens', '透镜', 'background:radial-gradient(circle at 32% 28%,rgba(255,255,255,.55),rgba(10,132,255,.28) 55%,rgba(15,23,42,.5))'],
+                  ['prism', '棱镜', 'background:linear-gradient(125deg,rgba(255,94,148,.36),rgba(56,189,248,.32),rgba(167,139,250,.36));box-shadow:inset 0 0 0 1.5px rgba(255,255,255,.45)']
+                ].map(([k, l, st]) => `<button class="v-card${S.ddaStyle === k ? ' active' : ''}" data-dda="${k}"><div class="v-thumb" style="${st}"></div><span>${l}</span></button>`).join('')}
+              </div>
+            </div>
+            <div class="st-row">
+              <span class="st-label">强调色</span>
+              ${segHTML('accent', [['#D99B66', '封面'], ['#0A84FF', '蓝'], ['#FF9F0A', '橙']], S.accent)}
+            </div>
+            <div class="st-row">
+              <div class="st-label-wrap"><span class="st-label">主窗口控制栏自动隐藏</span><span class="st-sub">宽屏与全屏下鼠标静止 3 秒自动隐去，歌名滑至居中</span></div>
+              ${swHTML('autoHideCtrl', S.autoHideCtrl)}
+            </div>
+            <div class="st-row col">
+              <div class="st-row-top"><span class="st-label">窗口与面板圆角</span><span class="st-val" id="valCorner">${S.cornerRadius} px</span></div>
+              <input class="oly-slider" type="range" min="0" max="36" value="${S.cornerRadius}" data-sl="cornerRadius" />
+            </div>
+          </div>
+        </div>`;
+    } else if (S.stPage === 1) {
+      c.innerHTML = `
+        <div>
+          <div class="st-sec-title">背景</div>
+          <div class="st-card">
+            <div class="st-row">
+              <span class="st-label">窗口背景</span>
+              ${segHTML('winBg', [['immersion', '沉浸'], ['glass', '玻璃']], S.winBg)}
+            </div>
+            <div class="st-row">
+              <span class="st-label">迷你与歌词模式使用沉浸背景</span>
+              ${swHTML('immersionCompact', S.immersionCompact)}
+            </div>
+            <div class="st-row">
+              <div class="st-label-wrap"><span class="st-label">沉浸背景跟随鼓点</span><span class="st-sub">开启后展开 5 项 WASAPI 律动微调参数</span></div>
+              ${swHTML('beatFollow', S.beatFollow)}
+            </div>
+            ${S.beatFollow ? `
+              <div class="sub-well">
+                <div class="mini-sl"><div class="mini-sl-top"><span>鼓点闪光阈值</span><span>${S.beatFlashTh.toFixed(2)}</span></div><input class="oly-slider" type="range" min="1.01" max="2" step="0.01" value="${S.beatFlashTh}" data-sl="beatFlashTh"/></div>
+                <div class="mini-sl"><div class="mini-sl-top"><span>鼓点闪光强度</span><span>${S.beatFlashSt.toFixed(2)}</span></div><input class="oly-slider" type="range" min="0" max="2.5" step="0.05" value="${S.beatFlashSt}" data-sl="beatFlashSt"/></div>
+                <div class="mini-sl"><div class="mini-sl-top"><span>色团律动阈值</span><span>${S.beatWobTh.toFixed(2)}</span></div><input class="oly-slider" type="range" min="1.02" max="2.5" step="0.01" value="${S.beatWobTh}" data-sl="beatWobTh"/></div>
+                <div class="mini-sl"><div class="mini-sl-top"><span>色团律动强度</span><span>${S.beatWobSt.toFixed(2)}</span></div><input class="oly-slider" type="range" min="0" max="2.5" step="0.05" value="${S.beatWobSt}" data-sl="beatWobSt"/></div>
+                <div class="mini-sl" style="grid-column:span 2"><div class="mini-sl-top"><span>封面鼓点微缩放</span><span>${S.posterWob.toFixed(2)}</span></div><input class="oly-slider" type="range" min="0" max="2" step="0.05" value="${S.posterWob}" data-sl="posterWob"/></div>
+              </div>` : ''}
+          </div>
+        </div>
+        <div>
+          <div class="st-sec-title">封面</div>
+          <div class="st-card">
+            <div class="st-row col">
+              <div class="st-row-top">
+                <div class="st-label-wrap"><span class="st-label">融合封面样式</span><span class="st-sub">仅宽屏沉浸背景生效（竖屏固定为纵向渐进毛玻璃）</span></div>
+              </div>
+              <div class="visual-grid-2">
+                <button class="v-card${S.fusionStyle === 'fusion' ? ' active' : ''}" data-fus="fusion">
+                  <div class="v-thumb" style="background:linear-gradient(90deg,#1D4E89 0%,#2E6BA8 38%,#241C3A 74%,#151226 100%)"></div>
+                  <span>融合（羽化入流体调色板）</span>
+                </button>
+                <button class="v-card${S.fusionStyle === 'extended' ? ' active' : ''}" data-fus="extended">
+                  <div class="v-thumb" style="background:linear-gradient(90deg,#1D4E89 0%,#346E9C 48%,#29557A 100%)"></div>
+                  <span>延伸（封面边缘柔焦延展）</span>
+                </button>
+              </div>
+            </div>
+            <div class="st-row"><span class="st-label">超清静态封面补齐</span>${swHTML('hdCover', S.hdCover)}</div>
+            <div class="st-row"><span class="st-label">超清动态封面扩展 (HEVC)</span>${swHTML('motionHevc', S.motionHevc)}</div>
+            <div class="st-row"><span class="st-label">封面外圈阴影</span>${swHTML('coverShadow', S.coverShadow)}</div>
+            <div class="st-row col">
+              <div class="st-row-top"><span class="st-label">封面圆角</span><span class="st-val">${S.coverRadius} px</span></div>
+              <input class="oly-slider" type="range" min="0" max="48" value="${S.coverRadius}" data-sl="coverRadius"/>
+            </div>
+          </div>
+        </div>`;
+    } else if (S.stPage === 2) {
+      const mPx = (16 * (S.fontSize / 100)).toFixed(1);
+      const tPx = (11.5 * (S.transFontSize / 100)).toFixed(1);
+      c.innerHTML = `
+        <div class="lyric-live-box" style="text-align:${S.align}">
+          <div class="lyric-live-main" style="font-size:${mPx}px">Dissolving like the setting <span class="unsung">sun</span></div>
+          ${S.showTrans ? `<div class="lyric-live-trans" style="font-size:${tPx}px">像夕阳在消散</div>` : ''}
+          ${S.showRom ? `<div class="lyric-live-rom">di-zol-ving laɪk ðə se-tɪŋ sʌn</div>` : ''}
+        </div>
+        <div class="jump-pills">
+          <button class="jump-pill" data-jump="#sec-motion">渲染与动效</button>
+          <button class="jump-pill" data-jump="#sec-type">字体与排版</button>
+          <button class="jump-pill" data-jump="#sec-bright">亮度</button>
+        </div>
+        <div id="sec-motion">
+          <div class="st-sec-title">渲染与动效</div>
+          <div class="st-card">
+            <div class="st-row"><span class="st-label">歌词渲染引擎</span>${segHTML('lyricEngine', [['classic', '经典'], ['amll', '新引擎']], S.lyricEngine)}</div>
+            <div class="st-row"><span class="st-label">歌词滚动弹簧</span>${swHTML('spring', S.spring)}</div>
+            <div class="st-row"><span class="st-label">弹簧手感</span>${segHTML('springFeel', [['lively', '灵动'], ['standard', '标准'], ['calm', '沉稳']], S.springFeel)}</div>
+            <div class="st-row"><span class="st-label">当前行缩放</span>${swHTML('enableScale', S.enableScale)}</div>
+            <div class="st-row"><span class="st-label">隐藏已唱歌词</span>${swHTML('hidePassed', S.hidePassed)}</div>
+            <div class="st-row"><span class="st-label">非当前行模糊</span>${swHTML('blurMax', S.blurMax)}</div>
+            <div class="st-row col"><div class="st-row-top"><span class="st-label">上下羽化</span><span class="st-val">${S.edgeFeather} px</span></div><input class="oly-slider" type="range" min="0" max="160" step="2" value="${S.edgeFeather}" data-sl="edgeFeather"/></div>
+          </div>
+        </div>
+        <div id="sec-type">
+          <div class="st-sec-title">字体与排版</div>
+          <div class="st-card">
+            <div class="st-row"><span class="st-label">外文字体</span><select class="g-select" data-sel="fontFamily"><option${S.fontFamily==='Pretendard'?' selected':''}>Pretendard</option><option${S.fontFamily==='Segoe UI'?' selected':''}>Segoe UI</option><option${S.fontFamily==='Inter'?' selected':''}>Inter</option></select></div>
+            <div class="st-row"><span class="st-label">中文字体</span><select class="g-select" data-sel="transFontFamily"><option${S.transFontFamily==='檎风黑体 CHS'?' selected':''}>檎风黑体 CHS</option><option${S.transFontFamily==='Microsoft YaHei UI'?' selected':''}>Microsoft YaHei UI</option></select></div>
+            <div class="st-row col"><div class="st-row-top"><span class="st-label">原文字号</span><span class="st-val">${S.fontSize}%</span></div><input class="oly-slider" type="range" min="50" max="200" value="${S.fontSize}" data-sl="fontSize"/></div>
+            <div class="st-row col"><div class="st-row-top"><span class="st-label">译文字号</span><span class="st-val">${S.transFontSize}%</span></div><input class="oly-slider" type="range" min="50" max="200" value="${S.transFontSize}" data-sl="transFontSize"/></div>
+            <div class="st-row"><span class="st-label">歌词对齐</span>${segHTML('align', [['left', '居左'], ['right', '居右']], S.align)}</div>
+            <div class="st-row"><span class="st-label">折行方式</span>${segHTML('lineBreak', [['natural', '自然'], ['balanced', '均衡']], S.lineBreak)}</div>
+            <div class="st-row col"><div class="st-row-top"><span class="st-label">当前行位置</span><span class="st-val">${S.topOffset}%</span></div><input class="oly-slider" type="range" min="0" max="85" value="${S.topOffset}" data-sl="topOffset"/></div>
+            <div class="st-row"><span class="st-label">显示译文</span>${swHTML('showTrans', S.showTrans)}</div>
+            <div class="st-row"><span class="st-label">显示罗马音 / 注音</span>${swHTML('showRom', S.showRom)}</div>
+          </div>
+        </div>
+        <div id="sec-bright">
+          <div class="st-sec-title">亮度</div>
+          <div class="st-card">
+            <div class="st-row col"><div class="st-row-top"><span class="st-label">非当前行亮度</span><span class="st-val">${S.idleOp}%</span></div><input class="oly-slider" type="range" min="5" max="100" value="${S.idleOp}" data-sl="idleOp"/></div>
+            <div class="st-row col"><div class="st-row-top"><span class="st-label">未唱部分亮度</span><span class="st-val">${S.unplayedOp}%</span></div><input class="oly-slider" type="range" min="5" max="100" value="${S.unplayedOp}" data-sl="unplayedOp"/></div>
+            <div class="st-row col"><div class="st-row-top"><span class="st-label">非当前行译文亮度</span><span class="st-val">${S.transOp}%</span></div><input class="oly-slider" type="range" min="10" max="100" value="${S.transOp}" data-sl="transOp"/></div>
+          </div>
+        </div>`;
+    } else if (S.stPage === 3) {
+      c.innerHTML = `
+        <div>
+          <div class="st-sec-title">歌词来源（对齐 v1.3.0 22px 品牌方标 · 拖动排序）</div>
+          <div class="st-card">
+            ${S.sources.map((src, idx) => `
+              <div class="st-row">
+                <div class="src-row-left">
+                  <div class="brand-sq ${src.cls}">${src.glyph}</div>
+                  <span class="st-label">${src.name}</span>
+                </div>
+                <div class="src-row-right">
+                  <div class="grip" title="按住上下拖动排序"><i></i><i></i><i></i></div>
+                  <button class="oly-switch${src.on ? ' on' : ''}" data-src-idx="${idx}"></button>
+                </div>
+              </div>`).join('')}
+            <div class="st-row">
+              <div class="src-row-left">
+                <div class="brand-sq b-apple">♪</div>
+                <div class="st-label-wrap"><span class="st-label">Apple Music 账号</span><span class="st-sub">左键官方登录 · 右键手动粘贴 Token</span></div>
+              </div>
+              <button class="g-btn" onclick="showToast('打开 WebView2 官方登录 / 右键手动输入 Token')">登录</button>
+            </div>
+          </div>
+        </div>
+        <div>
+          <div class="st-sec-title">匹配策略</div>
+          <div class="st-card">
+            <div class="st-row"><span class="st-label">选词策略</span>${segHTML('tierPref', [['source', '按顺序'], ['trans', '译文优先'], ['word', '逐字优先']], S.tierPref)}</div>
+            <div class="st-row col"><div class="st-row-top"><span class="st-label">歌词匹配阈值</span><span class="st-val">${S.matchThreshold}%</span></div><input class="oly-slider" type="range" min="0" max="100" value="${S.matchThreshold}" data-sl="matchThreshold"/></div>
+            <div class="st-row">
+              <div class="st-label-wrap"><span class="st-label">本地歌词扫描目录</span><span class="st-sub">D:\\Music\\Lyrics · 右键清空目录</span></div>
+              <button class="g-btn" onclick="showToast('打开系统文件夹选择器')">更改目录</button>
+            </div>
+          </div>
+        </div>
+        <div>
+          <div class="st-sec-title">歌手名映射</div>
+          <div class="st-card">
+            ${S.aliases.map((a, i) => `
+              <div class="st-row">
+                <span class="st-label">${a.from} → ${a.to}</span>
+                <button class="g-btn danger" data-del-alias="${i}">删除</button>
+              </div>`).join('')}
+            <div class="st-row">
+              <span class="st-label">添加歌手名映射</span>
+              <button class="g-btn" id="btnAddAlias">+ 添加</button>
+            </div>
+          </div>
+        </div>`;
+    } else if (S.stPage === 4) {
+      c.innerHTML = `
+        <div>
+          <div class="st-sec-title">基础设置</div>
+          <div class="st-card">
+            <div class="st-row"><span class="st-label">自动翻译</span>${swHTML('autoTranslate', S.autoTranslate)}</div>
+            <div class="st-row"><span class="st-label">翻译引擎</span>${segHTML('translateEngine', [['free', '免费'], ['ai', 'AI']], S.translateEngine)}</div>
+            <div class="st-row">
+              <span class="st-label">翻译目标语言</span>
+              <select class="g-select" data-sel="translateTarget">
+                <option value="zh-CHS"${S.translateTarget==='zh-CHS'?' selected':''}>简体中文</option>
+                <option value="zh-CHT"${S.translateTarget==='zh-CHT'?' selected':''}>繁体中文</option>
+                <option value="en"${S.translateTarget==='en'?' selected':''}>英语</option>
+                <option value="ja"${S.translateTarget==='ja'?' selected':''}>日语</option>
+                <option value="ko"${S.translateTarget==='ko'?' selected':''}>韩语</option>
+              </select>
+            </div>
+          </div>
+        </div>
+        ${S.translateEngine === 'ai' ? `
+        <div>
+          <div class="st-sec-title">AI 服务配置</div>
+          <div class="st-card">
+            <div class="st-row"><span class="st-label">AI 服务商</span><select class="g-select" data-sel="aiPreset"><option value="deepseek">DeepSeek</option><option value="zhipu">智谱 GLM</option><option value="siliconflow">硅基流动</option><option value="dashscope">通义千问</option><option value="openai">OpenAI</option></select></div>
+            <div class="st-row">
+              <div class="st-label-wrap"><span class="st-label">AI 模型</span><span class="st-sub">支持 + 自定义模型 · 右键删除自定义模型</span></div>
+              <select class="g-select" data-sel="aiModel"><option>deepseek-flash</option><option>deepseek-v4-pro</option><option>+ 自定义模型…</option></select>
+            </div>
+            <div class="st-row"><span class="st-label">API 地址</span><input class="g-input" style="width:230px" value="${S.aiUrl}"/></div>
+            <div class="st-row"><span class="st-label">API 密钥</span><input class="g-input" type="password" style="width:230px" value="sk-demo-overlyrics-key"/></div>
+            <div class="st-row"><span class="st-label">AI 失败时回退至免费翻译</span>${swHTML('aiFallback', S.aiFallback)}</div>
+          </div>
+        </div>` : ''}`;
+    } else if (S.stPage === 5) {
+      const fmtMs = v => (v > 0 ? `+${v} ms` : `${v} ms`);
+      c.innerHTML = `
+        <div>
+          <div class="st-sec-title">运行与行为</div>
+          <div class="st-card">
+            <div class="st-row"><span class="st-label">关闭窗口时</span>${segHTML('closeAction', [['ask', '询问'], ['minimize', '托盘'], ['quit', '退出']], S.closeAction)}</div>
+            <div class="st-row"><span class="st-label">壁纸显示屏幕</span><select class="g-select"><option>主显示器 (2560×1440)</option><option>副显示器 2 (1920×1080)</option></select></div>
+            <div class="st-row"><span class="st-label">壁纸遮挡时自动休眠</span>${swHTML('wpPauseOcclude', S.wpPauseOcclude)}</div>
+            <div class="st-row"><span class="st-label">忽略浏览器媒体控制</span>${swHTML('ignoreBrowser', S.ignoreBrowser)}</div>
+            <div class="st-row"><span class="st-label">开机自启</span><select class="g-select"><option>关闭</option><option selected>托盘模式</option><option>迷你模式</option><option>专辑模式</option><option>窗口模式</option><option>壁纸模式</option><option>桌面歌词</option></select></div>
+            <div class="st-row"><span class="st-label">更新代理地址</span><input class="g-input" style="width:220px" placeholder="http://127.0.0.1:7890（留空直连）"/></div>
+          </div>
+        </div>
+        <div>
+          <div class="st-sec-title">播放器同步（修复原版标题错位，独立成卡）</div>
+          <div class="st-card">
+            <div class="st-row col"><div class="st-row-top"><span class="st-label">Apple Music 同步偏移</span><span class="st-val">${fmtMs(S.appleOffset)}</span></div><input class="oly-slider" type="range" min="-2000" max="2000" step="50" value="${S.appleOffset}" data-sl="appleOffset"/></div>
+            <div class="st-row col">
+              <div class="st-row-top">
+                <div class="st-label-wrap"><span class="st-label">网易云音乐 同步偏移</span><span class="st-sub">右键此行可删除已保存偏移</span></div>
+                <span class="st-val">${fmtMs(S.neteaseOffset)}</span>
+              </div>
+              <input class="oly-slider" type="range" min="-2000" max="2000" step="50" value="${S.neteaseOffset}" data-sl="neteaseOffset"/>
+            </div>
+          </div>
+        </div>
+        <div>
+          <div class="st-sec-title">存储与重置</div>
+          <div class="st-card">
+            <div class="st-row col"><div class="st-row-top"><span class="st-label">本地歌词缓存上限</span><span class="st-val">${S.lyricCacheMB} MB</span></div><input class="oly-slider" type="range" min="10" max="500" step="10" value="${S.lyricCacheMB}" data-sl="lyricCacheMB"/></div>
+            <div class="st-row col"><div class="st-row-top"><span class="st-label">动态封面缓存上限</span><span class="st-val">${S.motionCacheMB} MB</span></div><input class="oly-slider" type="range" min="100" max="2000" step="100" value="${S.motionCacheMB}" data-sl="motionCacheMB"/></div>
+            <div class="st-row"><span class="st-label">本地歌词缓存</span><button class="g-btn" onclick="showToast('已清除本地歌词缓存')">清除</button></div>
+            <div class="st-row"><span class="st-label">动态封面缓存</span><button class="g-btn" onclick="showToast('已清除动态封面缓存')">清除</button></div>
+            <div class="st-row"><span class="st-label">单曲偏移记录</span><button class="g-btn" onclick="showToast('已清除单曲偏移记录')">清除</button></div>
+            <div class="st-row"><span class="st-label">手动选词记录</span><button class="g-btn" onclick="showToast('已清除手动选词记录')">清除</button></div>
+            <div class="st-row"><span class="st-label">歌词窗口尺寸</span><button class="g-btn" onclick="showToast('已恢复默认 380×650')">恢复默认</button></div>
+            <div class="st-row">
+              <div class="st-label-wrap"><span class="st-label" style="color:var(--danger)">恢复默认设置</span><span class="st-sub">3 秒内二次点击生效，防误触</span></div>
+              <button class="g-btn danger${S.resetArmed ? ' armed' : ''}" id="btnResetDefaults">${S.resetArmed ? '再次点击确认' : '恢复默认'}</button>
+            </div>
+          </div>
+        </div>`;
+    } else if (S.stPage === 6) {
+      c.innerHTML = `
+        <div>
+          <div class="st-sec-title">实验性功能</div>
+          <div class="st-card">
+            <div class="st-row"><div class="st-label-wrap"><span class="st-label">实时桌面折射（截图不可见）</span><span class="st-sub">DXGI DDA 捕获底层桌面实现真液态玻璃折射</span></div>${swHTML('ddaRefraction', S.ddaRefraction)}</div>
+            <div class="st-row"><div class="st-label-wrap"><span class="st-label">HDR 高动态范围输出</span><span class="st-sub">16-bit scRGB 主窗口与壁纸高光输出</span></div>${swHTML('hdrOut', S.hdrOut)}</div>
+            ${S.hdrOut ? `
+              <div class="sub-well single">
+                <div class="mini-sl"><div class="mini-sl-top"><span>HDR 高光增益</span><span>${S.hdrBoost.toFixed(2)}×</span></div><input class="oly-slider" type="range" min="1.0" max="1.8" step="0.05" value="${S.hdrBoost}" data-sl="hdrBoost"/></div>
+              </div>` : ''}
+            <div class="st-row"><span class="st-label">歌词编辑器（右键歌词打开，半成品，慎用）</span>${swHTML('lyricEditor', S.lyricEditor)}</div>
+            <div class="st-row"><span class="st-label">显示帧率（FPS）</span>${swHTML('showFps', S.showFps)}</div>
+          </div>
+        </div>
+        <div>
+          <div class="st-sec-title">社区投票</div>
+          <div class="st-card">
+            <div class="st-row col" style="gap:9px">
+              <span class="st-label">v1.3 之后，你最希望优先打磨哪项体验？</span>
+              ${[
+                ['swatch', '桌面歌词色点胶囊化'],
+                ['portrait', '竖屏模式更多自定义排版'],
+                ['editor', '歌词编辑器转正与主题统一']
+              ].map(([id, text]) => `
+                <label style="display:flex;align-items:center;gap:9px;padding:7px 10px;border-radius:9px;cursor:pointer;background:${S.pollChoice===id?'var(--accent-soft)':'var(--hover-bg)'};border:1px solid ${S.pollChoice===id?'var(--accent-border)':'transparent'};font-size:12px;">
+                  <input type="radio" name="olyPoll" value="${id}" ${S.pollChoice===id?'checked':''} style="accent-color:var(--accent)"/>
+                  <span>${text}</span>
+                </label>`).join('')}
+              <div style="display:flex;justify-content:flex-end;margin-top:2px">
+                <button class="g-btn primary" id="btnPollSubmit">${S.pollVoted ? '已提交投票 ✓' : '提交投票'}</button>
+              </div>
+            </div>
+          </div>
+        </div>`;
+    } else {
+      c.innerHTML = `
+        <div class="st-card" style="padding:14px;flex-direction:row;align-items:center;gap:14px">
+          <div class="wb-logo" style="width:46px;height:46px;border-radius:13px;font-size:22px;flex-shrink:0">O</div>
+          <div style="display:flex;flex-direction:column;gap:3px">
+            <div style="display:flex;align-items:center;gap:8px"><strong style="font-size:15.5px">OverLyrics</strong><span class="st-scope-pill mode">v1.3.0</span></div>
+            <span class="st-sub">基于 Rust、GPUI 与 Direct3D 11 的原生 Windows 桌面歌词与音乐伴侣</span>
+          </div>
+        </div>
+        <div>
+          <div class="st-sec-title">关于 OverLyrics</div>
+          <div class="st-card">
+            <div class="st-row"><span class="st-label">制作者</span><span class="st-val">steedsha</span></div>
+            <div class="st-row"><span class="st-label">版本</span><span class="st-val">v1.3.0</span></div>
+            <div class="st-row"><span class="st-label">官方网站</span><button class="g-btn" onclick="showToast('overlyrics.steedsha.cn')">查看</button></div>
+            <div class="st-row"><span class="st-label">开源仓库</span><button class="g-btn" onclick="showToast('github.com/steedsha/OverLyrics')">查看</button></div>
+            <div class="st-row"><span class="st-label">软件更新</span><button class="g-btn emerald" onclick="showToast('当前已是最新版本 v1.3.0')">最新</button></div>
+          </div>
+        </div>
+        <div>
+          <div class="st-sec-title">法律与隐私</div>
+          <div class="st-card">
+            <div class="st-row">
+              <div class="st-label-wrap"><span class="st-label">隐私条款</span><span class="st-sub">零遥测 · 纯本地存储 · AGPL-3.0 开源</span></div>
+              <button class="g-btn" id="btnOpenPrivacy">查看</button>
+            </div>
+          </div>
+        </div>`;
+    }
+    bindSettingsEvents();
+  }
+
+  function bindSettingsEvents() {
+    $$('[data-set-theme]').forEach(b => b.addEventListener('click', () => { applyTheme(b.dataset.setTheme); renderSettings(); }));
+    $$('[data-dda]').forEach(b => b.addEventListener('click', () => { S.ddaStyle = b.dataset.dda; renderSettings(); showToast(`玻璃质感：${b.textContent.trim()}`); }));
+    $$('[data-fus]').forEach(b => b.addEventListener('click', () => { S.fusionStyle = b.dataset.fus; renderSettings(); }));
+    $$('[data-seg]').forEach(w => {
+      const key = w.dataset.seg;
+      $$('.seg-btn', w).forEach(b => b.addEventListener('click', () => {
+        if (key === 'accent') applyAccent(b.dataset.val);
+        else S[key] = b.dataset.val;
+        renderSettings();
+      }));
+    });
+    $$('[data-sw]').forEach(b => b.addEventListener('click', () => {
+      const k = b.dataset.sw;
+      S[k] = !S[k];
+      if (k === 'ddaRefraction' && S.ddaRefraction) showToast('实时桌面折射已开启（可切至「全透」主题体验）');
+      renderSettings();
+    }));
+    $$('[data-sl]').forEach(inp => inp.addEventListener('input', () => {
+      const k = inp.dataset.sl;
+      S[k] = Number(inp.value);
+      if (k === 'cornerRadius') document.documentElement.style.setProperty('--win-radius', S.cornerRadius + 'px');
+      if (k === 'coverRadius') document.documentElement.style.setProperty('--cover-radius', S.coverRadius + 'px');
+      if (['fontSize', 'transFontSize', 'cornerRadius'].includes(k)) {
+        const valEl = inp.parentElement.querySelector('.st-val');
+        if (valEl) valEl.textContent = k === 'cornerRadius' ? `${S[k]} px` : `${S[k]}%`;
+        if (k === 'fontSize' && $('.lyric-live-main')) $('.lyric-live-main').style.fontSize = (16 * S.fontSize / 100).toFixed(1) + 'px';
+        if (k === 'transFontSize' && $('.lyric-live-trans')) $('.lyric-live-trans').style.fontSize = (11.5 * S.transFontSize / 100).toFixed(1) + 'px';
+      } else {
+        const topVal = inp.parentElement.querySelector('.st-val, .mini-sl-top span:last-child');
+        if (topVal) {
+          if (k === 'hdrBoost') topVal.textContent = `${S[k].toFixed(2)}×`;
+          else if (k.includes('Offset')) topVal.textContent = S[k] > 0 ? `+${S[k]} ms` : `${S[k]} ms`;
+          else if (k.includes('CacheMB')) topVal.textContent = `${S[k]} MB`;
+          else if (k.includes('beat') || k === 'posterWob') topVal.textContent = S[k].toFixed(2);
+          else if (k === 'edgeFeather' || k === 'coverRadius') topVal.textContent = `${S[k]} px`;
+          else topVal.textContent = `${S[k]}%`;
+        }
+      }
+    }));
+    $$('[data-sel]').forEach(sel => sel.addEventListener('change', () => { S[sel.dataset.sel] = sel.value; }));
+    $$('[data-src-idx]').forEach(b => b.addEventListener('click', () => {
+      const i = Number(b.dataset.srcIdx); S.sources[i].on = !S.sources[i].on; renderSettings();
+    }));
+    $$('[data-del-alias]').forEach(b => b.addEventListener('click', () => {
+      S.aliases.splice(Number(b.dataset.delAlias), 1); renderSettings();
+    }));
+    $$('[data-jump]').forEach(b => b.addEventListener('click', () => {
+      const t = $(b.dataset.jump); if (t) t.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }));
+    $$('input[name="olyPoll"]').forEach(r => r.addEventListener('change', () => { S.pollChoice = r.value; S.pollVoted = false; renderSettings(); }));
+    if ($('#btnPollSubmit')) $('#btnPollSubmit').addEventListener('click', () => { S.pollVoted = true; renderSettings(); showToast('投票已提交，感谢反馈'); });
+    if ($('#btnResetDefaults')) $('#btnResetDefaults').addEventListener('click', () => {
+      if (!S.resetArmed) { S.resetArmed = true; renderSettings(); setTimeout(() => { S.resetArmed = false; if (S.stPage === 5) renderSettings(); }, 3000); }
+      else { S.resetArmed = false; showToast('已恢复全部默认设置'); renderSettings(); }
+    });
+    if ($('#btnOpenPrivacy')) $('#btnOpenPrivacy').addEventListener('click', openPrivacyModal);
+    if ($('#btnAddAlias')) $('#btnAddAlias').addEventListener('click', openAliasModal);
+  }
+
+  function openPrivacyModal() {
+    const m = $('#stModal');
+    m.classList.add('open');
+    m.innerHTML = `<div class="st-modal-card glass-surface">
+      <strong style="font-size:15px">隐私条款</strong>
+      <div style="font-size:11.5px;line-height:1.55;color:var(--fg-sub);display:flex;flex-direction:column;gap:8px;max-height:260px;overflow-y:auto">
+        <div><strong style="color:var(--fg)">1. 零遥测与本地存储</strong><br/>本软件不含任何自有统计、埋点或数据上报服务器。所有设置、歌词缓存、偏移记录、自定义歌词及翻译 API Key 仅存储在本地（AppData\\Roaming\\OverLyrics）。</div>
+        <div><strong style="color:var(--fg)">2. 媒体信息与本地音频分析</strong><br/>通过 Windows SMTC 读取当前播放曲目与进度；开启节拍律动时仅在内存中通过 WASAPI 环回分析实时振幅，不录音、不落盘、不上传。</div>
+        <div><strong style="color:var(--fg)">3. 第三方网络服务</strong><br/>检索歌词与封面时会向您启用的公开词源发送曲目与歌手信息；启用翻译时会向您选定的翻译服务发送歌词文本。</div>
+        <div><strong style="color:var(--fg)">4. 控制权与开源透明</strong><br/>您可随时关闭词源、清理缓存或删除配置目录。本项目基于 AGPL-3.0 开源。</div>
+      </div>
+      <div style="display:flex;justify-content:flex-end"><button class="g-btn primary" id="closeStModal">关闭</button></div>
+    </div>`;
+    $('#closeStModal').onclick = () => m.classList.remove('open');
+  }
+
+  function openAliasModal() {
+    const m = $('#stModal');
+    m.classList.add('open');
+    m.innerHTML = `<div class="st-modal-card glass-surface" style="width:316px">
+      <strong style="font-size:14.5px">添加歌手名映射</strong>
+      <div class="st-label-wrap"><span class="st-sub">原始歌手名（播放器显示）</span><input class="g-input" id="alFrom" placeholder="例如 Yanzi Sun"/></div>
+      <div class="st-label-wrap"><span class="st-sub">目标歌手名（用于匹配歌词）</span><input class="g-input" id="alTo" placeholder="例如 孙燕姿"/></div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px">
+        <button class="g-btn" id="alCancel">取消</button>
+        <button class="g-btn primary" id="alSave">保存</button>
+      </div>
+    </div>`;
+    $('#alCancel').onclick = () => m.classList.remove('open');
+    $('#alSave').onclick = () => {
+      const f = $('#alFrom').value.trim(), t = $('#alTo').value.trim();
+      if (f && t) { S.aliases.push({ from: f, to: t }); renderSettings(); }
+      m.classList.remove('open');
+    };
+  }
+
+  // ===== 2. WIDE MAIN STAGE (Mode::Window) =====
+  function renderWide() {
+    const ctrl = $('#wideControls');
+    ctrl.innerHTML = `
+      ${[['classic','经典 Classic'], ['fusion','融合 Fusion'], ['extended','延伸 Extended'], ['nocover','无封面 · 顶部灵动岛']].map(([k,l]) =>
+        `<button class="sub-btn${S.wideCover===k?' active':''}" data-wc="${k}">${l}</button>`).join('')}
+      <span class="sub-sep"></span>
+      <button class="sub-btn${S.wideAutoHide?' active':''}" id="wAutoHide">静默自动隐藏</button>
+      <button class="sub-btn${S.wideLyricsHidden?' active':''}" id="wHideLyr">隐藏歌词居中</button>
+      <button class="sub-btn${S.wideModeBar?' active':''}" id="wModeBar">顶栏模式胶囊</button>
+      <button class="sub-btn${S.wideCoverBar?' active':''}" id="wCoverBar">右键封面胶囊</button>
+      <button class="sub-btn${S.wideDock?' active':''}" id="wDockBtn">展开 MoreDock</button>
+      <button class="sub-btn${S.wideVolume?' active':''}" id="wVolBtn">音量条</button>`;
+    $$('[data-wc]', ctrl).forEach(b => b.onclick = () => {
+      S.wideCover = b.dataset.wc;
+      if (S.wideCover === 'nocover') S.wideLyricsHidden = false;
+      renderWide();
+    });
+    $('#wAutoHide').onclick = () => { S.wideAutoHide = !S.wideAutoHide; renderWide(); };
+    $('#wHideLyr').onclick = () => {
+      if (S.wideCover === 'nocover') S.wideCover = 'classic';
+      S.wideLyricsHidden = !S.wideLyricsHidden; renderWide();
+    };
+    $('#wModeBar').onclick = () => { S.wideModeBar = !S.wideModeBar; renderWide(); };
+    $('#wCoverBar').onclick = () => { S.wideCoverBar = !S.wideCoverBar; renderWide(); };
+    $('#wDockBtn').onclick = () => { S.wideDock = S.wideDock ? null : 'root'; S.wideVolume = false; S.wideSearch = false; renderWide(); };
+    $('#wVolBtn').onclick = () => { S.wideVolume = !S.wideVolume; S.wideDock = null; renderWide(); };
+
+    const isFus = S.wideCover === 'fusion' || S.wideCover === 'extended';
+    const isNo = S.wideCover === 'nocover';
+    const bgCls = S.wideCover === 'classic' ? 'wide-bg-classic' : (S.wideCover === 'extended' ? 'wide-bg-extended' : 'wide-bg-fusion');
+    const track = isFus ? { t: 'To Love Somebody', a: 'Holly Humberstone' } : { t: 'champagne problems', a: 'Taylor Swift' };
+
+    const dockHTML = renderMoreDockHTML(S.wideDock, isNo);
+    const win = $('#wideWindow');
+    win.innerHTML = `
+      <div class="${bgCls}"></div>
+      ${isFus ? `<div class="fusion-poster" style="${S.wideLyricsHidden?'left:22%;width:56%;-webkit-mask-image:radial-gradient(ellipse 68% 84% at 50% 50%,#000 55%,transparent 100%)':''}"></div><div class="fusion-scrim"></div>` : ''}
+
+      <div class="wide-top-chrome">
+        ${S.wideModeBar ? `
+          <div class="mode-capsule glass-capsule">
+            <div class="seg-well">
+              <button class="seg-btn" onclick="switchView('suite')">迷你</button>
+              <button class="seg-btn" onclick="switchView('portrait')">竖屏</button>
+              <button class="seg-btn active">宽屏</button>
+            </div>
+            <div class="dock-div"></div>
+            <button class="m-ext" onclick="switchView('desktop')">桌词</button>
+            <button class="m-ext" onclick="switchView('wallpaper')">壁纸</button>
+            <button class="cap-btn" id="wCloseMode">${IC.layout}</button>
+          </div>` : `<button class="cap-btn" id="wOpenMode" title="展开窗口模式胶囊">${IC.layout}</button>`}
+        <button class="cap-btn" title="置顶">${IC.pin}</button>
+        <button class="cap-btn" title="最小化">${IC.min}</button>
+        <button class="cap-btn" title="全屏 (F11)">${IC.fs}</button>
+        <button class="cap-btn close" title="关闭">${IC.close}</button>
+      </div>
+
+      ${isNo ? `
+        <div class="top-island glass-capsule${S.islandAwake ? '' : ' sleeping'}">
+          <div class="island-thumb album-art-evermore" id="islandRestore" title="点击恢复封面"><div class="ov">${IC.expand}</div></div>
+          <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:1px">
+            <div style="font-size:12.5px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${track.t}</div>
+            <div style="font-size:10.5px;color:var(--fg-sub)">${track.a}</div>
+          </div>
+          <div style="display:flex;align-items:center;gap:2px;color:var(--fg)">
+            <button class="dock-circle" style="width:28px;height:28px">${IC.prev}</button>
+            <button class="dock-circle" style="width:30px;height:30px" id="wPlayToggle">${S.widePlaying?IC.pause:IC.play}</button>
+            <button class="dock-circle" style="width:28px;height:28px">${IC.next}</button>
+            <button class="dock-circle" style="width:28px;height:28px">${IC.translate}</button>
+            <button class="dock-circle" style="width:28px;height:28px" id="wVolIn">${IC.vol}</button>
+            <button class="dock-circle" style="width:28px;height:28px;${S.wideDock?'color:var(--accent-text)':''}" id="wMoreIn">${IC.more}</button>
+          </div>
+          <div class="island-prog"><i></i></div>
+        </div>` : `
+        <div class="wide-left-col${isFus?' fusion-pose':''}${S.wideLyricsHidden?' centered':''}">
+          ${!isFus ? `<div class="wide-cover-box album-art-evermore${S.widePlaying?'':' paused'}" id="wCoverClick" title="右键呼出 CoverBar 切换经典/融合/隐藏"></div>` : ''}
+          <div class="meta-block${S.wideAutoHide?' glided':''}">
+            <div class="meta-title">${track.t}</div>
+            <div class="meta-artist">${track.a}</div>
+          </div>
+          <div class="playbar-wrap${S.wideAutoHide?' hidden':''}">
+            <div class="prog-rail"><div class="prog-fill"></div></div>
+            <div class="prog-times"><span>2:01</span><span>-2:02</span></div>
+            <div class="transport-232">
+              <button class="t-icon" id="wVolIn" title="音量">${IC.vol}</button>
+              <button class="t-icon${S.wideDock?' accent':''}" id="wMoreIn" title="更多 MoreDock">${IC.more}</button>
+              <button class="t-icon" title="上一曲">${IC.prev}</button>
+              <button class="t-icon main" id="wPlayToggle" title="播放/暂停">${S.widePlaying?IC.pause:IC.play}</button>
+              <button class="t-icon" title="下一曲">${IC.next}</button>
+              <button class="t-icon active" title="显示/隐藏译文">${IC.translate}</button>
+              <button class="t-icon${S.wideLyricsHidden?'':' active'}" id="wLyrIn" title="显示/隐藏歌词">${IC.lyrics}</button>
+            </div>
+          </div>
+        </div>`}
+
+      <div class="wide-lyrics${isNo?' nocover':''}${S.wideLyricsHidden?' hidden':''}">
+        <div class="l-pair faded"><div class="l-en">Love slipped beyond your reaches</div><div class="l-zh">在你触碰到之前 爱早已消失不见</div></div>
+        <div class="l-pair dim"><div class="l-en">And I couldn't give a reason</div><div class="l-zh">而我也无法告知你原因</div></div>
+        <div class="l-pair"><div class="l-en"><span class="glow">Champagne</span> <span class="rest">problems</span></div><div class="l-zh" style="color:rgba(255,255,255,0.88)">小事一桩</div></div>
+        <div class="l-pair dim"><div class="l-en">Your Midas touch on the Chevy door</div><div class="l-zh">你推开雪佛兰车门的样子 仿佛拥有点石成金的魔法</div></div>
+        <div class="l-pair faded"><div class="l-en">November flush and your flannel cure</div><div class="l-zh">你递上的法兰绒衣物 成了抵御寒冷十一月的解药</div></div>
+      </div>
+
+      ${S.wideCoverBar && !isNo ? `
+        <div class="dock-bar h46 glass-capsule" style="position:absolute;left:110px;top:210px;z-index:35;padding:0 6px">
+          <div class="seg-well">
+            <button class="seg-btn${S.wideCover==='classic'?' active':''}" data-cquick="classic">经典</button>
+            <button class="seg-btn${isFus?' active':''}" data-cquick="fusion">融合</button>
+            <button class="seg-btn" data-cquick="nocover">隐藏</button>
+          </div>
+          <div class="dock-div"></div>
+          <button class="seg-btn${S.wideMotion?' active':''}" id="wMotionBtn">动态</button>
+        </div>` : ''}
+
+      ${S.wideVolume ? `
+        <div class="glass-capsule" style="position:absolute;${isNo?'top:80px;left:50%;transform:translateX(-16%)':'bottom:92px;left:64px'};width:264px;height:72px;border-radius:20px;padding:10px 12px;z-index:36;display:flex;flex-direction:column;justify-content:space-between">
+          <div style="height:30px;border-radius:99px;background:var(--well-bg);position:relative;overflow:hidden;display:flex;align-items:center;justify-content:space-between;padding:0 11px;cursor:pointer" id="volPillTrack">
+            <div style="position:absolute;left:0;top:0;bottom:0;width:${S.wideVolVal}%;background:var(--accent);border-radius:99px;opacity:0.9"></div>
+            <span style="position:relative;z-index:1;color:#fff;display:flex">${IC.vol}</span>
+            <span style="position:relative;z-index:1;font-size:11.5px;font-weight:650;color:${S.wideVolVal>76?'#fff':'var(--fg)'}">${S.wideVolVal}%</span>
+          </div>
+          <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--fg-sub);padding:0 3px"><span>Apple Music · 系统混音器</span><span>滚轮 ±5%</span></div>
+        </div>` : ''}
+
+      ${dockHTML}
+    `;
+
+    // Bind interactive wide controls
+    if ($('#wOpenMode')) $('#wOpenMode').onclick = () => { S.wideModeBar = true; renderWide(); };
+    if ($('#wCloseMode')) $('#wCloseMode').onclick = () => { S.wideModeBar = false; renderWide(); };
+    if ($('#wPlayToggle')) $('#wPlayToggle').onclick = () => { S.widePlaying = !S.widePlaying; renderWide(); };
+    if ($('#wLyrIn')) $('#wLyrIn').onclick = () => { S.wideLyricsHidden = !S.wideLyricsHidden; renderWide(); };
+    if ($('#wMoreIn')) $('#wMoreIn').onclick = () => { S.wideDock = S.wideDock ? null : 'root'; S.wideVolume = false; S.wideSearch = false; renderWide(); };
+    if ($('#wVolIn')) $('#wVolIn').onclick = () => { S.wideVolume = !S.wideVolume; S.wideDock = null; renderWide(); };
+    if ($('#islandRestore')) $('#islandRestore').onclick = () => { S.wideCover = 'classic'; renderWide(); };
+    if ($('#wCoverClick')) $('#wCoverClick').oncontextmenu = (e) => { e.preventDefault(); S.wideCoverBar = !S.wideCoverBar; renderWide(); };
+    $$('[data-cquick]', win).forEach(b => b.onclick = () => { S.wideCover = b.dataset.cquick; S.wideCoverBar = false; renderWide(); });
+    if ($('#wMotionBtn')) $('#wMotionBtn').onclick = () => { S.wideMotion = !S.wideMotion; renderWide(); };
+    if ($('#volPillTrack')) $('#volPillTrack').onclick = (e) => {
+      const r = e.currentTarget.getBoundingClientRect();
+      S.wideVolVal = Math.round(Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * 100);
+      renderWide();
+    };
+    bindMoreDockEvents(win);
+  }
+
+  function renderMoreDockHTML(page, isTopIsland) {
+    if (!page) return '';
+    const pos = isTopIsland ? 'top:80px;left:50%;transform:translateX(-50%)' : 'bottom:88px;left:64px';
+    let inner = '', hCls = '';
+    if (page === 'root') {
+      const sLbl = S.wideSyncMs === 0 ? '同步' : `${S.wideSyncMs>0?'+':''}${(S.wideSyncMs/1000).toFixed(1)}s`;
+      inner = `
+        <button class="dock-circle" data-dk="close">${IC.close}</button><div class="dock-div"></div>
+        <button class="dock-tile${S.wideSyncMs!==0?' active':''}" data-dk="sync">${IC.sync}<span>${sLbl}</span></button>
+        <button class="dock-tile" data-dk="lyrics">${IC.lyrics}<span>歌词</span></button>
+        <button class="dock-tile" data-dk="media">${IC.media}<span>媒体</span></button>
+        <button class="dock-tile" onclick="switchView('settings')">${IC.app}<span>设置</span></button>`;
+    } else if (page === 'sync') {
+      hCls = ' h46';
+      inner = `
+        <button class="dock-circle" data-dk="root">${IC.back}</button><div class="dock-div"></div>
+        <div class="stepper-well">
+          <button class="step-btn" data-sn="-200">−</button>
+          <span class="step-val${S.wideSyncMs!==0?' nz':''}" data-sn="0" title="点击归零">${S.wideSyncMs>0?'+':''}${S.wideSyncMs}ms</span>
+          <button class="step-btn" data-sn="200">+</button>
+        </div>`;
+    } else if (page === 'lyrics') {
+      hCls = ' h62';
+      const tiles = [
+        ['amll','b-amll','A','AMLL','<i class="b-badge br">逐</i>'],
+        ['apple','b-apple','♪','Apple','<i class="b-badge tr">译</i><i class="b-badge br">逐</i>'],
+        ['qq','b-qq','Q','QQ','<i class="b-badge tr">译</i>'],
+        ['kugou','b-kugou','K','酷狗',''],
+        ['netease','b-netease','网','网易云', S.wideAiTrans ? '<i class="b-badge ai">AI</i>' : ''],
+        ['custom','b-local','本','本地','']
+      ];
+      inner = `
+        <button class="dock-circle" data-dk="root">${IC.back}</button><div class="dock-div"></div>
+        ${tiles.map(([id, cls, g, n, bd]) => `
+          <button class="dock-src-tile${S.wideSourceSel===id?' active':''}" data-sel-src="${id}" title="${id==='custom'?'本地歌词 · 右键删除':n}">
+            <div class="brand-sq lg ${cls}">${g}${bd}</div><span>${n}</span>
+          </button>`).join('')}
+        <div class="dock-div"></div>
+        <button class="seg-btn${S.wideAiTrans?' active':''}" id="wAiBtn" style="padding:5px 9px;border:1px solid var(--card-border)">✦ 智译</button>
+        <button class="dock-circle" style="width:28px;height:28px" id="wSearchToggle" title="手动搜词">${IC.search}</button>
+        <button class="dock-circle" style="width:28px;height:28px" title="导入本地歌词">${IC.plus}</button>
+        <button class="dock-circle" style="width:28px;height:28px" title="刷新词源">${IC.refresh}</button>`;
+    } else if (page === 'media') {
+      hCls = ' h62';
+      inner = `
+        <button class="dock-circle" data-dk="root">${IC.back}</button><div class="dock-div"></div>
+        <button class="dock-src-tile active"><div class="brand-sq lg b-kugou">自</div><span>自动</span></button>
+        <button class="dock-src-tile"><div class="brand-sq lg b-apple">♪<i class="b-badge tr" style="width:7px;height:7px;padding:0;border-radius:99px"></i></div><span>Apple</span></button>
+        <button class="dock-src-tile"><div class="brand-sq lg b-netease">网</div><span>网易云</span></button>`;
+    }
+    const searchPop = S.wideSearch ? `
+      <div class="glass-capsule" style="position:absolute;${isTopIsland?'top:150px;left:50%;transform:translateX(-50%)':'bottom:158px;left:64px'};width:368px;border-radius:20px;padding:7px;z-index:37;display:flex;flex-direction:column;gap:6px">
+        <div style="display:flex;gap:6px"><input class="g-input" style="flex:1;border-radius:99px;padding:6px 12px" value="champagne problems Taylor Swift"/><button class="g-btn primary" style="border-radius:99px">搜索</button></div>
+        <div style="display:flex;flex-direction:column;gap:2px;padding-top:2px;border-top:1px solid var(--div)">
+          ${[['b-amll','A','champagne problems','Taylor Swift · evermore','逐字·译'],
+             ['b-apple','♪','champagne problems','Taylor Swift · 3:44','逐字·译'],
+             ['b-qq','Q','champagne problems (Live)','Taylor Swift','原译']].map(([c,g,t,s,tg]) => `
+            <div style="display:flex;align-items:center;gap:9px;padding:6px 8px;border-radius:10px;cursor:pointer" onmouseover="this.style.background='var(--hover-bg)'" onmouseout="this.style.background='transparent'">
+              <div class="brand-sq ${c}">${g}</div>
+              <div style="flex:1;min-width:0"><div style="font-size:12px;font-weight:580">${t}</div><div style="font-size:10.5px;color:var(--fg-muted)">${s}</div></div>
+              <span style="font-size:10px;font-weight:620;color:var(--accent-text)">${tg}</span>
+            </div>`).join('')}
+        </div>
+      </div>` : '';
+    return `<div class="dock-bar${hCls} glass-capsule" style="position:absolute;${pos};z-index:36">${inner}</div>${searchPop}`;
+  }
+
+  function bindMoreDockEvents(root) {
+    $$('[data-dk]', root).forEach(b => b.onclick = () => {
+      const t = b.dataset.dk; S.wideDock = t === 'close' ? null : t; S.wideSearch = false; renderWide();
+    });
+    $$('[data-sn]', root).forEach(b => b.onclick = () => {
+      const d = Number(b.dataset.sn); S.wideSyncMs = d === 0 ? 0 : S.wideSyncMs + d; renderWide();
+    });
+    $$('[data-sel-src]', root).forEach(b => b.onclick = () => { S.wideSourceSel = b.dataset.selSrc; renderWide(); });
+    if ($('#wAiBtn', root)) $('#wAiBtn', root).onclick = () => { S.wideAiTrans = !S.wideAiTrans; renderWide(); };
+    if ($('#wSearchToggle', root)) $('#wSearchToggle', root).onclick = () => { S.wideSearch = !S.wideSearch; renderWide(); };
+  }
+
+  // ===== 3. PORTRAIT Mode::Lyrics (380×650) =====
+  function buildPortraitCard(pose, { hover = false, showCoverBar = false, showDock = false, interactive = false } = {}) {
+    if (pose === 'record') {
+      return `
+        <div class="portrait-win" style="background:radial-gradient(circle at 50% 24%,rgba(176,108,60,0.62),transparent 58%),linear-gradient(180deg,#302018,#16110E)">
+          <div class="album-art-evermore" ${interactive?'data-ptoggle="fusion"':''} style="width:332px;height:332px;margin:34px auto 0;border-radius:var(--cover-radius);box-shadow:0 22px 44px rgba(0,0,0,.52);border:.85px solid rgba(255,255,255,.16);cursor:pointer" title="点击封面变形至融合歌词态"></div>
+          <div style="padding:20px 24px 0;display:flex;align-items:center;justify-content:space-between;gap:8px">
+            <div style="min-width:0"><div style="font-size:19px;font-weight:700">champagne problems</div><div style="font-size:13px;color:rgba(255,255,255,.64);margin-top:2px">Taylor Swift</div></div>
+            <div style="display:flex;gap:2px"><button class="t-icon">${IC.vol}</button><button class="t-icon">${IC.more}</button></div>
+          </div>
+          <div style="padding:18px 24px 0">
+            <div class="prog-rail"><div class="prog-fill"></div></div>
+            <div class="prog-times"><span>2:01</span><span>-2:02</span></div>
+          </div>
+          <div style="padding:14px 42px 0;display:flex;align-items:center;justify-content:space-between">
+            <button class="t-icon">${IC.prev}</button>
+            <button class="t-icon main">${IC.pause}</button>
+            <button class="t-icon">${IC.next}</button>
+          </div>
+          <div ${interactive?'data-ptoggle="fusion"':''} style="position:absolute;left:24px;right:24px;bottom:24px;text-align:center;font-size:12.5px;color:rgba(255,255,255,.72);cursor:pointer" title="点击单行歌词窥视条展开歌词态">Your Midas touch on the Chevy door</div>
+          <div class="fold-pill" title="Fold：一键折叠回迷你模式 380×176" onclick="switchView('suite')"></div>
+        </div>`;
+    }
+    const isClassic = pose === 'classic';
+    return `
+      <div class="portrait-win" style="background:linear-gradient(180deg,#12243B,#0D1724)">
+        ${isClassic ? `
+          <div style="padding:16px;display:flex;align-items:center;gap:12px">
+            <div class="album-art-evermore" ${interactive?'data-ptoggle="record"':''} style="width:56px;height:56px;border-radius:11px;cursor:pointer;flex-shrink:0" title="点击返回唱片态"></div>
+            <div><div style="font-size:16px;font-weight:700">champagne problems</div><div style="font-size:12px;color:rgba(255,255,255,.64)">Taylor Swift</div></div>
+          </div>` : `
+          <div class="pf-cover-top" ${interactive?'data-ptoggle="record"':''} style="cursor:pointer" title="点击封面返回唱片态"></div>
+          <div class="pf-frost-lower"></div>
+          <div style="position:absolute;left:0;right:0;top:0;height:78px;padding:14px 18px;background:linear-gradient(180deg,rgba(0,0,0,0.44),transparent);pointer-events:none">
+            <div style="font-size:16px;font-weight:700;opacity:${hover?0.92:0.78}">To Love Somebody</div>
+            <div style="font-size:12px;color:rgba(255,255,255,.68)">Holly Humberstone</div>
+          </div>`}
+        <div style="position:absolute;left:20px;right:20px;top:${isClassic?'96px':'55%'};bottom:${hover?'138px':'20px'};display:flex;flex-direction:column;justify-content:center;gap:14px;-webkit-mask-image:linear-gradient(180deg,transparent 0%,#000 18%,#000 84%,transparent 100%)">
+          <div style="opacity:.38"><div style="font-size:18px;font-weight:720">They tell you that you feel too much</div><div style="font-size:11.5px;color:rgba(255,255,255,.72)">他们说你用情太深</div></div>
+          <div><div style="font-size:20px;font-weight:760;text-shadow:0 0 14px rgba(255,255,255,.35)">Euphoria right down to the <span style="opacity:.45">crush</span></div><div style="font-size:12px;color:rgba(255,255,255,.88)">从狂喜到心碎</div></div>
+          <div style="opacity:.36"><div style="font-size:18px;font-weight:720">It all breaks down it always does</div><div style="font-size:11.5px;color:rgba(255,255,255,.72)">一切终将破碎，一如既往</div></div>
+        </div>
+        ${showCoverBar ? `
+          <div class="dock-bar h46 glass-capsule" style="position:absolute;left:50%;top:154px;transform:translateX(-50%);z-index:20;padding:0 6px" title="竖屏右键 CoverBar（不含隐藏）">
+            <div class="seg-well"><button class="seg-btn${isClassic?' active':''}" data-pcov="classic">经典</button><button class="seg-btn${!isClassic?' active':''}" data-pcov="fusion">融合</button></div>
+            <div class="dock-div"></div>
+            <button class="seg-btn active">动态</button>
+          </div>` : ''}
+        ${showDock ? `
+          <div class="dock-bar h34 glass-capsule" style="position:absolute;right:12px;bottom:146px;z-index:22">
+            <button class="seg-btn active" style="padding:3px 8px;font-size:10.5px">✦ 智译</button>
+            <div class="dock-div" style="height:14px"></div>
+            <button class="dock-circle" style="width:24px;height:24px">${IC.search}</button>
+            <button class="dock-circle" style="width:24px;height:24px">${IC.plus}</button>
+            <button class="dock-circle" style="width:24px;height:24px">${IC.refresh}</button>
+          </div>
+          <div class="dock-bar h62 glass-capsule" style="position:absolute;left:12px;right:12px;bottom:76px;z-index:22;justify-content:space-between">
+            <button class="dock-circle">${IC.back}</button><div class="dock-div"></div>
+            <button class="dock-src-tile"><div class="brand-sq lg b-amll">A<i class="b-badge br">逐</i></div><span>AMLL</span></button>
+            <button class="dock-src-tile active"><div class="brand-sq lg b-apple">♪<i class="b-badge tr">译</i><i class="b-badge br">逐</i></div><span>Apple</span></button>
+            <button class="dock-src-tile"><div class="brand-sq lg b-qq">Q<i class="b-badge tr">译</i></div><span>QQ</span></button>
+            <button class="dock-src-tile"><div class="brand-sq lg b-netease">网</div><span>网易云</span></button>
+          </div>` : ''}
+        ${hover ? `
+          <div style="position:absolute;left:0;right:0;bottom:0;height:146px;background:linear-gradient(180deg,transparent,rgba(0,0,0,.64));padding:22px 22px 16px;display:flex;flex-direction:column;justify-content:flex-end;gap:10px">
+            <div><div class="prog-rail"><div class="prog-fill" style="width:44%"></div></div><div class="prog-times"><span>1:42</span><span>-2:15</span></div></div>
+            <div style="display:flex;align-items:center;justify-content:space-between">
+              <button class="t-icon">${IC.vol}</button>
+              <button class="t-icon">${IC.prev}</button>
+              <button class="t-icon main">${IC.pause}</button>
+              <button class="t-icon">${IC.next}</button>
+              <button class="t-icon${showDock?' accent':''}" ${interactive?'id="pDockIn"':''}>${IC.more}</button>
+            </div>
+          </div>` : ''}
+        <div class="fold-pill" title="Fold：一键折叠回迷你模式 380×176" onclick="switchView('suite')"></div>
+      </div>`;
+  }
+
+  function renderPortrait() {
+    const ctrl = $('#portraitControls');
+    ctrl.innerHTML = `
+      <button class="sub-btn${S.portraitView==='single'?' active':''}" id="pvSingle">单窗交互体验</button>
+      <button class="sub-btn${S.portraitView==='all3'?' active':''}" id="pvAll3">三态并排总览</button>
+      ${S.portraitView === 'single' ? `
+        <span class="sub-sep"></span>
+        <button class="sub-btn${S.portraitPose==='record'?' active':''}" data-pp="record">唱片态 (morph=0)</button>
+        <button class="sub-btn${S.portraitPose==='fusion'?' active':''}" data-pp="fusion">融合歌词态 (morph=1)</button>
+        <button class="sub-btn${S.portraitPose==='classic'?' active':''}" data-pp="classic">经典歌词态</button>
+        <span class="sub-sep"></span>
+        <button class="sub-btn${S.portraitHover?' active':''}" id="pHov">底栏唤醒</button>
+        <button class="sub-btn${S.portraitCoverBar?' active':''}" id="pCov">竖屏 CoverBar</button>
+        <button class="sub-btn${S.portraitDock?' active':''}" id="pDk">窄屏双胶囊 MoreDock</button>` : '<span class="sub-hint">真实 380×650 锁定比例 · 唱片态 / 融合静谧态 / 唤醒+双胶囊</span>'}`;
+    $('#pvSingle').onclick = () => { S.portraitView = 'single'; renderPortrait(); };
+    $('#pvAll3').onclick = () => { S.portraitView = 'all3'; renderPortrait(); };
+    $$('[data-pp]', ctrl).forEach(b => b.onclick = () => { S.portraitPose = b.dataset.pp; renderPortrait(); });
+    if ($('#pHov')) $('#pHov').onclick = () => { S.portraitHover = !S.portraitHover; renderPortrait(); };
+    if ($('#pCov')) $('#pCov').onclick = () => { S.portraitCoverBar = !S.portraitCoverBar; renderPortrait(); };
+    if ($('#pDk')) $('#pDk').onclick = () => { S.portraitDock = !S.portraitDock; if (S.portraitDock) S.portraitHover = true; renderPortrait(); };
+
+    const st = $('#portraitStage');
+    if (S.portraitView === 'all3') {
+      st.innerHTML = `
+        <div class="portrait-col"><span class="portrait-cap">唱片态 (portrait_morph = 0)</span>${buildPortraitCard('record')}</div>
+        <div class="portrait-col"><span class="portrait-cap">融合歌词态 · 静谧态 (morph = 1)</span>${buildPortraitCard('fusion')}</div>
+        <div class="portrait-col"><span class="portrait-cap">融合歌词态 · 唤醒 + CoverBar + 双胶囊</span>${buildPortraitCard('fusion', { hover: true, showCoverBar: true, showDock: true })}</div>`;
+    } else {
+      st.innerHTML = `<div class="portrait-col"><span class="portrait-cap">点击封面或底部歌词条可在唱片态 ↔ 歌词态间切换</span>${buildPortraitCard(S.portraitPose, { hover: S.portraitHover, showCoverBar: S.portraitCoverBar, showDock: S.portraitDock, interactive: true })}</div>`;
+      $$('[data-ptoggle]', st).forEach(el => el.onclick = () => { S.portraitPose = el.dataset.ptoggle; renderPortrait(); });
+      $$('[data-pcov]', st).forEach(el => el.onclick = () => { S.portraitPose = el.dataset.pcov; renderPortrait(); });
+      if ($('#pDockIn', st)) $('#pDockIn', st).onclick = () => { S.portraitDock = !S.portraitDock; renderPortrait(); };
+    }
+  }
+
+  // ===== 4. MINI / ALBUM / CLOSE DIALOG / TRAY MENU =====
+  function renderSuite() {
+    $('#suiteStage').innerHTML = `
+      <div class="suite-col">
+        <span class="portrait-cap">Mode::Mini（固定 380×176 · 默认启动形态）</span>
+        <div class="mini-win">
+          <div style="display:flex;align-items:center;gap:13px">
+            <div class="island-thumb album-art-evermore" style="width:56px;height:56px;border-radius:11px" title="点击进入 Mode::Album" onclick="$('#albumCard').classList.toggle('awake')"><div class="ov">${IC.expand}</div></div>
+            <div style="min-width:0"><div style="font-size:18px;font-weight:700">champagne problems</div><div style="font-size:12.5px;color:rgba(255,255,255,.64);margin-top:2px">Taylor Swift</div></div>
+          </div>
+          <div style="margin-top:10px;display:flex;align-items:center;justify-content:center;gap:34px">
+            <button class="t-icon">${IC.prev}</button>
+            <button class="t-icon main">${IC.pause}</button>
+            <button class="t-icon">${IC.next}</button>
+          </div>
+          <div style="margin-top:6px;display:flex;align-items:center;gap:10px">
+            <span style="font-size:11px;color:rgba(255,255,255,.56)">2:01</span>
+            <div class="prog-rail" style="flex:1"><div class="prog-fill"></div></div>
+            <span style="font-size:11px;color:rgba(255,255,255,.56)">-2:02</span>
+          </div>
+          <div class="fold-pill" title="点击展开至 380×650 竖屏歌词态" onclick="switchView('portrait')"></div>
+        </div>
+
+        <span class="portrait-cap">CloseConfirmDialog（272×140 · 精细像素对齐）</span>
+        <div class="close-dialog-card glass-surface">
+          <div style="display:flex;align-items:center;justify-content:space-between">
+            <strong style="font-size:14.5px">关闭窗口</strong>
+            <button class="close-circle" style="margin-right:-6px">${IC.close}</button>
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between">
+            <span style="font-size:12.5px;color:var(--fg-sub)">记住选择</span>
+            <button class="oly-switch" onclick="this.classList.toggle('on')"></button>
+          </div>
+          <div style="height:1px;background:var(--div)"></div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+            <button class="g-btn primary" style="height:32px;border-radius:9px">最小化到托盘</button>
+            <button class="g-btn danger" style="height:32px;border-radius:9px">退出</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="suite-col">
+        <span class="portrait-cap">Mode::Album（350×350 · 悬停显示 5 键与返回迷你）</span>
+        <div class="album-win album-art-evermore awake" id="albumCard">
+          <div class="album-hover-layer">
+            <div style="display:flex;justify-content:space-between;align-items:center">
+              <button class="cap-btn" title="回到迷你模式">${IC.collapse}</button>
+              <div style="display:flex;gap:2px"><button class="cap-btn">${IC.pin}</button><button class="cap-btn">${IC.min}</button><button class="cap-btn close">${IC.close}</button></div>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:8px;text-align:center">
+              <div><div style="font-size:17.5px;font-weight:700">champagne problems</div><div style="font-size:12.5px;color:rgba(255,255,255,.72)">Taylor Swift</div></div>
+              <div><div class="prog-rail"><div class="prog-fill"></div></div><div class="prog-times"><span>2:01</span><span>-2:02</span></div></div>
+              <div style="display:flex;align-items:center;justify-content:space-between;padding:0 10px">
+                <button class="t-icon">${IC.vol}</button><button class="t-icon">${IC.prev}</button><button class="t-icon main">${IC.pause}</button><button class="t-icon">${IC.next}</button><button class="t-icon">${IC.more}</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="suite-col">
+        <span class="portrait-cap">TrayMenuPopover（216px 独立玻璃托盘菜单）</span>
+        <div class="tray-menu-card glass-surface">
+          <button class="tray-item" onclick="switchView('wide')"><span>显示界面</span></button>
+          <button class="tray-item" onclick="switchView('desktop')"><span>桌面歌词</span><span style="color:var(--accent-text);font-weight:700">✓</span></button>
+          <button class="tray-item"><span>锁定歌词 (Ctrl+L)</span></button>
+          <button class="tray-item" onclick="switchView('wallpaper')"><span>桌面壁纸</span></button>
+          <div class="tray-div"></div>
+          <button class="tray-item" onclick="switchView('settings')"><span>设置</span></button>
+          <button class="tray-item danger"><span>退出</span></button>
+        </div>
+      </div>`;
+  }
+
+  // ===== 5. DESKTOP LYRICS + 40px COLOR SWATCH + TASKBAR =====
+  function renderDesktop() {
+    const ctrl = $('#desktopControls');
+    ctrl.innerHTML = `
+      ${[['all','完整收口总览'], ['horiz','横排 + 色点胶囊'], ['vert','竖排直排'], ['taskbar','Win11 任务栏']].map(([k,l]) =>
+        `<button class="sub-btn${S.dlMode===k?' active':''}" data-dlm="${k}">${l}</button>`).join('')}
+      <span class="sub-sep"></span>
+      <span class="sub-hint">点击下方色点胶囊实时改变桌面歌词颜色 · 点击彩虹点展开 HSV 调色板</span>`;
+    $$('[data-dlm]', ctrl).forEach(b => b.onclick = () => { S.dlMode = b.dataset.dlm; renderDesktop(); });
+
+    const showH = S.dlMode === 'all' || S.dlMode === 'horiz';
+    const showV = S.dlMode === 'all' || S.dlMode === 'vert';
+    const showT = S.dlMode === 'all' || S.dlMode === 'taskbar';
+
+    let dockBody = '', dockH = '';
+    if (S.dlDock === 'root') {
+      dockBody = `<button class="dock-circle" data-dd="close">${IC.close}</button><div class="dock-div"></div>
+        <button class="dock-tile" data-dd="orient">${IC.layout}<span>横排</span></button>
+        <button class="dock-tile" data-dd="sync">${IC.sync}<span>${S.dlSyncMs===0?'同步':S.dlSyncMs+'ms'}</span></button>
+        <button class="dock-tile active" data-dd="style">${IC.palette}<span>${S.dlFont}·${S.dlLines}行</span></button>
+        <button class="dock-tile" data-dd="lyrics">${IC.lyrics}<span>Apple</span></button>
+        <button class="dock-tile danger" data-dd="close">${IC.close}<span>退出</span></button>`;
+    } else if (S.dlDock === 'orient') {
+      dockH = ' h46';
+      dockBody = `<button class="dock-circle" data-dd="root">${IC.back}</button><div class="dock-div"></div>
+        <div class="seg-well"><button class="seg-btn active">横排</button><button class="seg-btn" onclick="document.querySelector('[data-dlm=vert]').click()">竖排</button><button class="seg-btn" onclick="document.querySelector('[data-dlm=taskbar]').click()">任务栏</button></div>`;
+    } else if (S.dlDock === 'sync') {
+      dockH = ' h46';
+      dockBody = `<button class="dock-circle" data-dd="root">${IC.back}</button><div class="dock-div"></div>
+        <div class="stepper-well"><button class="step-btn" id="dlSyncM">−</button><span class="step-val">${S.dlSyncMs}ms</span><button class="step-btn" id="dlSyncP">+</button></div>`;
+    } else if (S.dlDock === 'style') {
+      dockH = ' h46';
+      dockBody = `<button class="dock-circle" data-dd="root">${IC.back}</button><div class="dock-div"></div>
+        <div class="stepper-well"><button class="step-btn" id="dlFontM">−</button><span class="step-val" style="min-width:44px">${S.dlFont}px</span><button class="step-btn" id="dlFontP">+</button></div>
+        <div class="dock-div"></div>
+        <div class="seg-well">${[1,2,3].map(n => `<button class="seg-btn${S.dlLines===n?' active':''}" data-dll="${n}">${n}行</button>`).join('')}</div>
+        <div class="dock-div"></div>
+        <button class="seg-btn${S.dlAutoScroll?' active':''}" id="dlScrBtn" style="border:1px solid var(--card-border)">长句滚动</button>
+        <button class="seg-btn${S.dlColorOpen?' active':''}" id="dlColToggle" style="display:inline-flex;align-items:center;gap:6px;border:1px solid var(--card-border)"><i style="width:10px;height:10px;border-radius:99px;background:${S.dlColor};box-shadow:0 0 0 1px rgba(0,0,0,.25)"></i>颜色</button>`;
+    } else if (S.dlDock === 'lyrics') {
+      dockH = ' h62';
+      dockBody = `<button class="dock-circle" data-dd="root">${IC.back}</button><div class="dock-div"></div>
+        <button class="dock-src-tile active"><div class="brand-sq lg b-apple">♪<i class="b-badge tr">译</i><i class="b-badge br">逐</i></div><span>Apple</span></button>
+        <button class="dock-src-tile"><div class="brand-sq lg b-amll">A<i class="b-badge br">逐</i></div><span>AMLL</span></button>
+        <button class="dock-src-tile"><div class="brand-sq lg b-qq">Q<i class="b-badge tr">译</i></div><span>QQ</span></button>
+        <button class="dock-src-tile" title="本地歌词 · 右键删除"><div class="brand-sq lg b-local">本</div><span>本地</span></button>`;
+    }
+
+    const st = $('#desktopStage');
+    st.innerHTML = `
+      ${showH ? `
+        <div style="position:absolute;left:${showV?'38px':'50%'};${showV?'':'transform:translateX(-50%)'};top:38px;display:flex;flex-direction:column;align-items:center;gap:12px">
+          <div style="padding:14px 28px;border-radius:18px;border:1px solid rgba(255,255,255,0.22);display:flex;flex-direction:column;align-items:center;gap:8px;min-width:520px">
+            <div class="dl-toolbar-7" title="v1.3.0 无底框白字黑影 7 键栏">
+              <button class="dl-tbtn" title="锁定穿透 (Ctrl+L)">${IC.lock}</button>
+              <button class="dl-tbtn" title="音量">${IC.vol}</button>
+              <div class="dl-tdiv"></div>
+              <button class="dl-tbtn">${IC.prev}</button>
+              <button class="dl-tbtn">${IC.pause}</button>
+              <button class="dl-tbtn">${IC.next}</button>
+              <div class="dl-tdiv"></div>
+              <button class="dl-tbtn${S.dlShowTrans?'':' '}" style="opacity:${S.dlShowTrans?1:0.55}" id="dlTransT">${IC.translate}</button>
+              <button class="dl-tbtn${S.dlDock?' active':''}" id="dlMoreT">${IC.more}</button>
+            </div>
+            <div style="text-align:center;color:${S.dlColor};text-shadow:0 2px 12px rgba(0,0,0,0.72)">
+              <div style="font-size:${Math.min(34, S.dlFont * 0.85)}px;font-weight:760;line-height:1.18">Dissolving like the setting <span style="opacity:.48">sun</span></div>
+              ${S.dlShowTrans ? `<div style="font-size:15px;opacity:0.86;margin-top:3px">像夕阳在消散</div>` : ''}
+              ${S.dlLines >= 2 ? `<div style="font-size:19px;font-weight:650;opacity:.52;margin-top:6px">Like a boat into oblivion</div>` : ''}
+            </div>
+          </div>
+
+          ${S.dlDock ? `<div class="dock-bar${dockH} glass-capsule">${dockBody}</div>` : ''}
+
+          ${S.dlDock === 'style' && S.dlColorOpen ? `
+            <div style="display:flex;align-items:flex-start;gap:12px">
+              <div class="dock-bar h40 glass-capsule" title="新 40px 同心色点胶囊，替代旧 240×214 竖向列表卡">
+                ${COLOR_PRESETS.map(p => `<button class="swatch-dot${S.dlColor===p.hex?' active':''}" style="background:${p.hex}" data-cpre="${p.hex}" title="${p.name} (${p.hex})"></button>`).join('')}
+                <div class="dock-div" style="height:16px"></div>
+                <button class="swatch-dot swatch-rainbow${S.dlHsvOpen?' active':''}" id="dlHsvToggle" title="自定义调色板…"></button>
+              </div>
+              ${S.dlHsvOpen ? `
+                <div class="hsv-card glass-capsule">
+                  <div style="display:flex;justify-content:space-between;align-items:center;font-size:11.5px;color:var(--fg-sub)"><span>自定义调色板</span><strong style="color:var(--fg)">${S.dlColor} · 实时生效</strong></div>
+                  <div class="hsv-sv" id="hsvSvBox"></div>
+                  <div class="hsv-hue" id="hsvHueBox"></div>
+                  <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+                    <button class="g-btn" id="hsvReset">恢复纯白</button>
+                    <button class="g-btn primary" id="hsvDone">完成</button>
+                  </div>
+                </div>` : ''}
+            </div>` : ''}
+        </div>` : ''}
+
+      ${showV ? `
+        <div style="position:absolute;right:56px;top:38px;bottom:84px;width:154px;border-radius:18px;border:1px solid rgba(255,255,255,0.22);display:flex;align-items:center;justify-content:space-between;padding:18px 14px">
+          <div style="display:flex;flex-direction:column;align-items:center;gap:5px">
+            <button class="dl-tbtn">${IC.lock}</button><button class="dl-tbtn">${IC.vol}</button>
+            <div style="width:14px;height:1px;background:rgba(255,255,255,.32);margin:2px 0"></div>
+            <button class="dl-tbtn">${IC.prev}</button><button class="dl-tbtn">${IC.pause}</button><button class="dl-tbtn">${IC.next}</button>
+            <div style="width:14px;height:1px;background:rgba(255,255,255,.32);margin:2px 0"></div>
+            <button class="dl-tbtn">${IC.translate}</button><button class="dl-tbtn">${IC.more}</button>
+          </div>
+          <div style="display:flex;gap:10px;align-items:center;height:100%;color:${S.dlColor};text-shadow:0 2px 10px rgba(0,0,0,.72)">
+            <div style="writing-mode:vertical-rl;font-size:14px;opacity:.76;letter-spacing:.12em">像夕阳在消散</div>
+            <div style="writing-mode:vertical-rl;font-size:21px;font-weight:750;letter-spacing:.08em">斜阳落尽 <span style="opacity:.52">Evening Sun</span></div>
+          </div>
+        </div>` : ''}
+
+      ${showT ? `
+        ${S.dlTaskbarStyle ? `
+          <div class="dock-bar h46 glass-capsule" style="position:absolute;left:18px;bottom:58px;z-index:15" title="任务栏模式已隐藏无效的字号与 1/2/3 行选项">
+            <button class="dock-circle">${IC.back}</button><div class="dock-div"></div>
+            <button class="seg-btn active" style="border:1px solid var(--card-border)">长句滚动</button>
+            <button class="seg-btn" style="display:inline-flex;align-items:center;gap:6px;border:1px solid var(--card-border)"><i style="width:10px;height:10px;border-radius:99px;background:${S.dlColor}"></i>颜色</button>
+            <span style="font-size:10.5px;color:var(--fg-muted);padding:0 6px">任务栏已自动隐藏无效字号/行数</span>
+          </div>` : ''}
+        <div class="win11-taskbar">
+          <div class="tb-lyric-slot" id="tbLyricClick" title="右键呼出任务栏精简样式胶囊">
+            <span style="font-size:11.5px;font-weight:620;color:${S.dlColor}">Dissolving like the setting sun</span>
+            <span style="font-size:10px;color:rgba(255,255,255,0.62)">像夕阳在消散</span>
+          </div>
+          <div class="tb-icons">
+            <div class="tb-app" style="background:rgba(10,132,255,.32);color:#60A5FA">⊞</div>
+            <div class="tb-app">🔍</div><div class="tb-app">📁</div><div class="tb-app">🌐</div><div class="tb-app" style="background:rgba(10,132,255,.28);color:#fff;font-weight:700">O</div>
+          </div>
+          <div style="font-size:11px;color:rgba(255,255,255,.78);text-align:right;line-height:1.2">22:48<br/><span style="font-size:10px;opacity:.7">2026/12/27</span></div>
+        </div>` : ''}
+    `;
+
+    if ($('#dlMoreT', st)) $('#dlMoreT', st).onclick = () => { S.dlDock = S.dlDock ? null : 'root'; renderDesktop(); };
+    if ($('#dlTransT', st)) $('#dlTransT', st).onclick = () => { S.dlShowTrans = !S.dlShowTrans; renderDesktop(); };
+    $$('[data-dd]', st).forEach(b => b.onclick = () => { S.dlDock = b.dataset.dd === 'close' ? null : b.dataset.dd; renderDesktop(); });
+    if ($('#dlFontM', st)) $('#dlFontM', st).onclick = () => { S.dlFont = Math.max(20, S.dlFont - 4); renderDesktop(); };
+    if ($('#dlFontP', st)) $('#dlFontP', st).onclick = () => { S.dlFont = Math.min(64, S.dlFont + 4); renderDesktop(); };
+    if ($('#dlSyncM', st)) $('#dlSyncM', st).onclick = () => { S.dlSyncMs -= 200; renderDesktop(); };
+    if ($('#dlSyncP', st)) $('#dlSyncP', st).onclick = () => { S.dlSyncMs += 200; renderDesktop(); };
+    $$('[data-dll]', st).forEach(b => b.onclick = () => { S.dlLines = Number(b.dataset.dll); renderDesktop(); });
+    if ($('#dlScrBtn', st)) $('#dlScrBtn', st).onclick = () => { S.dlAutoScroll = !S.dlAutoScroll; renderDesktop(); };
+    if ($('#dlColToggle', st)) $('#dlColToggle', st).onclick = () => { S.dlColorOpen = !S.dlColorOpen; renderDesktop(); };
+    $$('[data-cpre]', st).forEach(b => b.onclick = () => { S.dlColor = b.dataset.cpre; renderDesktop(); });
+    if ($('#dlHsvToggle', st)) $('#dlHsvToggle', st).onclick = () => { S.dlHsvOpen = !S.dlHsvOpen; renderDesktop(); };
+    if ($('#hsvReset', st)) $('#hsvReset', st).onclick = () => { S.dlColor = '#F4F6F8'; renderDesktop(); };
+    if ($('#hsvDone', st)) $('#hsvDone', st).onclick = () => { S.dlHsvOpen = false; renderDesktop(); };
+    if ($('#hsvHueBox', st)) $('#hsvHueBox', st).onclick = (e) => {
+      const r = e.currentTarget.getBoundingClientRect();
+      const h = Math.round(((e.clientX - r.left) / r.width) * 360);
+      S.dlColor = `hsl(${h}, 85%, 78%)`; renderDesktop();
+    };
+    if ($('#tbLyricClick', st)) $('#tbLyricClick', st).onclick = () => { S.dlTaskbarStyle = !S.dlTaskbarStyle; renderDesktop(); };
+  }
+
+  // ===== 6. WALLPAPER MODE (WorkerW) =====
+  function renderWallpaper() {
+    const ctrl = $('#wallpaperControls');
+    ctrl.innerHTML = `
+      <button class="sub-btn${S.wpExpanded?' active':''}" id="wpExpBtn">${S.wpExpanded ? '控制条：展开态 (316×74)' : '控制条：空闲微条 (148×12)'}</button>
+      <span class="sub-sep"></span>
+      <span class="sub-hint">主窗口挂载至 WorkerW 壁纸层：零窗内控件、歌名自动居中下沉，仅保留顶部可折叠悬浮控制条</span>`;
+    $('#wpExpBtn').onclick = () => { S.wpExpanded = !S.wpExpanded; if (!S.wpExpanded) S.wpDock = null; renderWallpaper(); };
+
+    let wpDockHTML = '';
+    if (S.wpExpanded && S.wpDock) {
+      if (S.wpDock === 'root') {
+        wpDockHTML = `<div class="dock-bar glass-capsule" style="position:absolute;top:102px;left:50%;transform:translateX(-50%);z-index:22">
+          <button class="dock-circle" data-wpd="close">${IC.close}</button><div class="dock-div"></div>
+          <button class="dock-tile" data-wpd="sync">${IC.sync}<span>同步</span></button>
+          <button class="dock-tile" data-wpd="lyrics">${IC.lyrics}<span>词源</span></button>
+          <button class="dock-tile active" data-wpd="cover">${IC.visual}<span>封面</span></button>
+          <button class="dock-tile" onclick="switchView('desktop')">${IC.layout}<span>桌词</span></button>
+          <button class="dock-tile" onclick="switchView('settings')">${IC.app}<span>设置</span></button>
+        </div>`;
+      } else if (S.wpDock === 'cover') {
+        wpDockHTML = `<div class="dock-bar h46 glass-capsule" style="position:absolute;top:102px;left:50%;transform:translateX(-50%);z-index:22">
+          <button class="dock-circle" data-wpd="root">${IC.back}</button><div class="dock-div"></div>
+          <div class="seg-well"><button class="seg-btn">经典</button><button class="seg-btn active">融合</button><button class="seg-btn">隐藏</button></div>
+          <div class="dock-div"></div><button class="seg-btn active">动态</button>
+        </div>`;
+      } else if (S.wpDock === 'sync') {
+        wpDockHTML = `<div class="dock-bar h46 glass-capsule" style="position:absolute;top:102px;left:50%;transform:translateX(-50%);z-index:22">
+          <button class="dock-circle" data-wpd="root">${IC.back}</button><div class="dock-div"></div>
+          <div class="stepper-well"><button class="step-btn">−</button><span class="step-val">0ms</span><button class="step-btn">+</button></div>
+        </div>`;
+      } else {
+        wpDockHTML = `<div class="dock-bar h62 glass-capsule" style="position:absolute;top:102px;left:50%;transform:translateX(-50%);z-index:22">
+          <button class="dock-circle" data-wpd="root">${IC.back}</button><div class="dock-div"></div>
+          <button class="dock-src-tile active"><div class="brand-sq lg b-apple">♪<i class="b-badge tr">译</i><i class="b-badge br">逐</i></div><span>Apple</span></button>
+          <button class="dock-src-tile"><div class="brand-sq lg b-amll">A<i class="b-badge br">逐</i></div><span>AMLL</span></button>
+          <button class="dock-src-tile"><div class="brand-sq lg b-qq">Q<i class="b-badge tr">译</i></div><span>QQ</span></button>
+        </div>`;
+      }
+    }
+
+    const st = $('#wallpaperStage');
+    st.innerHTML = `
+      <div class="wide-bg-fusion"></div>
+      <div class="fusion-poster"></div>
+      <div class="fusion-scrim"></div>
+      <!-- Subtle desktop icons on left edge -->
+      <div style="position:absolute;left:18px;top:20px;display:flex;flex-direction:column;gap:14px;opacity:.76;font-size:10.5px;text-align:center;color:#fff;text-shadow:0 1px 4px rgba(0,0,0,.75)">
+        <div><div style="font-size:20px">🖥️</div>此电脑</div>
+        <div><div style="font-size:20px">🗑️</div>回收站</div>
+        <div><div style="font-size:20px">📁</div>项目</div>
+      </div>
+
+      <!-- Silent Centered Fusion Metadata -->
+      <div style="position:absolute;left:108px;bottom:76px;width:320px;text-align:center">
+        <div class="meta-title" style="font-size:22px">To Love Somebody</div>
+        <div class="meta-artist">Holly Humberstone</div>
+      </div>
+      <!-- Right Lyrics -->
+      <div class="wide-lyrics" style="left:520px;right:48px;bottom:68px">
+        <div class="l-pair dim"><div class="l-en" style="font-size:25px">They tell you that you feel too much</div><div class="l-zh">他们说你用情太深</div></div>
+        <div class="l-pair"><div class="l-en" style="font-size:27px"><span class="glow">Euphoria right down to the</span> <span class="rest">crush</span></div><div class="l-zh" style="color:rgba(255,255,255,.88)">从狂喜到心碎</div></div>
+        <div class="l-pair dim"><div class="l-en" style="font-size:25px">It all breaks down it always does</div><div class="l-zh">一切终将破碎，一如既往</div></div>
+      </div>
+
+      <!-- Collapsible WallpaperControlBar -->
+      <div class="wp-bar-shell glass-capsule ${S.wpExpanded ? 'expanded' : 'collapsed'}" id="wpBarBox" title="点击切换空闲微条 (148×12) / 展开态 (316×74)">
+        ${S.wpExpanded ? `
+          <div style="display:flex;align-items:center;justify-content:space-between">
+            <button class="dock-circle" style="width:28px;height:28px">${IC.pin}</button>
+            <button class="dock-circle" style="width:28px;height:28px">${IC.vol}</button>
+            <button class="dock-circle" style="width:28px;height:28px">${IC.prev}</button>
+            <button class="dock-circle" style="width:32px;height:32px;color:var(--fg)">${IC.pause}</button>
+            <button class="dock-circle" style="width:28px;height:28px">${IC.next}</button>
+            <button class="dock-circle" style="width:28px;height:28px;${S.wpDock?'color:var(--accent-text)':''}" id="wpMoreIn">${IC.more}</button>
+            <button class="dock-circle" style="width:28px;height:28px;color:var(--danger)" title="退出壁纸模式">${IC.close}</button>
+          </div>
+          <div class="prog-rail"><div class="prog-fill" style="width:56%;background:var(--accent)"></div></div>` : `
+          <div style="width:56%;height:100%;background:linear-gradient(90deg,var(--accent),#60A5FA);border-radius:99px"></div>`}
+      </div>
+      ${wpDockHTML}
+
+      <div class="win11-taskbar">
+        <div style="font-size:11px;color:rgba(255,255,255,.55)">WorkerW 桌面壁纸层运行中</div>
+        <div class="tb-icons"><div class="tb-app" style="background:rgba(10,132,255,.32);color:#60A5FA">⊞</div><div class="tb-app">🔍</div><div class="tb-app">📁</div><div class="tb-app" style="background:rgba(10,132,255,.28);color:#fff;font-weight:700">O</div></div>
+        <div style="font-size:11px;color:rgba(255,255,255,.78);text-align:right;line-height:1.2">22:48<br/><span style="font-size:10px;opacity:.7">2026/12/27</span></div>
+      </div>`;
+
+    $('#wpBarBox', st).onclick = (e) => {
+      if (e.target.closest('#wpMoreIn')) { S.wpDock = S.wpDock ? null : 'root'; renderWallpaper(); return; }
+      if (!S.wpExpanded) { S.wpExpanded = true; renderWallpaper(); }
+    };
+    $$('[data-wpd]', st).forEach(b => b.onclick = () => { S.wpDock = b.dataset.wpd === 'close' ? null : b.dataset.wpd; renderWallpaper(); });
+  }
+
+  window.switchView = (v) => {
+    const btn = $(`#viewNav .wb-tab[data-view="${v}"]`);
+    if (btn) btn.click();
+  };
+
+  function renderActiveView() {
+    if (S.view === 'settings') renderSettings();
+    else if (S.view === 'wide') renderWide();
+    else if (S.view === 'portrait') renderPortrait();
+    else if (S.view === 'suite') renderSuite();
+    else if (S.view === 'desktop') renderDesktop();
+    else if (S.view === 'wallpaper') renderWallpaper();
+  }
+
+  initSettingsNav();
+  renderActiveView();
+})();
+</script>
+</body>
+</html>

@@ -151,6 +151,28 @@ impl Shaper {
         self.by_index.clear();
     }
 
+    /// Drops every shaped row and releases oversized hash/vec allocations on idle/hide.
+    pub fn clear_and_shrink(&mut self) {
+        if self.memo.capacity() > 64 {
+            self.memo = HashMap::new();
+            self.order = VecDeque::new();
+        } else {
+            self.memo.clear();
+            self.order.clear();
+        }
+        if self.bottom_memo.capacity() > 8 {
+            self.bottom_memo = HashMap::new();
+        } else {
+            self.bottom_memo.clear();
+        }
+        self.index_key = None;
+        if self.by_index.capacity() > 64 {
+            self.by_index = Vec::new();
+        } else {
+            self.by_index.clear();
+        }
+    }
+
     /// Ensure the FIFO cache can hold at least `min_capacity` rows so long
     /// songs (>128 rows) never hit 100% per-frame eviction thrashing.
     pub fn ensure_capacity(&mut self, min_capacity: usize) {

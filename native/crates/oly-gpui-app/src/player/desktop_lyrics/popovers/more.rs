@@ -14,6 +14,7 @@ pub(in crate::player::desktop_lyrics) const DESKTOP_MORE_ROOT_H: f32 = 54.0;
 const ORIENT_W: f32 = 264.0;
 const SYNC_W: f32 = 204.0;
 const STYLE_W: f32 = 476.0;
+const TASKBAR_STYLE_W: f32 = 228.0;
 const COMPACT_H: f32 = 46.0;
 const LYRICS_H: f32 = 62.0;
 
@@ -136,12 +137,19 @@ impl DesktopMorePopover {
         }
     }
 
-    fn desired_card_size(&self, snap: &DesktopSnapshot) -> (f32, f32) {
+    fn desired_card_size(&self, snap: &DesktopSnapshot, cfg: &DesktopLyricsConfig) -> (f32, f32) {
         match self.page {
             DesktopDockPage::Root => (DESKTOP_MORE_ROOT_W, DESKTOP_MORE_ROOT_H),
             DesktopDockPage::Orient => (ORIENT_W, COMPACT_H),
             DesktopDockPage::Sync => (SYNC_W, COMPACT_H),
-            DesktopDockPage::Style => (STYLE_W, COMPACT_H),
+            DesktopDockPage::Style => (
+                if cfg.orientation == DesktopOrientation::Taskbar {
+                    TASKBAR_STYLE_W
+                } else {
+                    STYLE_W
+                },
+                COMPACT_H,
+            ),
             DesktopDockPage::Lyrics => {
                 let (has_track, show_ai) =
                     standalone_lyrics_flags(&snap.track_title, &snap.candidates);
@@ -179,7 +187,8 @@ impl DesktopMorePopover {
         self.lines_lens.reset();
         self.clear_press();
         let snap = self.bridge.read_snapshot();
-        let (cw, ch) = self.desired_card_size(&snap);
+        let cfg = self.bridge.read_cfg();
+        let (cw, ch) = self.desired_card_size(&snap, &cfg);
         self.host.resize_anchored(window, cx, cw, ch, DockAnchorAlign::Center);
     }
 
@@ -334,8 +343,11 @@ impl Render for DesktopMorePopover {
 
         let cfg = self.bridge.read_cfg();
         let snap = self.bridge.read_snapshot();
-        if self.page == DesktopDockPage::Lyrics && self.pressed_hit.is_none() && self.lyrics_strip_drag.is_none() {
-            let (cw, ch) = self.desired_card_size(&snap);
+        if matches!(self.page, DesktopDockPage::Lyrics | DesktopDockPage::Style)
+            && self.pressed_hit.is_none()
+            && self.lyrics_strip_drag.is_none()
+        {
+            let (cw, ch) = self.desired_card_size(&snap, &cfg);
             self.host.resize_anchored(window, cx, cw, ch, DockAnchorAlign::Center);
         }
 
@@ -449,7 +461,7 @@ impl Render for DesktopMorePopover {
                     held,
                     dt,
                     anchor_div_x + 1.0,
-                    card.right() + 4.0,
+                    card.right() - 2.0,
                     card.h,
                 );
             }
@@ -472,40 +484,61 @@ impl Render for DesktopMorePopover {
             }
             DesktopDockPage::Style => {
                 hits.push((DockHit::Back, anchor_btn));
-                let (font_well, f_minus, f_val, f_plus) =
-                    compute_dock_stepper_rects(content_left, 108.0, card.y, card.h, 12.0, 30.0);
-                let (wy, well_h) = (font_well.y, font_well.h);
-                let div1 = font_well.right() + 6.0;
-                let lines_well = Box4::new(div1 + 6.0, wy, 114.0, well_h);
-                self.lines_track = lines_well;
-                let div2 = lines_well.right() + 6.0;
-                let scroll_r = Box4::new(div2 + 6.0, wy, 68.0, well_h);
-                let color_x = scroll_r.right() + 6.0;
-                let color_r = Box4::new(color_x, wy, (content_right - color_x).max(62.0), well_h);
-                style_rects = (font_well, f_minus, f_val, f_plus, div1, lines_well, div2, scroll_r, color_r);
+                if cfg.orientation == DesktopOrientation::Taskbar {
+                    let well_h = (card.h - 12.0).max(26.0);
+                    let wy = card.y + (card.h - well_h) * 0.5;
+                    let scroll_r = Box4::new(content_left, wy, 72.0, well_h);
+                    let color_x = scroll_r.right() + 6.0;
+                    let color_r = Box4::new(color_x, wy, (content_right - color_x).max(68.0), well_h);
+                    style_rects = (
+                        Box4::default(),
+                        Box4::default(),
+                        Box4::default(),
+                        Box4::default(),
+                        0.0,
+                        Box4::default(),
+                        0.0,
+                        scroll_r,
+                        color_r,
+                    );
+                    hits.push((DockHit::AutoScroll, scroll_r));
+                    hits.push((DockHit::ColorPill, color_r));
+                } else {
+                    let (font_well, f_minus, f_val, f_plus) =
+                        compute_dock_stepper_rects(content_left, 108.0, card.y, card.h, 12.0, 30.0);
+                    let (wy, well_h) = (font_well.y, font_well.h);
+                    let div1 = font_well.right() + 6.0;
+                    let lines_well = Box4::new(div1 + 6.0, wy, 114.0, well_h);
+                    self.lines_track = lines_well;
+                    let div2 = lines_well.right() + 6.0;
+                    let scroll_r = Box4::new(div2 + 6.0, wy, 68.0, well_h);
+                    let color_x = scroll_r.right() + 6.0;
+                    let color_r = Box4::new(color_x, wy, (content_right - color_x).max(62.0), well_h);
+                    style_rects = (font_well, f_minus, f_val, f_plus, div1, lines_well, div2, scroll_r, color_r);
 
-                hits.push((DockHit::FontMinus, f_minus));
-                hits.push((DockHit::FontPlus, f_plus));
-                let cw = lines_well.w / 3.0;
-                for i in 0..3 {
-                    let sx = lines_well.x + i as f32 * cw;
-                    let sw = if i == 2 { lines_well.right() - sx } else { cw };
-                    hits.push((DockHit::LinesSeg(i), Box4::new(sx, lines_well.y, sw, lines_well.h)));
+                    hits.push((DockHit::FontMinus, f_minus));
+                    hits.push((DockHit::FontPlus, f_plus));
+                    let cw = lines_well.w / 3.0;
+                    for i in 0..3 {
+                        let sx = lines_well.x + i as f32 * cw;
+                        let sw = if i == 2 { lines_well.right() - sx } else { cw };
+                        hits.push((DockHit::LinesSeg(i), Box4::new(sx, lines_well.y, sw, lines_well.h)));
+                    }
+                    hits.push((DockHit::AutoScroll, scroll_r));
+                    hits.push((DockHit::ColorPill, color_r));
+
+                    let held = matches!(self.pressed_hit, Some(DockHit::LinesSeg(_)));
+                    (lines_lens_rect, lines_swell) = step_dock_segmented_lens_3(
+                        &mut self.lines_lens,
+                        lines_well,
+                        lines_active,
+                        held,
+                        dt,
+                        div1 + 1.0,
+                        div2 - 1.0,
+                        card.h,
+                    );
                 }
-                hits.push((DockHit::AutoScroll, scroll_r));
-                hits.push((DockHit::ColorPill, color_r));
-
-                let held = matches!(self.pressed_hit, Some(DockHit::LinesSeg(_)));
-                (lines_lens_rect, lines_swell) = step_dock_segmented_lens_3(
-                    &mut self.lines_lens,
-                    lines_well,
-                    lines_active,
-                    held,
-                    dt,
-                    div1 + 1.0,
-                    div2 - 1.0,
-                    card.h,
-                );
             }
             DesktopDockPage::Lyrics => {
                 let layout = step_standalone_lyrics_layout(
@@ -576,20 +609,25 @@ impl Render for DesktopMorePopover {
         let sync_offset_ms = snap.sync_offset_ms;
         let sync_label = crate::player::model::offset_label(sync_offset_ms);
         let font_label = format!("{}px", cfg.font_size.round() as i32);
+        let is_taskbar_mode = cfg.orientation == DesktopOrientation::Taskbar;
         let orient_sub = match cfg.orientation {
             DesktopOrientation::Horizontal => "横排",
             DesktopOrientation::Vertical => "竖排",
             DesktopOrientation::Taskbar => "任务栏",
         };
-        let style_sub = format!("{}px·{}行", cfg.font_size.round() as i32, cfg.display_lines.clamp(1, 3));
+        let color_rgb = cfg.text_color;
+        let color_name = color_preset_label(color_rgb);
+        let style_sub = if is_taskbar_mode {
+            color_name.clone()
+        } else {
+            format!("{}px·{}行", cfg.font_size.round() as i32, cfg.display_lines.clamp(1, 3))
+        };
         let lyrics_sub = snap
             .candidates
             .iter()
             .find(|c| c.selected)
             .map(|e| entry_brand_visual(e, accent_hex).3)
             .unwrap_or_default();
-        let color_rgb = cfg.text_color;
-        let color_name = color_preset_label(color_rgb);
         let auto_scroll = cfg.auto_scroll;
         let orient_vis_slot = if let Some(DockHit::OrientSeg(k)) = self.pressed_hit {
             k
@@ -659,9 +697,11 @@ impl Render for DesktopMorePopover {
                         cx.notify();
                     }
                     DesktopDockPage::Style if dy.abs() >= 0.01 => {
-                        let dir = if dy > 0.0 { 1.0 } else { -1.0 };
-                        this.bridge.push_popover(PopoverAction::FontDelta(dir * 2.0));
-                        cx.notify();
+                        if this.bridge.read_cfg().orientation != DesktopOrientation::Taskbar {
+                            let dir = if dy > 0.0 { 1.0 } else { -1.0 };
+                            this.bridge.push_popover(PopoverAction::FontDelta(dir * 2.0));
+                            cx.notify();
+                        }
                     }
                     DesktopDockPage::Lyrics if this.lyrics_max_scroll_x > 0.5 => {
                         let delta_px = scroll_delta_to_strip_px(ev.delta);
@@ -714,18 +754,23 @@ impl Render for DesktopMorePopover {
                         return;
                     }
                     let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
-                    if let Some(DockHit::Candidate(i)) =
-                        this.hits.iter().find(|(_, r)| r.contains(x, y)).map(|(h, _)| *h)
-                    {
-                        let snap = this.bridge.read_snapshot();
-                        if let Some(entry) = snap
-                            .candidates
-                            .get(i)
-                            .filter(|e| e.source == "custom" && e.path.as_os_str().is_empty())
-                        {
-                            this.bridge.push(DesktopCommand::DeleteCustomLyric(entry.id.clone()));
+                    match this.hits.iter().find(|(_, r)| r.contains(x, y)).map(|(h, _)| *h) {
+                        Some(DockHit::Candidate(i)) => {
+                            let snap = this.bridge.read_snapshot();
+                            if let Some(entry) = snap
+                                .candidates
+                                .get(i)
+                                .filter(|e| e.source == "custom" && e.path.as_os_str().is_empty())
+                            {
+                                this.bridge.push(DesktopCommand::DeleteCustomLyric(entry.id.clone()));
+                                cx.notify();
+                            }
+                        }
+                        Some(DockHit::AiTranslate) => {
+                            this.bridge.push(DesktopCommand::ClearSmartTranslation);
                             cx.notify();
                         }
+                        _ => {}
                     }
                 }),
             )
@@ -1105,43 +1150,45 @@ impl Render for DesktopMorePopover {
                                         scroll_r,
                                         color_r,
                                     ) = style_rects;
-                                    paint_dock_stepper_well(
-                                        window,
-                                        font_well,
-                                        f_minus,
-                                        f_val,
-                                        f_plus,
-                                        false,
-                                        &font_label,
-                                        accent_hex,
-                                        light_panel,
-                                        fb(DockHit::FontMinus),
-                                        Feedback::default(),
-                                        fb(DockHit::FontPlus),
-                                        cont_a,
-                                    );
-                                    for dx in [div1, div2] {
-                                        chrome::fill_round(
+                                    if !is_taskbar_mode {
+                                        paint_dock_stepper_well(
                                             window,
-                                            dx,
-                                            card.y + (card.h - 16.0) * 0.5,
-                                            0.85,
-                                            16.0,
-                                            0.4,
-                                            chrome::text(0.10 * cont_a),
+                                            font_well,
+                                            f_minus,
+                                            f_val,
+                                            f_plus,
+                                            false,
+                                            &font_label,
+                                            accent_hex,
+                                            light_panel,
+                                            fb(DockHit::FontMinus),
+                                            Feedback::default(),
+                                            fb(DockHit::FontPlus),
+                                            cont_a,
+                                        );
+                                        for dx in [div1, div2] {
+                                            chrome::fill_round(
+                                                window,
+                                                dx,
+                                                card.y + (card.h - 16.0) * 0.5,
+                                                0.85,
+                                                16.0,
+                                                0.4,
+                                                chrome::text(0.10 * cont_a),
+                                            );
+                                        }
+                                        paint_dock_segmented_3(
+                                            window,
+                                            lines_well,
+                                            ["1行", "2行", "3行"],
+                                            lines_vis_slot,
+                                            lines_lens_rect,
+                                            lines_swell,
+                                            accent_hex,
+                                            cont_a,
+                                            |i| fb(DockHit::LinesSeg(i)),
                                         );
                                     }
-                                    paint_dock_segmented_3(
-                                        window,
-                                        lines_well,
-                                        ["1行", "2行", "3行"],
-                                        lines_vis_slot,
-                                        lines_lens_rect,
-                                        lines_swell,
-                                        accent_hex,
-                                        cont_a,
-                                        |i| fb(DockHit::LinesSeg(i)),
-                                    );
                                     paint_dock_pill_toggle(
                                         window,
                                         scroll_r,

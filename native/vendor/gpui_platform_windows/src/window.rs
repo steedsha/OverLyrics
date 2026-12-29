@@ -1610,6 +1610,14 @@ impl PlatformWindow for WindowsWindow {
             .unwrap_or(false)
     }
 
+    // [OLY-PATCH: OLY-07]
+    fn trim_gpu_memory(&self, clear_all_atlas: bool, suspend_swap_chain: bool) {
+        self.state
+            .renderer
+            .borrow_mut()
+            .trim_gpu_memory(clear_all_atlas, suspend_swap_chain);
+    }
+
     fn update_ime_position(&self, bounds: Bounds<Pixels>) {
         let scale_factor = self.state.scale_factor.get();
         let caret_position = POINT {

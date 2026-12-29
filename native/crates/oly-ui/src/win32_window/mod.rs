@@ -5,7 +5,7 @@ mod hooks;
 mod monitor;
 mod overlay;
 
-pub use hooks::{AspectResizeLock, LockHotkeyListener, set_aspect_resize_lock};
+pub use hooks::{AspectResizeLock, LockHotkeyListener, set_aspect_resize_lock, set_min_track_size};
 pub use monitor::{
     MonitorHdrInfo, TaskbarMetrics, is_taskbar_above, monitor_scale_at_point,
     query_monitor_hdr_state, query_taskbar_metrics, raise_above_taskbar, system_uses_light_theme,

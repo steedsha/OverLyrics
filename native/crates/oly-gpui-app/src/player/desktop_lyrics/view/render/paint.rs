@@ -80,15 +80,11 @@ pub(super) fn paint_desktop_canvas(
             );
         }
 
-        // 1. Borderless floating 7-button toolbar (no backdrop capsule; liquid bubble appears on hover/press/active)
+        // 1. Borderless floating 7-button toolbar (unified white icons with dark drop shadow for readability on any wallpaper)
         if a.hover_alpha > 0.01 && !a.is_taskbar && a.bar_rect.w > 1.0 && a.bar_rect.h > 1.0 {
             let br = a.bar_rect;
-            let div_shadow = if is_light {
-                Hsla::from(gpui::rgb(0xFF_FF_FF)).opacity(0.48 * a.hover_alpha)
-            } else {
-                Hsla::from(gpui::rgb(0x00_00_00)).opacity(0.38 * a.hover_alpha)
-            };
-            let div_col = chrome::text((if is_light { 0.24 } else { 0.30 }) * a.hover_alpha);
+            let div_shadow = Hsla::from(gpui::rgb(0x00_00_00)).opacity(0.42 * a.hover_alpha);
+            let div_col = Hsla::from(gpui::rgb(0xFF_FF_FF)).opacity(0.34 * a.hover_alpha);
 
             if a.buttons.len() == Btn::COUNT {
                 for &(left_i, right_i) in &[(1usize, 2usize), (4usize, 5usize)] {
@@ -118,7 +114,7 @@ pub(super) fn paint_desktop_canvas(
                     fb,
                     active_toggle,
                     false,
-                    is_light,
+                    false,
                     a.snap.display.accent_hex,
                     a.hover_alpha,
                 );
@@ -131,23 +127,21 @@ pub(super) fn paint_desktop_canvas(
                 } else {
                     0.94
                 };
-                let shadow_a = if is_light { 0.58 } else { 0.56 }
+                let shadow_a = 0.58
                     * if *btn == Btn::Translate && !a.show_trans {
                         0.68
                     } else {
                         1.0
                     }
                     * a.hover_alpha;
-                let shadow_col = if is_light {
-                    Hsla::from(gpui::rgb(0xFF_FF_FF)).opacity(shadow_a)
-                } else {
-                    Hsla::from(gpui::rgb(0x00_00_00)).opacity(shadow_a)
-                };
-                let icon_col = if active_toggle {
-                    chrome::segmented_active_text(a.snap.display.accent_hex, 0.98 * a.hover_alpha)
-                } else {
-                    chrome::text(((base_op + 0.06 * fb.hover).min(1.0)) * a.hover_alpha)
-                };
+                let shadow_col = Hsla::from(gpui::rgb(0x00_00_00)).opacity(shadow_a);
+                let icon_col = Hsla::from(gpui::rgb(0xFF_FF_FF)).opacity(
+                    if active_toggle {
+                        0.98
+                    } else {
+                        (base_op + 0.06 * fb.hover).min(1.0)
+                    } * a.hover_alpha,
+                );
                 if *btn == Btn::Play {
                     icons::paint_toggle(
                         window,

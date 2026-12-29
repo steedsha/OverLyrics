@@ -217,6 +217,7 @@ type LogFn = Arc<dyn Fn(&str) + Send + Sync>;
 /// construction and every cache is internally synchronised.
 pub struct LyricsService {
     data_dir: PathBuf,
+    doc_cache_dir: PathBuf,
     config: ConfigFn,
     log: LogFn,
     sources: Vec<Box<dyn LyricsSource>>,
@@ -251,8 +252,11 @@ impl LyricsService {
         for (index, source) in sources.iter().enumerate() {
             by_id.insert(source.id(), index);
         }
+        let data_dir = data_dir.into();
+        let doc_cache_dir = data_dir.join("lyrics-cache");
         Self {
-            data_dir: data_dir.into(),
+            data_dir,
+            doc_cache_dir,
             config,
             log,
             sources,
@@ -281,6 +285,11 @@ impl LyricsService {
         &self.data_dir
     }
 
+    pub fn with_cache_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.doc_cache_dir = dir.into();
+        self
+    }
+
     pub fn source_ids(&self) -> Vec<&'static str> {
         self.sources.iter().map(|source| source.id()).collect()
     }
@@ -288,6 +297,30 @@ impl LyricsService {
     /// One-time startup: read the remembered manual picks.
     pub fn init(&self) -> usize {
         self.load_source_memory()
+    }
+
+    /// Reclaims bulky transient in-memory lyric/search caches while preserving
+    /// remembered user picks (`source_memory`) and live unexpired search hits.
+    pub fn trim_idle_caches(&self) {
+        let now = now_ms();
+        {
+            let mut responses = Self::lock(&self.lyric_responses);
+            responses.clear();
+            self.lyric_bytes.store(0, Ordering::SeqCst);
+        }
+        Self::lock(&self.last_chosen_docs).clear();
+        Self::lock(&self.search_states).clear();
+        {
+            let mut cache = Self::lock(&self.search_cache);
+            cache.retain(|_, entry| {
+                let ttl = if entry.list.is_empty() {
+                    SEARCH_CACHE_EMPTY_TTL_MS
+                } else {
+                    SEARCH_CACHE_TTL_MS
+                };
+                now - entry.at_ms < ttl
+            });
+        }
     }
 
     // ------------------------------------------------------------- generation --
@@ -724,6 +757,49 @@ mod tests {
         assert!(is_timeout("探测超时"));
         assert!(is_timeout("operation timeout"));
         assert!(!is_timeout("HTTP 503"));
+    }
+
+    #[test]
+    fn trim_idle_caches_drops_transient_buffers_but_preserves_source_memory() {
+        let dir = std::env::temp_dir().join(format!("oly-svc-trim-{}", std::process::id()));
+        let svc = LyricsService::with_sources(
+            &dir,
+            Arc::new(|| serde_json::json!({})),
+            Arc::new(|_| {}),
+            Vec::new(),
+        );
+        LyricsService::lock(&svc.lyric_responses).insert(
+            "k".into(),
+            LyricHit {
+                value: ProviderResult::default(),
+                at_ms: now_ms(),
+                bytes: 512,
+            },
+        );
+        svc.lyric_bytes.store(512, Ordering::SeqCst);
+        LyricsService::lock(&svc.last_chosen_docs).insert(
+            "k".into(),
+            (1, "qq".into(), "id".into(), serde_json::json!({"ok": true})),
+        );
+        LyricsService::lock(&svc.search_states).insert("k".into(), SearchState::default());
+        LyricsService::lock(&svc.source_memory).insert(
+            "keep".into(),
+            MemoryEntry {
+                source: "qq".into(),
+                cand: None,
+                at_ms: now_ms(),
+                auto_pick: false,
+                promoted: false,
+                track_duration_ms: None,
+            },
+        );
+
+        svc.trim_idle_caches();
+        assert!(LyricsService::lock(&svc.lyric_responses).is_empty());
+        assert_eq!(svc.lyric_bytes.load(Ordering::SeqCst), 0);
+        assert!(LyricsService::lock(&svc.last_chosen_docs).is_empty());
+        assert!(LyricsService::lock(&svc.search_states).is_empty());
+        assert!(LyricsService::lock(&svc.source_memory).contains_key("keep"));
     }
 }
 

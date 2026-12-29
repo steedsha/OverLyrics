@@ -41,6 +41,7 @@ pub(super) fn emit_row_quads(
     style: &LyricStyle,
     _motion: &MotionConfig,
     vw: f32,
+    dpi_scale: f32,
     is_sharp_target: bool,
     is_hovered: bool,
 ) {
@@ -58,11 +59,19 @@ pub(super) fn emit_row_quads(
         return;
     };
 
+    let dpr = dpi_scale.clamp(0.5, 4.0);
+    let snap_px = |v: f32| {
+        if is_sharp_target {
+            (v * dpr).round() / dpr
+        } else {
+            v
+        }
+    };
     let max_w = cached.max_w;
     let font_size = cached.font_size;
     let row_align = resolve_row_align(style.align, row.is_duet);
-    let col_origin_x = row_origin_x(row_align, vw, style.padding_x, max_w);
-    let origin_x = col_origin_x + cached.main_offset_x;
+    let col_origin_x = snap_px(row_origin_x(row_align, vw, style.padding_x, max_w));
+    let origin_x = snap_px(col_origin_x + cached.main_offset_x);
 
     // Avoid hard vertical guillotine clipping on expanding harmony rows; rely on
     // smooth alpha + subtle glide/scale instead.
@@ -469,12 +478,17 @@ pub(super) fn emit_row_quads(
                 QUAD_MODE_MONO_A8
             };
             let trans_glide = -(1.0 - tr) * (cached.trans_height * 0.25).min(6.0);
+            let trans_rel_y = if trans_glide.abs() < 0.01 {
+                snap_px(cached.main_height + style.trans_gap)
+            } else {
+                cached.main_height + style.trans_gap + trans_glide
+            };
             quads.push(TaggedQuad {
                 page_idx: Some(tslot.page_idx),
                 inst: QuadInstance {
                     dst_rect: [
                         col_origin_x + tslot.dip_x0,
-                        sub_y + style.trans_gap + trans_glide + tslot.dip_y0,
+                        row.y + trans_rel_y + tslot.dip_y0,
                         tslot.dip_w,
                         tslot.dip_h,
                     ],

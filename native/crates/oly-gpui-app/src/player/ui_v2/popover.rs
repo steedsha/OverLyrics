@@ -133,8 +133,10 @@ pub fn spawn_glass_popover<V: 'static + Render>(
 }
 
 /// Reusable hidden-window pool slot for a standalone frosted-glass popover.
-/// Closes via `SW_HIDE` instead of destroying the HWND/SwapChain so subsequent opens
-/// skip OS window + D3D11 + DirectComposition cold startup (<16ms).
+/// Closes via `SW_HIDE` for instant reopen (<16ms), then automatically destroys
+/// its HWND/SwapChain/Atlas once idle past `POPOVER_IDLE_DESTROY_TTL`.
+pub const POPOVER_IDLE_DESTROY_TTL: std::time::Duration = std::time::Duration::from_secs(30);
+
 #[derive(Default)]
 pub struct ReusablePopover {
     handle: Option<AnyWindowHandle>,
@@ -142,18 +144,21 @@ pub struct ReusablePopover {
     dda: bool,
     size_px: (f32, f32),
     visible: bool,
+    hidden_since: Option<std::time::Instant>,
 }
 
 impl ReusablePopover {
     pub fn is_visible(&mut self, cx: &mut App) -> bool {
         let Some(h) = self.handle else {
             self.visible = false;
+            self.hidden_since = None;
             return false;
         };
         if self.hwnd != 0 {
             let shown = oly_ui::win32_window::is_hwnd_visible(self.hwnd);
             if !shown {
                 self.visible = false;
+                self.hidden_since.get_or_insert_with(std::time::Instant::now);
             }
             return self.visible && shown;
         }
@@ -165,8 +170,27 @@ impl ReusablePopover {
             .unwrap_or(self.visible);
         if !alive_and_shown {
             self.visible = false;
+            self.hidden_since.get_or_insert_with(std::time::Instant::now);
         }
         self.visible
+    }
+
+    pub fn has_hidden_handle(&self) -> bool {
+        self.handle.is_some() && !self.visible
+    }
+
+    /// Destroys a hidden pooled popover window once it has stayed unused for `max_idle`.
+    /// Returns `true` if a pooled window was destroyed.
+    pub fn reclaim_if_idle(&mut self, max_idle: std::time::Duration, cx: &mut App) -> bool {
+        if self.handle.is_none() || self.visible {
+            return false;
+        }
+        let since = *self.hidden_since.get_or_insert_with(std::time::Instant::now);
+        if since.elapsed() >= max_idle {
+            self.destroy(cx);
+            return true;
+        }
+        false
     }
 
     pub fn is_active(&self, cx: &mut App) -> bool {
@@ -263,6 +287,7 @@ impl ReusablePopover {
             if reused != 0 {
                 self.hwnd = reused;
                 self.visible = true;
+                self.hidden_since = None;
                 return;
             }
             self.handle = None;
@@ -289,10 +314,14 @@ impl ReusablePopover {
         self.dda = dda_transparent;
         self.size_px = size_px;
         self.visible = self.handle.is_some();
+        self.hidden_since = None;
     }
 
     pub fn hide(&mut self, cx: &mut App) {
         self.visible = false;
+        if self.handle.is_some() {
+            self.hidden_since.get_or_insert_with(std::time::Instant::now);
+        }
         if let Some(h) = self.handle {
             let ok = h
                 .update(cx, |_, w, _| {
@@ -311,6 +340,7 @@ impl ReusablePopover {
 
     pub fn destroy(&mut self, cx: &mut App) {
         self.visible = false;
+        self.hidden_since = None;
         let hwnd = std::mem::take(&mut self.hwnd);
         if let Some(h) = self.handle.take() {
             if h.update(cx, |_, w, _| w.remove_window()).is_err() {

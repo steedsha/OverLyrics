@@ -197,6 +197,10 @@ impl Render for DesktopLyricsView {
         let (snap_guide_x, snap_guide_y) = self.step_drag_and_resize(sf, win_w, win_h, window, cx);
 
         let snap = self.bridge.read_snapshot();
+        window.set_max_frame_interval(crate::player::model::effective_frame_interval(
+            snap.display.max_fps,
+            window.refresh_interval(cx),
+        ));
         let live_pos_ms = if snap.playing {
             let elapsed = snap.sampled_at.elapsed().as_secs_f64() * 1000.0;
             snap.position_ms + elapsed.clamp(0.0, 250.0)
@@ -618,6 +622,28 @@ impl Render for DesktopLyricsView {
                 });
             })
             .detach();
+        }
+
+        let trackless_idle =
+            snap.rows.is_empty() && snap.track_title.is_empty() && !snap.playing;
+        if trackless_idle {
+            let since = *self.trackless_since_ms.get_or_insert(now);
+            if now - since >= oly_core::DEEP_IDLE_DELAY_MS && !self.idle_gpu_released {
+                self.idle_gpu_released = true;
+                self.amll.release_gpu(window);
+                self.shaper.clear_and_shrink();
+                self.vert_multi_cache.clear();
+                self.amll_row_springs.clear();
+                self.amll_bg_alpha.clear();
+                self.amll_row_scales.clear();
+                self.vert_col_springs.clear();
+                self.vert_col_alpha.clear();
+                self.vert_col_scrolls.clear();
+                window.trim_gpu_memory(false, false);
+            }
+        } else {
+            self.trackless_since_ms = None;
+            self.idle_gpu_released = false;
         }
 
         let amll_surface = self.render_desktop_amll_surface(

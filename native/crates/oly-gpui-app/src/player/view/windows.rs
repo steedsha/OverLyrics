@@ -396,7 +396,7 @@ impl PlayerView {
 
     pub(super) fn open_settings_window(&mut self, page: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.cursor = None;
-        let (sw, sh) = (632.0_f32, 496.0_f32);
+        let (sw, sh) = (660.0_f32, 520.0_f32);
         let host = window.bounds();
         let area = window.display(cx).map(|d| d.visible_bounds()).unwrap_or(host);
         let b = |b: gpui::Bounds<Pixels>| {

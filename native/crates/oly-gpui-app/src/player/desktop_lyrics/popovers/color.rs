@@ -1,4 +1,10 @@
 use super::*;
+use crate::player::ui_v2::DockAnchorAlign;
+
+pub(in crate::player::desktop_lyrics) const COLOR_SWATCH_W: f32 = 208.0;
+pub(in crate::player::desktop_lyrics) const COLOR_SWATCH_H: f32 = 40.0;
+const COLOR_PALETTE_W: f32 = 240.0;
+const COLOR_PALETTE_H: f32 = 214.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ColorView {
@@ -87,6 +93,20 @@ impl Render for DesktopColorPopover {
         let (just_configured, should_close) = self
             .host
             .step_window(window, cx, self.palette_drag.is_some() || self.panel_dragging);
+        if just_configured {
+            self.view = ColorView::Presets;
+            self.palette_drag = None;
+            self.pressed_hit = None;
+            self.panel_dragging = false;
+            self.cursor = None;
+            self.host.resize_anchored(
+                window,
+                cx,
+                COLOR_SWATCH_W,
+                COLOR_SWATCH_H,
+                DockAnchorAlign::Center,
+            );
+        }
         if should_close {
             self.bridge.mark_color_closed();
             self.bridge.dispatch_popover(PopoverAction::DismissCascadeIfInactive, window, cx);
@@ -123,8 +143,8 @@ impl Render for DesktopColorPopover {
 
         let raw_delta = self.press_gesture.delta();
         let (pad_x, pad_top, pad_bot) = self.host.card_padding(POPOVER_ELASTIC_PAD);
-        let card_w = (win_w - pad_x * 2.0).max(120.0);
-        let card_h = (win_h - pad_top - pad_bot).max(120.0);
+        let card_w = (win_w - pad_x * 2.0).max(80.0);
+        let card_h = (win_h - pad_top - pad_bot).max(36.0);
         let cx0 = pad_x;
         let cy0 = pad_top;
         let card_rect = Box4::new(cx0, cy0, card_w, card_h);
@@ -132,8 +152,18 @@ impl Render for DesktopColorPopover {
 
         let pad = 12.0_f32;
         let inner_w = (card_w - pad * 2.0).max(80.0);
-        let item_h = 32.0_f32;
-        let list_top = cy0 + 8.0;
+        let swatch_hit = 26.0_f32;
+        let swatch_gap = 4.0_f32;
+        let div_span = 14.0_f32;
+        let presets_n = COLOR_PRESETS.len();
+        let row_total_w =
+            presets_n as f32 * swatch_hit + (presets_n.saturating_sub(1)) as f32 * swatch_gap
+                + div_span
+                + swatch_hit;
+        let row_x0 = cx0 + ((card_w - row_total_w) * 0.5).max(8.0);
+        let row_y0 = cy0 + (card_h - swatch_hit) * 0.5;
+        let div_x = row_x0 + presets_n as f32 * swatch_hit + (presets_n.saturating_sub(1)) as f32 * swatch_gap + div_span * 0.5;
+        let custom_dot_r = Box4::new(div_x + div_span * 0.5, row_y0, swatch_hit, swatch_hit);
 
         let pal_back = Box4::new(cx0 + 10.0, cy0 + 8.0, 54.0, 26.0);
         let sv_rect = Box4::new(cx0 + pad, cy0 + 38.0, inner_w, 82.0);
@@ -152,15 +182,11 @@ impl Render for DesktopColorPopover {
         let mut hits = Vec::new();
         match self.view {
             ColorView::Presets => {
-                for i in 0..COLOR_PRESETS.len() {
-                    let r = Box4::new(cx0 + 6.0, list_top + i as f32 * item_h, card_w - 12.0, item_h);
-                    hits.push((ColorHit::Preset(i), r));
+                for i in 0..presets_n {
+                    let rx = row_x0 + i as f32 * (swatch_hit + swatch_gap);
+                    hits.push((ColorHit::Preset(i), Box4::new(rx, row_y0, swatch_hit, swatch_hit)));
                 }
-                let custom_y = list_top + COLOR_PRESETS.len() as f32 * item_h + 6.0;
-                hits.push((
-                    ColorHit::CustomOpen,
-                    Box4::new(cx0 + 6.0, custom_y, card_w - 12.0, item_h),
-                ));
+                hits.push((ColorHit::CustomOpen, custom_dot_r));
             }
             ColorView::CustomPalette => {
                 hits.extend_from_slice(&[
@@ -208,7 +234,11 @@ impl Render for DesktopColorPopover {
             || self.pressed_hit.is_some()
             || self.palette_drag.is_some()
             || self.panel_dragging;
-        let pop_r = crate::player::ui_v2::POPOVER_RADIUS;
+        let pop_r = if view_mode == ColorView::Presets {
+            card_h * 0.5
+        } else {
+            crate::player::ui_v2::POPOVER_RADIUS
+        };
         let dda_frame = self.host.prepare_and_schedule(
             window,
             cx,
@@ -230,6 +260,13 @@ impl Render for DesktopColorPopover {
                 if ev.keystroke.key.as_str() == "escape" {
                     if this.view == ColorView::CustomPalette {
                         this.view = ColorView::Presets;
+                        this.host.resize_anchored(
+                            window,
+                            cx,
+                            COLOR_SWATCH_W,
+                            COLOR_SWATCH_H,
+                            DockAnchorAlign::Center,
+                        );
                         cx.notify();
                     } else {
                         this.bridge.clear_color_closed();
@@ -310,9 +347,23 @@ impl Render for DesktopColorPopover {
                         ColorHit::CustomOpen => {
                             this.hsv = rgb_to_hsv(this.bridge.read_cfg().text_color);
                             this.view = ColorView::CustomPalette;
+                            this.host.resize_anchored(
+                                window,
+                                cx,
+                                COLOR_PALETTE_W,
+                                COLOR_PALETTE_H,
+                                DockAnchorAlign::Center,
+                            );
                         }
                         ColorHit::PaletteBack => {
                             this.view = ColorView::Presets;
+                            this.host.resize_anchored(
+                                window,
+                                cx,
+                                COLOR_SWATCH_W,
+                                COLOR_SWATCH_H,
+                                DockAnchorAlign::Center,
+                            );
                         }
                         ColorHit::PaletteReset => {
                             let def = COLOR_PRESETS[0].0;
@@ -348,6 +399,9 @@ impl Render for DesktopColorPopover {
                         );
 
                         if view_mode == ColorView::CustomPalette {
+                            if card_h < 150.0 {
+                                return;
+                            }
                             let back_fb = fb(ColorHit::PaletteBack);
                             chrome::control_surface_alpha_radius(
                                 window, pal_back, back_fb, false, cont_a, 8.0,
@@ -453,122 +507,139 @@ impl Render for DesktopColorPopover {
                         }
 
                         let mut matched_preset = false;
-                        for (i, &(rgb_v, label)) in COLOR_PRESETS.iter().enumerate() {
-                            let r = Box4::new(
-                                cx0 + 6.0,
-                                list_top + i as f32 * item_h,
-                                card_w - 12.0,
-                                item_h,
-                            );
+                        for (i, &(rgb_v, _)) in COLOR_PRESETS.iter().enumerate() {
+                            let rx = row_x0 + i as f32 * (swatch_hit + swatch_gap);
+                            let r = Box4::new(rx, row_y0, swatch_hit, swatch_hit);
                             let selected = cfg.text_color == rgb_v;
                             matched_preset |= selected;
                             let f = fb(ColorHit::Preset(i));
-                            chrome::paint_menu_row(
+                            let (dcx, dcy) = (
+                                r.centre().0 + f.pull[0] * 0.35,
+                                r.centre().1 + f.pull[1] * 0.35,
+                            );
+                            let dot_d = 18.5 + 2.0 * f.hover - 1.2 * f.press;
+                            if selected {
+                                let ring_d = dot_d + 5.0;
+                                chrome::stroke_round(
+                                    window,
+                                    dcx - ring_d * 0.5,
+                                    dcy - ring_d * 0.5,
+                                    ring_d,
+                                    ring_d,
+                                    ring_d * 0.5,
+                                    1.6,
+                                    chrome::accent_rgb(accent_hex, 0.96 * cont_a),
+                                );
+                            } else if f.hover > 0.02 {
+                                let ring_d = dot_d + 4.0;
+                                chrome::stroke_round(
+                                    window,
+                                    dcx - ring_d * 0.5,
+                                    dcy - ring_d * 0.5,
+                                    ring_d,
+                                    ring_d,
+                                    ring_d * 0.5,
+                                    1.0,
+                                    chrome::text(0.30 * f.hover * cont_a),
+                                );
+                            }
+                            chrome::fill_round(
                                 window,
-                                r,
-                                label,
-                                f,
-                                accent_hex,
-                                cont_a,
-                                chrome::MenuRowStyle {
-                                    radius: 11.0,
-                                    font_size: 12.0,
-                                    icon_size: 11.0,
-                                    icon_inset: 10.0,
-                                    label_inset: 28.0,
-                                    selected: false,
-                                    trailing: if selected {
-                                        chrome::MenuRowTrailing::Checkmark
-                                    } else {
-                                        chrome::MenuRowTrailing::None
-                                    },
-                                    ..Default::default()
-                                },
-                                |window, icon_r, _| {
-                                    chrome::fill_round(
-                                        window,
-                                        icon_r.x,
-                                        icon_r.y,
-                                        icon_r.w,
-                                        icon_r.h,
-                                        icon_r.h * 0.5,
-                                        Hsla::from(rgb(rgb_v)).opacity(0.96 * cont_a),
-                                    );
-                                    chrome::stroke_round(
-                                        window,
-                                        icon_r.x,
-                                        icon_r.y,
-                                        icon_r.w,
-                                        icon_r.h,
-                                        icon_r.h * 0.5,
-                                        0.6,
-                                        chrome::themed_border(0.28 * cont_a),
-                                    );
-                                },
+                                dcx - dot_d * 0.5,
+                                dcy - dot_d * 0.5,
+                                dot_d,
+                                dot_d,
+                                dot_d * 0.5,
+                                Hsla::from(rgb(rgb_v)).opacity(0.98 * cont_a),
+                            );
+                            chrome::stroke_round(
+                                window,
+                                dcx - dot_d * 0.5,
+                                dcy - dot_d * 0.5,
+                                dot_d,
+                                dot_d,
+                                dot_d * 0.5,
+                                0.8,
+                                chrome::themed_border(0.28 * cont_a),
                             );
                         }
-                        let div_y = list_top + COLOR_PRESETS.len() as f32 * item_h + 2.5;
-                        chrome::paint_menu_divider(
+                        chrome::fill_round(
                             window,
-                            cx0 + 12.0,
-                            div_y,
-                            (card_w - 24.0).max(20.0),
-                            cont_a,
+                            div_x - 0.4,
+                            cy0 + (card_h - 16.0) * 0.5,
+                            0.85,
+                            16.0,
+                            0.4,
+                            chrome::text(0.14 * cont_a),
                         );
-                        let custom_r = Box4::new(cx0 + 6.0, div_y + 3.5, card_w - 12.0, item_h);
                         let cf = fb(ColorHit::CustomOpen);
-                        chrome::paint_menu_row(
-                            window,
-                            custom_r,
-                            "自定义调色板…",
-                            cf,
-                            accent_hex,
-                            cont_a,
-                            chrome::MenuRowStyle {
-                                radius: 11.0,
-                                font_size: 12.0,
-                                icon_size: 11.0,
-                                icon_inset: 10.0,
-                                label_inset: 28.0,
-                                selected: false,
-                                trailing: chrome::MenuRowTrailing::Chevron,
-                                ..Default::default()
-                            },
-                            |window, icon_r, _| {
-                                window.paint_quad(quad(
-                                    bounds(
-                                        point(px(icon_r.x), px(icon_r.y)),
-                                        size(px(icon_r.w), px(icon_r.h)),
-                                    ),
-                                    Corners::all(px(icon_r.h * 0.5)),
-                                    linear_gradient(
-                                        135.0,
-                                        linear_color_stop(
-                                            Hsla::from(rgb(0xFF5E94)).opacity(cont_a),
-                                            0.0,
-                                        ),
-                                        linear_color_stop(
-                                            Hsla::from(rgb(0x4FC3FF)).opacity(cont_a),
-                                            1.0,
-                                        ),
-                                    ),
-                                    Edges::all(px(0.6)),
-                                    chrome::themed_border(0.30 * cont_a),
-                                    BorderStyle::Solid,
-                                ));
-                            },
+                        let (ccx, ccy) = (
+                            custom_dot_r.centre().0 + cf.pull[0] * 0.35,
+                            custom_dot_r.centre().1 + cf.pull[1] * 0.35,
                         );
+                        let cdot_d = 18.5 + 2.0 * cf.hover - 1.2 * cf.press;
                         if !matched_preset {
-                            chrome::paint_text_vcentred(
+                            let ring_d = cdot_d + 5.0;
+                            chrome::stroke_round(
                                 window,
-                                "✓",
-                                custom_r.right() - 32.0,
-                                custom_r.centre().1,
-                                12.5,
-                                650.0,
-                                chrome::accent_rgb(accent_hex, 0.95 * cont_a),
+                                ccx - ring_d * 0.5,
+                                ccy - ring_d * 0.5,
+                                ring_d,
+                                ring_d,
+                                ring_d * 0.5,
+                                1.6,
+                                chrome::accent_rgb(accent_hex, 0.96 * cont_a),
+                            );
+                        } else if cf.hover > 0.02 {
+                            let ring_d = cdot_d + 4.0;
+                            chrome::stroke_round(
+                                window,
+                                ccx - ring_d * 0.5,
+                                ccy - ring_d * 0.5,
+                                ring_d,
+                                ring_d,
+                                ring_d * 0.5,
+                                1.0,
+                                chrome::text(0.30 * cf.hover * cont_a),
                             );
                         }
+                        window.paint_quad(quad(
+                            bounds(
+                                point(px(ccx - cdot_d * 0.5), px(ccy - cdot_d * 0.5)),
+                                size(px(cdot_d), px(cdot_d)),
+                            ),
+                            Corners::all(px(cdot_d * 0.5)),
+                            linear_gradient(
+                                135.0,
+                                linear_color_stop(
+                                    Hsla::from(rgb(0xFF5E94)).opacity(0.98 * cont_a),
+                                    0.0,
+                                ),
+                                linear_color_stop(
+                                    Hsla::from(rgb(0x4FC3FF)).opacity(0.98 * cont_a),
+                                    1.0,
+                                ),
+                            ),
+                            Edges::all(px(0.8)),
+                            chrome::themed_border(0.30 * cont_a),
+                            BorderStyle::Solid,
+                        ));
+                        // Crisp inner dot hints at custom color picker / displays active custom hue.
+                        let inner_d = if !matched_preset { 7.5 } else { 5.5 };
+                        let inner_col = if !matched_preset {
+                            Hsla::from(rgb(cfg.text_color)).opacity(0.98 * cont_a)
+                        } else {
+                            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.90 * cont_a)
+                        };
+                        chrome::fill_round(
+                            window,
+                            ccx - inner_d * 0.5,
+                            ccy - inner_d * 0.5,
+                            inner_d,
+                            inner_d,
+                            inner_d * 0.5,
+                            inner_col,
+                        );
 
                         });
                     },

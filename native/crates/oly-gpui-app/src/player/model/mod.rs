@@ -15,6 +15,32 @@ use oly_render::emphasis::GLOW_ALPHA_SCALE;
 /// The `fontSize` the shipped profile is calibrated against.
 pub const BASE_FONT: f32 = 100.0;
 
+/// Default frame rate cap (Hz); values at or above the display rate follow DWM VSync.
+pub const DEFAULT_MAX_FPS: u32 = 600;
+
+/// Standard selectable frame rate tiers in descending order.
+pub const MAX_FPS_TIERS: &[u32] = &[
+    600, 540, 500, 480, 360, 240, 180, 165, 144, 120, 90, 75, 60, 30,
+];
+
+/// Static fallback FPS choice table (settings dynamically trims this to the user's display max).
+pub const MAX_FPS_OPTIONS: &[(&str, &str)] = &[
+    ("600", "600 FPS"),
+    ("540", "540 FPS"),
+    ("500", "500 FPS"),
+    ("480", "480 FPS"),
+    ("360", "360 FPS"),
+    ("240", "240 FPS"),
+    ("180", "180 FPS"),
+    ("165", "165 FPS"),
+    ("144", "144 FPS"),
+    ("120", "120 FPS"),
+    ("90", "90 FPS"),
+    ("75", "75 FPS"),
+    ("60", "60 FPS"),
+    ("30", "30 FPS"),
+];
+
 /// Display settings that change geometry or opacity.
 ///
 /// Resolved from the base display section and active cover/nocover profile.
@@ -67,6 +93,7 @@ pub struct Display {
     pub immersion_compact: bool,
     pub desktop_refraction: bool,
     pub show_lyric_fps: bool,
+    pub max_fps: u32,
     pub hdr_output: bool,
     pub hdr_peak_boost: f32,
     pub beat_follow: bool,
@@ -303,6 +330,7 @@ impl Display {
             immersion_compact: boolean("immersionCompact", false),
             desktop_refraction: boolean("desktopRefraction", false),
             show_lyric_fps: boolean("showLyricFps", false),
+            max_fps: parse_max_fps(v.get("maxFps")),
             hdr_output: boolean("hdrOutput", false),
             hdr_peak_boost: num("hdrPeakBoost", 1.35).clamp(1.0, 1.8) as f32,
             beat_follow: boolean("beatFollow", true),
@@ -537,6 +565,69 @@ pub(in crate::player) fn offset_label(ms: i64) -> String {
     } else {
         format!("{ms}ms")
     }
+}
+
+/// Parses a persisted `maxFps` config value (string `"60"` or number `60`) into Hz.
+pub fn parse_max_fps(val: Option<&serde_json::Value>) -> u32 {
+    val.and_then(|v| {
+        v.as_str()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .or_else(|| v.as_u64().and_then(|n| u32::try_from(n).ok()))
+            .or_else(|| {
+                v.as_f64()
+                    .filter(|f| f.is_finite() && *f > 0.0)
+                    .map(|f| f.round() as u32)
+            })
+    })
+    .unwrap_or(DEFAULT_MAX_FPS)
+    .clamp(15, 1000)
+}
+
+/// Normalizes a detected monitor refresh rate to the nearest standard tier within ±2 Hz
+/// so Windows 59/119/143/239 Hz reports display cleanly as 60/120/144/240 FPS.
+pub fn normalize_display_hz(hz: u32) -> u32 {
+    let hz = hz.clamp(30, 1000);
+    MAX_FPS_TIERS
+        .iter()
+        .copied()
+        .find(|&tier| tier.abs_diff(hz) <= 2)
+        .unwrap_or(hz)
+}
+
+/// Builds the descending list of `(key, label)` FPS choices capped at the user's
+/// monitor refresh rate (or `DEFAULT_MAX_FPS` when unknown).
+pub fn max_fps_options_for_display(max_display_hz: Option<u32>) -> Vec<(String, String)> {
+    let cap = max_display_hz
+        .map(normalize_display_hz)
+        .unwrap_or(DEFAULT_MAX_FPS);
+    let mut tiers: Vec<u32> = MAX_FPS_TIERS
+        .iter()
+        .copied()
+        .filter(|&hz| hz <= cap)
+        .collect();
+    if tiers.first().copied() != Some(cap) {
+        tiers.insert(0, cap);
+    }
+    tiers
+        .into_iter()
+        .map(|hz| (hz.to_string(), format!("{hz} FPS")))
+        .collect()
+}
+
+/// Converts `max_fps` to an explicit GPUI frame interval. Returns `None` when the
+/// requested cap is at or above the display's native rate (within a 2% clock-drift
+/// margin) so DWM VSync paces frames cleanly without clock-beating drops.
+pub fn effective_frame_interval(
+    max_fps: u32,
+    display_interval: Option<std::time::Duration>,
+) -> Option<std::time::Duration> {
+    let target = std::time::Duration::from_secs_f64(1.0 / max_fps.max(1) as f64);
+    if let Some(native) = display_interval
+        && target.as_secs_f64() <= native.as_secs_f64() * 1.02
+    {
+        return None;
+    }
+    Some(target)
 }
 
 mod layout;

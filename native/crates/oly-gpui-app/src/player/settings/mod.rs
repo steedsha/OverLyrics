@@ -19,6 +19,21 @@ fn new_text_field(initial: impl Into<String>) -> oly_ui::text_input::TextFieldSt
     oly_ui::text_input::TextFieldState::new(initial).with_max_chars(0)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TooltipTarget {
+    Row(&'static str),
+    Option(&'static str, &'static str),
+}
+
+impl TooltipTarget {
+    pub fn text(self) -> Option<&'static str> {
+        match self {
+            TooltipTarget::Row(key) => schema::item_tooltip(key),
+            TooltipTarget::Option(key, opt) => schema::option_tooltip(key, opt),
+        }
+    }
+}
+
 pub struct Settings {
     pub kind: SettingsKind,
     pub profile: &'static str,
@@ -69,7 +84,9 @@ pub struct Settings {
     pub source_row_offsets: std::collections::HashMap<&'static str, (f32, f32)>,
     pub has_local_lyrics: bool,
     pub display_count: usize,
-    pub tooltip_key: Option<&'static str>,
+    pub max_display_hz: Option<u32>,
+    pub tooltip_target: Option<TooltipTarget>,
+    pub tooltip_anchor: Option<Box4>,
     pub tooltip_enter_ms: f64,
     pub tooltip_cursor: (f32, f32),
     pub tooltip_progress: f32,
@@ -134,7 +151,9 @@ impl Default for Settings {
             source_row_offsets: std::collections::HashMap::new(),
             has_local_lyrics: false,
             display_count: 1,
-            tooltip_key: None,
+            max_display_hz: None,
+            tooltip_target: None,
+            tooltip_anchor: None,
             tooltip_enter_ms: 0.0,
             tooltip_cursor: (0.0, 0.0),
             tooltip_progress: 0.0,
@@ -568,7 +587,7 @@ impl Settings {
             || self.source_drag.is_some()
             || self.source_drag_swell > 0.004
             || !self.source_row_offsets.is_empty()
-            || (self.tooltip_key.is_some() && (self.tooltip_progress < 1.0 || self.tooltip_alpha < 0.99))
+            || (self.tooltip_target.is_some() && (self.tooltip_progress < 1.0 || self.tooltip_alpha < 0.99))
     }
 
     /// Updates the 1-second circular-progress hover tooltip state for technical settings.
@@ -587,18 +606,16 @@ impl Settings {
                     return None;
                 }
                 self.rows(rect).into_iter().find_map(|(_, item, row)| {
-                    if row.contains(mx, my) && schema::item_tooltip(item.key).is_some() {
-                        Some((item.key, (mx, my)))
-                    } else {
-                        None
-                    }
+                    Self::tooltip_hit_for_row(item, row, mx, my)
+                        .map(|(target, anchor)| (target, anchor, (mx, my)))
                 })
             })
         };
         match hit {
-            Some((key, pos)) => {
+            Some((target, anchor, pos)) => {
                 self.tooltip_cursor = pos;
-                if self.tooltip_key == Some(key) {
+                self.tooltip_anchor = Some(anchor);
+                if self.tooltip_target == Some(target) {
                     let elapsed = (now - self.tooltip_enter_ms).max(0.0);
                     const GRACE_MS: f64 = 500.0;
                     const TOTAL_MS: f64 = 1100.0;
@@ -615,14 +632,15 @@ impl Settings {
                         self.tooltip_alpha = (self.tooltip_alpha + step).min(1.0);
                     }
                 } else {
-                    self.tooltip_key = Some(key);
+                    self.tooltip_target = Some(target);
                     self.tooltip_enter_ms = now;
                     self.tooltip_progress = 0.0;
                     self.tooltip_alpha = 0.0;
                 }
             }
             None => {
-                self.tooltip_key = None;
+                self.tooltip_target = None;
+                self.tooltip_anchor = None;
                 self.tooltip_progress = 0.0;
                 self.tooltip_alpha = 0.0;
             }
@@ -755,6 +773,43 @@ impl Settings {
         }
         out.push(("__custom_add__".to_string(), "+ 自定义模型...".to_string(), false));
         out
+    }
+    pub fn max_fps_options(&self) -> Vec<(String, String, bool)> {
+        crate::player::model::max_fps_options_for_display(self.max_display_hz)
+            .into_iter()
+            .map(|(k, l)| (k, l, false))
+            .collect()
+    }
+    pub fn max_fps_selected_index(&self, opts: &[(String, String, bool)]) -> usize {
+        let current = crate::player::model::parse_max_fps(Some(&self.value("maxFps")));
+        let top = opts
+            .first()
+            .and_then(|(k, _, _)| k.parse::<u32>().ok())
+            .unwrap_or(crate::player::model::DEFAULT_MAX_FPS);
+        if current >= top {
+            return 0;
+        }
+        opts.iter()
+            .position(|(k, _, _)| k.parse::<u32>().ok() == Some(current))
+            .unwrap_or(0)
+    }
+    pub fn max_fps_display_label(&self) -> String {
+        let opts = self.max_fps_options();
+        let current = crate::player::model::parse_max_fps(Some(&self.value("maxFps")));
+        let top = opts
+            .first()
+            .and_then(|(k, _, _)| k.parse::<u32>().ok())
+            .unwrap_or(crate::player::model::DEFAULT_MAX_FPS);
+        if current >= top {
+            opts.first()
+                .map(|(_, l, _)| l.clone())
+                .unwrap_or_else(|| format!("{top} FPS"))
+        } else {
+            opts.iter()
+                .find(|(k, _, _)| k.parse::<u32>().ok() == Some(current))
+                .map(|(_, l, _)| l.clone())
+                .unwrap_or_else(|| format!("{current} FPS"))
+        }
     }
     pub fn add_custom_model(&mut self, provider: &str, model: &str, now: f64) -> bool {
         let model = model.trim();

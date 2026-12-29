@@ -44,37 +44,30 @@ pub(super) fn paint_playbar_and_scrollbar(
         chrome::set_light_theme(light_panel);
         let ia = (ia * cg_alpha).clamp(0.0, 1.0);
         if ia > 0.005 {
+            let cap_r = ir.h * 0.5;
             if let Some(gp) = &plan.island_glass_panel {
                 if let Some(g) = gp.glass {
-                    window.paint_custom_surface_with_scene(
-                        gpui::Bounds {
-                            origin: point(px(gp.rect.left as f32), px(gp.rect.top as f32)),
-                            size: gpui::size(px(gp.rect.width as f32), px(gp.rect.height as f32)),
-                        },
-                        g.surface,
-                        g.snapshot,
-                        g.hook,
-                    );
+                    crate::player::ui_v2::paint_overlay_glass(window, ir, g);
                 }
             } else {
                 crate::player::ui_v2::paint_embedded_dwm_card(
                     window,
                     ir,
-                    18.0,
+                    cap_r,
                     oly_ui::glass::GlassRole::Popover,
                     plan.display.theme_mode.overlay_mode().to_ui(),
                     ia,
                 );
+                chrome::stroke_round(window, ir.x, ir.y, ir.w, ir.h, cap_r, 0.85, chrome::text(0.13 * ia));
             }
-            chrome::stroke_round(window, ir.x, ir.y, ir.w, ir.h, 18.0, 1.0, chrome::text(0.16 * ia));
             let has_thumb = plan.cover.is_some();
             if let Some(still) = plan.cover {
-                let thumb_box = Box4::new(ir.x + 10.0, ir.y + 8.0, 36.0, 36.0);
+                let thumb_box = Box4::new(ir.x + 10.0, ir.y + 9.0, 38.0, 38.0);
                 let thumb = gpui::Bounds {
                     origin: point(px(thumb_box.x), px(thumb_box.y)),
                     size: gpui::size(px(thumb_box.w), px(thumb_box.h)),
                 };
-                window.paint_custom_surface_rounded(thumb, px(8.0), still);
+                window.paint_custom_surface_rounded(thumb, px(12.0), still);
                 let restore_h = feedback(Hot::IslandCoverRestore).hover.clamp(0.0, 1.0);
                 if restore_h > 0.01 {
                     chrome::fill_round(
@@ -83,7 +76,7 @@ pub(super) fn paint_playbar_and_scrollbar(
                         thumb_box.y,
                         thumb_box.w,
                         thumb_box.h,
-                        8.0,
+                        12.0,
                         Hsla::from(rgb(0x00_00_00)).opacity(0.52 * restore_h * ia),
                     );
                     let (tcx, tcy) = thumb_box.centre();
@@ -95,12 +88,94 @@ pub(super) fn paint_playbar_and_scrollbar(
                         Hsla::from(rgb(0xFF_FF_FF)).opacity(0.95 * restore_h * ia),
                     );
                 }
-                chrome::stroke_round(window, ir.x + 10.0, ir.y + 8.0, 36.0, 36.0, 8.0, 0.75, chrome::text(0.16 * ia));
+                chrome::stroke_round(
+                    window,
+                    thumb_box.x,
+                    thumb_box.y,
+                    thumb_box.w,
+                    thumb_box.h,
+                    12.0,
+                    0.75,
+                    chrome::text(0.14 * ia),
+                );
             }
-            let text_x = if has_thumb { ir.x + 54.0 } else { ir.x + 16.0 };
-            let meta_w = (ir.right() - 214.0 - text_x).max(60.0);
-            chrome::paint_text_fitted(window, &plan.track_title, text_x, ir.y + 8.0, meta_w, 13.0, 600.0, chrome::text(0.95 * ia));
-            chrome::paint_text_fitted(window, &plan.track_artist, text_x, ir.y + 25.0, meta_w, 11.0, 450.0, chrome::text(0.62 * ia));
+            // Zone 2 (top): single-line "Title · Artist" fitted cleanly above the 5px scrub rail.
+            let center_x = if has_thumb { ir.x + 58.0 } else { ir.x + 22.0 };
+            let center_right = (plan.chrome.prev.x - 14.0).max(center_x + 40.0);
+            let meta_w = (center_right - center_x).max(40.0);
+            let meta_cy = ir.y + 18.5;
+            let artist = plan.track_artist.trim();
+            if artist.is_empty() {
+                chrome::paint_text_fitted_vcentred(
+                    window,
+                    &plan.track_title,
+                    center_x,
+                    meta_cy,
+                    meta_w,
+                    12.5,
+                    620.0,
+                    chrome::text(0.95 * ia),
+                );
+            } else {
+                let title_full_w = chrome::measure(window, &plan.track_title, 12.5, 620.0).0;
+                let sep = " · ";
+                let sep_w = chrome::measure(window, sep, 11.5, 500.0).0;
+                let artist_full_w = chrome::measure(window, artist, 11.5, 450.0).0;
+                let (title_budget, draw_artist) = if title_full_w + sep_w + artist_full_w <= meta_w {
+                    (title_full_w + 1.0, true)
+                } else if meta_w >= 110.0 {
+                    ((meta_w * 0.64).min(title_full_w + 1.0), true)
+                } else {
+                    (meta_w, false)
+                };
+                chrome::paint_text_fitted_vcentred(
+                    window,
+                    &plan.track_title,
+                    center_x,
+                    meta_cy,
+                    title_budget,
+                    12.5,
+                    620.0,
+                    chrome::text(0.95 * ia),
+                );
+                if draw_artist {
+                    let used_title_w = title_full_w.min(title_budget);
+                    let rem_w = meta_w - used_title_w - sep_w;
+                    if rem_w >= 24.0 {
+                        chrome::paint_text_vcentred(
+                            window,
+                            sep,
+                            center_x + used_title_w,
+                            meta_cy,
+                            11.5,
+                            500.0,
+                            chrome::text(0.36 * ia),
+                        );
+                        chrome::paint_text_fitted_vcentred(
+                            window,
+                            artist,
+                            center_x + used_title_w + sep_w,
+                            meta_cy,
+                            rem_w,
+                            11.5,
+                            450.0,
+                            chrome::text(0.58 * ia),
+                        );
+                    }
+                }
+            }
+            // Subtle vertical hairline separating transport controls from utility controls.
+            if plan.chrome.translate_toggle.w > 0.0 {
+                chrome::fill_round(
+                    window,
+                    plan.chrome.translate_toggle.x - 7.5,
+                    ir.y + 19.0,
+                    0.85,
+                    18.0,
+                    0.4,
+                    chrome::text(0.11 * ia),
+                );
+            }
         }
         chrome::set_light_theme(false);
     }
@@ -113,11 +188,7 @@ pub(super) fn paint_playbar_and_scrollbar(
     if show_bottom_progress {
         chrome::set_light_theme(island_light);
         let progress = plan.chrome.progress;
-        let fraction = if plan.duration_ms > 0.0 {
-            (plan.position_ms / plan.duration_ms).clamp(0.0, 1.0) as f32
-        } else {
-            0.0
-        };
+        let fraction = plan.display_progress_frac.clamp(0.0, 1.0);
         let window_ctrl_alpha = crate::player::transition::quintic(plan.window_chrome_alpha.clamp(0.0, 1.0));
         let is_idle = plan.duration_ms <= 0.0
             && plan.track_artist.trim().is_empty()
@@ -150,7 +221,51 @@ pub(super) fn paint_playbar_and_scrollbar(
                     );
                 });
             }
-            if plan.island.is_none() {
+            let pos_sec = (plan.position_ms.max(0.0) / 1000.0).floor() as i64;
+            let rem_ms = (plan.duration_ms - plan.position_ms).max(0.0);
+            let rem_sec = (rem_ms / 1000.0).floor() as i64;
+            thread_local! {
+                static TIME_CACHE: std::cell::RefCell<((i64, i64), String, String)> =
+                    const { std::cell::RefCell::new(((-1, -1), String::new(), String::new())) };
+            }
+            if let Some((ir, _)) = plan.island {
+                let center_x = if plan.cover.is_some() { ir.x + 58.0 } else { ir.x + 22.0 };
+                if progress.x - center_x >= 28.0 {
+                    let time_alpha = (if is_idle { 0.34 } else { 0.54 }) * bar_alpha;
+                    let rail_cy = progress.centre().1;
+                    TIME_CACHE.with(|cell| {
+                        let mut cache = cell.borrow_mut();
+                        if cache.0 != (pos_sec, rem_sec) {
+                            cache.0 = (pos_sec, rem_sec);
+                            cache.1 = chrome::clock_text(plan.position_ms);
+                            cache.2.clear();
+                            cache.2.push('-');
+                            cache.2.push_str(&chrome::clock_text(rem_ms));
+                        }
+                        let elapsed = &cache.1;
+                        let remaining = &cache.2;
+                        let elapsed_w = chrome::measure(window, elapsed, 10.0, 500.0).0;
+                        chrome::paint_text_vcentred(
+                            window,
+                            elapsed,
+                            (progress.x - 6.0 - elapsed_w).max(center_x),
+                            rail_cy,
+                            10.0,
+                            500.0,
+                            chrome::text(time_alpha),
+                        );
+                        chrome::paint_text_vcentred(
+                            window,
+                            remaining,
+                            progress.right() + 6.0,
+                            rail_cy,
+                            10.0,
+                            500.0,
+                            chrome::text(time_alpha),
+                        );
+                    });
+                }
+            } else {
                 let compact = matches!(plan.mode, Mode::Mini | Mode::Album | Mode::Lyrics);
                 let ls = if plan.mode == Mode::Lyrics { m.ui_scale } else { 1.0 };
                 let ws = if plan.mode == Mode::Window { m.ui_scale } else { ls };
@@ -179,13 +294,6 @@ pub(super) fn paint_playbar_and_scrollbar(
                 } else {
                     0.54
                 } * bar_alpha;
-                let pos_sec = (plan.position_ms.max(0.0) / 1000.0).floor() as i64;
-                let rem_ms = (plan.duration_ms - plan.position_ms).max(0.0);
-                let rem_sec = (rem_ms / 1000.0).floor() as i64;
-                thread_local! {
-                    static TIME_CACHE: std::cell::RefCell<((i64, i64), String, String)> =
-                        const { std::cell::RefCell::new(((-1, -1), String::new(), String::new())) };
-                }
                 TIME_CACHE.with(|cell| {
                     let mut cache = cell.borrow_mut();
                     if cache.0 != (pos_sec, rem_sec) {
@@ -280,9 +388,21 @@ pub(super) fn paint_transport(
     let play = plan.chrome.play;
     let (pcx, pcy) = play.centre();
     let play_feedback = feedback(Hot::Play);
+    if plan.island.is_some() {
+        crate::player::ui_v2::more_menu::paint_liquid_bubble_shell(
+            window,
+            play,
+            play_feedback,
+            false,
+            false,
+            light_panel,
+            plan.display.accent_hex,
+            btn_alpha,
+        );
+    }
     paint_btn_lens_alpha(window, plan, Hot::Play, btn_alpha);
     let (play_base_d, play_scale) = if plan.island.is_some() {
-        (22.0, 1.0)
+        (20.0, 1.0)
     } else {
         match plan.mode {
             Mode::Mini => (28.0, 1.0),
@@ -320,7 +440,7 @@ pub(super) fn paint_transport(
     );
 
     let (skip_base_d, skip_scale) = if plan.island.is_some() {
-        (18.0, 1.0)
+        (16.5, 1.0)
     } else {
         match plan.mode {
             Mode::Mini => (22.0, 1.0),
@@ -345,6 +465,18 @@ pub(super) fn paint_transport(
         (Hot::Next, plan.chrome.next, Icon::Next),
     ] {
         let fb = feedback(hot);
+        if plan.island.is_some() {
+            crate::player::ui_v2::more_menu::paint_liquid_bubble_shell(
+                window,
+                rect,
+                fb,
+                false,
+                false,
+                light_panel,
+                plan.display.accent_hex,
+                btn_alpha,
+            );
+        }
         paint_btn_lens_alpha(window, plan, hot, btn_alpha);
         let (x, y) = rect.centre();
         icons::paint_elastic_scaled(
@@ -370,7 +502,7 @@ pub(super) fn paint_transport(
 
     let more = plan.chrome.more;
     let (aux_base_d, aux_scale) = if plan.island.is_some() {
-        (18.0, 1.0)
+        (16.5, 1.0)
     } else if plan.mode == Mode::Mini {
         (21.0, 1.0)
     } else if plan.mode == Mode::Lyrics {
@@ -392,6 +524,18 @@ pub(super) fn paint_transport(
     if more.w > 0.0 && more.h > 0.0 {
         let (mx, my) = more.centre();
         let more_feedback = feedback(Hot::More);
+        if plan.island.is_some() {
+            crate::player::ui_v2::more_menu::paint_liquid_bubble_shell(
+                window,
+                more,
+                more_feedback,
+                plan.more_dock_expand > 0.3,
+                false,
+                light_panel,
+                plan.display.accent_hex,
+                btn_alpha,
+            );
+        }
         paint_btn_lens_alpha(window, plan, Hot::More, btn_alpha);
         let more_col = if plan.more_dock_expand > 0.3 {
             chrome::accent_rgb(plan.display.accent_hex, (0.90 + 0.10 * more_feedback.hover) * btn_alpha)
@@ -418,6 +562,18 @@ pub(super) fn paint_transport(
         let volume = plan.chrome.volume;
         let (vx, vy) = volume.centre();
         let volume_feedback = feedback(Hot::Volume);
+        if plan.island.is_some() {
+            crate::player::ui_v2::more_menu::paint_liquid_bubble_shell(
+                window,
+                volume,
+                volume_feedback,
+                false,
+                false,
+                light_panel,
+                plan.display.accent_hex,
+                btn_alpha,
+            );
+        }
         paint_btn_lens_alpha(window, plan, Hot::Volume, btn_alpha);
         icons::paint_elastic_scaled(
             window,
@@ -443,6 +599,18 @@ pub(super) fn paint_transport(
                 Feedback::default()
             };
             if plan.has_translation {
+                if plan.island.is_some() {
+                    crate::player::ui_v2::more_menu::paint_liquid_bubble_shell(
+                        window,
+                        trans_btn,
+                        tf,
+                        plan.translation,
+                        false,
+                        light_panel,
+                        plan.display.accent_hex,
+                        btn_alpha,
+                    );
+                }
                 paint_btn_lens_alpha(window, plan, Hot::TranslateToggle, btn_alpha);
             }
             let icon_color = if !plan.has_translation {

@@ -293,7 +293,13 @@ impl PlayerView {
                     } else {
                         82.0
                     };
-                    if next_pos.1 > vp_h - wake_band {
+                    let over_wide_controls = cur_mode == Some(Mode::Window)
+                        && this.chrome.progress.w > 1.0
+                        && next_pos.0 >= this.chrome.progress.x - 40.0
+                        && next_pos.0 <= this.chrome.progress.right() + 48.0
+                        && next_pos.1 >= this.chrome.progress.y - 26.0
+                        && next_pos.1 <= this.chrome.play.bottom() + 26.0;
+                    if next_pos.1 > vp_h - wake_band || over_wide_controls {
                         this.chrome_wake_ms = now;
                     }
                 }

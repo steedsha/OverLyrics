@@ -121,6 +121,7 @@ impl PlayerView {
             }
         }
         self.children.desktop_rows_cache = std::sync::Arc::new(self.rows.clone());
+        self.children.desktop_candidates_next_ms = 0.0;
         self.trans.rows_rev = self.trans.rows_rev.wrapping_add(1);
         self.shaper.clear();
     }
@@ -272,7 +273,14 @@ impl PlayerView {
             if enabled || self.trans.worker.is_some() {
                 if let Some(doc) = self.doc.as_ref() {
                     let config = self.settings.config.clone();
-                    let worker = self.trans.worker.get_or_insert_with(TranslationWorker::new);
+                    let cache_dir = self
+                        .live
+                        .as_ref()
+                        .map(|l| l.paths.translations_cache_dir());
+                    let worker = self
+                        .trans
+                        .worker
+                        .get_or_insert_with(|| TranslationWorker::new_with_cache_dir(cache_dir));
                     worker.request(generation, identity.clone(), preference_key, doc.clone(), config);
                 }
             }
@@ -306,6 +314,56 @@ impl PlayerView {
             self.trans.translated_rows.extend(applied);
             self.refresh_translated_rows();
             self.trans.last_fast_key = live_cfg_rev.map(|rev| (rev, generation, self.trans.rows_rev));
+        }
+    }
+
+    /// Clears persisted & in-memory smart translations for the active lyric version.
+    /// If smart translation is currently enabled, immediately re-requests a fresh copy;
+    /// if disabled, leaves it cleared.
+    pub(in crate::player::view) fn clear_smart_translation_current(&mut self) {
+        let list = self.candidates_for(PickerKind::Lyrics);
+        if let Some(entry) = list.iter().find(|e| e.selected) {
+            if entry.has_translation {
+                self.show_toast("当前词源已自带原生翻译");
+                return;
+            }
+        }
+        let pref_key = self.translation_preference_key();
+        if pref_key.is_empty() {
+            return;
+        }
+        let target = self
+            .settings
+            .config
+            .pointer("/lyrics/translateTarget")
+            .and_then(Value::as_str)
+            .unwrap_or("zh-CHS")
+            .to_string();
+        if let Some(live) = self.live.as_ref() {
+            translation::delete_disk_cache_for(
+                &live.paths.translations_cache_dir(),
+                &pref_key,
+                &target,
+            );
+        }
+        if let Some(worker) = self.trans.worker.as_ref() {
+            worker.clear_preference(&pref_key, &target);
+        }
+        let patches = std::mem::take(&mut self.trans.translated_rows);
+        if let Some(doc) = self.doc.as_mut() {
+            if remove_generated(doc, &patches) {
+                self.refresh_translated_rows();
+            }
+        }
+        self.trans.signature = None;
+        self.trans.last_fast_key = None;
+        self.trans.last_error_toast_gen = None;
+        let enabled = translation::translation_enabled(&self.settings.config, &pref_key);
+        self.sync_smart_translation();
+        if enabled {
+            self.show_toast("已清除当前译文，正在重新翻译…");
+        } else {
+            self.show_toast("已清除当前翻译缓存");
         }
     }
 }

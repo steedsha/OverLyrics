@@ -26,6 +26,7 @@ type ArtworkJob = (
 struct HdCoverState {
     job: Option<(u64, oly_engine::hd_cover::CoverTrackInput, u32, Option<[u8; 8 * 8 * 3]>, bool)>,
     clear_memory: bool,
+    trim_expired: bool,
     stop: bool,
 }
 
@@ -183,20 +184,26 @@ impl ArtworkWorker {
                     #[cfg(windows)]
                     let raw_transport = oly_platform_win::http::NativeHttp;
                     loop {
-                        let (job, clear) = {
+                        let (job, clear, trim_expired) = {
                             let (lock, wake) = &*st;
                             let mut s = lock.lock().unwrap_or_else(|e| e.into_inner());
-                            while !s.stop && s.job.is_none() && !s.clear_memory {
+                            while !s.stop && s.job.is_none() && !s.clear_memory && !s.trim_expired {
                                 s = wake.wait(s).unwrap_or_else(|e| e.into_inner());
                             }
                             if s.stop {
                                 return;
                             }
                             let clear = std::mem::take(&mut s.clear_memory);
-                            (s.job.take(), clear)
+                            let trim_expired = std::mem::take(&mut s.trim_expired);
+                            (s.job.take(), clear, trim_expired)
                         };
                         if clear {
                             resolver.clear_memory();
+                        } else if trim_expired {
+                            let now_ms = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map_or(0, |d| d.as_millis() as u64);
+                            resolver.prune_expired(now_ms);
                         }
                         let Some((generation, track, smtc_min_dim, smtc_thumb, allow_clear_on_miss)) = job else {
                             continue;
@@ -514,6 +521,14 @@ impl ArtworkWorker {
             let mut s = lock.lock().unwrap_or_else(|e| e.into_inner());
             s.job = None;
             s.clear_memory = true;
+            wake.notify_one();
+        }
+    }
+    pub fn trim_expired(&self) {
+        if let Some(hd) = &self.hd_pending {
+            let (lock, wake) = &**hd;
+            let mut s = lock.lock().unwrap_or_else(|e| e.into_inner());
+            s.trim_expired = true;
             wake.notify_one();
         }
     }

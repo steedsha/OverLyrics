@@ -51,6 +51,7 @@ impl PlayerView {
                     has_translation: false,
                     language_mismatch: false,
                     smart_translation: false,
+                    ai_translated: false,
                     smart_translation_key: String::new(),
                     path: PathBuf::new(),
                     source: "media-auto".into(),
@@ -72,6 +73,7 @@ impl PlayerView {
                         has_translation: false,
                         language_mismatch: false,
                         smart_translation: false,
+                        ai_translated: false,
                         smart_translation_key: String::new(),
                         path: PathBuf::new(),
                         source: "media-pin".into(),
@@ -169,6 +171,9 @@ impl PlayerView {
                             has_translation: entry.has_translation,
                             language_mismatch: false,
                             smart_translation: false,
+                            ai_translated: selected
+                                && !entry.has_translation
+                                && !self.trans.translated_rows.is_empty(),
                             smart_translation_key: String::new(),
                             path: PathBuf::new(),
                             source: "custom".into(),
@@ -193,6 +198,9 @@ impl PlayerView {
                                 has_translation: m.has_translation,
                                 language_mismatch: false,
                                 smart_translation: false,
+                                ai_translated: selected
+                                    && !m.has_translation
+                                    && !self.trans.translated_rows.is_empty(),
                                 smart_translation_key: String::new(),
                                 path: m.path,
                                 source: "custom".into(),
@@ -234,6 +242,9 @@ impl PlayerView {
                     has_translation: r.has_translation,
                     language_mismatch: r.language_mismatch,
                     smart_translation,
+                    ai_translated: r.selected
+                        && !r.has_translation
+                        && !self.trans.translated_rows.is_empty(),
                     smart_translation_key,
                     path: PathBuf::new(),
                     source: r.source,
@@ -289,6 +300,7 @@ impl PlayerView {
                     has_translation: true,
                     language_mismatch: false,
                     smart_translation: false,
+                    ai_translated: false,
                     smart_translation_key: String::new(),
                     selected: p == *path,
                     path: p,
@@ -323,6 +335,7 @@ impl PlayerView {
                 has_translation: r.has_translation,
                 language_mismatch: r.language_mismatch,
                 smart_translation: false,
+                ai_translated: false,
                 smart_translation_key: String::new(),
                 path: PathBuf::new(),
                 source: r.source,
@@ -436,6 +449,7 @@ impl PlayerView {
                     self.settings.open = false;
                     self.settings.close_choice();
                     self.close_volume_panel();
+                    self.more_dock_page = crate::player::ui_v2::more_menu::MoreDockPage::Lyrics;
                     self.tool.set_more_open(true);
                     self.picker_open = true;
                 }

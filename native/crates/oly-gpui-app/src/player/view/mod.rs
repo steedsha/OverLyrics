@@ -73,7 +73,7 @@ mod types;
 mod windows;
 
 pub(super) use frame_paint::*;
-use state::{ManualSearchState, MotionSurfaceState, QaState, TranslationSyncState, VolumeSyncState, WallpaperRuntimeState};
+use state::{ManualSearchState, MotionSurfaceState, PresenceState, QaState, TranslationSyncState, VolumeSyncState, WallpaperRuntimeState};
 pub use types::*;
 
 pub(super) fn effective_mode_for(wp_active: bool, tool_mode: Option<Mode>) -> Mode {
@@ -132,6 +132,7 @@ pub struct PlayerView {
     children: ChildWindows,
     main_hwnd: Option<isize>,
     aspect_resize_lock: Option<(Mode, u32)>,
+    window_min_track_lock: Option<u32>,
     pending_lyrics_size_save: Option<((f32, f32), f64)>,
     pending_lyrics_size_reset: bool,
     window_shadow: oly_ui::window_shadow::WindowShadow,
@@ -139,6 +140,7 @@ pub struct PlayerView {
     last_local_scan_version: u64,
     pending_import_rx: Option<std::sync::mpsc::Receiver<Option<PathBuf>>>,
     pending_folder_rx: Option<std::sync::mpsc::Receiver<Option<PathBuf>>>,
+    pending_data_dir_rx: Option<std::sync::mpsc::Receiver<Option<PathBuf>>>,
     pending_apple_login_rx: Option<std::sync::mpsc::Receiver<Result<(String, String), String>>>,
     native_background: Option<bool>,
     doc_auto_picked: bool,
@@ -154,6 +156,7 @@ pub struct PlayerView {
     cover: Option<Cover>,
     cover_surface: Option<CustomSurfaceHandle>,
     prev_cover_surface: Option<CustomSurfaceHandle>,
+    about_icon_surface: Option<CustomSurfaceHandle>,
     cover_size: (u32, u32),
     motion_surface: Option<CustomSurfaceHandle>,
     motion_size: (u32, u32),
@@ -162,6 +165,8 @@ pub struct PlayerView {
     amll_hidden_since_ms: Option<f64>,
     amll_release_timer_pending: bool,
     fusion_release_timer_pending: bool,
+    memory_lifecycle: oly_core::MemoryLifecycle,
+    memory_timer_pending: bool,
     last_phys_size: (u32, u32),
     last_resize_ms: f64,
     pending_resize_settle: bool,
@@ -237,9 +242,11 @@ pub struct PlayerView {
     wide_size:Option<(f32,f32)>,
     last_window_bounds:Option<WindowBounds>,
     mode_transition:Option<super::transition::ModeTransition>,
+    active_compact_morph: Option<CompactMorph>,
     geometry_memory:super::transition::WindowGeometryMemory,
     vol_sync: VolumeSyncState,
     motion_art: MotionSurfaceState,
+    presence: PresenceState,
     cover_accent_hex: Option<u32>,
     island_wake_ms: f64,
     island_drop: f32,
@@ -255,11 +262,11 @@ pub struct PlayerView {
     cover_vis_spring: oly_core::scroll::Spring,
     fusion_mix_spring: oly_core::scroll::Spring,
     extended_mix_spring: oly_core::scroll::Spring,
+    lyrics_fusion_morph: oly_core::scroll::Spring,
     portrait_morph: oly_core::scroll::Spring,
     portrait_target: f64,
     portrait_drag: Option<PortraitDrag>,
     cover_swipe_spring: oly_core::scroll::Spring,
-    fusion_enter_alpha: f32,
     fonts: fonts::Registration,
     doc: Option<LyricDoc>,
     doc_provider:String,
@@ -437,7 +444,7 @@ impl PlayerView {
         } else {
             oly_ui::win32_window::hwnd_from_window(window)
         };
-        let mut this = Self {settings_host:None,children,main_hwnd,aspect_resize_lock:None,pending_lyrics_size_save:None,pending_lyrics_size_reset:false,window_shadow:oly_ui::window_shadow::WindowShadow::new(),wp:WallpaperRuntimeState::default(),last_local_scan_version:0,pending_import_rx:None,pending_folder_rx:None,pending_apple_login_rx:None,native_background:None,doc_auto_picked:false,auto_pick_persisted:false,trans:TranslationSyncState::default(),pending_desktop_cfg_save:None,pressed_candidate:None,
+        let mut this = Self {settings_host:None,children,main_hwnd,aspect_resize_lock:None,window_min_track_lock:None,pending_lyrics_size_save:None,pending_lyrics_size_reset:false,window_shadow:oly_ui::window_shadow::WindowShadow::new(),wp:WallpaperRuntimeState::default(),last_local_scan_version:0,pending_import_rx:None,pending_folder_rx:None,pending_data_dir_rx:None,pending_apple_login_rx:None,native_background:None,doc_auto_picked:false,auto_pick_persisted:false,trans:TranslationSyncState::default(),pending_desktop_cfg_save:None,pressed_candidate:None,
             cfg,
             focus: cx.focus_handle(),
             scene: None,
@@ -447,6 +454,7 @@ impl PlayerView {
             cover: None,
             cover_surface: None,
             prev_cover_surface: None,
+            about_icon_surface: None,
             cover_size: (0, 0),
             motion_surface: None,
             motion_size: (0, 0),
@@ -455,6 +463,8 @@ impl PlayerView {
             amll_hidden_since_ms: None,
             amll_release_timer_pending: false,
             fusion_release_timer_pending: false,
+            memory_lifecycle: oly_core::MemoryLifecycle::new(),
+            memory_timer_pending: false,
             last_phys_size: (0, 0),
             last_resize_ms: -10_000.0,
             pending_resize_settle: false,
@@ -465,9 +475,11 @@ impl PlayerView {
             display: Display::default(),
             settings:Settings::default(),
             sync,pending_mode:None,active_switch_rubber:None,switch_rubbers:Vec::new(),segmented_drag:None,source_reorder_drag:None,pre_fullscreen_mode:2,last_fullscreen:false,always_on_top:false,applied_always_on_top:None,window_controls_alpha:0.0,mode_bar_open:false,mode_bar_expand:0.0,more_dock_page:super::ui_v2::more_menu::MoreDockPage::Root,more_dock_expand:0.0,more_dock_width_spring:{let mut s=oly_core::scroll::Spring::new(0.0);s.update_params(oly_core::scroll::SpringParams::new(280.0,33.5));s},more_dock_scroll_x:{let mut s=oly_core::scroll::Spring::new(0.0);s.update_params(oly_core::scroll::SpringParams::new(240.0,26.0));s},more_dock_max_scroll_x:0.0,more_dock_rect:None,more_dock_strip_rect:None,more_dock_strip_drag:None,cover_bar_open:false,cover_bar_anchor:(0.0,0.0),cover_bar_rect:None,cover_pill_alpha:0.0,last_cover_rect:Box4::default(),portrait_header_wake_ms:-10_000.0,portrait_fusion_header_alpha:0.0,portrait_header_hide_pending:false,pending_minimize:false,pending_quit:false,quitting:false,picker_scroll_spring:{let mut s=oly_core::scroll::Spring::new(0.0);s.update_params(oly_core::scroll::SpringParams::new(220.0,26.0));s},picker_capacity:4,picker_kind:PickerKind::Lyrics,picker_locked:false,cover_hover_enter_ms:None,last_cover_sub_rect:None,hover_seek_enter_ms:None,hover_seek_preview_ms:None,fps_window_start_ms:0.0,fps_window_frames:0,fps_display:0,manual_search:ManualSearchState::default(),chrome_wake_ms:0.,cursor_idle_ms:0.,cursor_hide_pending:false,slider_last_click:None,slider_fine_anchor:None,toast:None,toast_alpha:0.0,tooltip_hover:None,tooltip_last:None,tooltip_alpha:0.0,tooltip_wake_pending:false,browse_idle_ms:0.,lyrics_user_hidden:false,lyrics_auto_hidden:start_idle,lyrics_user_force_shown:false,lyrics_center:{let mut s=oly_core::scroll::Spring::new(if start_idle {1.0} else {0.0});s.update_params(oly_core::scroll::SpringParams::new(140.0,22.0));s},lyrics_reveal_alpha:if start_idle {0.0} else {1.0},staged_mode:None,wide_size:None,last_window_bounds:None,
-            mode_transition:None,geometry_memory:Default::default(),
+            mode_transition:None,active_compact_morph:None,geometry_memory:Default::default(),
             vol_sync:VolumeSyncState::default(),
-            motion_art:MotionSurfaceState::default(),cover_accent_hex:None,island_wake_ms:-10_000.0,island_drop:0.0,cover_gone_at_ms:None,compact_chrome_alpha:1.0,window_chrome_alpha:1.0,window_chrome_hide_pending:false,window_meta_glide:0.0,window_meta_hide_since:None,window_meta_wake_since:None,album_meta_alpha:1.0,
+            motion_art:MotionSurfaceState::default(),
+            presence: PresenceState::new(start_idle),
+            cover_accent_hex:None,island_wake_ms:-10_000.0,island_drop:0.0,cover_gone_at_ms:None,compact_chrome_alpha:1.0,window_chrome_alpha:1.0,window_chrome_hide_pending:false,window_meta_glide:0.0,window_meta_hide_since:None,window_meta_wake_since:None,album_meta_alpha:1.0,
             cover_scale_spring: {
                 let mut s = oly_core::scroll::Spring::new(1.0);
                 s.update_params(oly_core::scroll::SpringParams::new(260.0, 24.0));
@@ -488,6 +500,11 @@ impl PlayerView {
                 s.update_params(oly_core::scroll::SpringParams::new(72.0, 17.0));
                 s
             },
+            lyrics_fusion_morph: {
+                let mut s = oly_core::scroll::Spring::new(if start_idle { 0.0 } else { 1.0 });
+                s.update_params(oly_core::scroll::SpringParams::new(160.0, 24.0));
+                s
+            },
             portrait_morph: {
                 let mut s = oly_core::scroll::Spring::new(1.0);
                 s.update_params(oly_core::scroll::SpringParams::new(220.0, 26.0));
@@ -500,7 +517,6 @@ impl PlayerView {
                 s.update_params(oly_core::scroll::SpringParams::new(320.0, 28.0));
                 s
             },
-            fusion_enter_alpha: 1.0,
             fonts: registration,
             doc: None,
             doc_provider:String::new(),doc_identity:None,
@@ -800,8 +816,40 @@ impl PlayerView {
             }
         });
         cx.observe_window_activation(window,|view,w,cx|{
-            if view.settings_host.is_some() && !w.is_window_active(){view.settings.close_choice();view.settings.open=false;cx.notify();}
+            if w.is_window_active() {
+                return;
+            }
+            let should_dismiss = view.settings_host.as_ref().is_some_and(|h| {
+                if h.side.is_none() || view.settings.modal.is_some() {
+                    return false;
+                }
+                let parent_busy = h.parent.upgrade().is_some_and(|p| {
+                    let pv = p.read(cx);
+                    pv.pending_folder_rx.is_some()
+                        || pv.pending_data_dir_rx.is_some()
+                        || pv.pending_apple_login_rx.is_some()
+                        || pv.pending_import_rx.is_some()
+                });
+                !parent_busy
+            });
+            if should_dismiss {
+                view.settings.close_choice();
+                view.settings.open = false;
+                cx.notify();
+            }
         }).detach();
+        if !this.cfg.settings_only {
+            if let Some(notice) = oly_core::paths::AppPaths::global().fallback_notice() {
+                this.show_toast(notice);
+            }
+            cx.observe_window_visibility(window, |view, visibility, w, cx| {
+                view.step_memory_lifecycle(w, cx);
+                if visibility.is_visible() {
+                    cx.notify();
+                }
+            })
+            .detach();
+        }
         this
     }
 
@@ -949,6 +997,11 @@ impl PlayerView {
                 else { doc.lines.last().and_then(|l| l.end).unwrap_or(180_000) as f64 };
             self.position_ms = self.rows.first().map(|r| r.start_ms.max(0.0)).unwrap_or(0.0);
         }
+        self.presence.pending_idle_lyrics_clear = false;
+        if !replay && self.frames > 1 && self.cfg.capture_rgba.is_none() {
+            // Smoothly fade in arriving or newly switched lyrics across both Wide and Portrait modes.
+            self.lyrics_reveal_alpha = 0.0;
+        }
         self.lyrics_auto_hidden = doc.instrumental;
         self.doc = Some(doc);
     }
@@ -1053,7 +1106,7 @@ impl PlayerView {
             && self.display.immersion_background
             && self.display.immersion_compact
             && self.display.uses_fusion()
-            && self.has_any_cover()
+            && self.has_active_cover()
     }
 
     /// Returns the currently active main lyric text for the subtle 1-line peek strip in
@@ -1119,9 +1172,9 @@ impl PlayerView {
             })
             .unwrap_or((w, h));
         let mut display_for_layout = self.display;
-        if mode == Mode::Window && display_for_layout.uses_fusion() && !self.has_any_cover() {
-            // When idle / no artwork is loaded, keep the Classic square layout so
-            // the default note-card placeholder stays visible instead of a blank screen.
+        if mode == Mode::Window && display_for_layout.uses_fusion() && !self.has_active_cover() {
+            // When idle / fading out / no artwork is loaded, target the Classic square layout so
+            // `fusion_mix_spring` glides smoothly back to the note-card placeholder.
             display_for_layout.cover_layout = model::CoverLayout::Classic;
         }
         let mut m = model::metrics(w, h, screen, window.is_fullscreen(), &display_for_layout);

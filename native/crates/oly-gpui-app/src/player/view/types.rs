@@ -439,6 +439,7 @@ pub(in crate::player) struct PickerEntry {
     pub(in crate::player) has_translation: bool,
     pub(in crate::player) language_mismatch: bool,
     pub(in crate::player) smart_translation: bool,
+    pub(in crate::player) ai_translated: bool,
     pub(in crate::player) smart_translation_key: String,
     pub(in crate::player) path: PathBuf,
     pub(in crate::player) source: String,
@@ -452,11 +453,208 @@ pub(super) fn album_return_rect() -> Box4 {
     Box4::new(10.0, 10.0, 22.0, 22.0)
 }
 
+/// Active compact shared-element morph state (`Mini <-> Lyrics`, `Mini <-> Album`, `Album <-> Lyrics`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct CompactMorph {
+    pub(super) from: crate::player::transition::WindowShape,
+    pub(super) to: crate::player::transition::WindowShape,
+    /// Linear transition progress `0.0..=1.0`.
+    pub(super) p: f32,
+    /// Quintic-eased transition progress `0.0..=1.0`.
+    pub(super) t: f32,
+    /// `portrait_morph` (`0.0 = Record`, `1.0 = Lyrics`) captured when leaving `Mode::Lyrics`.
+    pub(super) start_portrait_morph: f32,
+}
+
+impl CompactMorph {
+    /// Canonical `0.0 = Mini, 1.0 = Lyrics` blend factor when morphing between Mini and Lyrics.
+    pub(super) fn mini_lyrics_t(self) -> Option<f32> {
+        use crate::player::transition::WindowShape;
+        match (self.from, self.to) {
+            (WindowShape::Mini, WindowShape::Lyrics) => Some(self.t),
+            (WindowShape::Lyrics, WindowShape::Mini) => Some(1.0 - self.t),
+            _ => None,
+        }
+    }
+
+    /// Canonical `0.0 = Mini, 1.0 = Album` blend factor when morphing between Mini and Album.
+    pub(super) fn mini_album_t(self) -> Option<f32> {
+        use crate::player::transition::WindowShape;
+        match (self.from, self.to) {
+            (WindowShape::Mini, WindowShape::Album) => Some(self.t),
+            (WindowShape::Album, WindowShape::Mini) => Some(1.0 - self.t),
+            _ => None,
+        }
+    }
+
+    /// Canonical `0.0 = Album, 1.0 = Lyrics` blend factor when morphing between Album and Lyrics.
+    pub(super) fn album_lyrics_t(self) -> Option<f32> {
+        use crate::player::transition::WindowShape;
+        match (self.from, self.to) {
+            (WindowShape::Album, WindowShape::Lyrics) => Some(self.t),
+            (WindowShape::Lyrics, WindowShape::Album) => Some(1.0 - self.t),
+            _ => None,
+        }
+    }
+}
+
+/// Shared title/artist geometry for compact modes (`Mini`, `Lyrics Classic`, `Lyrics Fusion`, `Portrait Record`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct CompactMetaPose {
+    pub(super) x: f32,
+    pub(super) title_y: f32,
+    pub(super) artist_y: f32,
+    pub(super) title_w: f32,
+    pub(super) artist_w: f32,
+    pub(super) title_base_size: f32,
+    pub(super) title_scale: f32,
+    pub(super) artist_base_size: f32,
+    pub(super) artist_scale: f32,
+    pub(super) title_weight: f32,
+    pub(super) artist_opacity: f32,
+    pub(super) shadow_mix: f32,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn compute_compact_meta_pose(
+    mode: Mode,
+    win_w: f32,
+    win_h: f32,
+    display: &Display,
+    lyrics_fusion_morph: f32,
+    portrait_morph: f32,
+    window_controls_alpha: f32,
+    artist_empty: bool,
+    compact_morph: Option<CompactMorph>,
+) -> CompactMetaPose {
+    let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    let s = (win_w / 380.0).clamp(0.84, 1.47);
+    let lf = lyrics_fusion_morph.clamp(0.0, 1.0);
+    let pm = if let Some(cm) = compact_morph {
+        if cm.mini_lyrics_t().is_some() {
+            cm.start_portrait_morph.clamp(0.0, 1.0)
+        } else {
+            portrait_morph.clamp(0.0, 1.0)
+        }
+    } else {
+        portrait_morph.clamp(0.0, 1.0)
+    };
+
+    // Mini endpoint (fixed 1.0 scale, 56x56 cover at (16, 16)).
+    let mini_x = 16.0 + 56.0 + 13.0;
+    let mini_ty = 22.0 + if artist_empty { 11.0 } else { 0.0 };
+    let mini_ay = 22.0 + 28.0;
+    let mini_w = (win_w - mini_x - 16.0).max(60.0);
+
+    // Lyrics Classic endpoint (lf = 0, pm = 1).
+    let lyr_c_art = (56.0 * s).round();
+    let lyr_c_x = 16.0 * s + lyr_c_art + 13.0 * s;
+    let lyr_c_ty = 22.0 * s + if artist_empty { 11.0 * s } else { 0.0 };
+    let lyr_c_ay = 22.0 * s + 28.0 * s;
+    let lyr_c_w = (win_w - lyr_c_x - 16.0 * s).max(60.0);
+    let lyr_c_ts = 19.0 * s;
+    let lyr_c_as = 13.5 * s;
+
+    // Lyrics Fusion endpoint (lf = 1, pm = 1).
+    let pad_x = (20.0 * s).round();
+    let lyr_f_x = pad_x;
+    let lyr_f_ty = (14.0 * s).round();
+    let lyr_f_ay = lyr_f_ty + 23.0 * s;
+    let lyr_f_aw = (win_w - pad_x * 2.0).max(60.0);
+    let lyr_f_tw = (lyr_f_aw - 106.0 * window_controls_alpha * pm).max(60.0);
+    let lyr_f_ts = 17.5 * s;
+    let lyr_f_as = 12.5 * s;
+
+    // Blended Lyrics endpoint (lf = 0..1).
+    let lyr_x = lerp(lyr_c_x, lyr_f_x, lf);
+    let lyr_ty = lerp(lyr_c_ty, lyr_f_ty, lf);
+    let lyr_ay = lerp(lyr_c_ay, lyr_f_ay, lf);
+    let lyr_tw = lerp(lyr_c_w, lyr_f_tw, lf);
+    let lyr_aw = lerp(lyr_c_w, lyr_f_aw, lf);
+    let lyr_ts = lerp(lyr_c_ts, lyr_f_ts, lf);
+    let lyr_as = lerp(lyr_c_as, lyr_f_as, lf);
+    let lyr_aop = lerp(0.60, 0.78, lf);
+
+    // Portrait Record endpoint (pm = 0).
+    let m_rec = model::compact_lyrics_record_metrics(win_w, win_h, display);
+    let rec_x = m_rec.wide_left;
+    let rec_ty = m_rec.cover_meta_top;
+    let rec_ay = rec_ty + 28.0 * s;
+    let rec_w = (m_rec.column - render::PORTRAIT_RECORD_META_AUX_RESERVE * s).max(60.0);
+    let rec_ts = 20.5 * s;
+    let rec_as = 13.5 * s;
+
+    // Blended Portrait (Record <-> Lyrics) endpoint.
+    let port_x = lerp(rec_x, lyr_x, pm);
+    let port_ty = lerp(rec_ty, lyr_ty, pm);
+    let port_ay = lerp(rec_ay, lyr_ay, pm);
+    let port_tw = lerp(rec_w, lyr_tw, pm);
+    let port_aw = lerp(rec_w, lyr_aw, pm);
+    let port_ts = lerp(rec_ts, lyr_ts, pm);
+    let port_as = lerp(rec_as, lyr_as, pm);
+    let port_aop = lerp(0.62, lyr_aop, pm);
+
+    let (x, ty, ay, tw, aw, ts, asz, aop, shadow_mix, in_motion, base_ts, base_as) =
+        if let Some(lt) = compact_morph.and_then(CompactMorph::mini_lyrics_t) {
+            let x = lerp(mini_x, port_x, lt);
+            let ty = lerp(mini_ty, port_ty, lt);
+            let ay = lerp(mini_ay, port_ay, lt);
+            let tw = lerp(mini_w, port_tw, lt);
+            let aw = lerp(mini_w, port_aw, lt);
+            let ts = lerp(19.0, port_ts, lt);
+            let asz = lerp(13.5, port_as, lt);
+            let aop = lerp(0.60, port_aop, lt);
+            let sh = lf * pm * lt;
+            (x, ty, ay, tw, aw, ts, asz, aop, sh, lt > 0.002 && lt < 0.998, 19.0, 13.5)
+        } else if mode == Mode::Mini {
+            (mini_x, mini_ty, mini_ay, mini_w, mini_w, 19.0, 13.5, 0.60, 0.0, false, 19.0, 13.5)
+        } else {
+            let moving = (pm > 0.005 && pm < 0.995) || (lf > 0.005 && lf < 0.995);
+            let b_ts = if pm < 0.995 { rec_ts } else { lyr_c_ts };
+            let b_as = if pm < 0.995 { rec_as } else { lyr_c_as };
+            (port_x, port_ty, port_ay, port_tw, port_aw, port_ts, port_as, port_aop, lf * pm, moving, b_ts, b_as)
+        };
+
+    let (title_base_size, title_scale) = if in_motion {
+        (base_ts, (ts / base_ts.max(1.0)).clamp(0.5, 2.0))
+    } else {
+        (ts, 1.0)
+    };
+    let (artist_base_size, artist_scale) = if in_motion {
+        (base_as, (asz / base_as.max(1.0)).clamp(0.5, 2.0))
+    } else {
+        (asz, 1.0)
+    };
+    let title_weight = if shadow_mix > 0.5 { 680.0 } else { 650.0 };
+    CompactMetaPose {
+        x,
+        title_y: ty,
+        artist_y: ay,
+        title_w: tw,
+        artist_w: aw,
+        title_base_size,
+        title_scale,
+        artist_base_size,
+        artist_scale,
+        title_weight,
+        artist_opacity: aop,
+        shadow_mix,
+    }
+}
+
 pub(super) struct Plan {
     pub(super) settings_only: bool,
     pub(super) immersion: bool,
+    pub(super) immersion_alpha: f32,
+    pub(super) cover_presence: f32,
     pub(super) fusion_mix: f32,
     pub(super) lyrics_fusion: bool,
+    pub(super) lyrics_fusion_morph: f32,
+    pub(super) compact_morph: Option<CompactMorph>,
+    pub(super) prev_track_title: String,
+    pub(super) prev_track_artist: String,
+    pub(super) meta_fade: f32,
+    pub(super) display_progress_frac: f32,
     pub(super) metrics: Metrics,
     pub(super) chrome: Chrome,
     pub(super) bg: Option<CustomSurfaceHandle>,

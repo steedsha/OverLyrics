@@ -515,7 +515,13 @@ fn split_artist_list(s: &str) -> Vec<String> {
 
 /// `compareTrack` — weighted 30-point score with missing-component stretching.
 pub fn compare_track(track: &Track, cand: &Candidate) -> TrackScore {
-    let title = compare_name(Some(&track.title), Some(&cand.title));
+    let mut title = compare_name(Some(&track.title), Some(&cand.title));
+    for alt in cand.alt_titles() {
+        let alt_match = compare_name(Some(&track.title), Some(alt));
+        if score_of(alt_match.as_deref()) > score_of(title.as_deref()) {
+            title = alt_match;
+        }
+    }
     let artist = compare_artist(
         track.artist_list().as_deref(),
         cand.artist_list().as_deref(),

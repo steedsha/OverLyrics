@@ -7,7 +7,7 @@
 
 #![allow(unsafe_code)]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -108,9 +108,8 @@ fn dpapi_unprotect(cipher: &[u8]) -> Result<Vec<u8>, String> {
     Ok(cipher.to_vec())
 }
 
-/// Saves encrypted Apple Music credentials atomically to `%APPDATA%\OverLyrics\apple_music_auth.bin`.
-pub fn save_credentials(creds: &AppleMusicCredentials) -> Result<(), String> {
-    let path = credentials_path().ok_or_else(|| "无法定位应用数据目录".to_string())?;
+/// Saves encrypted Apple Music credentials atomically to `path`.
+pub fn save_credentials_at(path: &Path, creds: &AppleMusicCredentials) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {e}"))?;
     }
@@ -118,17 +117,22 @@ pub fn save_credentials(creds: &AppleMusicCredentials) -> Result<(), String> {
     let cipher = dpapi_protect(&plain)?;
     let tmp = path.with_extension("bin.tmp");
     std::fs::write(&tmp, &cipher).map_err(|e| format!("写入凭证失败: {e}"))?;
-    std::fs::rename(&tmp, &path).map_err(|e| {
+    std::fs::rename(&tmp, path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         format!("保存凭证失败: {e}")
     })?;
     Ok(())
 }
 
-/// Loads and decrypts stored Apple Music credentials, if present and valid.
-pub fn load_credentials() -> Option<AppleMusicCredentials> {
-    let path = credentials_path()?;
-    let cipher = std::fs::read(&path).ok()?;
+/// Saves encrypted Apple Music credentials atomically to `%APPDATA%\OverLyrics\apple_music_auth.bin`.
+pub fn save_credentials(creds: &AppleMusicCredentials) -> Result<(), String> {
+    let path = credentials_path().ok_or_else(|| "无法定位应用数据目录".to_string())?;
+    save_credentials_at(&path, creds)
+}
+
+/// Loads and decrypts stored Apple Music credentials from `path`, if present and valid.
+pub fn load_credentials_at(path: &Path) -> Option<AppleMusicCredentials> {
+    let cipher = std::fs::read(path).ok()?;
     let plain = dpapi_unprotect(&cipher).ok()?;
     let creds: AppleMusicCredentials = serde_json::from_slice(&plain).ok()?;
     if creds.media_user_token.trim().is_empty() {
@@ -137,16 +141,27 @@ pub fn load_credentials() -> Option<AppleMusicCredentials> {
     Some(creds)
 }
 
+/// Loads and decrypts stored Apple Music credentials, if present and valid.
+pub fn load_credentials() -> Option<AppleMusicCredentials> {
+    let path = credentials_path()?;
+    load_credentials_at(&path)
+}
+
+/// Deletes stored Apple Music credentials at `path`.
+pub fn clear_credentials_at(path: &Path) -> Result<(), String> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("清除凭证失败: {e}")),
+    }
+}
+
 /// Deletes stored Apple Music credentials.
 pub fn clear_credentials() -> Result<(), String> {
     let Some(path) = credentials_path() else {
         return Ok(());
     };
-    match std::fs::remove_file(&path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("清除凭证失败: {e}")),
-    }
+    clear_credentials_at(&path)
 }
 
 #[cfg(test)]

@@ -20,7 +20,10 @@ fn verify_and_save_apple_token(token: String) -> Result<(String, String), String
         media_user_token: token.clone(),
         storefront: storefront.clone(),
     };
-    oly_platform_win::apple_auth::save_credentials(&creds)?;
+    oly_platform_win::apple_auth::save_credentials_at(
+        &oly_core::paths::AppPaths::global().apple_auth_file(),
+        &creds,
+    )?;
     Ok((token, storefront))
 }
 
@@ -122,10 +125,11 @@ impl PlayerView {
             }
             let (tx, rx) = std::sync::mpsc::channel();
             self.pending_apple_login_rx = Some(rx);
+            let wv_dir = oly_core::paths::AppPaths::global().webview2_apple_dir();
             std::thread::Builder::new()
                 .name("oly-apple-auth".into())
                 .spawn(move || {
-                    let web_rx = oly_platform_win::apple_webview::start_apple_music_login();
+                    let web_rx = oly_platform_win::apple_webview::start_apple_music_login_at(wv_dir);
                     let res = match web_rx.recv() {
                         Ok(Ok(token)) => verify_and_save_apple_token(token),
                         Ok(Err(e)) => Err(e),
@@ -137,8 +141,9 @@ impl PlayerView {
             return ("正在打开 Apple Music 登录窗口…（右键此行可手动粘贴 Token）".into(), None);
         }
         if action == "action.appleMusicLogout" {
-            let _ = oly_platform_win::apple_auth::clear_credentials();
-            oly_platform_win::apple_webview::clear_webview_session();
+            let paths = oly_core::paths::AppPaths::global();
+            let _ = oly_platform_win::apple_auth::clear_credentials_at(&paths.apple_auth_file());
+            oly_platform_win::apple_webview::clear_webview_session_at(&paths.webview2_apple_dir());
             oly_engine::apple_music::set_auth(None);
             let cur_order: Vec<String> = self
                 .settings
@@ -197,9 +202,37 @@ impl PlayerView {
                 }
                 ("已打开导入歌词保存目录".into(), None)
             }
+            "action.pickDataDir" => {
+                if self.pending_data_dir_rx.is_none() {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    self.pending_data_dir_rx = Some(rx);
+                    std::thread::Builder::new()
+                        .name("data-dir-dialog".into())
+                        .spawn(move || {
+                            let _ = tx.send(oly_platform_win::file_dialog::pick_folder(
+                                "选择数据与缓存存储目录",
+                            ));
+                        })
+                        .ok();
+                }
+                ("正在打开目录选择器…".into(), None)
+            }
+            "action.resetDataDir" => (self.relocate_data_dir(None), None),
+            "action.openDataDir" => {
+                let dir = live.paths.data_dir().to_path_buf();
+                let _ = std::fs::create_dir_all(&dir);
+                #[cfg(windows)]
+                {
+                    let _ = std::process::Command::new("explorer.exe").arg(&dir).spawn();
+                }
+                ("已打开数据存储目录".into(), None)
+            }
             "action.clearLyricsCache" => {
                 let n = live.clear_lyrics_cache();
-                (format!("已清理 {n} 项歌词缓存"), None)
+                if let Some(worker) = self.trans.worker.as_ref() {
+                    worker.clear_all_memory();
+                }
+                (format!("已清理 {n} 项歌词与翻译缓存"), None)
             }
             "action.clearCoverCache" => {
                 let n = live.clear_cover_cache();
@@ -289,6 +322,28 @@ impl PlayerView {
                     live.status = "正在重新搜索歌词…".into();
                 }
             }
+        }
+    }
+
+    pub(in crate::player::view) fn relocate_data_dir(&mut self, target: Option<&std::path::Path>) -> String {
+        let Some(live) = self.live.as_ref() else {
+            return "当前非实时会话，无法迁移数据目录".into();
+        };
+        match live.paths.relocate(target) {
+            Ok(oly_core::paths::RelocateOutcome::Unchanged) => {
+                if target.is_none() {
+                    "当前已处于默认数据目录".into()
+                } else {
+                    "目标目录与当前数据目录相同".into()
+                }
+            }
+            Ok(oly_core::paths::RelocateOutcome::Migrated { target }) => {
+                match crate::updater::request_relaunch() {
+                    Ok(()) => format!("已迁移至 {}，正在重启生效…", target.display()),
+                    Err(err) => format!("已迁移至 {}，请手动重启生效（{err}）", target.display()),
+                }
+            }
+            Err(err) => err,
         }
     }
 

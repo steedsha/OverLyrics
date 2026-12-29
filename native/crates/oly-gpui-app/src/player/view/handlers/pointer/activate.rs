@@ -336,7 +336,19 @@ impl PlayerView {
             Some(Hot::SettingsPage(page))=>{self.settings.finish_edit(self.now_ms(),true);self.settings.set_page(page as usize);}
             Some(Hot::SettingChoice(index))=>{
                 if self.settings.items().get(index as usize).is_some_and(|item|Some(item.key)==self.settings.editing_key){return;}
-                if self.settings.activate_row(index as usize, self.now_ms()) {
+                let visual_row = self.panel_bounds.last().and_then(|r| {
+                    self.settings
+                        .rows(*r)
+                        .into_iter()
+                        .find(|(i, item, _)| *i == index as usize && Settings::is_visual_card_key(item.key))
+                        .map(|(_, _, row)| row)
+                });
+                let changed = if let Some(row) = visual_row {
+                    self.settings.select_visual_card_at(index as usize, x, row, self.now_ms())
+                } else {
+                    self.settings.activate_row(index as usize, self.now_ms())
+                };
+                if changed {
                     self.sync_profile_display();
                 }
             }

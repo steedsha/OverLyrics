@@ -410,19 +410,19 @@ pub fn paint_sidecar_glass_frame(
     }
     let (bg, rim, sheen_top) = match mode {
         crate::theme::ThemeMode::Light => (
-            Hsla::from(rgb(0xF6_F9_FD)).opacity(0.60 * a),
-            Hsla::from(rgb(0x0F_17_2A)).opacity(0.13 * a),
-            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.28 * a),
+            Hsla::from(rgb(0xF4_F7_FB)).opacity(0.82 * a),
+            Hsla::from(rgb(0x0F_17_2A)).opacity(0.14 * a),
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.38 * a),
         ),
         crate::theme::ThemeMode::Dark => (
-            Hsla::from(rgb(0x1A_1C_22)).opacity(0.52 * a),
+            Hsla::from(rgb(0x1C_1E_24)).opacity(0.66 * a),
             Hsla::from(rgb(0xFF_FF_FF)).opacity(0.20 * a),
             Hsla::from(rgb(0xFF_FF_FF)).opacity(0.13 * a),
         ),
         crate::theme::ThemeMode::Clear => (
-            Hsla::from(rgb(0x1B_1D_22)).opacity(0.32 * a),
-            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.24 * a),
-            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.12 * a),
+            Hsla::from(rgb(0x1E_20_26)).opacity(0.54 * a),
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.26 * a),
+            Hsla::from(rgb(0xFF_FF_FF)).opacity(0.14 * a),
         ),
     };
     window.paint_quad(quad(

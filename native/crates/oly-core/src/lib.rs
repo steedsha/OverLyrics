@@ -16,7 +16,9 @@ pub mod easing;
 pub mod interlude;
 pub mod mapping;
 pub mod mask;
+pub mod memory;
 pub mod offsets;
+pub mod paths;
 pub mod scroll;
 pub mod timeline;
 pub mod transport;
@@ -37,6 +39,10 @@ pub use mapping::{
     player_display_name, player_offset_key, seek_decision, sync_profile_for,
 };
 pub use mask::{MaskKeyframe, MaskSpec, MaskWord, alpha_at_x, position_at, word_keyframes};
+pub use memory::{
+    DEEP_IDLE_DELAY_MS, HIDDEN_DELAY_MS, MemoryActions, MemoryInput, MemoryLifecycle, MemoryTier,
+    SOFT_IDLE_DELAY_MS, SWAP_CHAIN_SUSPEND_DELAY_MS, WORKING_SET_TRIM_DELAY_MS,
+};
 pub use oly_contracts::{Epoch, MediaMs, MonoMs, PlaybackRate};
 pub use scroll::{
     AlignAnchor, Browsing, GeometryGeneration, InteractionKind, LayoutFrame, ScrollBounds,

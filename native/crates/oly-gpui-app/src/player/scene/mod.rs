@@ -231,7 +231,9 @@ pub struct PlayerScene {
 }
 
 struct MotionCover {
-    decoder: VideoDecoder,
+    /// Dropped during sustained pause (`SoftIdle`) to free Media Foundation / DXVA
+    /// decoder buffers (~30–60 MB) while `renderer` keeps displaying the frozen frame.
+    decoder: Option<VideoDecoder>,
     renderer: VideoRenderer,
     path: PathBuf,
     playhead_ms: f64,
@@ -420,6 +422,55 @@ impl PlayerScene {
         self.fusion_prev_cover = None;
     }
 
+    /// Unloads the Media Foundation video decoder while keeping the last rendered
+    /// BGRA frame intact on screen, reclaiming ~30-60 MB during sustained pause
+    /// with zero visual change and seamless resume.
+    pub fn suspend_motion_decoder(&mut self) -> bool {
+        let Some(video) = self.video.as_mut() else {
+            return false;
+        };
+        if !video.frame_rendered {
+            return false;
+        }
+        if let Some(mut dec) = video.decoder.take() {
+            dec.release();
+            video.last_now_ms = None;
+            return true;
+        }
+        false
+    }
+
+    /// Soft-idle reclamation for a visible paused window: drops MF decoder (keeping
+    /// last video frame), video colour sampler, previous crossfade cover, and audio loopback.
+    pub fn release_soft_idle(&mut self) -> bool {
+        let mut released = self.suspend_motion_decoder();
+        if self.video_sampler.take().is_some() {
+            released = true;
+        }
+        if self.fusion_prev_cover.take().is_some() {
+            released = true;
+        }
+        if self.audio.take().is_some() {
+            released = true;
+        }
+        if released {
+            self.flush_and_trim();
+        }
+        released
+    }
+
+    /// Deep-idle reclamation for a visible trackless window (`UiEvent::Idle`):
+    /// releases Fusion, motion video, cover textures, and shrinks background target to 1x1.
+    pub fn release_deep_idle(&mut self) {
+        self.pause_audio();
+        self.clear_motion();
+        self.video_sampler = None;
+        self.reclaim_fusion_output();
+        self.clear_cover();
+        self.resize(1, 1);
+        self.flush_and_trim();
+    }
+
     /// True when a decoded static cover texture is currently uploaded on the GPU.
     pub fn has_static_cover(&self) -> bool {
         self.fusion_static_cover.is_some()
@@ -480,12 +531,13 @@ impl PlayerScene {
             let upload = if let Some(img) = Arc::get_mut(&mut cover.rgba) {
                 StaticCoverTexture::from_rgba_in_place(
                     &self.device,
+                    &self.context,
                     img.width,
                     img.height,
                     &mut img.pixels,
                 )
             } else {
-                StaticCoverTexture::from_rgba(&self.device, &cover.rgba)
+                StaticCoverTexture::from_rgba(&self.device, &self.context, &cover.rgba)
             };
             match upload {
                 Ok(tex) => {
@@ -572,7 +624,7 @@ impl PlayerScene {
             &space,
         )?;
         self.video = Some(MotionCover {
-            decoder,
+            decoder: Some(decoder),
             renderer,
             path: path.to_path_buf(),
             playhead_ms: if looped { 0.0 } else { -1.0 },
@@ -651,7 +703,10 @@ impl PlayerScene {
     pub fn clear_motion(&mut self) {
         self.last_fusion_key = None;
         if let Some(video) = self.video.as_mut() {
-            video.decoder.release();
+            if let Some(dec) = video.decoder.as_mut() {
+                dec.release();
+            }
+            video.decoder = None;
         }
         self.video = None;
         if let Some(sampler) = self.video_sampler.as_mut() {

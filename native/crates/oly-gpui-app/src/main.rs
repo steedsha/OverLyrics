@@ -122,11 +122,7 @@ fn demo_assets() -> (Option<PathBuf>, Option<PathBuf>, Option<PathBuf>) {
 }
 
 fn logs_dir() -> Option<PathBuf> {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .or_else(|| std::env::var_os("APPDATA"))
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    let dir = base.join("OverLyrics").join("logs");
+    let dir = oly_core::paths::AppPaths::global().logs_dir();
     std::fs::create_dir_all(&dir).ok()?;
     Some(dir)
 }
@@ -274,9 +270,13 @@ impl log::Log for AppLogger {
 }
 
 fn main() {
+    let paths = oly_core::paths::AppPaths::global();
     install_panic_hook();
     AppLogger::init();
-    if let Some(creds) = oly_platform_win::apple_auth::load_credentials() {
+    if let Some(notice) = paths.fallback_notice() {
+        log::warn!("{notice}");
+    }
+    if let Some(creds) = oly_platform_win::apple_auth::load_credentials_at(&paths.apple_auth_file()) {
         oly_engine::apple_music::set_auth(Some(oly_engine::apple_music::AppleMusicAuth {
             media_user_token: creds.media_user_token,
             storefront: creds.storefront,

@@ -1526,6 +1526,8 @@ pub struct Window {
     text_system: Rc<WindowTextSystem>,
     glyph_cache: WindowGlyphCache,
     text_rendering_mode: Rc<Cell<TextRenderingMode>>,
+    // [OLY-PATCH: OLY-03] Allows ClearType inside rounded Transparent windows over opaque backdrops.
+    opaque_surface_subpixel: bool,
     rem_size: Pixels,
     /// The stack of override values for the window's rem size.
     ///
@@ -1579,6 +1581,8 @@ pub struct Window {
     /// The rendered scene's [`Scene::animation_frame_interval`]. While it is
     /// `Some`, the scene must keep being presented even when nothing is redrawn.
     scene_animation_interval: Rc<Cell<Option<Duration>>>,
+    // [OLY-PATCH: OLY-05]
+    max_frame_interval: Rc<Cell<Option<Duration>>>,
     /// Tracks recent input event timestamps to determine if input is arriving at a high rate.
     /// Used to selectively enable VRR optimization only when input rate exceeds 60fps.
     pub(crate) input_rate_tracker: Rc<RefCell<InputRateTracker>>,
@@ -2029,6 +2033,7 @@ impl Window {
         let hovered = Rc::new(Cell::new(platform_window.is_hovered()));
         let needs_present = Rc::new(Cell::new(false));
         let scene_animation_interval = Rc::new(Cell::new(None::<Duration>));
+        let max_frame_interval = Rc::new(Cell::new(None::<Duration>));
         let next_frame_callbacks: Rc<RefCell<Vec<FrameCallback>>> = Default::default();
         let input_rate_tracker = Rc::new(RefCell::new(InputRateTracker::default()));
 
@@ -2195,6 +2200,7 @@ impl Window {
             let active = active.clone();
             let needs_present = needs_present.clone();
             let scene_animation_interval = scene_animation_interval.clone();
+            let max_frame_interval = max_frame_interval.clone();
             let next_frame_callbacks = next_frame_callbacks.clone();
             let input_rate_tracker = input_rate_tracker.clone();
             let mut deferred_force_render = false;
@@ -2277,6 +2283,11 @@ impl Window {
                     thermal_state,
                     power_mode,
                 );
+                // [OLY-PATCH: OLY-05]
+                let explicit_frame_interval = max_frame_interval
+                    .get()
+                    .filter(|interval| should_throttle && !interval.is_zero());
+                let min_frame_interval = min_frame_interval.max(explicit_frame_interval);
                 let animation_frame_interval = scene_animation_interval
                     .get()
                     .filter(|interval| !has_demand_besides_animation && !interval.is_zero());
@@ -2735,6 +2746,7 @@ impl Window {
             text_system,
             glyph_cache: WindowGlyphCache::new(),
             text_rendering_mode: cx.text_rendering_mode.clone(),
+            opaque_surface_subpixel: false,
             rem_size: px(16.),
             rem_size_override_stack: SmallVec::new(),
             viewport_size: content_size,
@@ -2777,6 +2789,7 @@ impl Window {
             hovered,
             needs_present,
             scene_animation_interval,
+            max_frame_interval,
             input_rate_tracker,
             #[cfg(feature = "profiler")]
             window_profiler: profiler::WindowProfiler::new(handle.window_id())?,
@@ -5769,7 +5782,12 @@ impl Window {
             (quantized_origin.y.fract() * SUBPIXEL_VARIANTS_Y as f32) as u8,
         );
         let integer_origin = quantized_origin.map(|c| ScaledPixels(c.trunc()));
-        let subpixel_rendering = self.should_use_subpixel_rendering(font_id, font_size);
+        let is_unscaled_identity = (transformation.rotation_scale[0][0] - 1.0).abs() < 1e-4
+            && transformation.rotation_scale[0][1].abs() < 1e-4
+            && transformation.rotation_scale[1][0].abs() < 1e-4
+            && (transformation.rotation_scale[1][1] - 1.0).abs() < 1e-4;
+        let subpixel_rendering =
+            is_unscaled_identity && self.should_use_subpixel_rendering(font_id, font_size);
         let dilation = self.text_system().glyph_dilation_for_color(color);
         let params = RenderGlyphParams {
             font_id,
@@ -5911,6 +5929,21 @@ impl Window {
         Ok(())
     }
 
+    // [OLY-PATCH: OLY-03]
+    /// Scopes ClearType subpixel rendering for text painted strictly over an opaque
+    /// backdrop inside a rounded `Transparent` window (alpha write is masked off).
+    pub fn with_opaque_surface_subpixel<R>(
+        &mut self,
+        opaque: bool,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let prev = self.opaque_surface_subpixel;
+        self.opaque_surface_subpixel = opaque;
+        let out = f(self);
+        self.opaque_surface_subpixel = prev;
+        out
+    }
+
     fn should_use_subpixel_rendering(&self, font_id: FontId, font_size: Pixels) -> bool {
         // Checked first because it's cheap, while some platforms lock the window to read its
         // background appearance, and this runs for every glyph.
@@ -5918,7 +5951,9 @@ impl Window {
             return false;
         }
 
-        if self.platform_window.background_appearance() != WindowBackgroundAppearance::Opaque {
+        if !self.opaque_surface_subpixel
+            && self.platform_window.background_appearance() != WindowBackgroundAppearance::Opaque
+        {
             return false;
         }
 
@@ -6385,6 +6420,20 @@ impl Window {
     pub fn set_hdr_output(&self, enabled: bool, sdr_white_nits: f32, peak_boost: f32) -> bool {
         self.platform_window
             .set_hdr_output(enabled, sdr_white_nits, peak_boost)
+    }
+
+    // [OLY-PATCH: OLY-07]
+    /// Reclaims idle GPUI atlas pages and optionally shrinks a hidden window's swapchain to 1x1.
+    pub fn trim_gpu_memory(&self, clear_all_atlas: bool, suspend_swap_chain: bool) {
+        self.platform_window
+            .trim_gpu_memory(clear_all_atlas, suspend_swap_chain);
+    }
+
+    // [OLY-PATCH: OLY-05]
+    /// Sets an explicit minimum interval between presented frames (frame rate cap).
+    /// Pass `None` to remove the explicit cap and follow the display's native VSync.
+    pub fn set_max_frame_interval(&self, interval: Option<Duration>) {
+        self.max_frame_interval.set(interval);
     }
 
     /// Removes an image from the sprite atlas.

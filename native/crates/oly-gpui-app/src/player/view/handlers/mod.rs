@@ -141,8 +141,11 @@ impl PlayerView {
         if self.settings.open {
             let handle_special_row = |this: &mut Self, key: &str| -> bool {
                 if key == "action.pickCustomLyricsDir" {
-                    let (msg, _) = this.execute_settings_action("action.clearCustomLyricsDir");
-                    this.settings.status = msg;
+                    this.settings.pending_action = Some("action.clearCustomLyricsDir");
+                    return true;
+                }
+                if key == "action.pickDataDir" {
+                    this.settings.pending_action = Some("action.resetDataDir");
                     return true;
                 }
                 if key == "action.appleMusicLogin" {
@@ -195,6 +198,7 @@ impl PlayerView {
                                     item.control,
                                     crate::player::settings::Control::PlayerOffset(_)
                                 ) || item.key == "action.pickCustomLyricsDir"
+                                    || item.key == "action.pickDataDir"
                                     || item.key == "action.appleMusicLogin")
                                     && row.contains(x, y)
                             })
@@ -221,6 +225,10 @@ impl PlayerView {
                 self.children.pending_editor_row = Some(idx);
                 return;
             }
+        }
+        if matches!(hit, Some(Hot::DockAiTranslate | Hot::SmartTranslation(_))) {
+            self.clear_smart_translation_current();
+            return;
         }
         if let Some(Hot::Candidate(i)) = hit {
             let list = self.candidates();

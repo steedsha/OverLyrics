@@ -188,11 +188,18 @@ impl WallpaperControlBar {
         self.picker_popover.hide(cx);
     }
 
+    pub(crate) fn reclaim_idle_popovers(&mut self, max_idle: std::time::Duration, cx: &mut App) {
+        self.volume_popover.reclaim_if_idle(max_idle, cx);
+        self.more_popover.reclaim_if_idle(max_idle, cx);
+        self.picker_popover.reclaim_if_idle(max_idle, cx);
+    }
+
     fn any_popover_alive(&mut self, cx: &mut App) -> (bool, bool, bool) {
         let vol = self.volume_popover.is_visible(cx);
         let more = self.more_popover.is_visible(cx);
         let picker = self.picker_popover.is_visible(cx);
         self.picker_open_flag.store(picker, Ordering::SeqCst);
+        self.reclaim_idle_popovers(ui_v2::POPOVER_IDLE_DESTROY_TTL, cx);
         (vol || more || picker, vol, more)
     }
 

@@ -240,16 +240,20 @@ impl PlayerView {
             self.manual_search.candidates.clear();
             self.manual_search.submitted = false;
             self.children.desktop_candidates_next_ms = 0.0;
-            self.doc = None; self.doc_provider.clear();self.doc_identity=None; self.doc_auto_picked=false; self.auto_pick_persisted=false; self.lines.clear(); self.rows.clear(); self.trans.rows_rev = self.trans.rows_rev.wrapping_add(1); self.amll_doc_rev = self.amll_doc_rev.wrapping_add(1); self.children.desktop_rows_cache = Arc::new(Vec::new());
-            self.lyrics_auto_hidden = idle_reset;
-            self.lyrics_user_force_shown = false;
-            self.bottom_text.clear(); self.focus_controller.reset();
-            self.interlude_dots.clear_interlude(true);
-            self.bottom_motion = None; self.bottom_alpha = 0.2; self.bottom_target_alpha = 0.2;
-            self.browse_state = None;
-            self.scroll = ScrollSurface::new(); self.follow = model::FollowMotion::default();
-            self.group_motion.clear(); self.group_bg_slide.clear(); self.group_bg_alpha.clear(); self.group_passed_alpha.clear();
-            self.main_scale.clear(); self.bg_scale.clear(); self.picked = usize::MAX;
+            let defer_idle_clear = idle_reset
+                && self.frames > 1
+                && self.cfg.capture_rgba.is_none()
+                && !self.rows.is_empty()
+                && self.lyrics_reveal_alpha > 0.01;
+            if defer_idle_clear {
+                // Keep existing rows painted while `lyrics_reveal_alpha` smoothly fades to 0.
+                self.presence.pending_idle_lyrics_clear = true;
+                self.lyrics_auto_hidden = true;
+                self.lyrics_user_force_shown = false;
+            } else {
+                self.presence.pending_idle_lyrics_clear = false;
+                self.clear_lyrics_document_state(idle_reset);
+            }
             // Local-first 0ms display: if local custom or scanned folder lyrics match this track,
             // render immediately without waiting for online providers.
             if !idle_reset {
@@ -459,10 +463,12 @@ impl PlayerView {
             self.motion_art.dispatched = None;
             self.motion_art.dispatched_with_cover = false;
             self.motion_art.retry_on_cover_gen = None;
-            self.motion_art.fade = 0.0;
             self.motion_art.frozen_for_switch = false;
             self.motion_art.frozen_since_ms = None;
-            self.motion_art.needs_clear = true;
+            if self.frames <= 1 || self.cfg.capture_rgba.is_some() {
+                self.motion_art.fade = 0.0;
+                self.motion_art.needs_clear = true;
+            }
         } else if after_gen != prev_gen {
             if let Some(live) = self.live.as_ref() {
                 live.motion.cancel();
@@ -549,17 +555,22 @@ impl PlayerView {
                     && self.motion_art.bg_cover_gen != Some(after_gen)
                     && !motion_won_this_gen =>
                 {
-                    self.clear_stale_cover();
+                    self.begin_cover_fade_out();
                 }
                 None => {}
             }
         }
         if track_meta.is_none()
+            && !self.presence.pending_cover_clear
             && (self.cover.is_some()
                 || self.cover_surface.is_some()
-                || self.motion_art.bg_cover_hash.is_some())
+                || self.motion_art.bg_cover_hash.is_some()
+                || self
+                    .scene
+                    .as_ref()
+                    .is_some_and(|s| s.has_background() || s.has_static_cover() || s.has_motion()))
         {
-            self.clear_stale_cover();
+            self.begin_cover_fade_out();
         }
         if (after_gen != prev_gen || (reset && !idle_reset)) && track_meta.is_some() {
             let now = self.now_ms();
@@ -658,6 +669,20 @@ impl PlayerView {
                 Ok(None) => {}
                 Err(std::sync::mpsc::TryRecvError::Empty) => {
                     self.pending_folder_rx = Some(rx);
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+            }
+        }
+        if let Some(rx) = self.pending_data_dir_rx.take() {
+            match rx.try_recv() {
+                Ok(Some(dir)) => {
+                    let msg = self.relocate_data_dir(Some(&dir));
+                    self.settings.status = msg;
+                    self.children.sync_settings_child_config = true;
+                }
+                Ok(None) => {}
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    self.pending_data_dir_rx = Some(rx);
                 }
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
             }
@@ -769,6 +794,37 @@ impl PlayerView {
         }
     }
 
+    pub(super) fn clear_lyrics_document_state(&mut self, idle_reset: bool) {
+        self.doc = None;
+        self.doc_provider.clear();
+        self.doc_identity = None;
+        self.doc_auto_picked = false;
+        self.auto_pick_persisted = false;
+        self.lines.clear();
+        self.rows.clear();
+        self.trans.rows_rev = self.trans.rows_rev.wrapping_add(1);
+        self.amll_doc_rev = self.amll_doc_rev.wrapping_add(1);
+        self.children.desktop_rows_cache = Arc::new(Vec::new());
+        self.lyrics_auto_hidden = idle_reset;
+        self.lyrics_user_force_shown = false;
+        self.bottom_text.clear();
+        self.focus_controller.reset();
+        self.interlude_dots.clear_interlude(true);
+        self.bottom_motion = None;
+        self.bottom_alpha = 0.2;
+        self.bottom_target_alpha = 0.2;
+        self.browse_state = None;
+        self.scroll = ScrollSurface::new();
+        self.follow = model::FollowMotion::default();
+        self.group_motion.clear();
+        self.group_bg_slide.clear();
+        self.group_bg_alpha.clear();
+        self.group_passed_alpha.clear();
+        self.main_scale.clear();
+        self.bg_scale.clear();
+        self.picked = usize::MAX;
+    }
+
     pub(super) fn has_any_cover(&self) -> bool {
         self.cover_surface.is_some()
             || self.cover.is_some()
@@ -778,7 +834,28 @@ impl PlayerView {
                 .is_some_and(|s| s.has_static_cover() || s.has_motion_frame())
     }
 
+    /// True when artwork is active and NOT currently fading out toward idle.
+    pub(super) fn has_active_cover(&self) -> bool {
+        !self.presence.pending_cover_clear && self.has_any_cover()
+    }
+
+    /// Begins a smooth playing -> idle dissolve; defers GPU cover/background teardown
+    /// until `immersion_alpha` and `cover_presence` both settle to 0.
+    pub(super) fn begin_cover_fade_out(&mut self) {
+        if self.frames <= 1
+            || self.cfg.capture_rgba.is_some()
+            || (self.presence.immersion_alpha <= 0.002 && self.presence.cover_presence <= 0.002)
+        {
+            self.presence.pending_cover_clear = false;
+            self.clear_stale_cover();
+            return;
+        }
+        self.presence.pending_cover_clear = true;
+        self.cover_accent_hex = None;
+    }
+
     pub(super) fn clear_stale_cover(&mut self) {
+        self.presence.pending_cover_clear = false;
         self.cover = None;
         self.cover_accent_hex = None;
         self.motion_art.bg_cover_hash = None;
@@ -795,6 +872,7 @@ impl PlayerView {
     }
 
     pub(super) fn install_cover(&mut self, mut cover: Cover, track_gen: Option<u64>, update_background: bool) {
+        self.presence.pending_cover_clear = false;
         let retire_motion = state::should_retire_motion(
             update_background,
             self.motion_art.frozen_for_switch,

@@ -828,18 +828,15 @@ impl DirectWriteState {
                 &mut grid_fit_mode,
             )?;
         }
-        let phys_size = params.font_size.as_f32() * params.scale_factor;
-        // We rasterize into bitmaps, which outline rendering can't produce.
-        // For small grayscale UI chrome text (transparent/blurred windows), use vertical
-        // grid-fitted NATURAL mode instead of NATURAL_SYMMETRIC so CJK horizontals stay razor sharp.
-        let (rendering_mode, grid_fit_mode) = if !params.subpixel_rendering && phys_size <= 22.0 {
-            (DWRITE_RENDERING_MODE1_NATURAL, DWRITE_GRID_FIT_MODE_ENABLED)
-        } else {
-            let mode = match rendering_mode {
-                DWRITE_RENDERING_MODE1_OUTLINE => DWRITE_RENDERING_MODE1_NATURAL_SYMMETRIC,
-                mode => mode,
-            };
-            (mode, grid_fit_mode)
+        // Always use 2D symmetric anti-aliasing (preserving font-recommended grid-fitting):
+        // NATURAL disables vertical AA and causes stair-stepping on 1x DPI curves/diagonals,
+        // and OUTLINE cannot rasterize into alpha bitmaps.
+        let rendering_mode = match rendering_mode {
+            DWRITE_RENDERING_MODE1_NATURAL
+            | DWRITE_RENDERING_MODE1_OUTLINE
+            | DWRITE_RENDERING_MODE1_GDI_CLASSIC
+            | DWRITE_RENDERING_MODE1_GDI_NATURAL => DWRITE_RENDERING_MODE1_NATURAL_SYMMETRIC,
+            mode => mode,
         };
         Ok((rendering_mode, grid_fit_mode))
     }

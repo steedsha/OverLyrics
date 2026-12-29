@@ -26,7 +26,8 @@ impl DesktopLyricsView {
     ) -> Option<(CustomSurfaceHandle, Box4)> {
         let use_amll = snap.display.lyric_engine == crate::player::model::LyricEngine::Amll
             && self.amll.is_available()
-            && window.is_visible();
+            && window.is_visible()
+            && !self.idle_gpu_released;
         if !use_amll {
             self.amll.release_gpu(window);
             return None;

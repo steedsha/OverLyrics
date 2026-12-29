@@ -174,6 +174,10 @@ impl Render for WallpaperControlBar {
         }
 
         let snap = self.dl_bridge.read_snapshot();
+        window.set_max_frame_interval(crate::player::model::effective_frame_interval(
+            snap.display.max_fps,
+            window.refresh_interval(cx),
+        ));
         if self.seek_dragging {
             if !win32_window::is_left_mouse_down() {
                 self.seek_dragging = false;
@@ -337,7 +341,7 @@ impl Render for WallpaperControlBar {
             snap.display.desktop_refraction,
             pill,
             pill.h * 0.5,
-            oly_ui::glass::GlassRole::Window,
+            oly_ui::glass::GlassRole::Popover,
             theme_mode.to_ui(),
             true,
             1.0,
@@ -507,15 +511,15 @@ fn paint_bar_canvas(
     win_h: f32,
     seek_preview_tip: Option<&(String, Box4, f32)>,
 ) {
+    window.paint_drop_shadows(
+        bounds(point(px(pill.x), px(pill.y)), size(px(pill.w), px(pill.h))),
+        Corners::all(px(pill.h * 0.5)),
+        &[BoxShadow::new(px(0.0), px(2.0), Hsla::from(rgb(0x00_00_00)).opacity(0.24))
+            .blur_radius(px(6.0))],
+    );
     if let Some(frame) = dda_frame {
         ui_v2::paint_sidecar_dda_glass(window, frame);
     } else {
-        window.paint_drop_shadows(
-            bounds(point(px(pill.x), px(pill.y)), size(px(pill.w), px(pill.h))),
-            Corners::all(px(pill.h * 0.5)),
-            &[BoxShadow::new(px(0.0), px(2.0), Hsla::from(rgb(0x00_00_00)).opacity(0.24))
-                .blur_radius(px(6.0))],
-        );
         chrome::paint_sidecar_glass_frame(window, pill, pill.h * 0.5, theme_mode.to_ui(), 1.0);
     }
 
@@ -530,10 +534,7 @@ fn paint_bar_canvas(
         let filled = (track_w * progress_frac).clamp(0.0, track_w);
         if filled > 0.5 {
             let (fill_start, fill_end) = if light_panel {
-                (
-                    chrome::accent_rgb(accent_hex, 0.72 * prog_alpha),
-                    chrome::accent_rgb(accent_hex, 0.96 * prog_alpha),
-                )
+                (chrome::text(0.45 * prog_alpha), chrome::text(0.88 * prog_alpha))
             } else {
                 (chrome::text(0.42 * prog_alpha), chrome::text(prog_alpha))
             };
@@ -605,53 +606,13 @@ fn paint_bar_canvas(
                         pill_cy + (progress_rect.y + 5.0 - pill_cy) * (0.45 + 0.55 * pos_t);
                     let rail_w = progress_rect.w * (0.55 + 0.45 * pos_t);
                     let rail_box = Box4::new(pill_cx - rail_w * 0.5, rail_y, rail_w, 5.0);
-                    if light_panel {
-                        let press = progress_fb.press.max(0.0);
-                        let h = 4.5 * (1.0 + 0.30 * press + 0.08 * progress_fb.hover);
-                        let y = rail_box.y + rail_box.h * 0.5 - h * 0.5;
-                        chrome::fill_round(
-                            window,
-                            rail_box.x,
-                            y,
-                            rail_box.w,
-                            h,
-                            h * 0.5,
-                            Hsla::from(rgb(0x14_18_1F)).opacity((0.12 + 0.05 * progress_fb.hover) * rail_alpha),
-                        );
-                        let filled = rail_box.w * progress_frac.clamp(0.0, 1.0);
-                        if filled > 0.5 {
-                            window.paint_quad(quad(
-                                bounds(point(px(rail_box.x), px(y)), size(px(filled), px(h))),
-                                Corners::all(px(h * 0.5)),
-                                linear_gradient(
-                                    90.0,
-                                    linear_color_stop(chrome::accent_rgb(accent_hex, 0.72 * rail_alpha), 0.0),
-                                    linear_color_stop(chrome::accent_rgb(accent_hex, 0.96 * rail_alpha), 1.0),
-                                ),
-                                Edges::default(),
-                                Hsla::default(),
-                                BorderStyle::Solid,
-                            ));
-                        }
-                        let reveal = (progress_fb.hover + press).clamp(0.0, 1.0) * rail_alpha;
-                        if reveal > 0.01 {
-                            let d = 10.5 + 4.0 * press;
-                            let kx = (rail_box.x + filled).clamp(rail_box.x + d * 0.5, rail_box.right() - d * 0.5);
-                            let ky = y + h * 0.5;
-                            let kr = Box4::new(kx - d * 0.5, ky - d * 0.5, d, d);
-                            chrome::elevation(window, kr, d * 0.5, 0.45 * reveal);
-                            chrome::fill_round(window, kr.x, kr.y, kr.w, kr.h, d * 0.5, Hsla::from(rgb(0xFF_FF_FF)).opacity(0.98 * reveal));
-                            chrome::stroke_round(window, kr.x, kr.y, kr.w, kr.h, d * 0.5, 0.9, Hsla::from(rgb(0x14_18_1F)).opacity(0.18 * reveal));
-                        }
-                    } else {
-                        chrome::progress_rail_interactive_alpha(
-                            window,
-                            rail_box,
-                            progress_frac,
-                            progress_fb,
-                            rail_alpha,
-                        );
-                    }
+                    chrome::progress_rail_interactive_alpha(
+                        window,
+                        rail_box,
+                        progress_frac,
+                        progress_fb,
+                        rail_alpha,
+                    );
                 }
                 if btn_alpha > 0.01 {
                     for (btn, rect) in hits {

@@ -200,24 +200,39 @@ impl PlayerScene {
         let context = &self.context;
         let mut rendered = false;
         let video_res: Result<()> = (|| {
-            video
-                .decoder
-                .pump(MediaMs::from_millis(target.max(0.0) as i64))?;
-            if video.looped && video.decoder.at_eof() && video.decoder.pending() == 0 {
+            if video.decoder.is_none() {
+                let mut dec = oly_platform_win::media::VideoDecoder::new(
+                    device.clone(),
+                    context.clone(),
+                )?;
+                dec.open(&video.path)?;
+                let resume_ms = target.max(0.0) as i64;
+                if resume_ms > 0 {
+                    if dec.seek(MediaMs::from_millis(resume_ms)).is_err() {
+                        video.playhead_ms = 0.0;
+                    }
+                }
+                video.just_restarted = true;
+                video.last_rendered_pts_ms = None;
+                video.decoder = Some(dec);
+            }
+            let decoder = video.decoder.as_mut().expect("ensured above");
+            decoder.pump(MediaMs::from_millis(target.max(0.0) as i64))?;
+            if video.looped && decoder.at_eof() && decoder.pending() == 0 {
                 video.playhead_ms = 0.0;
                 video.just_restarted = true;
                 video.last_rendered_pts_ms = None;
-                let seek_ok = video.decoder.seek(MediaMs::from_millis(0)).is_ok()
-                    && video.decoder.pump(MediaMs::from_millis(0)).is_ok()
-                    && video.decoder.pending() > 0;
+                let seek_ok = decoder.seek(MediaMs::from_millis(0)).is_ok()
+                    && decoder.pump(MediaMs::from_millis(0)).is_ok()
+                    && decoder.pending() > 0;
                 if !seek_ok {
                     // Fragmented MP4s without a seek index can reject SetCurrentPosition(0);
                     // reopen the local cached clip cleanly instead of dropping back to static.
-                    video.decoder.open(&video.path)?;
-                    video.decoder.pump(MediaMs::from_millis(0))?;
+                    decoder.open(&video.path)?;
+                    decoder.pump(MediaMs::from_millis(0))?;
                 }
             }
-            if let Some(sample) = video.decoder.front() {
+            if let Some(sample) = decoder.front() {
                 let pts = sample.pts_ms.millis();
                 if video.looped && video.just_restarted {
                     if (pts as f64) > video.playhead_ms {
@@ -226,7 +241,7 @@ impl PlayerScene {
                     video.just_restarted = false;
                 }
                 if video.renderer.size() != (sample.width, sample.height)
-                    && let Some(info) = video.decoder.info()
+                    && let Some(info) = decoder.info()
                 {
                     let space = oly_render::video::ColourSpace {
                         matrix: info.colour.matrix,

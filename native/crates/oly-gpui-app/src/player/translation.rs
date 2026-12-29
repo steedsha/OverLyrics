@@ -2,9 +2,15 @@
 //! provider text, word timing and the current lyric animation remain untouched.
 use std::{
     collections::{HashMap, hash_map::DefaultHasher},
+    fs,
     hash::{Hash, Hasher},
-    sync::{Arc, Condvar, Mutex},
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Condvar, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     thread,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use oly_contracts::{
@@ -17,15 +23,234 @@ use oly_engine::{
     translate_net::{self, Engine, TranslateOptions},
 };
 use oly_platform_win::http::NativeHttp;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+const TRANSLATION_DISK_CACHE_LIMIT_BYTES: u64 = 20 * 1024 * 1024;
+const TIER_FREE: &str = "free";
+const TIER_AI: &str = "ai";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TranslationPatch {
     pub line_index: usize,
     pub is_bg: bool,
     /// Guard against applying a result to a different version's row.
     pub original_text: String,
     pub translation: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CachedTranslationFile {
+    preference_key: String,
+    target: String,
+    tier: String,
+    patches: Vec<TranslationPatch>,
+}
+
+/// Maps engine mode to its persistent cache tier (`free` vs `ai`), decoupled from
+/// API keys and specific model names so key rotation never invalidates saved AI output.
+pub fn engine_tier(engine: Engine) -> &'static str {
+    match engine {
+        Engine::Free => TIER_FREE,
+        Engine::Ai | Engine::AiFirst => TIER_AI,
+    }
+}
+
+fn fnv1a64(parts: &[&[u8]]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for part in parts {
+        for &b in *part {
+            hash ^= b as u64;
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    hash
+}
+
+fn translation_disk_path(dir: &Path, preference_key: &str, target: &str, tier: &str) -> PathBuf {
+    let h1 = fnv1a64(&[
+        preference_key.as_bytes(),
+        b"\x01",
+        target.as_bytes(),
+        b"\x01",
+        tier.as_bytes(),
+    ]);
+    let h2 = fnv1a64(&[
+        tier.as_bytes(),
+        b"\x02",
+        target.as_bytes(),
+        b"\x02",
+        preference_key.as_bytes(),
+    ]);
+    dir.join(format!("{h1:016x}{h2:016x}.json"))
+}
+
+fn load_disk_patches(
+    dir: &Path,
+    preference_key: &str,
+    target: &str,
+    tier: &str,
+) -> Option<Vec<TranslationPatch>> {
+    if preference_key.trim().is_empty() {
+        return None;
+    }
+    let path = translation_disk_path(dir, preference_key, target, tier);
+    let text = fs::read_to_string(&path).ok()?;
+    let parsed: CachedTranslationFile = serde_json::from_str(&text).ok()?;
+    if parsed.preference_key != preference_key || parsed.target != target || parsed.tier != tier {
+        return None;
+    }
+    if let Ok(meta) = fs::metadata(&path) {
+        let needs_touch = meta
+            .modified()
+            .ok()
+            .and_then(|t| SystemTime::now().duration_since(t).ok())
+            .is_none_or(|age| age.as_secs() >= 600);
+        if needs_touch {
+            if let Ok(file) = fs::OpenOptions::new().write(true).open(&path) {
+                let _ = file.set_modified(SystemTime::now());
+            }
+        }
+    }
+    Some(parsed.patches)
+}
+
+fn save_disk_patches(
+    dir: &Path,
+    preference_key: &str,
+    target: &str,
+    tier: &str,
+    patches: &[TranslationPatch],
+    limit_bytes: u64,
+) -> bool {
+    if preference_key.trim().is_empty() || patches.is_empty() {
+        return false;
+    }
+    if fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    let payload = CachedTranslationFile {
+        preference_key: preference_key.to_string(),
+        target: target.to_string(),
+        tier: tier.to_string(),
+        patches: patches.to_vec(),
+    };
+    let Ok(bytes) = serde_json::to_vec(&payload) else {
+        return false;
+    };
+    let path = translation_disk_path(dir, preference_key, target, tier);
+    let base = path.file_name().and_then(|s| s.to_str()).unwrap_or("trans");
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = dir.join(format!("{base}.{}.{seq}.tmp", std::process::id()));
+    if fs::write(&tmp, bytes).is_err() {
+        return false;
+    }
+    if fs::rename(&tmp, &path).is_err() {
+        let _ = fs::remove_file(&tmp);
+        return false;
+    }
+    enforce_translation_cache_budget(dir, limit_bytes);
+    true
+}
+
+/// Removes persisted translation files for `(preference_key, target)` across both
+/// `free` and `ai` tiers so a right-click clear always resets cleanly.
+pub fn delete_disk_cache_for(dir: &Path, preference_key: &str, target: &str) -> usize {
+    if preference_key.trim().is_empty() {
+        return 0;
+    }
+    let mut removed = 0;
+    for tier in [TIER_FREE, TIER_AI] {
+        let path = translation_disk_path(dir, preference_key, target, tier);
+        if fs::remove_file(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+fn enforce_translation_cache_budget(dir: &Path, limit_bytes: u64) {
+    static PRUNE_WRITES: AtomicU64 = AtomicU64::new(0);
+    let n = PRUNE_WRITES.fetch_add(1, Ordering::Relaxed);
+    if limit_bytes >= 1024 * 1024 && n % 16 != 0 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let now = SystemTime::now();
+    let mut files: Vec<(SystemTime, u64, PathBuf)> = Vec::new();
+    let mut total: u64 = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let ext = path.extension().and_then(|e| e.to_str());
+        if ext == Some("tmp") {
+            let stale = entry
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| now.duration_since(t).ok())
+                .is_some_and(|age| age.as_secs() >= 60);
+            if stale {
+                let _ = fs::remove_file(&path);
+            }
+            continue;
+        }
+        if ext != Some("json") {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let size = meta.len();
+        let mtime = meta.modified().unwrap_or(UNIX_EPOCH);
+        total = total.saturating_add(size);
+        files.push((mtime, size, path));
+    }
+    if total > limit_bytes {
+        files.sort_by_key(|(mtime, _, _)| *mtime);
+        for (_, size, path) in files {
+            if total <= limit_bytes {
+                break;
+            }
+            if fs::remove_file(&path).is_ok() {
+                total = total.saturating_sub(size);
+            }
+        }
+    }
+}
+
+fn match_cached_rows(
+    rows: &[(usize, bool, String)],
+    cached: &[TranslationPatch],
+) -> Vec<String> {
+    let mut exact: HashMap<(usize, bool, &str), &str> = HashMap::with_capacity(cached.len());
+    let mut by_text: HashMap<(bool, &str), &str> = HashMap::with_capacity(cached.len());
+    for p in cached {
+        if p.translation.trim().is_empty() {
+            continue;
+        }
+        exact.insert((p.line_index, p.is_bg, p.original_text.as_str()), p.translation.as_str());
+        by_text
+            .entry((p.is_bg, p.original_text.as_str()))
+            .or_insert(p.translation.as_str());
+    }
+    rows.iter()
+        .map(|(line_index, is_bg, text)| {
+            exact
+                .get(&(*line_index, *is_bg, text.as_str()))
+                .or_else(|| by_text.get(&(*is_bg, text.as_str())))
+                .copied()
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug)]
@@ -115,6 +340,7 @@ pub fn apply_patches(doc: &mut LyricDoc, patches: &[TranslationPatch]) -> usize 
 struct Job {
     generation: u64,
     identity: String,
+    preference_key: String,
     epoch: u64,
     cache_key: u64,
     rows: Vec<(usize, bool, String)>,
@@ -129,6 +355,8 @@ struct State {
     desired: Option<u64>,
     pending: Option<Job>,
     result: Option<TranslationResult>,
+    clear_prefs: Vec<String>,
+    clear_all_mem: bool,
     stopped: bool,
 }
 
@@ -150,6 +378,7 @@ type Shared = Arc<(Mutex<State>, Condvar)>;
 /// every UI poll is safe: identical input does not restart network work.
 pub struct TranslationWorker {
     shared: Shared,
+    disk_cache_dir: Option<PathBuf>,
 }
 
 impl Default for TranslationWorker {
@@ -158,15 +387,22 @@ impl Default for TranslationWorker {
 
 impl TranslationWorker {
     pub fn new() -> Self {
+        Self::new_with_cache_dir(None)
+    }
+
+    pub fn new_with_cache_dir(disk_cache_dir: Option<PathBuf>) -> Self {
         let shared = Arc::new((Mutex::new(State::default()), Condvar::new()));
         let worker = Arc::clone(&shared);
-        thread::Builder::new().name("lyric-translation".into()).spawn(move || run(worker))
+        let worker_dir = disk_cache_dir.clone();
+        thread::Builder::new()
+            .name("lyric-translation".into())
+            .spawn(move || run(worker, worker_dir))
             .expect("translation worker thread");
-        Self { shared }
+        Self { shared, disk_cache_dir }
     }
 
     /// `identity` must identify the installed source/version. `preference_key`
-    /// is config::source_translation_key(track_key, source), which intentionally
+    /// is config::candidate_translation_key(track_key, source, id), which intentionally
     /// differs from the source/version identity. Calling this after any config
     /// edit also fences results that were started with the old settings.
     pub fn request(&self, generation: u64, identity: String, preference_key: String, doc: LyricDoc, config: Value) {
@@ -189,8 +425,34 @@ impl TranslationWorker {
         state.invalidate();
         state.desired = Some(desired);
         if enabled && !rows.is_empty() {
-            state.pending = Some(Job { generation, identity, epoch: state.epoch, cache_key, rows, options });
+            state.pending = Some(Job { generation, identity, preference_key, epoch: state.epoch, cache_key, rows, options });
         }
+        wake.notify_one();
+    }
+
+    /// Clears both on-disk (free + ai tiers) and in-memory caches for one
+    /// `(preference_key, target)` and fences any in-flight job.
+    pub fn clear_preference(&self, preference_key: &str, target: &str) {
+        if let Some(dir) = self.disk_cache_dir.as_deref() {
+            delete_disk_cache_for(dir, preference_key, target);
+        }
+        let (lock, wake) = &*self.shared;
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        state.invalidate();
+        state.desired = None;
+        if !preference_key.trim().is_empty() {
+            state.clear_prefs.push(preference_key.to_string());
+        }
+        wake.notify_one();
+    }
+
+    /// Drops all in-memory cached translations (used after global cache clear).
+    pub fn clear_all_memory(&self) {
+        let (lock, wake) = &*self.shared;
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        state.invalidate();
+        state.desired = None;
+        state.clear_all_mem = true;
         wake.notify_one();
     }
 
@@ -256,40 +518,105 @@ impl Transport for FencedTransport {
     }
 }
 
-fn run(shared: Shared) {
-    let mut cache: HashMap<u64, Vec<String>> = HashMap::new();
+fn run(shared: Shared, disk_cache_dir: Option<PathBuf>) {
+    let mut cache: HashMap<u64, (String, Vec<String>)> = HashMap::new();
     loop {
-        let job = {
+        let (job, clear_all, clear_prefs) = {
             let (lock, wake) = &*shared;
             let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
-            while !state.stopped && state.pending.is_none() {
+            while !state.stopped
+                && state.pending.is_none()
+                && !state.clear_all_mem
+                && state.clear_prefs.is_empty()
+            {
                 state = wake.wait(state).unwrap_or_else(|e| e.into_inner());
             }
             if state.stopped { return; }
-            let Some(job) = state.pending.take() else { continue; };
-            job
+            let clear_all = std::mem::take(&mut state.clear_all_mem);
+            let clear_prefs = std::mem::take(&mut state.clear_prefs);
+            let job = state.pending.take();
+            (job, clear_all, clear_prefs)
         };
+        if clear_all {
+            cache.clear();
+        } else if !clear_prefs.is_empty() {
+            cache.retain(|_, (pref, _)| !clear_prefs.contains(pref));
+        }
+        let Some(job) = job else { continue; };
         if !shared.0.lock().unwrap_or_else(|e| e.into_inner()).accepts(job.epoch) { continue; }
-        let (translated, error) = if let Some(cached) = cache.get(&job.cache_key) {
+        let tier = engine_tier(job.options.engine);
+        let (translated, error) = if let Some((_, cached)) = cache.get(&job.cache_key) {
             (cached.clone(), None)
         } else {
-            let texts = job.rows.iter().map(|(_, _, text)| text.clone()).collect::<Vec<_>>();
-            let transport = FencedTransport { shared: Arc::clone(&shared), epoch: job.epoch };
-            let outcome = translate_net::translate_lines(&transport, &texts, &job.options);
-            if !shared.0.lock().unwrap_or_else(|e| e.into_inner()).accepts(job.epoch) { continue; }
-            let any_filled = outcome.lines.iter().any(|line| !line.trim().is_empty());
+            let mut resolved = vec![String::new(); job.rows.len()];
+            let mut disk_matched = 0usize;
+            if let Some(dir) = disk_cache_dir.as_deref() {
+                if let Some(disk_patches) =
+                    load_disk_patches(dir, &job.preference_key, &job.options.target, tier)
+                {
+                    let matched = match_cached_rows(&job.rows, &disk_patches);
+                    disk_matched = matched.iter().filter(|s| !s.trim().is_empty()).count();
+                    resolved = matched;
+                }
+            }
+            let missing_slots: Vec<usize> = resolved
+                .iter()
+                .enumerate()
+                .filter_map(|(i, s)| s.trim().is_empty().then_some(i))
+                .collect();
+            let mut err = None;
+            let mut newly_filled = false;
+            if !missing_slots.is_empty() {
+                let texts: Vec<String> = missing_slots
+                    .iter()
+                    .map(|&i| job.rows[i].2.clone())
+                    .collect();
+                let transport = FencedTransport { shared: Arc::clone(&shared), epoch: job.epoch };
+                let outcome = translate_net::translate_lines(&transport, &texts, &job.options);
+                if !shared.0.lock().unwrap_or_else(|e| e.into_inner()).accepts(job.epoch) { continue; }
+                for (&slot, line) in missing_slots.iter().zip(outcome.lines) {
+                    if !line.trim().is_empty() {
+                        resolved[slot] = line;
+                        newly_filled = true;
+                    }
+                }
+                if !newly_filled && disk_matched == 0 && !outcome.errors.is_empty() {
+                    err = Some(outcome.errors[0].clone());
+                }
+            }
+            let any_filled = disk_matched > 0 || newly_filled;
             // Cache only useful responses. Failed jobs remain deduplicated until
-            // inputs change or cancel() explicitly requests a retry.
+            // inputs change or cancel()/clear_preference() explicitly requests a retry.
             if any_filled {
                 if cache.len() >= 32 { cache.clear(); }
-                cache.insert(job.cache_key, outcome.lines.clone());
+                cache.insert(job.cache_key, (job.preference_key.clone(), resolved.clone()));
             }
-            let err = if !any_filled && !outcome.errors.is_empty() {
-                Some(outcome.errors[0].clone())
-            } else {
-                None
-            };
-            (outcome.lines, err)
+            if newly_filled {
+                if let Some(dir) = disk_cache_dir.as_deref() {
+                    let to_save: Vec<TranslationPatch> = job
+                        .rows
+                        .iter()
+                        .zip(&resolved)
+                        .filter_map(|((line_index, is_bg, original_text), translation)| {
+                            (!translation.trim().is_empty()).then(|| TranslationPatch {
+                                line_index: *line_index,
+                                is_bg: *is_bg,
+                                original_text: original_text.clone(),
+                                translation: translation.clone(),
+                            })
+                        })
+                        .collect();
+                    save_disk_patches(
+                        dir,
+                        &job.preference_key,
+                        &job.options.target,
+                        tier,
+                        &to_save,
+                        TRANSLATION_DISK_CACHE_LIMIT_BYTES,
+                    );
+                }
+            }
+            (resolved, err)
         };
         let patches = job.rows.into_iter().zip(translated).filter_map(|((line_index, is_bg, original_text), translation)| {
             (!translation.trim().is_empty()).then_some(TranslationPatch { line_index, is_bg, original_text, translation })
@@ -409,5 +736,39 @@ mod tests {
         assert!(!state.accepts(state.epoch.wrapping_sub(1)));
         state.stopped = true;
         assert!(!state.accepts(state.epoch));
+    }
+
+    #[test]
+    fn disk_cache_separates_free_and_ai_tiers_and_clear_removes_both() {
+        let dir = std::env::temp_dir().join(format!("oly-trans-cache-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let pref = r#"["track-a","qq","123"]"#;
+        let free_patches = vec![TranslationPatch {
+            line_index: 1,
+            is_bg: false,
+            original_text: "The night is young".into(),
+            translation: "夜晚还很年轻".into(),
+        }];
+        let ai_patches = vec![TranslationPatch {
+            line_index: 1,
+            is_bg: false,
+            original_text: "The night is young".into(),
+            translation: "夜色正浓".into(),
+        }];
+
+        assert!(save_disk_patches(&dir, pref, "zh-CHS", engine_tier(Engine::Free), &free_patches, 1024 * 1024));
+        assert!(save_disk_patches(&dir, pref, "zh-CHS", engine_tier(Engine::Ai), &ai_patches, 1024 * 1024));
+
+        // Free and AI tiers remain isolated; AiFirst shares the AI tier.
+        assert_eq!(load_disk_patches(&dir, pref, "zh-CHS", engine_tier(Engine::Free)), Some(free_patches));
+        assert_eq!(load_disk_patches(&dir, pref, "zh-CHS", engine_tier(Engine::AiFirst)), Some(ai_patches));
+        assert_eq!(load_disk_patches(&dir, pref, "ja", engine_tier(Engine::Ai)), None);
+
+        // Right-click clear removes both free and ai tiers for the current target.
+        assert_eq!(delete_disk_cache_for(&dir, pref, "zh-CHS"), 2);
+        assert_eq!(load_disk_patches(&dir, pref, "zh-CHS", engine_tier(Engine::Free)), None);
+        assert_eq!(load_disk_patches(&dir, pref, "zh-CHS", engine_tier(Engine::Ai)), None);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

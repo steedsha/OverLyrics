@@ -548,4 +548,54 @@ mod tests {
   assert!(c1.font > c0.font);
   assert!((c1.trans_font - c0.trans_font).abs() < 1e-4);
  }
+
+ #[test]
+ fn max_fps_parsing_and_effective_interval_respect_display_refresh() {
+  assert_eq!(Display::default().max_fps, DEFAULT_MAX_FPS);
+  assert_eq!(parse_max_fps(Some(&serde_json::json!("60"))), 60);
+  assert_eq!(parse_max_fps(Some(&serde_json::json!(144))), 144);
+  assert_eq!(parse_max_fps(Some(&serde_json::json!("bad"))), DEFAULT_MAX_FPS);
+  assert_eq!(parse_max_fps(Some(&serde_json::json!(5))), 15);
+
+  let hz_60 = Some(std::time::Duration::from_secs_f64(1.0 / 60.0));
+  let hz_144 = Some(std::time::Duration::from_secs_f64(1.0 / 144.0));
+  let hz_240 = Some(std::time::Duration::from_secs_f64(1.0 / 240.0));
+  let hz_600 = Some(std::time::Duration::from_secs_f64(1.0 / 600.0));
+  // Caps at or above native refresh (including 59.94/60 drift) defer to DWM VSync.
+  assert!(effective_frame_interval(600, hz_60).is_none());
+  assert!(effective_frame_interval(60, hz_60).is_none());
+  assert!(effective_frame_interval(144, hz_144).is_none());
+  assert!(effective_frame_interval(240, hz_240).is_none());
+  assert!(effective_frame_interval(600, hz_600).is_none());
+  // Caps genuinely below native refresh return the target interval.
+  let iv_360_on_600 = effective_frame_interval(360, hz_600).expect("360 on 600Hz caps");
+  assert!((iv_360_on_600.as_secs_f64() - 1.0 / 360.0).abs() < 1e-6);
+  let iv_60_on_144 = effective_frame_interval(60, hz_144).expect("60 on 144Hz caps");
+  assert!((iv_60_on_144.as_secs_f64() - 1.0 / 60.0).abs() < 1e-6);
+  let iv_30_on_60 = effective_frame_interval(30, hz_60).expect("30 on 60Hz caps");
+  assert!((iv_30_on_60.as_secs_f64() - 1.0 / 30.0).abs() < 1e-6);
+  // Unknown display refresh still applies explicit cap.
+  assert!(effective_frame_interval(120, None).is_some());
+
+  // Display-filtered FPS options normalize Windows 59/143/239 Hz and include non-standard tops.
+  assert_eq!(normalize_display_hz(59), 60);
+  assert_eq!(normalize_display_hz(239), 240);
+  assert_eq!(normalize_display_hz(170), 170);
+  let opts_60: Vec<String> = max_fps_options_for_display(Some(59))
+   .into_iter()
+   .map(|(k, _)| k)
+   .collect();
+  assert_eq!(opts_60, vec!["60", "30"]);
+  let opts_144: Vec<String> = max_fps_options_for_display(Some(144))
+   .into_iter()
+   .map(|(k, _)| k)
+   .collect();
+  assert_eq!(opts_144, vec!["144", "120", "90", "75", "60", "30"]);
+  let opts_170: Vec<String> = max_fps_options_for_display(Some(170))
+   .into_iter()
+   .map(|(k, _)| k)
+   .collect();
+  assert_eq!(opts_170[0], "170");
+  assert_eq!(opts_170[1], "165");
+ }
 }

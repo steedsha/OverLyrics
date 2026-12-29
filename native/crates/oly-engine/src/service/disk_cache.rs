@@ -173,7 +173,7 @@ impl LyricsService {
     }
 
     fn doc_cache_dir(&self) -> PathBuf {
-        self.data_dir.join("lyrics-cache")
+        self.doc_cache_dir.clone()
     }
 
     fn doc_cache_limit_bytes(&self) -> u64 {

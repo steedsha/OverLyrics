@@ -88,7 +88,7 @@ pub fn chinese_artist_pinyin_variants(zh_artist: &str) -> Vec<String> {
 }
 
 /// Strip a parenthetical remark (both widths) from the tail.
-fn strip_parens(s: &str) -> String {
+pub(crate) fn strip_parens(s: &str) -> String {
     let mut out = s.to_string();
     for (open, close) in [('(', ')'), ('\u{FF08}', '\u{FF09}')] {
         if let (Some(i), Some(j)) = (out.find(open), out.rfind(close)) {
@@ -450,6 +450,18 @@ pub fn has_unrequested_language_version_tag(track_title: &str, cand_title: &str)
         }
     }
     false
+}
+
+/// True when `s` contains Japanese kana or Korean hangul.
+/// Used to prevent Japanese/Korean artists written in kanji (e.g. `米津玄師`)
+/// from being misclassified as Chinese artists during cross-language rescue.
+pub(crate) fn has_kana_or_hangul(s: &str) -> bool {
+    s.chars().any(|c| {
+        matches!(
+            c,
+            '\u{3040}'..='\u{30FF}' | '\u{AC00}'..='\u{D7AF}' | '\u{1100}'..='\u{11FF}'
+        )
+    })
 }
 
 fn has_cjk_kana_hangul(s: &str) -> bool {

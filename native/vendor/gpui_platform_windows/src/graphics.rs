@@ -136,6 +136,15 @@ mod unavailable {
         ) -> Result<bool> {
             match *self {}
         }
+
+        // [OLY-PATCH: OLY-07]
+        pub(crate) fn trim_gpu_memory(
+            &mut self,
+            _clear_all_atlas: bool,
+            _suspend_swap_chain: bool,
+        ) {
+            match *self {}
+        }
     }
 }
 pub(crate) const WINDOWING_REQUIRES_D3D11: &str = "Windows windowing requires the `d3d11` feature";
