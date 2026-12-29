@@ -197,6 +197,34 @@ impl BloomTargets {
     }
 }
 
+/// Lazily allocated half-res R8_UNORM Dual-Kawase pyramid for silky ~16px Gaussian
+/// ambient lyric shadows on seamless bright covers (`brat`, `honeybee`). Zero VRAM on dark covers.
+pub(super) struct AmbientShadowTargets {
+    pub(super) half_a: TexTarget,
+    pub(super) quarter_a: TexTarget,
+    pub(super) eighth: TexTarget,
+    pub(super) quarter_b: TexTarget,
+    pub(super) half_b: TexTarget,
+}
+
+impl AmbientShadowTargets {
+    pub(super) fn new(device: &ID3D11Device, width: u32, height: u32) -> Result<Self> {
+        let half_w = (width / 2).max(1);
+        let half_h = (height / 2).max(1);
+        let quarter_w = (width / 4).max(1);
+        let quarter_h = (height / 4).max(1);
+        let eighth_w = (width / 8).max(1);
+        let eighth_h = (height / 8).max(1);
+        Ok(Self {
+            half_a: TexTarget::new_r8(device, half_w, half_h, "ambient shadow half a r8")?,
+            quarter_a: TexTarget::new_r8(device, quarter_w, quarter_h, "ambient shadow quarter a r8")?,
+            eighth: TexTarget::new_r8(device, eighth_w, eighth_h, "ambient shadow eighth r8")?,
+            quarter_b: TexTarget::new_r8(device, quarter_w, quarter_h, "ambient shadow quarter b r8")?,
+            half_b: TexTarget::new_r8(device, half_w, half_h, "ambient shadow half b r8")?,
+        })
+    }
+}
+
 pub(super) struct SurfaceTargets {
     pub(super) width: u32,
     pub(super) height: u32,
@@ -207,6 +235,7 @@ pub(super) struct SurfaceTargets {
     pub(super) sharp_premul: Option<TexTarget>,
     pub(super) blur: Option<BlurTargets>,
     pub(super) bloom: Option<BloomTargets>,
+    pub(super) ambient_shadow: Option<AmbientShadowTargets>,
 }
 
 impl SurfaceTargets {
@@ -222,6 +251,7 @@ impl SurfaceTargets {
             sharp_premul: None,
             blur: None,
             bloom: None,
+            ambient_shadow: None,
         })
     }
 
@@ -251,12 +281,26 @@ impl SurfaceTargets {
         Ok(self.bloom.as_ref().expect("ensured"))
     }
 
+    pub(super) fn ensure_ambient_shadow(
+        &mut self,
+        device: &ID3D11Device,
+    ) -> Result<&AmbientShadowTargets> {
+        if self.ambient_shadow.is_none() {
+            self.ambient_shadow = Some(AmbientShadowTargets::new(device, self.width, self.height)?);
+        }
+        Ok(self.ambient_shadow.as_ref().expect("ensured"))
+    }
+
     pub(super) fn release_blur(&mut self) {
         self.blur = None;
     }
 
     pub(super) fn release_bloom(&mut self) {
         self.bloom = None;
+    }
+
+    pub(super) fn release_ambient_shadow(&mut self) {
+        self.ambient_shadow = None;
     }
 }
 

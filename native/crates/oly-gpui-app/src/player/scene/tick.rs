@@ -317,8 +317,6 @@ impl PlayerScene {
                     if let Ok(Some((frame_img, avg_luma, bottom_luma))) =
                         sampler.sample_srv_64x64(video.renderer.output_srv())
                     {
-                        self.motion_ext_sync
-                            .ingest_frame(now_ms, &frame_img, self.last_live_cut_x);
                         if let Some(mood_img) =
                             self.video_sync
                                 .ingest_frame(now_ms, &frame_img, avg_luma, bottom_luma)
@@ -530,6 +528,17 @@ impl PlayerScene {
 
         let is_vertical = fusion_cfg.vertical_split_y.is_some();
         let lyrics_x_clamped = fusion_cfg.lyrics_x_norm.clamp(0.42, 0.65);
+        let eff_poster_w = poster_a_size.0.max(1) as f32
+            + (poster_b_size.0.max(1) as f32 - poster_a_size.0.max(1) as f32) * poster_b_alpha;
+        let eff_poster_h = poster_a_size.1.max(1) as f32
+            + (poster_b_size.1.max(1) as f32 - poster_a_size.1.max(1) as f32) * poster_b_alpha;
+        let live_cut_x = compute_visible_cut_x(
+            out_w as f32,
+            out_h as f32,
+            eff_poster_w,
+            eff_poster_h,
+            lyrics_x_clamped,
+        );
         let cut_x_q = quantize_cut_x(compute_visible_cut_x(
             out_w as f32,
             out_h as f32,
@@ -538,18 +547,6 @@ impl PlayerScene {
             lyrics_x_clamped,
         ));
         let cut_q_key = (cut_x_q * 100.0).round() as u32;
-        self.last_live_cut_x =
-            if is_motion && poster_b_srv.is_some() && poster_b_size != poster_a_size {
-                quantize_cut_x(compute_visible_cut_x(
-                    out_w as f32,
-                    out_h as f32,
-                    poster_b_size.0.max(1) as f32,
-                    poster_b_size.1.max(1) as f32,
-                    lyrics_x_clamped,
-                ))
-            } else {
-                cut_x_q
-            };
 
         // Resolve viewport-cut-aligned static ExtensionAnalysis (zero work on 16:9 + 1:1).
         let static_ext: Option<Arc<ExtensionAnalysis>> = if cut_x_q >= 0.999 {
@@ -573,28 +570,13 @@ impl PlayerScene {
             self.static_ext_default.clone()
         };
 
-        let motion_ext = self.motion_ext_sync.current();
-        let motion_ext_gen = if is_motion {
-            self.motion_ext_sync.generation()
-        } else {
-            0
-        };
-        let (active_ext_a, active_ext_b, ext_blend_alpha): (
+        // Upload static seam hints (`sticker_mask`, smooth feather, W2 elliptical wrap)
+        // only when static cover or cut changes; live motion frames run 100% pure GPU!
+        let (upload_a, upload_b, upload_alpha): (
             Option<&ExtensionAnalysis>,
             Option<&ExtensionAnalysis>,
             f32,
-        ) = if is_motion {
-            if poster_b_srv.is_some() {
-                match (static_ext.as_deref(), motion_ext) {
-                    (Some(sa), Some(me)) => (Some(sa), Some(me), poster_b_alpha),
-                    (Some(sa), None) => (Some(sa), None, 0.0),
-                    (None, Some(me)) => (Some(me), None, 0.0),
-                    (None, None) => (None, None, 0.0),
-                }
-            } else {
-                (motion_ext.or(static_ext.as_deref()), None, 0.0)
-            }
-        } else if poster_b_srv.is_some() {
+        ) = if !is_motion && poster_b_srv.is_some() {
             match (self.prev_ext_analysis.as_deref(), static_ext.as_deref()) {
                 (Some(pa), Some(sa)) => (Some(pa), Some(sa), poster_b_alpha),
                 (None, Some(sa)) => (Some(sa), None, 0.0),
@@ -604,13 +586,12 @@ impl PlayerScene {
         } else {
             (static_ext.as_deref(), None, 0.0)
         };
-
-        let alpha_q = (ext_blend_alpha.clamp(0.0, 1.0) * 255.0).round() as u16;
-        let ext_upload_sig = (self.fusion_last_cover_sig, cut_q_key, motion_ext_gen, alpha_q);
+        let alpha_q = (upload_alpha.clamp(0.0, 1.0) * 255.0).round() as u16;
+        let ext_upload_sig = (self.fusion_last_cover_sig, cut_q_key, alpha_q);
         if self.last_uploaded_ext_sig != Some(ext_upload_sig) || !comp.has_extension() {
-            match (active_ext_a, active_ext_b) {
+            match (upload_a, upload_b) {
                 (Some(a), Some(b)) => {
-                    comp.upload_extension_blended(a, b, ext_blend_alpha);
+                    comp.upload_extension_blended(a, b, upload_alpha);
                     self.last_uploaded_ext_sig = Some(ext_upload_sig);
                 }
                 (Some(a), None) => {
@@ -621,10 +602,27 @@ impl PlayerScene {
             }
         }
 
-        let active_metrics: Option<ExtensionMetrics> = match (active_ext_a, active_ext_b) {
-            (Some(a), Some(b)) => Some(lerp_ext_metrics(a.metrics, b.metrics, ext_blend_alpha)),
-            (Some(a), None) => Some(a.metrics),
-            _ => None,
+        let motion_metrics = self
+            .video_sync
+            .is_synced()
+            .then(|| self.video_sync.motion_stage_metrics());
+        let active_metrics: Option<ExtensionMetrics> = if is_motion {
+            if poster_b_srv.is_some() {
+                match (static_ext.as_deref().map(|e| e.metrics), motion_metrics) {
+                    (Some(sa), Some(mm)) => Some(lerp_ext_metrics(sa, mm, poster_b_alpha)),
+                    (Some(sa), None) => Some(sa),
+                    (None, Some(mm)) => Some(mm),
+                    (None, None) => None,
+                }
+            } else {
+                motion_metrics.or_else(|| static_ext.as_deref().map(|e| e.metrics))
+            }
+        } else {
+            match (upload_a, upload_b) {
+                (Some(a), Some(b)) => Some(lerp_ext_metrics(a.metrics, b.metrics, upload_alpha)),
+                (Some(a), None) => Some(a.metrics),
+                _ => None,
+            }
         };
 
         let ext_mix = fusion_cfg.extended_mix.clamp(0.0, 1.0);
@@ -662,12 +660,26 @@ impl PlayerScene {
             fusion_cfg.poster_beat_wobble.clamp(0.0, 2.0)
         };
         let sim_sec = (self.sim_clock_ms.unwrap_or(now_ms) * 0.001) as f32;
-        let ext_v2_active = if !is_vertical && ext_mix > 0.001 && comp.has_extension() {
+        let ext_v2_active = if !is_vertical && ext_mix > 0.001 {
             1.0
         } else {
             0.0
         };
         let ext_m = active_metrics.unwrap_or_default();
+        let cur_motion_gen = self.video.as_ref().and_then(|v| v.track_gen);
+        if is_motion && cur_motion_gen != self.last_ext_motion_track_gen {
+            comp.reset_temporal_history();
+            self.last_ext_motion_track_gen = cur_motion_gen;
+        }
+        let ext_dt_ms = self
+            .last_ext_render_ms
+            .map_or(dt_ms, |prev| (now_ms - prev).clamp(4.0, 200.0));
+        let motion_gpu_mode = if is_motion { motion_blend } else { 0.0 };
+        let temporal_alpha = if is_motion && playing && motion_blend > 0.25 {
+            (1.0 - (-ext_dt_ms / 65.0).exp()).clamp(0.14, 0.55) as f32
+        } else {
+            1.0
+        };
         let params = PosterBlendParams {
             dims: [
                 out_w as f32,
@@ -710,6 +722,18 @@ impl PlayerScene {
                 ext_m.edge_inset_x,
                 ext_v2_active,
             ],
+            ext_gpu: [
+                live_cut_x,
+                if is_motion { 0.115 } else { ext_m.uniform_seam_fw },
+                temporal_alpha,
+                motion_gpu_mode,
+            ],
+            ext_morandi: [
+                ext_m.morandi_rgb[0],
+                ext_m.morandi_rgb[1],
+                ext_m.morandi_rgb[2],
+                ext_m.white_paper_conf * (1.0 - motion_gpu_mode),
+            ],
         };
         if let Some(bg) = self.background.as_ref() {
             let mut key_params = params;
@@ -722,21 +746,28 @@ impl PlayerScene {
             for c in &mut key_params.ext_style[..3] {
                 *c = (*c * 1000.0).round() * 0.001;
             }
+            key_params.ext_gpu[0] = (key_params.ext_gpu[0] * 200.0).round() * 0.005;
+            key_params.ext_gpu[1] = (key_params.ext_gpu[1] * 200.0).round() * 0.005;
+            key_params.ext_gpu[2] = 0.0;
+            key_params.ext_gpu[3] = (key_params.ext_gpu[3] * 200.0).round() * 0.005;
+            for c in &mut key_params.ext_morandi {
+                *c = (*c * 200.0).round() * 0.005;
+            }
             let key = super::FusionCacheKey {
                 bg_epoch: bg.present_epoch(),
                 motion_active: is_motion,
                 motion_pts_ms: self.video.as_ref().and_then(|v| v.last_rendered_pts_ms),
-                motion_track_gen: self.video.as_ref().and_then(|v| v.track_gen),
+                motion_track_gen: cur_motion_gen,
                 static_cover_gen: self.fusion_static_cover_gen,
                 has_poster_b: poster_b_srv.is_some(),
                 hdr_16f: self.hdr_16f,
                 ext_cut_q: cut_q_key,
-                motion_ext_gen,
                 params_key: key_params.to_bytes(),
             };
             if resized_or_new || motion_updated || self.last_fusion_key != Some(key) {
                 comp.render(poster_a_srv, bg.present_srv(), poster_b_srv, params)?;
                 self.last_fusion_key = Some(key);
+                self.last_ext_render_ms = Some(now_ms);
             }
             if !self.fusion_active_output || resized_or_new {
                 self.fusion_active_output = true;
@@ -753,6 +784,11 @@ fn lerp_ext_metrics(a: ExtensionMetrics, b: ExtensionMetrics, t: f32) -> Extensi
     ExtensionMetrics {
         edge_inset_x: m(a.edge_inset_x, b.edge_inset_x),
         right_luma_srgb: m(a.right_luma_srgb, b.right_luma_srgb),
+        right_ambient_rgb: [
+            m(a.right_ambient_rgb[0], b.right_ambient_rgb[0]),
+            m(a.right_ambient_rgb[1], b.right_ambient_rgb[1]),
+            m(a.right_ambient_rgb[2], b.right_ambient_rgb[2]),
+        ],
         right_ink_rgb: [
             m(a.right_ink_rgb[0], b.right_ink_rgb[0]),
             m(a.right_ink_rgb[1], b.right_ink_rgb[1]),
@@ -765,5 +801,12 @@ fn lerp_ext_metrics(a: ExtensionMetrics, b: ExtensionMetrics, t: f32) -> Extensi
         bottom_center_contrast: m(a.bottom_center_contrast, b.bottom_center_contrast),
         grain_strength: m(a.grain_strength, b.grain_strength),
         drift_allowance: m(a.drift_allowance, b.drift_allowance),
+        white_paper_conf: m(a.white_paper_conf, b.white_paper_conf),
+        morandi_rgb: [
+            m(a.morandi_rgb[0], b.morandi_rgb[0]),
+            m(a.morandi_rgb[1], b.morandi_rgb[1]),
+            m(a.morandi_rgb[2], b.morandi_rgb[2]),
+        ],
+        uniform_seam_fw: m(a.uniform_seam_fw, b.uniform_seam_fw),
     }
 }

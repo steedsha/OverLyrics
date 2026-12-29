@@ -155,6 +155,7 @@ fn main() -> Result<()> {
     let mut crop_frac = None;
     let mut overlay_swatch = false;
     let mut debug_seam = false;
+    let mut motion_mode = false;
     let mut inputs = Vec::new();
 
     while let Some(arg) = args.next() {
@@ -171,6 +172,7 @@ fn main() -> Result<()> {
             }
             "--overlay-swatch" => overlay_swatch = true,
             "--debug-seam" => debug_seam = true,
+            "--motion-mode" => motion_mode = true,
             _ => inputs.push(PathBuf::from(arg)),
         }
     }
@@ -216,6 +218,7 @@ fn main() -> Result<()> {
         bg.tick(&[t], t, sampling)?;
 
         let cover_tex = StaticCoverTexture::from_rgba(&device, &context, &rgba)?;
+        comp.reset_temporal_history();
         comp.upload_extension(&ext);
         let m = ext.metrics;
         let params = PosterBlendParams {
@@ -226,21 +229,84 @@ fn main() -> Result<()> {
                 rgba.height as f32,
             ],
             motion: [0.0, 0.0, 0.0, 0.0],
-            blend: [1.0, cover_tex.avg_luma, 0.0, cover_tex.bottom_luma],
+            blend: [
+                1.0,
+                cover_tex.avg_luma,
+                if motion_mode { 1.0 } else { 0.0 },
+                cover_tex.bottom_luma,
+            ],
             spill: [0.0; 4],
             layout: [lyrics_x, 0.0, 0.0, 1.0],
             poster_b_dims: [rgba.width as f32, rgba.height as f32, 1.0, 0.0],
             ext_style: [m.grain_strength, m.drift_allowance, m.edge_inset_x, 1.0],
+            ext_gpu: [
+                cut_x,
+                if motion_mode { 0.115 } else { m.uniform_seam_fw },
+                1.0,
+                if motion_mode { 1.0 } else { 0.0 },
+            ],
+            ext_morandi: [
+                m.morandi_rgb[0],
+                m.morandi_rgb[1],
+                m.morandi_rgb[2],
+                if motion_mode { 0.0 } else { m.white_paper_conf },
+            ],
         };
         comp.render(cover_tex.srv(), bg.present_srv(), None, params)?;
         let mut out_rgba = readback_rgba(&device, &context, comp.output_texture(), out_w, out_h)?;
 
         if overlay_swatch {
-            // Simulated active + inactive lyric bars on right and title bar on bottom-left
-            // using the exact StagePolarity ink colors.
+            // Simulated active + inactive lyric bars on right (including soft ambient halo
+            // on bright seamless covers) and title bar on bottom-left.
             let lx = (out_w as f32 * 0.53) as u32;
             let bar_w = (out_w as f32 * 0.36) as u32;
             let bar_h = (out_h as f32 * 0.032) as u32;
+            let sh = pol.lyrics_shadow_rgba;
+            if sh[3] > 0.01 {
+                for &(ry, rw, scale) in &[
+                    ((out_h as f32 * 0.35) as u32, bar_w, 1.0f32),
+                    ((out_h as f32 * 0.45) as u32, (bar_w as f32 * 0.85) as u32, 0.65f32),
+                ] {
+                    // Smooth rounded Gaussian halo matching AMLL's 4-pass Kawase ambient shadow.
+                    let rad = 28i32;
+                    let sigma = 11.5f32;
+                    let inv_2s2 = 0.5 / (sigma * sigma);
+                    let x0 = (lx as i32 - rad).max(0) as u32;
+                    let x1 = (lx as i32 + rw as i32 + rad).min(out_w as i32) as u32;
+                    let y0 = (ry as i32 + 2 - rad).max(0) as u32;
+                    let y1 = (ry as i32 + bar_h as i32 + 2 + rad).min(out_h as i32) as u32;
+                    for y in y0..y1 {
+                        let dy = if (y as i32) < ry as i32 + 2 {
+                            (ry as i32 + 2 - y as i32) as f32
+                        } else if (y as i32) > ry as i32 + bar_h as i32 + 2 {
+                            (y as i32 - (ry as i32 + bar_h as i32 + 2)) as f32
+                        } else {
+                            0.0
+                        };
+                        for x in x0..x1 {
+                            let dx = if (x as i32) < lx as i32 {
+                                (lx as i32 - x as i32) as f32
+                            } else if (x as i32) > lx as i32 + rw as i32 {
+                                (x as i32 - (lx as i32 + rw as i32)) as f32
+                            } else {
+                                0.0
+                            };
+                            let d2 = dx * dx + dy * dy;
+                            let g = (-d2 * inv_2s2).exp();
+                            let a = (sh[3] * scale * g).clamp(0.0, 1.0);
+                            if a <= 0.002 {
+                                continue;
+                            }
+                            let off = ((y * out_w + x) * 4) as usize;
+                            for ch in 0..3 {
+                                let dst = out_rgba[off + ch] as f32 / 255.0;
+                                let out_c = dst * (1.0 - a) + sh[ch] * a;
+                                out_rgba[off + ch] = (out_c.clamp(0.0, 1.0) * 255.0).round() as u8;
+                            }
+                        }
+                    }
+                }
+            }
             fill_rect_alpha(
                 &mut out_rgba,
                 out_w,
@@ -252,7 +318,8 @@ fn main() -> Result<()> {
                 pol.lyrics_ink_rgb,
                 0.95,
             );
-            let inactive_a = if pol.lyrics_light_t > 0.5 { 0.60 } else { 0.42 };
+            let boost = pol.lyrics_light_t.max(pol.lyrics_bright_boost);
+            let inactive_a = 0.42 + (0.58 - 0.42) * boost;
             fill_rect_alpha(
                 &mut out_rgba,
                 out_w,

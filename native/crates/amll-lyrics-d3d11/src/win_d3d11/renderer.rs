@@ -295,15 +295,15 @@ impl LyricSurfaceRenderer {
     /// Releases DoF blur & bloom scratch pyramids while keeping `present` intact
     /// on screen for zero-flicker sustained pause reclamation.
     pub fn release_idle_scratch(&mut self) -> bool {
-        let released = self
-            .targets
-            .as_ref()
-            .is_some_and(|t| t.blur.is_some() || t.bloom.is_some());
+        let released = self.targets.as_ref().is_some_and(|t| {
+            t.blur.is_some() || t.bloom.is_some() || t.ambient_shadow.is_some()
+        });
         if released {
             unsafe { self.unbind_shader_io() };
             if let Some(targets) = self.targets.as_mut() {
                 targets.release_blur();
                 targets.release_bloom();
+                targets.release_ambient_shadow();
             }
             self.defocus_cache_key = None;
             self.bloom_idle_frames = 0;
@@ -741,36 +741,72 @@ impl LyricSurfaceRenderer {
             unsafe { self.run_bloom_kawase()? };
         }
 
-        // Pass 3: Prepare `present` (background + defocus pyramid + bloom under-glow).
-        let straight = self.output_alpha_mode == OutputAlphaMode::Straight;
-        let present_rtv = self.targets.as_ref().expect("checked").present.rtv.clone();
-        if has_defocus || has_bloom {
-            unsafe {
-                self.run_composite_base(style, clear_rgba, has_defocus, has_bloom)?;
-            }
-        } else {
-            // Fast path: 0 fullscreen shader passes when neither blur nor bloom is active.
-            let clear_col = if straight && clear_rgba[3] <= 1e-4 {
-                // Seed transparent pixels with `text_rgb` for fringe-free straight-alpha blending.
-                [style.text_rgb[0], style.text_rgb[1], style.text_rgb[2], 0.0]
-            } else if straight {
-                clear_rgba
-            } else {
-                [
-                    clear_rgba[0] * clear_rgba[3],
-                    clear_rgba[1] * clear_rgba[3],
-                    clear_rgba[2] * clear_rgba[3],
-                    clear_rgba[3],
-                ]
-            };
-            unsafe {
-                self.unbind_shader_io();
-                self.context.ClearRenderTargetView(&present_rtv, &clear_col);
+        let has_ambient_shadow = style.text_shadow_rgba[3] > 0.005;
+        if !has_ambient_shadow {
+            if let Some(targets) = self.targets.as_mut() {
+                targets.release_ambient_shadow();
             }
         }
-
-        // Pass 4: Sharp foreground instanced quads directly onto `present` (1 DrawInstanced for page 0!).
         let dpi_scale = self.dpi_scale();
+
+        // Pass 2b: Optional half-res R8 Kawase ambient soft shadow behind white lyrics
+        // on bright seamless covers (`brat`, `honeybee`). Zero work when alpha <= 0.005.
+        if has_ambient_shadow {
+            let shadow_rtv_and_size = {
+                let targets = self.targets.as_mut().expect("checked");
+                let sh = targets.ensure_ambient_shadow(&self.device)?;
+                (sh.half_a.rtv.clone(), sh.half_a.width, sh.half_a.height)
+            };
+            self.quad_scratch.clear();
+            for &ri in self.sharp_indices.iter().chain(self.defocus_indices.iter()) {
+                emit_row_quads(
+                    &self.layout_cache,
+                    &self.atlas,
+                    &mut self.quad_scratch,
+                    frame.playhead_ms,
+                    &frame.rows[ri],
+                    frame.trans_reveal,
+                    style,
+                    motion,
+                    vw,
+                    dpi_scale,
+                    false,
+                    false,
+                );
+            }
+            if let (Some(cy), Some(ckey)) = (credits_y, credits_key_hash) {
+                emit_credits_quad(&self.atlas, &mut self.quad_scratch, style, cy, ckey);
+            }
+            if let Some(inter) = &frame.interlude {
+                emit_interlude_quads(&mut self.quad_scratch, inter, style, vw);
+            }
+            for q in &mut self.quad_scratch {
+                q.inst.xform_row1[2] += 1.5;
+            }
+            unsafe {
+                self.unbind_shader_io();
+                self.context
+                    .ClearRenderTargetView(&shadow_rtv_and_size.0, &[0.0, 0.0, 0.0, 0.0]);
+            }
+            self.draw_tagged_quads(
+                &shadow_rtv_and_size.0,
+                shadow_rtv_and_size.1,
+                shadow_rtv_and_size.2,
+                rt_vw,
+                rt_vh,
+                0.0,
+                0.0,
+                false,
+                true,
+            )?;
+            unsafe { self.run_ambient_shadow_kawase()? };
+        }
+
+        // Pass 3 & 4: When ambient shadow is active, render sharp foreground quads in exact
+        // premultiplied RGBA (`sharp_premul`) and composite OVER `ambient_shadow + defocus + bloom`
+        // before un-premultiplying to straight alpha (zero darkened translucent fringes!).
+        // On dark/mid covers (`!has_ambient_shadow`), keep the zero-extra-RT fast path.
+        let straight = self.output_alpha_mode == OutputAlphaMode::Straight;
         self.quad_scratch.clear();
         for &ri in &self.sharp_indices {
             emit_row_quads(
@@ -788,28 +824,75 @@ impl LyricSurfaceRenderer {
                 frame.hovered_row == Some(ri),
             );
         }
-
-        // Credits quad below final row.
         if let (Some(cy), Some(ckey)) = (credits_y, credits_key_hash) {
             emit_credits_quad(&self.atlas, &mut self.quad_scratch, style, cy, ckey);
         }
-
-        // Interlude 3-dot SDF circles (zero D2D1 calls).
         if let Some(inter) = &frame.interlude {
             emit_interlude_quads(&mut self.quad_scratch, inter, style, vw);
         }
 
-        self.draw_tagged_quads(
-            &present_rtv,
-            phys_w,
-            phys_h,
-            rt_vw,
-            rt_vh,
-            style.edge_feather_px.max(0.0),
-            style.bottom_fade_inset_px.max(0.0) + bucket_bot_pad,
-            straight,
-            false,
-        )?;
+        if has_ambient_shadow {
+            let sharp_rtv = {
+                let targets = self.targets.as_mut().expect("checked");
+                targets.ensure_sharp_premul(&self.device)?.rtv.clone()
+            };
+            unsafe {
+                self.unbind_shader_io();
+                self.context
+                    .ClearRenderTargetView(&sharp_rtv, &[0.0, 0.0, 0.0, 0.0]);
+            }
+            self.draw_tagged_quads(
+                &sharp_rtv,
+                phys_w,
+                phys_h,
+                rt_vw,
+                rt_vh,
+                style.edge_feather_px.max(0.0),
+                style.bottom_fade_inset_px.max(0.0) + bucket_bot_pad,
+                false,
+                false,
+            )?;
+            unsafe {
+                self.run_composite_base_ex(style, clear_rgba, has_defocus, has_bloom, true)?;
+            }
+        } else {
+            let present_rtv = self.targets.as_ref().expect("checked").present.rtv.clone();
+            if has_defocus || has_bloom {
+                unsafe {
+                    self.run_composite_base(style, clear_rgba, has_defocus, has_bloom)?;
+                }
+            } else {
+                // Fast path: 0 fullscreen shader passes when neither blur nor bloom is active.
+                let clear_col = if straight && clear_rgba[3] <= 1e-4 {
+                    // Seed transparent pixels with `text_rgb` for fringe-free straight-alpha blending.
+                    [style.text_rgb[0], style.text_rgb[1], style.text_rgb[2], 0.0]
+                } else if straight {
+                    clear_rgba
+                } else {
+                    [
+                        clear_rgba[0] * clear_rgba[3],
+                        clear_rgba[1] * clear_rgba[3],
+                        clear_rgba[2] * clear_rgba[3],
+                        clear_rgba[3],
+                    ]
+                };
+                unsafe {
+                    self.unbind_shader_io();
+                    self.context.ClearRenderTargetView(&present_rtv, &clear_col);
+                }
+            }
+            self.draw_tagged_quads(
+                &present_rtv,
+                phys_w,
+                phys_h,
+                rt_vw,
+                rt_vh,
+                style.edge_feather_px.max(0.0),
+                style.bottom_fade_inset_px.max(0.0) + bucket_bot_pad,
+                straight,
+                false,
+            )?;
+        }
         unsafe { self.unbind_shader_io() };
         Ok(())
     }
@@ -1127,6 +1210,25 @@ impl LyricSurfaceRenderer {
         Ok(())
     }
 
+    unsafe fn run_ambient_shadow_kawase(&self) -> Result<()> {
+        let Some(sh) = self
+            .targets
+            .as_ref()
+            .and_then(|t| t.ambient_shadow.as_ref())
+        else {
+            return Ok(());
+        };
+        let pipe = &self.pipeline;
+        unsafe {
+            self.setup_fullscreen_state();
+            self.run_kawase_pass(&pipe.shaders.ps_kawase_down, &sh.half_a, &sh.quarter_a, 0.75)?;
+            self.run_kawase_pass(&pipe.shaders.ps_kawase_down, &sh.quarter_a, &sh.eighth, 0.85)?;
+            self.run_kawase_pass(&pipe.shaders.ps_kawase_up, &sh.eighth, &sh.quarter_b, 0.85)?;
+            self.run_kawase_pass(&pipe.shaders.ps_kawase_up, &sh.quarter_b, &sh.half_b, 0.95)?;
+        }
+        Ok(())
+    }
+
     unsafe fn run_composite_base(
         &self,
         style: &LyricStyle,
@@ -1159,6 +1261,8 @@ impl LyricSurfaceRenderer {
         let rt_vh = targets.height as f32 / targets.dpi_scale;
         let active_vh = targets.active_height as f32 / targets.dpi_scale;
         let bucket_bot_pad = (rt_vh - active_vh).max(0.0);
+        let has_ambient_shadow = style.text_shadow_rgba[3] > 0.005
+            && targets.ambient_shadow.is_some();
         let comp = CompositeParams {
             viewport_size: [
                 targets.width as f32 / targets.dpi_scale,
@@ -1173,6 +1277,11 @@ impl LyricSurfaceRenderer {
                 style.text_rgb[2],
                 style.bottom_fade_inset_px.max(0.0) + bucket_bot_pad,
             ],
+            shadow_rgba: if has_ambient_shadow {
+                style.text_shadow_rgba
+            } else {
+                [0.0; 4]
+            },
             enable_blur: u32::from(has_defocus),
             has_bloom: u32::from(has_bloom),
             output_straight_alpha: u32::from(self.output_alpha_mode == OutputAlphaMode::Straight),
@@ -1185,6 +1294,11 @@ impl LyricSurfaceRenderer {
         } else {
             None
         };
+        let shadow = if has_ambient_shadow {
+            targets.ambient_shadow.as_ref()
+        } else {
+            None
+        };
         let srvs = [
             blur.map(|b| b.defocus.srv.clone()),
             blur.map(|b| b.blur_half_a.srv.clone()),
@@ -1194,6 +1308,7 @@ impl LyricSurfaceRenderer {
             bloom.map(|b| b.bloom_core.srv.clone()),
             blur.map(|b| b.lut.srv.clone()),
             sharp.map(|s| s.srv.clone()),
+            shadow.map(|s| s.half_b.srv.clone()),
         ];
         unsafe {
             self.setup_fullscreen_state();
@@ -1227,8 +1342,8 @@ impl LyricSurfaceRenderer {
     }
 
     pub(super) unsafe fn unbind_shader_io(&self) {
-        let null_srvs: [Option<ID3D11ShaderResourceView>; 8] =
-            [None, None, None, None, None, None, None, None];
+        let null_srvs: [Option<ID3D11ShaderResourceView>; 9] =
+            [None, None, None, None, None, None, None, None, None];
         let null_vs: [Option<ID3D11ShaderResourceView>; 1] = [None];
         unsafe {
             self.context.VSSetShaderResources(0, Some(&null_vs));
@@ -1277,8 +1392,8 @@ impl LyricSurfaceRenderer {
         };
         let rtvs = [Some(rtv.clone())];
         let cbs = [Some(cb.clone())];
-        let clear_srvs: [Option<ID3D11ShaderResourceView>; 8] =
-            [None, None, None, None, None, None, None, None];
+        let clear_srvs: [Option<ID3D11ShaderResourceView>; 9] =
+            [None, None, None, None, None, None, None, None, None];
         unsafe {
             ctx.PSSetShaderResources(0, Some(&clear_srvs));
             ctx.OMSetRenderTargets(Some(&rtvs), None);

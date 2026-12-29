@@ -24,7 +24,7 @@ use oly_render::background::extension::{
     ExtensionAnalysis, ExtensionWorkingGrid, analyze_extension_from_grid,
 };
 use oly_render::background::fusion::{
-    FusionSmoother, MotionExtensionSync, StagePolarity, StagePolaritySmoother, VideoColorSync,
+    FusionSmoother, StagePolarity, StagePolaritySmoother, VideoColorSync,
 };
 use oly_render::background::fusion_gpu::{FusionCompositor, StaticCoverTexture, VideoFrameSampler};
 use oly_render::background::gpu::{BackgroundRenderer, Sampling};
@@ -200,11 +200,10 @@ pub(super) struct FusionCacheKey {
     has_poster_b: bool,
     hdr_16f: bool,
     ext_cut_q: u32,
-    motion_ext_gen: u64,
     /// `PosterBlendParams` with `motion[0]` (`sim_sec`) zeroed so idle zoom steps at 60 Hz
     /// alongside `bg_epoch`, and smoothed luma/spill fields quantized to 1/1000 to prevent
     /// asymptotic f32 creep from forcing 239 Hz full-res redraws.
-    params_key: [u8; 112],
+    params_key: [u8; 144],
 }
 
 /// Everything that draws into the window through a registered surface.
@@ -224,10 +223,10 @@ pub struct PlayerScene {
     static_ext_default: Option<Arc<ExtensionAnalysis>>,
     cached_cut_ext: Option<((usize, u64), u32, Arc<ExtensionAnalysis>)>,
     prev_ext_analysis: Option<Arc<ExtensionAnalysis>>,
-    motion_ext_sync: MotionExtensionSync,
     polarity_smoother: StagePolaritySmoother,
-    last_live_cut_x: f32,
-    last_uploaded_ext_sig: Option<(Option<(usize, u64)>, u32, u64, u16)>,
+    last_uploaded_ext_sig: Option<(Option<(usize, u64)>, u32, u16)>,
+    last_ext_motion_track_gen: Option<u64>,
+    last_ext_render_ms: Option<f64>,
     fusion_smoother: FusionSmoother,
     video_sync: VideoColorSync,
     fusion_active_output: bool,
@@ -290,10 +289,10 @@ impl PlayerScene {
             static_ext_default: None,
             cached_cut_ext: None,
             prev_ext_analysis: None,
-            motion_ext_sync: MotionExtensionSync::default(),
             polarity_smoother: StagePolaritySmoother::default(),
-            last_live_cut_x: 1.0,
             last_uploaded_ext_sig: None,
+            last_ext_motion_track_gen: None,
+            last_ext_render_ms: None,
             fusion_smoother: FusionSmoother::default(),
             video_sync: VideoColorSync::default(),
             fusion_active_output: false,
@@ -400,7 +399,11 @@ impl PlayerScene {
         }
         self.clear_static_cover();
         self.video_sync.reset();
-        self.motion_ext_sync.reset();
+        self.last_ext_motion_track_gen = None;
+        self.last_ext_render_ms = None;
+        if let Some(fusion) = self.fusion.as_ref() {
+            fusion.reset_temporal_history();
+        }
         if self.fusion_active_output {
             self.fusion_active_output = false;
             self.bg_texture_gen = self.bg_texture_gen.wrapping_add(1);
@@ -694,7 +697,10 @@ impl PlayerScene {
             track_gen,
         });
         self.video_sync.reset();
-        self.motion_ext_sync.reset();
+        self.last_ext_motion_track_gen = None;
+        if let Some(fusion) = self.fusion.as_ref() {
+            fusion.reset_temporal_history();
+        }
         Ok(())
     }
 

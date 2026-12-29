@@ -471,9 +471,10 @@ pub(crate) fn build_style_and_motion(
     .clamp(8.0, 180.0);
     let trans_gap = (m.trans_font * (0.16 + d.inner_gap).max(0.0)).clamp(0.0, 64.0);
     let light_t = polarity.lyrics_light_t.clamp(0.0, 1.0);
-    let unlit_active_alpha = d.unplayed + (0.64 - d.unplayed).max(0.0) * light_t;
-    let inactive_alpha = d.idle + (0.60 - d.idle).max(0.0) * light_t;
-    let trans_inactive_alpha = d.trans_opacity + (0.54 - d.trans_opacity).max(0.0) * light_t;
+    let bright_boost = light_t.max(polarity.lyrics_bright_boost.clamp(0.0, 1.0));
+    let unlit_active_alpha = d.unplayed + (0.68 - d.unplayed).max(0.0) * bright_boost;
+    let inactive_alpha = d.idle + (0.58 - d.idle).max(0.0) * bright_boost;
+    let trans_inactive_alpha = d.trans_opacity + (0.54 - d.trans_opacity).max(0.0) * bright_boost;
     let style = LyricStyle {
         font_family: d.font_family.to_string(),
         trans_font_family: d.trans_font_family.to_string(),
@@ -486,6 +487,7 @@ pub(crate) fn build_style_and_motion(
         font_crispness: FontCrispness::Balanced,
         align,
         text_rgb: polarity.lyrics_ink_rgb,
+        text_shadow_rgba: polarity.lyrics_shadow_rgba,
         hover_bg_alpha: if wallpaper_mode { 0.0 } else { d.hover_bg_alpha },
         hover_radius_px: (m.font * d.line_radius).clamp(0.0, 48.0),
         duet_narrow_all: has_duet,
@@ -657,6 +659,8 @@ mod tests {
         let light = oly_render::background::fusion::StagePolarity {
             lyrics_light_t: 1.0,
             lyrics_ink_rgb: [0.11, 0.10, 0.12],
+            lyrics_shadow_rgba: [0.0; 4],
+            lyrics_bright_boost: 0.0,
             bottom_light_t: 1.0,
             bottom_scrim_need: 0.0,
             top_right_light_t: 1.0,
@@ -671,6 +675,21 @@ mod tests {
             "trans_inactive={}",
             style_light.trans_inactive_alpha
         );
+
+        let bright_brat = oly_render::background::fusion::StagePolarity {
+            lyrics_light_t: 0.0,
+            lyrics_ink_rgb: [1.0, 1.0, 1.0],
+            lyrics_shadow_rgba: [0.04, 0.10, 0.01, 0.46],
+            lyrics_bright_boost: 1.0,
+            bottom_light_t: 0.0,
+            bottom_scrim_need: 0.0,
+            top_right_light_t: 1.0,
+        };
+        let (style_brat, _) =
+            build_style_and_motion(&d, &m, Mode::Window, false, false, 18.0, false, bright_brat);
+        assert_eq!(style_brat.text_rgb, [1.0, 1.0, 1.0]);
+        assert!(style_brat.text_shadow_rgba[3] > 0.40);
+        assert!(style_brat.inactive_alpha >= 0.55);
     }
 
     #[test]

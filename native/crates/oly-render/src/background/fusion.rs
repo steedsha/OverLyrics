@@ -4,9 +4,7 @@
 //! Zero Win32/D3D11 dependencies outside the Windows-only shader compile test.
 
 use super::artwork::RgbaImage;
-use super::extension::{
-    EXT_FIELD_H, ExtensionAnalysis, ExtensionMetrics, analyze_extension_fast,
-};
+use super::extension::ExtensionMetrics;
 
 /// HLSL source for `vs_main`, `ps_poster_blend`, and `ps_copy` (`shaders/fusion.hlsl`).
 #[cfg(any(test, not(oly_precompiled_shaders)))]
@@ -24,7 +22,7 @@ pub const VIDEO_SUSTAINED_SHIFT_COOLDOWN_MS: f64 = 4800.0;
 pub const DEFAULT_POSTER_WOBBLE: f32 = 0.55;
 
 /// Constant buffer layout for `cbuffer PosterBlendParams : register(b1)` in
-/// `shaders/fusion.hlsl` (112 bytes, 16-byte aligned).
+/// `shaders/fusion.hlsl` (144 bytes, 16-byte aligned).
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct PosterBlendParams {
@@ -42,11 +40,15 @@ pub struct PosterBlendParams {
     pub poster_b_dims: [f32; 4],
     /// `(grain_strength, drift_allowance, right_edge_inset, ext_v2_active)`
     pub ext_style: [f32; 4],
+    /// `(cut_x, uniform_seam_fw, temporal_alpha, motion_gpu_mode)`
+    pub ext_gpu: [f32; 4],
+    /// `(morandi_r, morandi_g, morandi_b, white_paper_conf)`
+    pub ext_morandi: [f32; 4],
 }
 
 impl PosterBlendParams {
-    pub fn to_bytes(self) -> [u8; 112] {
-        let mut out = [0u8; 112];
+    pub fn to_bytes(self) -> [u8; 144] {
+        let mut out = [0u8; 144];
         let mut at = 0;
         for row in [
             self.dims,
@@ -56,23 +58,30 @@ impl PosterBlendParams {
             self.layout,
             self.poster_b_dims,
             self.ext_style,
+            self.ext_gpu,
+            self.ext_morandi,
         ] {
             for v in row {
                 out[at..at + 4].copy_from_slice(&v.to_le_bytes());
                 at += 4;
             }
         }
-        debug_assert_eq!(at, 112);
+        debug_assert_eq!(at, 144);
         out
     }
 }
 
-/// 3-zone adaptive stage polarity driving lyrics ink, bottom caption/playbar
-/// polarity + smart scrim need, and top-right window caption buttons.
+/// 3-zone adaptive stage polarity driving lyrics ink, soft ambient lyric contrast
+/// halo on bright seamless stages, bottom caption/playbar polarity, and top-right controls.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StagePolarity {
     pub lyrics_light_t: f32,
     pub lyrics_ink_rgb: [f32; 3],
+    /// Soft ambient shadow behind white lyrics on bright seamless stages (`brat`, `honeybee`),
+    /// `[r, g, b, alpha]` in `0.0..=1.0`. Zero alpha on dark/mid stages.
+    pub lyrics_shadow_rgba: [f32; 4],
+    /// Smooth `[0.0..=1.0]` legibility boost for unlit/inactive white lyrics on bright stages.
+    pub lyrics_bright_boost: f32,
     pub bottom_light_t: f32,
     pub bottom_scrim_need: f32,
     pub top_right_light_t: f32,
@@ -83,6 +92,8 @@ impl Default for StagePolarity {
         Self {
             lyrics_light_t: 0.0,
             lyrics_ink_rgb: [1.0, 1.0, 1.0],
+            lyrics_shadow_rgba: [0.0; 4],
+            lyrics_bright_boost: 0.0,
             bottom_light_t: 0.0,
             bottom_scrim_need: 0.0,
             top_right_light_t: 0.0,
@@ -100,6 +111,13 @@ impl StagePolarity {
                 q(self.lyrics_ink_rgb[1]),
                 q(self.lyrics_ink_rgb[2]),
             ],
+            lyrics_shadow_rgba: [
+                q(self.lyrics_shadow_rgba[0]),
+                q(self.lyrics_shadow_rgba[1]),
+                q(self.lyrics_shadow_rgba[2]),
+                q(self.lyrics_shadow_rgba[3]),
+            ],
+            lyrics_bright_boost: q(self.lyrics_bright_boost),
             bottom_light_t: q(self.bottom_light_t),
             bottom_scrim_need: q(self.bottom_scrim_need),
             top_right_light_t: q(self.top_right_light_t),
@@ -140,14 +158,14 @@ impl StagePolaritySmoother {
             return StagePolarity::default();
         };
 
-        // Under W2, extended right fields stay within white-lyrics-friendly luma (<= 0.54);
-        // keep a high emergency threshold (0.78 / 0.70) so chromatic bright skies (L ≈ 0.66)
-        // never flip to heavy grey/dark lyrics.
+        // White lyrics everywhere on dark, Morandi, bright sky (`honeybee`), and bright
+        // neon (`brat`) stages; only fall back to dark ink on extreme near-white stages
+        // (> 0.86) that somehow bypassed W2 Morandi.
         if self.lyrics_is_light {
-            if m.right_luma_srgb < 0.70 {
+            if m.right_luma_srgb < 0.78 {
                 self.lyrics_is_light = false;
             }
-        } else if m.right_luma_srgb > 0.78 {
+        } else if m.right_luma_srgb > 0.86 {
             self.lyrics_is_light = true;
         }
 
@@ -161,11 +179,13 @@ impl StagePolaritySmoother {
             self.bottom_is_light = true;
         }
 
+        // Thin hairline top-right window caption icons flip to charcoal slightly earlier
+        // (0.66 / 0.58) so close/min/max glyphs stay sharp on bright neon/sky covers.
         if self.top_right_is_light {
-            if m.top_right_luma_srgb < 0.70 {
+            if m.top_right_luma_srgb < 0.58 {
                 self.top_right_is_light = false;
             }
-        } else if m.top_right_luma_srgb > 0.78 {
+        } else if m.top_right_luma_srgb > 0.66 {
             self.top_right_is_light = true;
         }
 
@@ -180,9 +200,21 @@ impl StagePolaritySmoother {
             1.0 + (m.right_ink_rgb[1] - 1.0) * lyrics_t,
             1.0 + (m.right_ink_rgb[2] - 1.0) * lyrics_t,
         ];
+        // Soft ambient hue-harmonized shadow & contrast lift behind white lyrics on
+        // seamless bright stages (e.g. brat green L≈0.69, honeybee sky L≈0.64).
+        let bright_boost = smoothstep_f32(0.48, 0.68, m.right_luma_srgb) * (1.0 - lyrics_t) * gate;
+        let shadow_rgb = harmonize_shadow_rgb(m.right_ambient_rgb);
+        let shadow_rgba = [
+            shadow_rgb[0],
+            shadow_rgb[1],
+            shadow_rgb[2],
+            (0.46 * bright_boost).clamp(0.0, 0.52),
+        ];
         StagePolarity {
             lyrics_light_t: lyrics_t,
             lyrics_ink_rgb: ink,
+            lyrics_shadow_rgba: shadow_rgba,
+            lyrics_bright_boost: bright_boost,
             bottom_light_t: bottom_t,
             bottom_scrim_need: scrim_need,
             top_right_light_t: top_right_t,
@@ -227,6 +259,16 @@ impl StagePolaritySmoother {
         for c in 0..3 {
             approach(&mut self.current.lyrics_ink_rgb[c], target.lyrics_ink_rgb[c]);
         }
+        for c in 0..4 {
+            approach(
+                &mut self.current.lyrics_shadow_rgba[c],
+                target.lyrics_shadow_rgba[c],
+            );
+        }
+        approach(
+            &mut self.current.lyrics_bright_boost,
+            target.lyrics_bright_boost,
+        );
         approach(&mut self.current.bottom_light_t, target.bottom_light_t);
         approach(&mut self.current.bottom_scrim_need, target.bottom_scrim_need);
         approach(&mut self.current.top_right_light_t, target.top_right_light_t);
@@ -235,81 +277,27 @@ impl StagePolaritySmoother {
     }
 }
 
-/// Temporally smoothed content-aware extension tracker for live 64×64 motion frames.
-#[derive(Default)]
-pub struct MotionExtensionSync {
-    current: Option<ExtensionAnalysis>,
-    last_t_ms: Option<f64>,
-    generation: u64,
-}
-
-impl MotionExtensionSync {
-    pub fn reset(&mut self) {
-        self.current = None;
-        self.last_t_ms = None;
-        self.generation = self.generation.wrapping_add(1);
-    }
-
-    pub fn generation(&self) -> u64 {
-        self.generation
-    }
-
-    pub fn current(&self) -> Option<&ExtensionAnalysis> {
-        self.current.as_ref()
-    }
-
-    pub fn ingest_frame(
-        &mut self,
-        t_ms: f64,
-        frame: &RgbaImage,
-        cut_x: f32,
-    ) -> &ExtensionAnalysis {
-        let raw = analyze_extension_fast(frame, cut_x);
-        if let Some(cur) = self.current.as_mut() {
-            let dt = self
-                .last_t_ms
-                .map_or(VIDEO_LIVE_SAMPLE_MS, |prev| (t_ms - prev).clamp(16.0, 1000.0));
-            let a_field = (1.0 - (-dt / 500.0).exp()).clamp(0.02, 0.35) as f32;
-            let a_lut = (1.0 - (-dt / 650.0).exp()).clamp(0.02, 0.30) as f32;
-            let a_metrics = (1.0 - (-dt / 550.0).exp()).clamp(0.02, 0.32) as f32;
-
-            cur.cut_x = raw.cut_x;
-            for (dst, src) in cur.field.iter_mut().zip(raw.field.iter()) {
-                for ch in 0..4 {
-                    dst[ch] += (src[ch] - dst[ch]) * a_field;
-                }
-            }
-            for r in 0..EXT_FIELD_H {
-                for ch in 0..4 {
-                    cur.left_edge_rgb[r][ch] +=
-                        (raw.left_edge_rgb[r][ch] - cur.left_edge_rgb[r][ch]) * a_field;
-                    cur.seam_lut[r][ch] += (raw.seam_lut[r][ch] - cur.seam_lut[r][ch]) * a_lut;
-                }
-            }
-            let cm = &mut cur.metrics;
-            let rm = raw.metrics;
-            cm.edge_inset_x += (rm.edge_inset_x - cm.edge_inset_x) * a_metrics;
-            cm.right_luma_srgb += (rm.right_luma_srgb - cm.right_luma_srgb) * a_metrics;
-            for ch in 0..3 {
-                cm.right_ink_rgb[ch] += (rm.right_ink_rgb[ch] - cm.right_ink_rgb[ch]) * a_metrics;
-            }
-            cm.top_right_luma_srgb += (rm.top_right_luma_srgb - cm.top_right_luma_srgb) * a_metrics;
-            cm.bottom_left_luma_srgb +=
-                (rm.bottom_left_luma_srgb - cm.bottom_left_luma_srgb) * a_metrics;
-            cm.bottom_left_contrast +=
-                (rm.bottom_left_contrast - cm.bottom_left_contrast) * a_metrics;
-            cm.bottom_center_luma_srgb +=
-                (rm.bottom_center_luma_srgb - cm.bottom_center_luma_srgb) * a_metrics;
-            cm.bottom_center_contrast +=
-                (rm.bottom_center_contrast - cm.bottom_center_contrast) * a_metrics;
-            cm.grain_strength += (rm.grain_strength - cm.grain_strength) * a_metrics;
-            cm.drift_allowance += (rm.drift_allowance - cm.drift_allowance) * a_metrics;
-        } else {
-            self.current = Some(raw);
-        }
-        self.last_t_ms = Some(t_ms);
-        self.generation = self.generation.wrapping_add(1);
-        self.current.as_ref().expect("set above")
+/// Derives a deeply harmonized ambient shadow color from the right-stage background
+/// color (e.g. deep olive on neon lime green, deep cerulean on sunlit sky, charcoal on
+/// achromatic grey), capped strictly at sRGB luma `<= 0.11`.
+fn harmonize_shadow_rgb(bg_srgb: [f32; 3]) -> [f32; 3] {
+    let max_c = bg_srgb[0].max(bg_srgb[1]).max(bg_srgb[2]).max(1e-4);
+    let min_c = bg_srgb[0].min(bg_srgb[1]).min(bg_srgb[2]);
+    let chroma = (max_c - min_c).clamp(0.0, 1.0);
+    let norm = [bg_srgb[0] / max_c, bg_srgb[1] / max_c, bg_srgb[2] / max_c];
+    let tint_w = (chroma * 1.45).clamp(0.0, 0.72);
+    let base = [0.050f32, 0.056, 0.068];
+    let out = [
+        base[0] * (1.0 - tint_w) + norm[0] * 0.14 * tint_w,
+        base[1] * (1.0 - tint_w) + norm[1] * 0.14 * tint_w,
+        base[2] * (1.0 - tint_w) + norm[2] * 0.14 * tint_w,
+    ];
+    let l = 0.2126 * out[0] + 0.7152 * out[1] + 0.0722 * out[2];
+    if l > 0.11 {
+        let s = 0.11 / l;
+        [out[0] * s, out[1] * s, out[2] * s]
+    } else {
+        out
     }
 }
 
@@ -396,6 +384,13 @@ pub struct VideoColorSync {
     bottom_luma: f32,
     spill_rgb: [f32; 3],
     spill_strength: f32,
+    right_luma_srgb: f32,
+    right_ambient_rgb: [f32; 3],
+    top_right_luma_srgb: f32,
+    bottom_left_luma_srgb: f32,
+    bottom_left_contrast: f32,
+    bottom_center_luma_srgb: f32,
+    bottom_center_contrast: f32,
 }
 
 impl VideoColorSync {
@@ -414,6 +409,13 @@ impl VideoColorSync {
         self.bottom_luma = 0.35;
         self.spill_rgb = [0.0; 3];
         self.spill_strength = 0.0;
+        self.right_luma_srgb = 0.25;
+        self.right_ambient_rgb = [0.25, 0.25, 0.25];
+        self.top_right_luma_srgb = 0.25;
+        self.bottom_left_luma_srgb = 0.25;
+        self.bottom_left_contrast = 0.0;
+        self.bottom_center_luma_srgb = 0.25;
+        self.bottom_center_contrast = 0.0;
     }
 
     pub fn is_synced(&self) -> bool {
@@ -441,6 +443,27 @@ impl VideoColorSync {
         self.spill_strength
     }
 
+    /// Lightweight macro stage metrics derived from the live 64×64 video sample
+    /// solely for smooth UI chrome & lyric-halo polarity (never drives GPU seams).
+    pub fn motion_stage_metrics(&self) -> ExtensionMetrics {
+        ExtensionMetrics {
+            edge_inset_x: 0.015,
+            right_luma_srgb: self.right_luma_srgb,
+            right_ambient_rgb: self.right_ambient_rgb,
+            right_ink_rgb: [0.08, 0.085, 0.10],
+            top_right_luma_srgb: self.top_right_luma_srgb,
+            bottom_left_luma_srgb: self.bottom_left_luma_srgb,
+            bottom_left_contrast: self.bottom_left_contrast,
+            bottom_center_luma_srgb: self.bottom_center_luma_srgb,
+            bottom_center_contrast: self.bottom_center_contrast,
+            grain_strength: 0.0,
+            drift_allowance: 0.0,
+            white_paper_conf: 0.0,
+            morandi_rgb: [0.43, 0.44, 0.47],
+            uniform_seam_fw: 0.115,
+        }
+    }
+
     /// Ingests one 64x64 RGBA8 video sample. Returns `Some(RgbaImage)` only when
     /// the caller should feed a new palette anchor to `BackgroundRenderer::set_artwork`.
     pub fn ingest_frame(
@@ -455,10 +478,19 @@ impl VideoColorSync {
             extract_right_edge_spill(&frame.pixels, frame.width, frame.height, avg_luma);
         self.spill_rgb = spill_rgb;
         self.spill_strength = spill_strength;
+        let (r_luma, r_rgb, tr_luma, bl_luma, bl_con, bc_luma, bc_con) =
+            sample_motion_stage_stats(&frame.pixels, frame.width, frame.height);
 
         if !self.synced_for_motion {
             self.avg_luma = avg_luma;
             self.bottom_luma = bottom_luma;
+            self.right_luma_srgb = r_luma;
+            self.right_ambient_rgb = r_rgb;
+            self.top_right_luma_srgb = tr_luma;
+            self.bottom_left_luma_srgb = bl_luma;
+            self.bottom_left_contrast = bl_con;
+            self.bottom_center_luma_srgb = bc_luma;
+            self.bottom_center_contrast = bc_con;
             self.first_frame_attempts += 1;
             if avg_luma < 0.045 && self.first_frame_attempts < 4 {
                 return None;
@@ -475,6 +507,16 @@ impl VideoColorSync {
 
         self.avg_luma += (avg_luma - self.avg_luma) * 0.14;
         self.bottom_luma += (bottom_luma - self.bottom_luma) * 0.10;
+        let m_ease = 0.16f32;
+        self.right_luma_srgb += (r_luma - self.right_luma_srgb) * m_ease;
+        for c in 0..3 {
+            self.right_ambient_rgb[c] += (r_rgb[c] - self.right_ambient_rgb[c]) * m_ease;
+        }
+        self.top_right_luma_srgb += (tr_luma - self.top_right_luma_srgb) * m_ease;
+        self.bottom_left_luma_srgb += (bl_luma - self.bottom_left_luma_srgb) * m_ease;
+        self.bottom_left_contrast += (bl_con - self.bottom_left_contrast) * m_ease;
+        self.bottom_center_luma_srgb += (bc_luma - self.bottom_center_luma_srgb) * m_ease;
+        self.bottom_center_contrast += (bc_con - self.bottom_center_contrast) * m_ease;
 
         let rgb_len = (frame.pixels.len() / 4) * 3;
         if self.ema_pixels.len() != rgb_len {
@@ -692,6 +734,61 @@ pub fn extract_right_edge_spill(
     ([sr, sg, sb], strength)
 }
 
+fn sample_motion_stage_stats(
+    pixels: &[u8],
+    width: u32,
+    height: u32,
+) -> (f32, [f32; 3], f32, f32, f32, f32, f32) {
+    let w = width.max(1) as usize;
+    let h = height.max(1) as usize;
+    if pixels.len() < w * h * 4 {
+        return (0.25, [0.25; 3], 0.25, 0.25, 0.0, 0.25, 0.0);
+    }
+    let region = |x0_f: f32, x1_f: f32, y0_f: f32, y1_f: f32| -> (f32, [f32; 3], f32) {
+        let x0 = ((x0_f * w as f32).floor() as usize).min(w - 1);
+        let x1 = ((x1_f * w as f32).ceil() as usize).max(x0 + 1).min(w);
+        let y0 = ((y0_f * h as f32).floor() as usize).min(h - 1);
+        let y1 = ((y1_f * h as f32).ceil() as usize).max(y0 + 1).min(h);
+        let mut sum_l = 0.0f32;
+        let mut sum_sq = 0.0f32;
+        let mut sum_rgb = [0.0f32; 3];
+        let mut cnt = 0.0f32;
+        for y in y0..y1 {
+            let row = y * w;
+            for x in x0..x1 {
+                let off = (row + x) * 4;
+                let r = pixels[off] as f32 / 255.0;
+                let g = pixels[off + 1] as f32 / 255.0;
+                let b = pixels[off + 2] as f32 / 255.0;
+                let l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                sum_l += l;
+                sum_sq += l * l;
+                sum_rgb[0] += r;
+                sum_rgb[1] += g;
+                sum_rgb[2] += b;
+                cnt += 1.0;
+            }
+        }
+        let inv = 1.0 / cnt.max(1.0);
+        let mean_l = (sum_l * inv).clamp(0.0, 1.0);
+        let std_l = (sum_sq * inv - mean_l * mean_l).max(0.0).sqrt();
+        (
+            mean_l,
+            [
+                (sum_rgb[0] * inv).clamp(0.0, 1.0),
+                (sum_rgb[1] * inv).clamp(0.0, 1.0),
+                (sum_rgb[2] * inv).clamp(0.0, 1.0),
+            ],
+            (std_l * 2.2).clamp(0.0, 1.0),
+        )
+    };
+    let (r_luma, r_rgb, _) = region(0.84, 0.98, 0.14, 0.86);
+    let (tr_luma, _, _) = region(0.82, 0.98, 0.02, 0.18);
+    let (bl_luma, _, bl_con) = region(0.05, 0.42, 0.82, 0.96);
+    let (bc_luma, _, bc_con) = region(0.25, 0.75, 0.82, 0.96);
+    (r_luma, r_rgb, tr_luma, bl_luma, bl_con, bc_luma, bc_con)
+}
+
 fn smoothstep_f32(edge0: f32, edge1: f32, x: f32) -> f32 {
     let t = ((x - edge0) / (edge1 - edge0).max(1e-5)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -740,15 +837,16 @@ mod tests {
 
     #[test]
     fn poster_blend_params_is_16_byte_aligned() {
-        assert_eq!(std::mem::size_of::<PosterBlendParams>(), 112);
+        assert_eq!(std::mem::size_of::<PosterBlendParams>(), 144);
         assert_eq!(std::mem::size_of::<PosterBlendParams>() % 16, 0);
     }
 
     #[test]
-    fn stage_polarity_hysteresis_prevents_strobing_and_relaxes_when_disabled() {
+    fn stage_polarity_hysteresis_and_bright_ambient_shadow_halo() {
         let mut sm = StagePolaritySmoother::default();
-        let make_m = |luma: f32| ExtensionMetrics {
+        let make_m = |luma: f32, amb: [f32; 3]| ExtensionMetrics {
             right_luma_srgb: luma,
+            right_ambient_rgb: amb,
             right_ink_rgb: [0.10, 0.10, 0.12],
             top_right_luma_srgb: luma,
             bottom_left_luma_srgb: luma,
@@ -757,35 +855,51 @@ mod tests {
             bottom_center_contrast: 0.04,
             ..ExtensionMetrics::default()
         };
-        // Oscillating inside [0.70, 0.78] hysteresis band (and mid-bright sky 0.66) must never flip.
+        // Brat neon green (L ≈ 0.69) and bright sky (L ≈ 0.65) MUST keep pure white lyrics
+        // while enabling soft harmonized ambient shadow halo + bright boost!
+        let brat = make_m(0.69, [0.54, 0.81, 0.0]);
+        for _ in 0..60 {
+            sm.step(50.0, false, 1.0, 0.0, Some(&brat));
+        }
+        let p_brat = sm.current().quantized();
+        assert_eq!(p_brat.lyrics_light_t, 0.0);
+        assert_eq!(p_brat.lyrics_ink_rgb, [1.0, 1.0, 1.0]);
+        assert!(p_brat.lyrics_bright_boost > 0.90, "brat boost missed: {p_brat:?}");
+        assert!(p_brat.lyrics_shadow_rgba[3] > 0.35, "brat shadow halo missed: {p_brat:?}");
+        assert!(
+            p_brat.lyrics_shadow_rgba[1] > p_brat.lyrics_shadow_rgba[2],
+            "brat shadow not harmonized toward green: {:?}",
+            p_brat.lyrics_shadow_rgba
+        );
+        assert_eq!(p_brat.top_right_light_t, 1.0, "top-right chrome icons should flip on brat");
+
+        // Oscillating inside [0.78, 0.86] hysteresis band must never flip lyrics to dark ink.
         for i in 0..40 {
-            let l = if i % 2 == 0 { 0.66 } else { 0.76 };
-            let p = sm.step(50.0, false, 1.0, 0.0, Some(&make_m(l)));
+            let l = if i % 2 == 0 { 0.78 } else { 0.85 };
+            let p = sm.step(50.0, false, 1.0, 0.0, Some(&make_m(l, [l, l, l])));
             assert!(p.lyrics_light_t < 0.01, "false flip inside hysteresis: {p:?}");
         }
-        // Extreme white fallback (> 0.78) flips smoothly to dark ink.
-        let bright = make_m(0.92);
+        // Extreme white fallback (> 0.86) flips smoothly to dark ink and clears white halo.
+        let bright = make_m(0.92, [0.92, 0.92, 0.92]);
         for _ in 0..60 {
             sm.step(50.0, false, 1.0, 0.0, Some(&bright));
         }
         let p_bright = sm.current().quantized();
         assert_eq!(p_bright.lyrics_light_t, 1.0);
+        assert!(p_bright.lyrics_shadow_rgba[3] < 0.02);
         let ink_luma = 0.2126 * p_bright.lyrics_ink_rgb[0]
             + 0.7152 * p_bright.lyrics_ink_rgb[1]
             + 0.0722 * p_bright.lyrics_ink_rgb[2];
         assert!(ink_luma <= 0.14, "dark ink too bright: {ink_luma}");
 
-        // Oscillating back down to 0.72 stays in light stage until crossing < 0.70.
-        let p_hold = sm.step(50.0, false, 1.0, 0.0, Some(&make_m(0.72)));
-        assert!(p_hold.lyrics_light_t > 0.95, "dropped out of light stage above 0.70: {p_hold:?}");
-
-        // Switching to Classic / Fusion (`extended_gate = 0.0`) must relax back to pure white ink.
+        // Switching to Classic / Fusion (`extended_gate = 0.0`) relaxes back to pure white, zero shadow.
         for _ in 0..60 {
             sm.step(50.0, false, 0.0, 0.0, Some(&bright));
         }
         let p_off = sm.current().quantized();
         assert_eq!(p_off.lyrics_light_t, 0.0);
         assert_eq!(p_off.lyrics_ink_rgb, [1.0, 1.0, 1.0]);
+        assert_eq!(p_off.lyrics_shadow_rgba[3], 0.0);
     }
 
     #[test]
@@ -828,31 +942,6 @@ mod tests {
         assert!(p_center.bottom_scrim_need > 0.70, "busy bottom_center should request scrim: {}", p_center.bottom_scrim_need);
     }
 
-    #[test]
-    fn motion_extension_sync_damps_fast_cuts_smoothly() {
-        use super::super::extension::EXT_FIELD_W;
-        let make_solid = |v: u8| -> RgbaImage {
-            let mut px = vec![0u8; 64 * 64 * 4];
-            for c in px.chunks_exact_mut(4) {
-                c[0] = v;
-                c[1] = v;
-                c[2] = v;
-                c[3] = 255;
-            }
-            RgbaImage::new(64, 64, px)
-        };
-        let black = make_solid(4);
-        let white = make_solid(246);
-        let mut sync = MotionExtensionSync::default();
-        let first = sync.ingest_frame(0.0, &black, 1.0).field[32 * EXT_FIELD_W + 32][0];
-        assert!(first < 0.02);
-        let second = sync.ingest_frame(120.0, &white, 1.0).field[32 * EXT_FIELD_W + 32][0];
-        assert!(
-            second > first && (second - first) < 0.30,
-            "motion cut was not smoothly damped: first={first} second={second}"
-        );
-    }
-
     #[cfg(target_os = "windows")]
     #[allow(unsafe_code)]
     #[test]
@@ -869,6 +958,10 @@ mod tests {
             (c"ps_v_glass_prep", c"ps_4_1"),
             (c"ps_ext_blur_h", c"ps_4_1"),
             (c"ps_ext_blur_v", c"ps_4_1"),
+            (c"ps_ext_amb_prep", c"ps_4_1"),
+            (c"ps_ext_field_gpu", c"ps_4_1"),
+            (c"ps_ext_temporal", c"ps_4_1"),
+            (c"ps_ext_left_edge", c"ps_4_1"),
         ] {
             let mut blob = None;
             let mut err = None;

@@ -45,17 +45,27 @@ impl FusionBytecode {
         include_bytes!(concat!(env!("OUT_DIR"), "/fusion_ext_blur_h_ps.dxbc"));
     pub(super) const EXT_BLUR_V_PS: &'static [u8] =
         include_bytes!(concat!(env!("OUT_DIR"), "/fusion_ext_blur_v_ps.dxbc"));
+    pub(super) const EXT_AMB_PREP_PS: &'static [u8] =
+        include_bytes!(concat!(env!("OUT_DIR"), "/fusion_ext_amb_prep_ps.dxbc"));
+    pub(super) const EXT_FIELD_GPU_PS: &'static [u8] =
+        include_bytes!(concat!(env!("OUT_DIR"), "/fusion_ext_field_gpu_ps.dxbc"));
+    pub(super) const EXT_TEMPORAL_PS: &'static [u8] =
+        include_bytes!(concat!(env!("OUT_DIR"), "/fusion_ext_temporal_ps.dxbc"));
+    pub(super) const EXT_LEFT_EDGE_PS: &'static [u8] =
+        include_bytes!(concat!(env!("OUT_DIR"), "/fusion_ext_left_edge_ps.dxbc"));
 }
 
 const EXT_BLUR_W: u32 = 192;
 const EXT_BLUR_H: u32 = 108;
+const EXT_AMB_DIM: u32 = 24;
 const EXT_V_MID_W: u32 = 96;
 const EXT_V_MID_H: u32 = 160;
 const EXT_V_DEEP_W: u32 = 36;
 const EXT_V_DEEP_H: u32 = 60;
 
-/// D3D11 Fusion compositor owning the full-res output target, seamless extension
-/// field/seam LUT textures, medium optical bokeh target, and portrait glass targets.
+/// D3D11 Fusion compositor owning the full-res output target, zero-latency GPU
+/// optical extension field + temporal history, static seam LUT hints, medium
+/// optical bokeh target, and portrait glass targets.
 pub struct FusionCompositor {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
@@ -65,6 +75,10 @@ pub struct FusionCompositor {
     ps_v_glass_prep: ID3D11PixelShader,
     ps_ext_blur_h: ID3D11PixelShader,
     ps_ext_blur_v: ID3D11PixelShader,
+    ps_ext_amb_prep: ID3D11PixelShader,
+    ps_ext_field_gpu: ID3D11PixelShader,
+    ps_ext_temporal: ID3D11PixelShader,
+    ps_ext_left_edge: ID3D11PixelShader,
     params_cb: ID3D11Buffer,
     sampler: ID3D11SamplerState,
     raster: ID3D11RasterizerState,
@@ -79,14 +93,26 @@ pub struct FusionCompositor {
     ext_blur_b_rtv: ID3D11RenderTargetView,
     ext_blur_b_srv: ID3D11ShaderResourceView,
 
-    ext_field_tex: ID3D11Texture2D,
-    ext_field_srv: ID3D11ShaderResourceView,
+    ext_amb_a_rtv: ID3D11RenderTargetView,
+    ext_amb_a_srv: ID3D11ShaderResourceView,
+    ext_amb_b_rtv: ID3D11RenderTargetView,
+    ext_amb_b_srv: ID3D11ShaderResourceView,
+
+    ext_gpu_a_tex: ID3D11Texture2D,
+    ext_gpu_a_rtv: ID3D11RenderTargetView,
+    ext_gpu_a_srv: ID3D11ShaderResourceView,
+    ext_gpu_b_tex: ID3D11Texture2D,
+    ext_gpu_b_rtv: ID3D11RenderTargetView,
+    ext_gpu_b_srv: ID3D11ShaderResourceView,
+    ext_gpu_hist_tex: ID3D11Texture2D,
+    ext_gpu_hist_srv: ID3D11ShaderResourceView,
+    ext_gpu_hist_valid: std::cell::Cell<bool>,
+    ext_gpu_left_rtv: ID3D11RenderTargetView,
+    ext_gpu_left_srv: ID3D11ShaderResourceView,
+
     seam_lut_tex: ID3D11Texture2D,
     seam_lut_srv: ID3D11ShaderResourceView,
-    left_edge_tex: ID3D11Texture2D,
-    left_edge_srv: ID3D11ShaderResourceView,
     has_extension: bool,
-    blend_scratch: Vec<[f32; 4]>,
 
     ext_v_mid_a_rtv: ID3D11RenderTargetView,
     ext_v_mid_a_srv: ID3D11ShaderResourceView,
@@ -106,7 +132,18 @@ impl FusionCompositor {
         height: u32,
     ) -> Result<Self> {
         #[cfg(not(oly_precompiled_shaders))]
-        let (vs_blob, ps_blob, ext_prep_blob, v_glass_prep_blob, ext_h_blob, ext_v_blob) = (
+        let (
+            vs_blob,
+            ps_blob,
+            ext_prep_blob,
+            v_glass_prep_blob,
+            ext_h_blob,
+            ext_v_blob,
+            ext_amb_blob,
+            ext_field_blob,
+            ext_temp_blob,
+            ext_left_blob,
+        ) = (
             crate::d3d::compile_hlsl(
                 super::fusion::FUSION_SHADER_SOURCE,
                 c"fusion.hlsl",
@@ -143,24 +180,78 @@ impl FusionCompositor {
                 "ps_ext_blur_v",
                 "ps_4_1",
             )?,
+            crate::d3d::compile_hlsl(
+                super::fusion::FUSION_SHADER_SOURCE,
+                c"fusion.hlsl",
+                "ps_ext_amb_prep",
+                "ps_4_1",
+            )?,
+            crate::d3d::compile_hlsl(
+                super::fusion::FUSION_SHADER_SOURCE,
+                c"fusion.hlsl",
+                "ps_ext_field_gpu",
+                "ps_4_1",
+            )?,
+            crate::d3d::compile_hlsl(
+                super::fusion::FUSION_SHADER_SOURCE,
+                c"fusion.hlsl",
+                "ps_ext_temporal",
+                "ps_4_1",
+            )?,
+            crate::d3d::compile_hlsl(
+                super::fusion::FUSION_SHADER_SOURCE,
+                c"fusion.hlsl",
+                "ps_ext_left_edge",
+                "ps_4_1",
+            )?,
         );
         #[cfg(not(oly_precompiled_shaders))]
-        let (vs_bc, ps_bc, ext_prep_bc, v_glass_prep_bc, ext_h_bc, ext_v_bc) = (
+        let (
+            vs_bc,
+            ps_bc,
+            ext_prep_bc,
+            v_glass_prep_bc,
+            ext_h_bc,
+            ext_v_bc,
+            ext_amb_bc,
+            ext_field_bc,
+            ext_temp_bc,
+            ext_left_bc,
+        ) = (
             crate::d3d::blob_bytes(&vs_blob),
             crate::d3d::blob_bytes(&ps_blob),
             crate::d3d::blob_bytes(&ext_prep_blob),
             crate::d3d::blob_bytes(&v_glass_prep_blob),
             crate::d3d::blob_bytes(&ext_h_blob),
             crate::d3d::blob_bytes(&ext_v_blob),
+            crate::d3d::blob_bytes(&ext_amb_blob),
+            crate::d3d::blob_bytes(&ext_field_blob),
+            crate::d3d::blob_bytes(&ext_temp_blob),
+            crate::d3d::blob_bytes(&ext_left_blob),
         );
         #[cfg(oly_precompiled_shaders)]
-        let (vs_bc, ps_bc, ext_prep_bc, v_glass_prep_bc, ext_h_bc, ext_v_bc) = (
+        let (
+            vs_bc,
+            ps_bc,
+            ext_prep_bc,
+            v_glass_prep_bc,
+            ext_h_bc,
+            ext_v_bc,
+            ext_amb_bc,
+            ext_field_bc,
+            ext_temp_bc,
+            ext_left_bc,
+        ) = (
             FusionBytecode::VS,
             FusionBytecode::PS,
             FusionBytecode::EXT_PREP_PS,
             FusionBytecode::V_GLASS_PREP_PS,
             FusionBytecode::EXT_BLUR_H_PS,
             FusionBytecode::EXT_BLUR_V_PS,
+            FusionBytecode::EXT_AMB_PREP_PS,
+            FusionBytecode::EXT_FIELD_GPU_PS,
+            FusionBytecode::EXT_TEMPORAL_PS,
+            FusionBytecode::EXT_LEFT_EDGE_PS,
         );
 
         let make_ps = |bc: &[u8], label: &str| -> Result<ID3D11PixelShader> {
@@ -186,6 +277,10 @@ impl FusionCompositor {
         let ps_v_glass_prep = make_ps(v_glass_prep_bc, "fusion vertical glass prep pixel shader")?;
         let ps_ext_blur_h = make_ps(ext_h_bc, "fusion ext blur H pixel shader")?;
         let ps_ext_blur_v = make_ps(ext_v_bc, "fusion ext blur V pixel shader")?;
+        let ps_ext_amb_prep = make_ps(ext_amb_bc, "fusion ext ambient prep pixel shader")?;
+        let ps_ext_field_gpu = make_ps(ext_field_bc, "fusion ext GPU field pixel shader")?;
+        let ps_ext_temporal = make_ps(ext_temp_bc, "fusion ext temporal pixel shader")?;
+        let ps_ext_left_edge = make_ps(ext_left_bc, "fusion ext left edge pixel shader")?;
 
         let params_cb = crate::d3d::create_dynamic_constant_buffer(
             &device,
@@ -202,10 +297,30 @@ impl FusionCompositor {
             create_rt_srv_rgba16f(&device, EXT_BLUR_W, EXT_BLUR_H)?;
         let (_, ext_blur_b_rtv, ext_blur_b_srv) =
             create_rt_srv_rgba16f(&device, EXT_BLUR_W, EXT_BLUR_H)?;
-        let (ext_field_tex, ext_field_srv) =
-            create_rgba32f_srv(&device, EXT_FIELD_W as u32, EXT_FIELD_H as u32)?;
+        let (_, ext_amb_a_rtv, ext_amb_a_srv) =
+            create_rt_srv_rgba16f(&device, EXT_AMB_DIM, EXT_AMB_DIM)?;
+        let (_, ext_amb_b_rtv, ext_amb_b_srv) =
+            create_rt_srv_rgba16f(&device, EXT_AMB_DIM, EXT_AMB_DIM)?;
+        let (ext_gpu_a_tex, ext_gpu_a_rtv, ext_gpu_a_srv) =
+            create_rt_srv_rgba16f(&device, EXT_FIELD_W as u32, EXT_FIELD_H as u32)?;
+        let (ext_gpu_b_tex, ext_gpu_b_rtv, ext_gpu_b_srv) =
+            create_rt_srv_rgba16f(&device, EXT_FIELD_W as u32, EXT_FIELD_H as u32)?;
+        let (ext_gpu_hist_tex, _, ext_gpu_hist_srv) =
+            create_rt_srv_rgba16f(&device, EXT_FIELD_W as u32, EXT_FIELD_H as u32)?;
+        let (_, ext_gpu_left_rtv, ext_gpu_left_srv) =
+            create_rt_srv_rgba16f(&device, EXT_FIELD_H as u32, 1)?;
         let (seam_lut_tex, seam_lut_srv) = create_rgba32f_srv(&device, EXT_FIELD_H as u32, 1)?;
-        let (left_edge_tex, left_edge_srv) = create_rgba32f_srv(&device, EXT_FIELD_H as u32, 1)?;
+        let default_lut = [[0.0f32, 0.105, 0.0, 0.36]; EXT_FIELD_H];
+        unsafe {
+            context.UpdateSubresource(
+                &seam_lut_tex,
+                0,
+                None,
+                default_lut.as_ptr() as *const c_void,
+                (EXT_FIELD_H * 16) as u32,
+                0,
+            );
+        }
         let (_, ext_v_mid_a_rtv, ext_v_mid_a_srv) =
             create_rt_srv_rgba16f(&device, EXT_V_MID_W, EXT_V_MID_H)?;
         let (_, ext_v_mid_b_rtv, ext_v_mid_b_srv) =
@@ -224,6 +339,10 @@ impl FusionCompositor {
             ps_v_glass_prep,
             ps_ext_blur_h,
             ps_ext_blur_v,
+            ps_ext_amb_prep,
+            ps_ext_field_gpu,
+            ps_ext_temporal,
+            ps_ext_left_edge,
             params_cb,
             sampler,
             raster,
@@ -235,14 +354,24 @@ impl FusionCompositor {
             ext_blur_a_srv,
             ext_blur_b_rtv,
             ext_blur_b_srv,
-            ext_field_tex,
-            ext_field_srv,
+            ext_amb_a_rtv,
+            ext_amb_a_srv,
+            ext_amb_b_rtv,
+            ext_amb_b_srv,
+            ext_gpu_a_tex,
+            ext_gpu_a_rtv,
+            ext_gpu_a_srv,
+            ext_gpu_b_tex,
+            ext_gpu_b_rtv,
+            ext_gpu_b_srv,
+            ext_gpu_hist_tex,
+            ext_gpu_hist_srv,
+            ext_gpu_hist_valid: std::cell::Cell::new(false),
+            ext_gpu_left_rtv,
+            ext_gpu_left_srv,
             seam_lut_tex,
             seam_lut_srv,
-            left_edge_tex,
-            left_edge_srv,
             has_extension: false,
-            blend_scratch: vec![[0.0; 4]; EXT_FIELD_W * EXT_FIELD_H],
             ext_v_mid_a_rtv,
             ext_v_mid_a_srv,
             ext_v_mid_b_rtv,
@@ -300,36 +429,21 @@ impl FusionCompositor {
         self.output_size
     }
 
+    pub fn reset_temporal_history(&self) {
+        self.ext_gpu_hist_valid.set(false);
+    }
+
     pub fn has_extension(&self) -> bool {
         self.has_extension
     }
 
     pub fn upload_extension(&mut self, ext: &ExtensionAnalysis) {
-        if ext.field.len() < EXT_FIELD_W * EXT_FIELD_H {
-            return;
-        }
         unsafe {
-            self.context.UpdateSubresource(
-                &self.ext_field_tex,
-                0,
-                None,
-                ext.field.as_ptr() as *const c_void,
-                (EXT_FIELD_W * 16) as u32,
-                0,
-            );
             self.context.UpdateSubresource(
                 &self.seam_lut_tex,
                 0,
                 None,
                 ext.seam_lut.as_ptr() as *const c_void,
-                (EXT_FIELD_H * 16) as u32,
-                0,
-            );
-            self.context.UpdateSubresource(
-                &self.left_edge_tex,
-                0,
-                None,
-                ext.left_edge_rgb.as_ptr() as *const c_void,
                 (EXT_FIELD_H * 16) as u32,
                 0,
             );
@@ -352,52 +466,18 @@ impl FusionCompositor {
             self.upload_extension(b);
             return;
         }
-        if a.field.len() < EXT_FIELD_W * EXT_FIELD_H || b.field.len() < EXT_FIELD_W * EXT_FIELD_H {
-            return;
-        }
-        if self.blend_scratch.len() != EXT_FIELD_W * EXT_FIELD_H {
-            self.blend_scratch.resize(EXT_FIELD_W * EXT_FIELD_H, [0.0; 4]);
-        }
-        for (dst, (pa, pb)) in self
-            .blend_scratch
-            .iter_mut()
-            .zip(a.field.iter().zip(b.field.iter()))
-        {
-            for ch in 0..4 {
-                dst[ch] = pa[ch] + (pb[ch] - pa[ch]) * t;
-            }
-        }
         let mut lut = [[0.0f32; 4]; EXT_FIELD_H];
-        let mut left = [[0.0f32; 4]; EXT_FIELD_H];
         for r in 0..EXT_FIELD_H {
             for ch in 0..4 {
                 lut[r][ch] = a.seam_lut[r][ch] + (b.seam_lut[r][ch] - a.seam_lut[r][ch]) * t;
-                left[r][ch] =
-                    a.left_edge_rgb[r][ch] + (b.left_edge_rgb[r][ch] - a.left_edge_rgb[r][ch]) * t;
             }
         }
         unsafe {
-            self.context.UpdateSubresource(
-                &self.ext_field_tex,
-                0,
-                None,
-                self.blend_scratch.as_ptr() as *const c_void,
-                (EXT_FIELD_W * 16) as u32,
-                0,
-            );
             self.context.UpdateSubresource(
                 &self.seam_lut_tex,
                 0,
                 None,
                 lut.as_ptr() as *const c_void,
-                (EXT_FIELD_H * 16) as u32,
-                0,
-            );
-            self.context.UpdateSubresource(
-                &self.left_edge_tex,
-                0,
-                None,
-                left.as_ptr() as *const c_void,
                 (EXT_FIELD_H * 16) as u32,
                 0,
             );
@@ -414,9 +494,13 @@ impl FusionCompositor {
         mut params: PosterBlendParams,
     ) -> Result<()> {
         let is_vertical = params.layout[0] < 0.0;
-        let run_landscape_bokeh = !is_vertical && params.ext_style[3] > 0.5 && self.has_extension;
-        if !is_vertical && !self.has_extension {
-            params.ext_style[3] = 0.0;
+        let run_landscape_ext = !is_vertical && params.ext_style[3] > 0.5 && params.poster_b_dims[2] > 0.001;
+        // On first frame or static covers, force instant history initialization (`temporal_alpha = 1.0`).
+        let use_temporal = run_landscape_ext
+            && self.ext_gpu_hist_valid.get()
+            && params.ext_gpu[2] < 0.999;
+        if !use_temporal {
+            params.ext_gpu[2] = 1.0;
         }
         params.poster_b_dims[3] = if self.hdr_16f { 1.0 } else { 0.0 };
         let bytes = params.to_bytes();
@@ -434,6 +518,7 @@ impl FusionCompositor {
             MaxDepth: 1.0,
         };
         let b_srv = poster_b_srv.unwrap_or(poster_a_srv);
+        let mut final_gpu_field_is_b = false;
         unsafe {
             ctx.OMSetBlendState(None, None, u32::MAX);
             ctx.RSSetState(&self.raster);
@@ -443,7 +528,7 @@ impl FusionCompositor {
             ctx.PSSetConstantBuffers(1, Some(&[Some(self.params_cb.clone())]));
             ctx.PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
 
-            if is_vertical || run_landscape_bokeh {
+            if is_vertical || run_landscape_ext {
                 let mk_vp = |vw: u32, vh: u32| D3D11_VIEWPORT {
                     TopLeftX: 0.0,
                     TopLeftY: 0.0,
@@ -506,7 +591,10 @@ impl FusionCompositor {
                     ctx.PSSetShaderResources(0, Some(&[None]));
                 } else {
                     let full_vp = mk_vp(EXT_BLUR_W, EXT_BLUR_H);
-                    // Pass 1 (192x108): aligned cover without fold-back -> blur_a
+                    let amb_vp = mk_vp(EXT_AMB_DIM, EXT_AMB_DIM);
+                    let field_vp = mk_vp(EXT_FIELD_W as u32, EXT_FIELD_H as u32);
+
+                    // Pass 1-3 (192x108): pixel-aligned ~10px optical bokeh for Stage 1 lens DoF -> ext_blur_a
                     ctx.RSSetViewports(Some(&[full_vp]));
                     ctx.OMSetRenderTargets(Some(&[Some(self.ext_blur_a_rtv.clone())]), None);
                     ctx.PSSetShader(&self.ps_ext_prep, None);
@@ -515,7 +603,6 @@ impl FusionCompositor {
                         Some(&[Some(poster_a_srv.clone()), None, Some(b_srv.clone())]),
                     );
                     ctx.Draw(4, 0);
-                    // Passes 2-3 (192x108): gentle ~12px optical bokeh bridge for cluttered seams -> blur_a
                     ctx.PSSetShaderResources(0, Some(&[None, None, None]));
                     ctx.OMSetRenderTargets(Some(&[Some(self.ext_blur_b_rtv.clone())]), None);
                     ctx.PSSetShader(&self.ps_ext_blur_h, None);
@@ -527,13 +614,100 @@ impl FusionCompositor {
                     ctx.PSSetShaderResources(0, Some(&[Some(self.ext_blur_b_srv.clone())]));
                     ctx.Draw(4, 0);
                     ctx.PSSetShaderResources(0, Some(&[None]));
+
+                    // Pass 4-6 (24x24, linear): zero-latency low-frequency cover ambient -> ext_amb_a
+                    ctx.RSSetViewports(Some(&[amb_vp]));
+                    ctx.OMSetRenderTargets(Some(&[Some(self.ext_amb_a_rtv.clone())]), None);
+                    ctx.PSSetShader(&self.ps_ext_amb_prep, None);
+                    ctx.PSSetShaderResources(
+                        0,
+                        Some(&[Some(poster_a_srv.clone()), None, Some(b_srv.clone())]),
+                    );
+                    ctx.Draw(4, 0);
+                    ctx.PSSetShaderResources(0, Some(&[None, None, None]));
+                    ctx.OMSetRenderTargets(Some(&[Some(self.ext_amb_b_rtv.clone())]), None);
+                    ctx.PSSetShader(&self.ps_ext_blur_h, None);
+                    ctx.PSSetShaderResources(0, Some(&[Some(self.ext_amb_a_srv.clone())]));
+                    ctx.Draw(4, 0);
+                    ctx.PSSetShaderResources(0, Some(&[None]));
+                    ctx.OMSetRenderTargets(Some(&[Some(self.ext_amb_a_rtv.clone())]), None);
+                    ctx.PSSetShader(&self.ps_ext_blur_v, None);
+                    ctx.PSSetShaderResources(0, Some(&[Some(self.ext_amb_b_srv.clone())]));
+                    ctx.Draw(4, 0);
+                    ctx.PSSetShaderResources(0, Some(&[None]));
+
+                    // Pass 7 (64x64, linear): pure GPU zero-latency 2D optical field -> ext_gpu_a
+                    ctx.RSSetViewports(Some(&[field_vp]));
+                    ctx.OMSetRenderTargets(Some(&[Some(self.ext_gpu_a_rtv.clone())]), None);
+                    ctx.PSSetShader(&self.ps_ext_field_gpu, None);
+                    ctx.PSSetShaderResources(
+                        0,
+                        Some(&[
+                            Some(poster_a_srv.clone()),
+                            None,
+                            Some(b_srv.clone()),
+                            Some(self.ext_amb_a_srv.clone()),
+                            None,
+                            Some(self.seam_lut_srv.clone()),
+                        ]),
+                    );
+                    ctx.Draw(4, 0);
+                    ctx.PSSetShaderResources(0, Some(&[None, None, None, None, None, None]));
+
+                    // Pass 8-9 (64x64, linear): silky C-inf optical blur H -> V -> ext_gpu_a
+                    ctx.OMSetRenderTargets(Some(&[Some(self.ext_gpu_b_rtv.clone())]), None);
+                    ctx.PSSetShader(&self.ps_ext_blur_h, None);
+                    ctx.PSSetShaderResources(0, Some(&[Some(self.ext_gpu_a_srv.clone())]));
+                    ctx.Draw(4, 0);
+                    ctx.PSSetShaderResources(0, Some(&[None]));
+                    ctx.OMSetRenderTargets(Some(&[Some(self.ext_gpu_a_rtv.clone())]), None);
+                    ctx.PSSetShader(&self.ps_ext_blur_v, None);
+                    ctx.PSSetShaderResources(0, Some(&[Some(self.ext_gpu_b_srv.clone())]));
+                    ctx.Draw(4, 0);
+                    ctx.PSSetShaderResources(0, Some(&[None]));
+
+                    // Pass 10 (64x64, linear): adaptive beat-locked GPU temporal smoothing -> ext_gpu_b + hist
+                    if use_temporal {
+                        ctx.OMSetRenderTargets(Some(&[Some(self.ext_gpu_b_rtv.clone())]), None);
+                        ctx.PSSetShader(&self.ps_ext_temporal, None);
+                        ctx.PSSetShaderResources(
+                            0,
+                            Some(&[
+                                Some(self.ext_gpu_a_srv.clone()),
+                                Some(self.ext_gpu_hist_srv.clone()),
+                            ]),
+                        );
+                        ctx.Draw(4, 0);
+                        ctx.PSSetShaderResources(0, Some(&[None, None]));
+                        ctx.CopyResource(&self.ext_gpu_hist_tex, &self.ext_gpu_b_tex);
+                        final_gpu_field_is_b = true;
+                    } else {
+                        ctx.CopyResource(&self.ext_gpu_hist_tex, &self.ext_gpu_a_tex);
+                        self.ext_gpu_hist_valid.set(true);
+                    }
+
+                    // Pass 11 (64x1, linear): real-time left-edge wing profile (only when Centered)
+                    if params.layout[1] > 0.001 {
+                        let left_vp = mk_vp(EXT_FIELD_H as u32, 1);
+                        ctx.RSSetViewports(Some(&[left_vp]));
+                        ctx.OMSetRenderTargets(Some(&[Some(self.ext_gpu_left_rtv.clone())]), None);
+                        ctx.PSSetShader(&self.ps_ext_left_edge, None);
+                        ctx.PSSetShaderResources(
+                            0,
+                            Some(&[Some(poster_a_srv.clone()), None, Some(b_srv.clone())]),
+                        );
+                        ctx.Draw(4, 0);
+                        ctx.PSSetShaderResources(0, Some(&[None, None, None]));
+                    }
                 }
             }
 
             let (ext_deep_srv, ext_mid_srv) = if is_vertical {
                 (&self.ext_v_deep_b_srv, &self.ext_v_mid_a_srv)
+            } else if final_gpu_field_is_b {
+                (&self.ext_gpu_b_srv, &self.ext_blur_a_srv)
             } else {
-                (&self.ext_field_srv, &self.ext_blur_a_srv)
+                (&self.ext_gpu_a_srv, &self.ext_blur_a_srv)
             };
             ctx.OMSetRenderTargets(Some(&[Some(self.output_rtv.clone())]), None);
             ctx.RSSetViewports(Some(&[vp]));
@@ -547,7 +721,7 @@ impl FusionCompositor {
                     Some(ext_deep_srv.clone()),
                     Some(ext_mid_srv.clone()),
                     Some(self.seam_lut_srv.clone()),
-                    Some(self.left_edge_srv.clone()),
+                    Some(self.ext_gpu_left_srv.clone()),
                 ]),
             );
             ctx.Draw(4, 0);
@@ -692,7 +866,14 @@ mod tests {
                 ext.metrics.grain_strength,
                 ext.metrics.drift_allowance,
                 ext.metrics.edge_inset_x,
-                if extended_mix > 0.5 && comp.has_extension() { 1.0 } else { 0.0 },
+                if extended_mix > 0.5 { 1.0 } else { 0.0 },
+            ],
+            ext_gpu: [1.0, ext.metrics.uniform_seam_fw, 1.0, 0.0],
+            ext_morandi: [
+                ext.metrics.morandi_rgb[0],
+                ext.metrics.morandi_rgb[1],
+                ext.metrics.morandi_rgb[2],
+                ext.metrics.white_paper_conf,
             ],
         };
         comp.render(cover.srv(), bg_tex.srv(), None, params).unwrap();
@@ -700,8 +881,29 @@ mod tests {
     }
 
     #[test]
-    fn extended_v2_white_black_and_split_horizon_gpu_pixels() {
+    fn extended_v4_gpu_solid_brat_white_black_split_and_motion_snap() {
         let (dev, ctx) = create_test_device();
+        let luma = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+
+        // 0. Solid neon brat green (#8ACE00): ZERO darkening wall, 100% seamless from left to right!
+        let brat = make_img(128, 128, |x, y| {
+            if (40..88).contains(&x) && (52..76).contains(&y) {
+                [12, 18, 4, 255]
+            } else {
+                [138, 206, 0, 255]
+            }
+        });
+        let out_brat = render_case(&dev, &ctx, &brat, 1.0, 0.0);
+        let left_brat = pixel_rgb_f32(&out_brat, 320, 20, 90);
+        let mid_brat = pixel_rgb_f32(&out_brat, 320, 175, 90);
+        let right_brat = pixel_rgb_f32(&out_brat, 320, 280, 90);
+        let max_diff = |a: [f32; 3], b: [f32; 3]| {
+            (a[0] - b[0]).abs().max((a[1] - b[1]).abs()).max((a[2] - b[2]).abs())
+        };
+        assert!(
+            max_diff(left_brat, mid_brat) < 0.03 && max_diff(left_brat, right_brat) < 0.03,
+            "brat solid green had visible seam/darkening: left={left_brat:?} mid={mid_brat:?} right={right_brat:?}"
+        );
 
         // 1. Pure white studio cover (W2): right lyrics zone transitions to warm luminous
         //    Morandi atmosphere (L in [0.30, 0.56], white lyrics friendly) while bottom-left
@@ -718,7 +920,6 @@ mod tests {
         let out_w = render_case(&dev, &ctx, &white_studio, 1.0, 0.0);
         let right_px = pixel_rgb_f32(&out_w, 320, 260, 90);
         let bot_left_px = pixel_rgb_f32(&out_w, 320, 40, 160);
-        let luma = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
         let right_l = luma(right_px);
         assert!(
             (0.30..=0.56).contains(&right_l) && right_px[0] > right_px[2] + 0.04,
@@ -746,28 +947,55 @@ mod tests {
             "cyan leaked into pure black right side: {right_b:?}"
         );
 
-        // 3. Night sky top + colorful lower edge (Archetype 4): upper-right stays pitch black.
+        // 3. Night sky top + bright cropped white glove lower edge (Future Nostalgia):
+        //    BOTH upper-right AND lower-right lyrics stay clean dark night sky!
         let split = make_img(128, 128, |x, y| {
             if y < 51 {
                 [3, 3, 4, 255]
             } else if x > 92 {
-                match (x + y) % 3 {
-                    0 => [235, 230, 225, 255],
-                    1 => [180, 65, 55, 255],
-                    _ => [45, 20, 18, 255],
-                }
+                [235, 230, 225, 255]
             } else {
                 [215, 110, 145, 255]
             }
         });
         let out_s = render_case(&dev, &ctx, &split, 1.0, 0.0);
         let upper_r = pixel_rgb_f32(&out_s, 320, 260, 25);
+        let lower_r = pixel_rgb_f32(&out_s, 320, 260, 130);
         assert!(
-            upper_r[0] < 0.04 && upper_r[1] < 0.04 && upper_r[2] < 0.04,
-            "lower red/pink bled upward into black night sky: {upper_r:?}"
+            luma(upper_r) < 0.05 && luma(lower_r) < 0.14,
+            "white glove leaked smoke into dark night sky: upper={upper_r:?} lower={lower_r:?}"
         );
 
-        // 4. Fusion style (`extended_mix = 0.0`) centered mode uses `t_bg` dark navy wings.
+        // 4. Motion GPU zero-latency fast-cut test (Portraits archetype): switching from
+        //    deep blue frame to vivid amber frame snaps cleanly on the very next GPU frame!
+        let (w, h) = (320u32, 180u32);
+        let comp = FusionCompositor::new(dev.clone(), ctx.clone(), w, h).unwrap();
+        let blue_img = make_img(64, 64, |_, _| [18, 42, 165, 255]);
+        let amber_img = make_img(64, 64, |_, _| [225, 130, 22, 255]);
+        let blue_tex = StaticCoverTexture::from_rgba(&dev, &ctx, &blue_img).unwrap();
+        let amber_tex = StaticCoverTexture::from_rgba(&dev, &ctx, &amber_img).unwrap();
+        let bg_tex = StaticCoverTexture::from_rgba(&dev, &ctx, &make_img(16, 16, |_, _| [10, 10, 14, 255])).unwrap();
+        let mk_motion = |temporal_a: f32| PosterBlendParams {
+            dims: [w as f32, h as f32, 64.0, 64.0],
+            motion: [0.0; 4],
+            blend: [1.0, 0.35, 1.0, 0.35],
+            spill: [0.0; 4],
+            layout: [0.52, 0.0, 0.0, 1.0],
+            poster_b_dims: [64.0, 64.0, 1.0, 0.0],
+            ext_style: [0.0, 0.0, 0.015, 1.0],
+            ext_gpu: [1.0, 0.115, temporal_a, 1.0],
+            ext_morandi: [0.0; 4],
+        };
+        comp.render(blue_tex.srv(), bg_tex.srv(), None, mk_motion(0.22)).unwrap();
+        comp.render(amber_tex.srv(), bg_tex.srv(), None, mk_motion(0.22)).unwrap();
+        let out_m = readback_bgra(&dev, &ctx, comp.output_texture(), w, h);
+        let cut_r = pixel_rgb_f32(&out_m, w, 260, 90);
+        assert!(
+            cut_r[0] > 0.70 && cut_r[0] > cut_r[2] * 3.0,
+            "motion GPU fast-cut lagged behind amber flash: {cut_r:?}"
+        );
+
+        // 5. Fusion style (`extended_mix = 0.0`) centered mode uses `t_bg` dark navy wings.
         let out_f = render_case(&dev, &ctx, &white_studio, 0.0, 1.0);
         let wing_f = pixel_rgb_f32(&out_f, 320, 10, 90);
         assert!(

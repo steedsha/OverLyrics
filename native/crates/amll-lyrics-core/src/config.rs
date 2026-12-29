@@ -115,6 +115,9 @@ pub struct LyricStyle {
     pub align: LineAlign,
     /// Base ink color in linear/sRGB `[0.0..1.0]` (default white `[1.0, 1.0, 1.0]`; set dark ink for Light themes).
     pub text_rgb: [f32; 3],
+    /// Optional soft ambient shadow behind white lyrics on bright seamless stages,
+    /// `[r, g, b, alpha]` in `0.0..=1.0` (`alpha <= 0.005` disables with zero overhead).
+    pub text_shadow_rgba: [f32; 4],
     /// Opacity of the hover highlight pill behind a hovered clickable lyric row (`0.0` disables).
     pub hover_bg_alpha: f32,
     /// Corner radius in DIPs of the hover highlight pill.
@@ -179,6 +182,7 @@ impl Default for LyricStyle {
             font_crispness: FontCrispness::Balanced,
             align: LineAlign::Left,
             text_rgb: [1.0, 1.0, 1.0],
+            text_shadow_rgba: [0.0; 4],
             hover_bg_alpha: 0.08,
             hover_radius_px: 14.0,
             duet_narrow_all: false,

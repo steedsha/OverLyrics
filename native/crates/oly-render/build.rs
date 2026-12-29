@@ -66,6 +66,10 @@ fn main() {
         ("shaders/fusion.hlsl", "ps_v_glass_prep", "ps_4_1", "fusion_v_glass_prep_ps.dxbc"),
         ("shaders/fusion.hlsl", "ps_ext_blur_h", "ps_4_1", "fusion_ext_blur_h_ps.dxbc"),
         ("shaders/fusion.hlsl", "ps_ext_blur_v", "ps_4_1", "fusion_ext_blur_v_ps.dxbc"),
+        ("shaders/fusion.hlsl", "ps_ext_amb_prep", "ps_4_1", "fusion_ext_amb_prep_ps.dxbc"),
+        ("shaders/fusion.hlsl", "ps_ext_field_gpu", "ps_4_1", "fusion_ext_field_gpu_ps.dxbc"),
+        ("shaders/fusion.hlsl", "ps_ext_temporal", "ps_4_1", "fusion_ext_temporal_ps.dxbc"),
+        ("shaders/fusion.hlsl", "ps_ext_left_edge", "ps_4_1", "fusion_ext_left_edge_ps.dxbc"),
     ];
 
     let all_ok = jobs.iter().all(|(src, entry, target, out)| {

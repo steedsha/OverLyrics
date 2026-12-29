@@ -9,6 +9,7 @@ cbuffer CompositeParams : register(b0) {
     float bloom_strength;
     float4 clear_rgba;
     float4 text_rgb_pad;    // xyz = style.text_rgb, w = bottom_fade_inset_px (DIPs)
+    float4 shadow_rgba;     // xyz = ambient shadow color, w = opacity (0 = disabled)
     uint enable_blur;
     uint has_bloom;
     uint output_straight_alpha;
@@ -23,6 +24,7 @@ Texture2D bloom_tex        : register(t4); // R8_UNORM
 Texture2D bloom_core_tex   : register(t5); // R8_UNORM
 Texture2D blur_lut_tex     : register(t6); // 1x256 R8_UNORM vertical blur_norm LUT
 Texture2D sharp_premul_tex : register(t7); // Optional premultiplied BGRA8 foreground+shadow pass
+Texture2D ambient_shadow_tex : register(t8); // Optional blurred R8_UNORM ambient contrast halo
 SamplerState linear_clamp  : register(s0);
 
 struct VsOut {
@@ -87,6 +89,13 @@ float4 ps_composite(VsOut i) : SV_TARGET {
     }
 
     lyrics *= feather;
+
+    if (shadow_rgba.a > 0.002) {
+        float sm = ambient_shadow_tex.Sample(linear_clamp, i.uv).r;
+        float sa = saturate(sm * shadow_rgba.a) * feather;
+        float4 sh = float4(shadow_rgba.rgb * sa, sa);
+        lyrics = lyrics + sh * (1.0 - lyrics.a);
+    }
 
     if (has_sharp_tex != 0) {
         float4 fg = sharp_premul_tex.Sample(linear_clamp, i.uv);
