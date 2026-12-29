@@ -16,8 +16,8 @@ use windows::Win32::Graphics::Direct3D11::{
     ID3D11VertexShader,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R8G8B8A8_UNORM,
-    DXGI_SAMPLE_DESC,
+    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT,
+    DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC,
 };
 
 use super::super::artwork::RgbaImage;
@@ -549,12 +549,48 @@ pub(super) fn create_rt_srv_rgba16f(
     ))
 }
 
+pub(super) fn create_rgba32f_srv(
+    device: &ID3D11Device,
+    width: u32,
+    height: u32,
+) -> Result<(ID3D11Texture2D, ID3D11ShaderResourceView)> {
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: width.max(1),
+        Height: height.max(1),
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_R32G32B32A32_FLOAT,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+        CPUAccessFlags: 0,
+        MiscFlags: 0,
+    };
+    let mut tex = None;
+    unsafe {
+        device
+            .CreateTexture2D(&desc, None, Some(&mut tex))
+            .context("creating fusion rgba32f extension texture")?;
+    }
+    let tex = tex.context("no fusion rgba32f extension texture")?;
+    let mut srv = None;
+    unsafe {
+        device
+            .CreateShaderResourceView(&tex, None, Some(&mut srv))
+            .context("creating fusion rgba32f extension SRV")?;
+    }
+    Ok((tex, srv.context("no fusion rgba32f extension SRV")?))
+}
+
 pub(super) struct SavedState {
     rtv: [Option<ID3D11RenderTargetView>; 1],
     depth: Option<ID3D11DepthStencilView>,
     viewports: [D3D11_VIEWPORT; 16],
     vp_count: u32,
-    srvs: [Option<ID3D11ShaderResourceView>; 4],
+    srvs: [Option<ID3D11ShaderResourceView>; 7],
     blend: Option<ID3D11BlendState>,
     blend_factor: [f32; 4],
     sample_mask: u32,
@@ -568,7 +604,8 @@ impl SavedState {
         let mut depth: Option<ID3D11DepthStencilView> = None;
         let mut viewports = [D3D11_VIEWPORT::default(); 16];
         let mut vp_count: u32 = 16;
-        let mut srvs: [Option<ID3D11ShaderResourceView>; 4] = [None, None, None, None];
+        let mut srvs: [Option<ID3D11ShaderResourceView>; 7] =
+            [None, None, None, None, None, None, None];
         let mut blend: Option<ID3D11BlendState> = None;
         let mut blend_factor = [0.0f32; 4];
         let mut sample_mask = 0u32;
