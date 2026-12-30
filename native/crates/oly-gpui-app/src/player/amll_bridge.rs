@@ -251,7 +251,6 @@ impl AmllLyricsBridge {
             has_duet,
             pad_x,
             wallpaper_mode,
-            scene.stage_polarity(),
         );
         new_style.bottom_fade_inset_px = bottom_fade_inset_px;
         // Apply style/motion BEFORE `load_lines` so newly loaded songs immediately
@@ -448,7 +447,6 @@ pub(crate) fn build_style_and_motion(
     has_duet: bool,
     padding_x: f32,
     wallpaper_mode: bool,
-    polarity: oly_render::background::fusion::StagePolarity,
 ) -> (LyricStyle, MotionConfig) {
     let font_weight = d.weight.round().clamp(100.0, 900.0) as u32;
     // Match CJK stroke weight to the configured Latin weight so bundled `檎风黑体 CHS`
@@ -470,11 +468,6 @@ pub(crate) fn build_style_and_motion(
         * (2.0 * (0.4 + d.line_gap).max(0.0) + (0.2 + d.line_gap).max(0.0)))
     .clamp(8.0, 180.0);
     let trans_gap = (m.trans_font * (0.16 + d.inner_gap).max(0.0)).clamp(0.0, 64.0);
-    let light_t = polarity.lyrics_light_t.clamp(0.0, 1.0);
-    let bright_boost = light_t.max(polarity.lyrics_bright_boost.clamp(0.0, 1.0));
-    let unlit_active_alpha = d.unplayed + (0.68 - d.unplayed).max(0.0) * bright_boost;
-    let inactive_alpha = d.idle + (0.58 - d.idle).max(0.0) * bright_boost;
-    let trans_inactive_alpha = d.trans_opacity + (0.54 - d.trans_opacity).max(0.0) * bright_boost;
     let style = LyricStyle {
         font_family: d.font_family.to_string(),
         trans_font_family: d.trans_font_family.to_string(),
@@ -486,8 +479,8 @@ pub(crate) fn build_style_and_motion(
         letter_spacing_em: d.letter_spacing_em,
         font_crispness: FontCrispness::Balanced,
         align,
-        text_rgb: polarity.lyrics_ink_rgb,
-        text_shadow_rgba: polarity.lyrics_shadow_rgba,
+        text_rgb: [1.0, 1.0, 1.0],
+        text_shadow_rgba: [0.0; 4],
         hover_bg_alpha: if wallpaper_mode { 0.0 } else { d.hover_bg_alpha },
         hover_radius_px: (m.font * d.line_radius).clamp(0.0, 48.0),
         duet_narrow_all: has_duet,
@@ -515,11 +508,11 @@ pub(crate) fn build_style_and_motion(
         show_credits: true,
         credits_prefix: String::new(),
         active_alpha: d.bright,
-        unlit_active_alpha,
-        inactive_alpha,
-        passed_alpha: inactive_alpha,
+        unlit_active_alpha: d.unplayed,
+        inactive_alpha: d.idle,
+        passed_alpha: d.idle,
         trans_active_alpha: d.trans_current,
-        trans_inactive_alpha,
+        trans_inactive_alpha: d.trans_opacity,
         bg_scale: d.bg_scale,
         bg_trans_scale: d.bg_trans_scale,
         bg_opacity: d.bg_opacity,
@@ -600,11 +593,11 @@ mod tests {
         d.spring_feel = SpringFeel::Lively;
         let m = super::super::model::metrics(1272.0, 843.0, (1920.0, 1080.0), false, &d);
 
-        let dark = oly_render::background::fusion::StagePolarity::default();
         let (style_main, motion) =
-            build_style_and_motion(&d, &m, Mode::Window, false, false, 18.0, false, dark);
+            build_style_and_motion(&d, &m, Mode::Window, false, false, 18.0, false);
         assert_eq!(style_main.align, LineAlign::Right);
         assert_eq!(style_main.text_rgb, [1.0, 1.0, 1.0]);
+        assert_eq!(style_main.text_shadow_rgba, [0.0; 4]);
         assert!(style_main.balanced_wrap);
         assert!((style_main.hover_radius_px - (m.font * 0.5).clamp(0.0, 48.0)).abs() < 1e-4);
         assert!(motion.enable_blur);
@@ -616,80 +609,30 @@ mod tests {
         // No-cover window mode auto-centers when not a duet (matches classic).
         d.show_cover = false;
         let (style_centered, _) =
-            build_style_and_motion(&d, &m, Mode::Window, false, false, 18.0, false, dark);
+            build_style_and_motion(&d, &m, Mode::Window, false, false, 18.0, false);
         assert_eq!(style_centered.align, LineAlign::Center);
         let (style_duet, _) =
-            build_style_and_motion(&d, &m, Mode::Window, false, true, 18.0, false, dark);
+            build_style_and_motion(&d, &m, Mode::Window, false, true, 18.0, false);
         assert_eq!(style_duet.align, LineAlign::Right);
         assert!(style_duet.duet_narrow_all);
         assert!((style_duet.duet_width_fraction - 0.85).abs() < 1e-6);
 
         let (style_wp, _) =
-            build_style_and_motion(&d, &m, Mode::Window, false, false, 18.0, true, dark);
+            build_style_and_motion(&d, &m, Mode::Window, false, false, 18.0, true);
         assert_eq!(style_wp.text_rgb, [1.0, 1.0, 1.0]);
         assert_eq!(style_wp.hover_bg_alpha, 0.0);
 
         d.top_offset = 15.0;
         let mf = super::super::model::compact_lyrics_fusion_metrics(380.0, 650.0, &d);
         let (style_lf, _) =
-            build_style_and_motion(&d, &mf, Mode::Lyrics, true, false, 20.0, false, dark);
+            build_style_and_motion(&d, &mf, Mode::Lyrics, true, false, 20.0, false);
         assert!((style_lf.anchor_fraction - 0.15).abs() < 1e-4);
         assert!(style_lf.anchor_top_pad_px >= mf.feather_px);
         d.top_offset = 0.0;
         let mf0 = super::super::model::compact_lyrics_fusion_metrics(380.0, 650.0, &d);
         let (style_lf0, _) =
-            build_style_and_motion(&d, &mf0, Mode::Lyrics, true, false, 20.0, false, dark);
+            build_style_and_motion(&d, &mf0, Mode::Lyrics, true, false, 20.0, false);
         assert!(style_lf0.anchor_fraction.abs() < 1e-4);
-    }
-
-    #[test]
-    fn build_style_and_motion_applies_dark_ink_and_alpha_floors_on_light_stage() {
-        let mut d = Display::default();
-        d.idle = 0.22;
-        d.unplayed = 0.25;
-        d.trans_opacity = 0.20;
-        let m = super::super::model::metrics(1920.0, 1080.0, (1920.0, 1080.0), false, &d);
-
-        let dark = oly_render::background::fusion::StagePolarity::default();
-        let (style_dark, _) =
-            build_style_and_motion(&d, &m, Mode::Window, false, false, 18.0, false, dark);
-        assert_eq!(style_dark.text_rgb, [1.0, 1.0, 1.0]);
-        assert!((style_dark.inactive_alpha - 0.22).abs() < 1e-6);
-
-        let light = oly_render::background::fusion::StagePolarity {
-            lyrics_light_t: 1.0,
-            lyrics_ink_rgb: [0.11, 0.10, 0.12],
-            lyrics_shadow_rgba: [0.0; 4],
-            lyrics_bright_boost: 0.0,
-            bottom_light_t: 1.0,
-            bottom_scrim_need: 0.0,
-            top_right_light_t: 1.0,
-        };
-        let (style_light, _) =
-            build_style_and_motion(&d, &m, Mode::Window, false, false, 18.0, false, light);
-        assert_eq!(style_light.text_rgb, [0.11, 0.10, 0.12]);
-        assert!(style_light.inactive_alpha >= 0.52, "inactive={}", style_light.inactive_alpha);
-        assert!(style_light.unlit_active_alpha >= 0.56, "unlit={}", style_light.unlit_active_alpha);
-        assert!(
-            style_light.trans_inactive_alpha >= 0.48,
-            "trans_inactive={}",
-            style_light.trans_inactive_alpha
-        );
-
-        let bright_brat = oly_render::background::fusion::StagePolarity {
-            lyrics_light_t: 0.0,
-            lyrics_ink_rgb: [1.0, 1.0, 1.0],
-            lyrics_shadow_rgba: [0.04, 0.10, 0.01, 0.46],
-            lyrics_bright_boost: 1.0,
-            bottom_light_t: 0.0,
-            bottom_scrim_need: 0.0,
-            top_right_light_t: 1.0,
-        };
-        let (style_brat, _) =
-            build_style_and_motion(&d, &m, Mode::Window, false, false, 18.0, false, bright_brat);
-        assert_eq!(style_brat.text_rgb, [1.0, 1.0, 1.0]);
-        assert!(style_brat.text_shadow_rgba[3] > 0.40);
-        assert!(style_brat.inactive_alpha >= 0.55);
     }
 
     #[test]

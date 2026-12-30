@@ -6,7 +6,7 @@ impl Settings {
     pub const ABOUT_HERO_H: f32 = 76.0;
 
     pub fn is_visual_card_key(key: &str) -> bool {
-        matches!(key, "themeMode" | "ddaGlassStyle" | "fusionStyle")
+        matches!(key, "themeMode" | "ddaGlassStyle")
     }
 
     pub fn is_sub_item(key: &str) -> bool {

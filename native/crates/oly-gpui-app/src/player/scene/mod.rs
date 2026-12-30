@@ -23,9 +23,7 @@ use oly_render::background::artwork::{PreparedArtwork, RgbaImage, prepare_artwor
 use oly_render::background::extension::{
     ExtensionAnalysis, ExtensionWorkingGrid, analyze_extension_from_grid,
 };
-use oly_render::background::fusion::{
-    FusionSmoother, StagePolarity, StagePolaritySmoother, VideoColorSync,
-};
+use oly_render::background::fusion::{FusionSmoother, VideoColorSync};
 use oly_render::background::fusion_gpu::{FusionCompositor, StaticCoverTexture, VideoFrameSampler};
 use oly_render::background::gpu::{BackgroundRenderer, Sampling};
 use oly_render::background::lifecycle::BackgroundClock;
@@ -157,7 +155,6 @@ pub struct FusionFrame {
     pub bucket_resize: bool,
     pub output_size: (u32, u32),
     pub fusion_mix: f32,
-    pub extended_mix: f32,
     pub enter_alpha: f32,
     pub pump_motion: bool,
     pub lyrics_x_norm: f32,
@@ -166,7 +163,6 @@ pub struct FusionFrame {
     pub poster_beat_wobble: f32,
     pub cover_fade: f32,
     pub motion_alpha: f32,
-    pub snap_polarity: bool,
 }
 
 impl Default for FusionFrame {
@@ -176,7 +172,6 @@ impl Default for FusionFrame {
             bucket_resize: false,
             output_size: (1, 1),
             fusion_mix: 1.0,
-            extended_mix: 0.0,
             enter_alpha: 1.0,
             pump_motion: true,
             lyrics_x_norm: 0.490,
@@ -185,7 +180,6 @@ impl Default for FusionFrame {
             poster_beat_wobble: 0.55,
             cover_fade: 1.0,
             motion_alpha: 0.0,
-            snap_polarity: false,
         }
     }
 }
@@ -223,10 +217,11 @@ pub struct PlayerScene {
     static_ext_default: Option<Arc<ExtensionAnalysis>>,
     cached_cut_ext: Option<((usize, u64), u32, Arc<ExtensionAnalysis>)>,
     prev_ext_analysis: Option<Arc<ExtensionAnalysis>>,
-    polarity_smoother: StagePolaritySmoother,
     last_uploaded_ext_sig: Option<(Option<(usize, u64)>, u32, u16)>,
     last_ext_motion_track_gen: Option<u64>,
     last_ext_render_ms: Option<f64>,
+    last_ext_was_motion: bool,
+    ext_transition_settle_ms: f64,
     fusion_smoother: FusionSmoother,
     video_sync: VideoColorSync,
     fusion_active_output: bool,
@@ -289,10 +284,11 @@ impl PlayerScene {
             static_ext_default: None,
             cached_cut_ext: None,
             prev_ext_analysis: None,
-            polarity_smoother: StagePolaritySmoother::default(),
             last_uploaded_ext_sig: None,
             last_ext_motion_track_gen: None,
             last_ext_render_ms: None,
+            last_ext_was_motion: false,
+            ext_transition_settle_ms: 0.0,
             fusion_smoother: FusionSmoother::default(),
             video_sync: VideoColorSync::default(),
             fusion_active_output: false,
@@ -401,6 +397,8 @@ impl PlayerScene {
         self.video_sync.reset();
         self.last_ext_motion_track_gen = None;
         self.last_ext_render_ms = None;
+        self.last_ext_was_motion = false;
+        self.ext_transition_settle_ms = 0.0;
         if let Some(fusion) = self.fusion.as_ref() {
             fusion.reset_temporal_history();
         }
@@ -410,15 +408,9 @@ impl PlayerScene {
         }
     }
 
-    /// Quantized (`1/255`) 3-zone adaptive stage polarity for lyrics, bottom
-    /// caption/playbar, and top-right window controls.
-    pub fn stage_polarity(&self) -> StagePolarity {
-        self.polarity_smoother.current().quantized()
-    }
-
-    /// True while stage polarity is smoothly easing between dark and light ink.
-    pub fn is_polarity_animating(&self) -> bool {
-        self.polarity_smoother.is_animating()
+    /// True while the GPU extended field is settling smoothly after a Static <-> Motion switch.
+    pub fn is_ext_transition_settling(&self) -> bool {
+        self.ext_transition_settle_ms > 0.0
     }
 
     pub fn has_background(&self) -> bool {
@@ -697,9 +689,21 @@ impl PlayerScene {
             track_gen,
         });
         self.video_sync.reset();
-        self.last_ext_motion_track_gen = None;
-        if let Some(fusion) = self.fusion.as_ref() {
-            fusion.reset_temporal_history();
+        let same_track_upgrade =
+            track_gen.is_some() && track_gen == self.fusion_static_cover_gen;
+        if same_track_upgrade {
+            if let Some(ext) = self.static_ext_default.as_deref() {
+                self.video_sync.seed_morandi(
+                    ext.metrics.white_paper_conf,
+                    ext.metrics.portrait_white_paper_conf,
+                    ext.metrics.morandi_rgb,
+                );
+            }
+        } else {
+            self.last_ext_motion_track_gen = None;
+            if let Some(fusion) = self.fusion.as_ref() {
+                fusion.reset_temporal_history();
+            }
         }
         Ok(())
     }

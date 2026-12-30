@@ -162,8 +162,8 @@ use super::*;
             "cool off-white inflated into chromatic teal: mean_c={mean_c:.4}"
         );
         assert!(
-            (0.30..=0.45).contains(&l_min) && l_max - l_min > 0.10,
-            "cool off-white should sit in lifted Morandi velvet band with smooth depth: l_min={l_min:.3}, spread={:.3}",
+            l_min >= 0.50 && l_max - l_min > 0.08,
+            "cool off-white should sit in mid-silver band with smooth depth: l_min={l_min:.3}, spread={:.3}",
             l_max - l_min
         );
     }
@@ -294,7 +294,66 @@ use super::*;
             "white portrait with brown hair + yellow title turned muddy: mean_c={mean_c:.4}"
         );
         assert!(
-            mean_l > 0.40,
+            mean_l > 0.50,
             "white portrait backdrop got overly dark/muddy: mean_l={mean_l:.3}"
+        );
+    }
+
+    #[test]
+    fn issue12_white_mat_portrait_and_tiny_warm_text_stay_luminous_silver_white() {
+        // 1. Blonde archetype: ~60% cool white mat + mid-tone warm portrait inside.
+        let mut blonde = flat_sample([226, 226, 227]);
+        for y in 7..25 {
+            for x in 9..23 {
+                let i = (y * SAMPLE_SIZE + x) * 4;
+                if y < 12 {
+                    blonde[i] = 110;
+                    blonde[i + 1] = 148;
+                    blonde[i + 2] = 116;
+                } else {
+                    blonde[i] = 185;
+                    blonde[i + 1] = 118;
+                    blonde[i + 2] = 88;
+                }
+            }
+        }
+        let mut scene_b = flat_scene([200, 198, 196]);
+        let mut params_b = ColourParams::for_inner(800);
+        let m_b = colour_artwork_with_metrics(&mut scene_b, CoverSample::new(&blonde), &mut params_b);
+        assert!(m_b.light_paper_mix > 0.80, "Blonde mat lost paper dominance: {}", m_b.light_paper_mix);
+        assert!(
+            (0.46..=0.60).contains(&m_b.stage_luma_srgb),
+            "Blonde outside mid-silver target band: {}",
+            m_b.stage_luma_srgb
+        );
+
+        // 2. The Wall / Fantôme archetype: 92% pure white + 3% vivid red/orange lettering.
+        let mut wall = flat_sample([252, 252, 252]);
+        for y in 14..18 {
+            for x in 12..20 {
+                let i = (y * SAMPLE_SIZE + x) * 4;
+                wall[i] = 235;
+                wall[i + 1] = 42;
+                wall[i + 2] = 35;
+            }
+        }
+        let mut scene_w = flat_scene([250, 250, 250]);
+        let mut params_w = ColourParams::for_inner(800);
+        let m_w = colour_artwork_with_metrics(&mut scene_w, CoverSample::new(&wall), &mut params_w);
+        let mut c_sum = 0.0;
+        for px in scene_w.chunks_exact(4) {
+            let lab = linear_to_oklab(
+                srgb_to_linear(px[0] as f64 / 255.0),
+                srgb_to_linear(px[1] as f64 / 255.0),
+                srgb_to_linear(px[2] as f64 / 255.0),
+            );
+            c_sum += (lab[1] * lab[1] + lab[2] * lab[2]).sqrt();
+        }
+        let mean_c = c_sum / (SIZE * SIZE) as f64;
+        assert!(mean_c < 0.008, "3% red text polluted white wall into mud: mean_c={mean_c:.4}");
+        assert!(
+            (0.48..=0.62).contains(&m_w.stage_luma_srgb),
+            "white wall outside mid-silver target band: {}",
+            m_w.stage_luma_srgb
         );
     }

@@ -347,11 +347,8 @@ impl PlayerScene {
         if !fusion_cfg.enabled {
             self.last_fusion_key = None;
             self.last_uploaded_ext_sig = None;
-            if fusion_cfg.snap_polarity {
-                self.polarity_smoother.snap(0.0, 0.0, None);
-            } else {
-                self.polarity_smoother.step(dt_ms, false, 0.0, 0.0, None);
-            }
+            self.ext_transition_settle_ms = 0.0;
+            self.last_ext_was_motion = false;
             if !render_background {
                 self.fusion_disabled_since_ms = None;
                 if self.fusion.take().is_some() {
@@ -377,11 +374,6 @@ impl PlayerScene {
         let has_poster = live_motion_ready || self.fusion_static_cover.is_some();
         if !(render_background && bg_ready && has_poster) {
             self.last_fusion_key = None;
-            if fusion_cfg.snap_polarity {
-                self.polarity_smoother.snap(0.0, 0.0, None);
-            } else {
-                self.polarity_smoother.step(dt_ms, false, 0.0, 0.0, None);
-            }
             if self.fusion_active_output {
                 self.fusion_active_output = false;
                 self.bg_texture_gen = self.bg_texture_gen.wrapping_add(1);
@@ -625,25 +617,6 @@ impl PlayerScene {
             }
         };
 
-        let ext_mix = fusion_cfg.extended_mix.clamp(0.0, 1.0);
-        let extended_gate = if is_vertical {
-            0.0
-        } else {
-            fusion_cfg.fusion_mix.clamp(0.0, 1.0) * ext_mix
-        };
-        if fusion_cfg.snap_polarity {
-            self.polarity_smoother
-                .snap(extended_gate, fusion_cfg.center_t, active_metrics.as_ref());
-        } else {
-            self.polarity_smoother.step(
-                dt_ms,
-                is_motion,
-                extended_gate,
-                fusion_cfg.center_t,
-                active_metrics.as_ref(),
-            );
-        }
-
         self.fusion_smoother.step(
             dt_ms,
             is_motion,
@@ -660,26 +633,49 @@ impl PlayerScene {
             fusion_cfg.poster_beat_wobble.clamp(0.0, 2.0)
         };
         let sim_sec = (self.sim_clock_ms.unwrap_or(now_ms) * 0.001) as f32;
-        let ext_v2_active = if !is_vertical && ext_mix > 0.001 {
-            1.0
-        } else {
-            0.0
-        };
+        let ext_v2_active = if !is_vertical { 1.0 } else { 0.0 };
         let ext_m = active_metrics.unwrap_or_default();
+        let eff_white_conf = if is_vertical {
+            ext_m.portrait_white_paper_conf
+        } else {
+            ext_m.white_paper_conf
+        };
         let cur_motion_gen = self.video.as_ref().and_then(|v| v.track_gen);
-        if is_motion && cur_motion_gen != self.last_ext_motion_track_gen {
-            comp.reset_temporal_history();
+        let same_track_as_static =
+            cur_motion_gen.is_some() && cur_motion_gen == self.fusion_static_cover_gen;
+        if is_motion {
+            if cur_motion_gen != self.last_ext_motion_track_gen && !same_track_as_static {
+                comp.reset_temporal_history();
+            }
             self.last_ext_motion_track_gen = cur_motion_gen;
         }
+        let was_settling = self.ext_transition_settle_ms > 0.0;
+        let motion_state_changed = is_motion != self.last_ext_was_motion;
+        let in_motion_fade = (0.001..0.999).contains(&motion_blend);
+        if in_motion_fade || motion_state_changed {
+            self.ext_transition_settle_ms = 360.0;
+        } else if self.ext_transition_settle_ms > 0.0 {
+            self.ext_transition_settle_ms = (self.ext_transition_settle_ms - dt_ms).max(0.0);
+        }
+        self.last_ext_was_motion = is_motion;
+
         let ext_dt_ms = self
             .last_ext_render_ms
             .map_or(dt_ms, |prev| (now_ms - prev).clamp(4.0, 200.0));
         let motion_gpu_mode = if is_motion { motion_blend } else { 0.0 };
-        let temporal_alpha = if is_motion && playing && motion_blend > 0.25 {
-            (1.0 - (-ext_dt_ms / 65.0).exp()).clamp(0.14, 0.55) as f32
+        let temporal_alpha_signed = if in_motion_fade || self.ext_transition_settle_ms > 0.0 {
+            // Negative sign tells `ps_ext_temporal` to suppress fast beat-cut snapping
+            // so Static <-> Motion switches glide cleanly without right-wing twitching.
+            let a = (1.0 - (-ext_dt_ms / 120.0).exp()).clamp(0.015, 0.42) as f32;
+            -a
+        } else if is_motion && playing {
+            (1.0 - (-ext_dt_ms / 75.0).exp()).clamp(0.02, 0.55) as f32
         } else {
             1.0
         };
+        let motion_fw = (0.115 + 0.080 * eff_white_conf).clamp(0.085, 0.215);
+        let uniform_seam_fw =
+            ext_m.uniform_seam_fw + (motion_fw - ext_m.uniform_seam_fw) * motion_gpu_mode;
         let params = PosterBlendParams {
             dims: [
                 out_w as f32,
@@ -713,7 +709,7 @@ impl PlayerScene {
             poster_b_dims: [
                 poster_b_size.0.max(1) as f32,
                 poster_b_size.1.max(1) as f32,
-                ext_mix,
+                1.0,
                 0.0,
             ],
             ext_style: [
@@ -724,15 +720,15 @@ impl PlayerScene {
             ],
             ext_gpu: [
                 live_cut_x,
-                if is_motion { 0.115 } else { ext_m.uniform_seam_fw },
-                temporal_alpha,
+                uniform_seam_fw,
+                temporal_alpha_signed,
                 motion_gpu_mode,
             ],
             ext_morandi: [
                 ext_m.morandi_rgb[0],
                 ext_m.morandi_rgb[1],
                 ext_m.morandi_rgb[2],
-                ext_m.white_paper_conf * (1.0 - motion_gpu_mode),
+                eff_white_conf,
             ],
         };
         if let Some(bg) = self.background.as_ref() {
@@ -746,13 +742,13 @@ impl PlayerScene {
             for c in &mut key_params.ext_style[..3] {
                 *c = (*c * 1000.0).round() * 0.001;
             }
+            for c in &mut key_params.ext_morandi {
+                *c = (*c * 1000.0).round() * 0.001;
+            }
             key_params.ext_gpu[0] = (key_params.ext_gpu[0] * 200.0).round() * 0.005;
             key_params.ext_gpu[1] = (key_params.ext_gpu[1] * 200.0).round() * 0.005;
             key_params.ext_gpu[2] = 0.0;
             key_params.ext_gpu[3] = (key_params.ext_gpu[3] * 200.0).round() * 0.005;
-            for c in &mut key_params.ext_morandi {
-                *c = (*c * 200.0).round() * 0.005;
-            }
             let key = super::FusionCacheKey {
                 bg_epoch: bg.present_epoch(),
                 motion_active: is_motion,
@@ -764,7 +760,12 @@ impl PlayerScene {
                 ext_cut_q: cut_q_key,
                 params_key: key_params.to_bytes(),
             };
-            if resized_or_new || motion_updated || self.last_fusion_key != Some(key) {
+            if resized_or_new
+                || motion_updated
+                || was_settling
+                || self.ext_transition_settle_ms > 0.0
+                || self.last_fusion_key != Some(key)
+            {
                 comp.render(poster_a_srv, bg.present_srv(), poster_b_srv, params)?;
                 self.last_fusion_key = Some(key);
                 self.last_ext_render_ms = Some(now_ms);
@@ -789,24 +790,26 @@ fn lerp_ext_metrics(a: ExtensionMetrics, b: ExtensionMetrics, t: f32) -> Extensi
             m(a.right_ambient_rgb[1], b.right_ambient_rgb[1]),
             m(a.right_ambient_rgb[2], b.right_ambient_rgb[2]),
         ],
-        right_ink_rgb: [
-            m(a.right_ink_rgb[0], b.right_ink_rgb[0]),
-            m(a.right_ink_rgb[1], b.right_ink_rgb[1]),
-            m(a.right_ink_rgb[2], b.right_ink_rgb[2]),
-        ],
         top_right_luma_srgb: m(a.top_right_luma_srgb, b.top_right_luma_srgb),
-        bottom_left_luma_srgb: m(a.bottom_left_luma_srgb, b.bottom_left_luma_srgb),
-        bottom_left_contrast: m(a.bottom_left_contrast, b.bottom_left_contrast),
-        bottom_center_luma_srgb: m(a.bottom_center_luma_srgb, b.bottom_center_luma_srgb),
-        bottom_center_contrast: m(a.bottom_center_contrast, b.bottom_center_contrast),
+        portrait_top_right_luma_srgb: m(
+            a.portrait_top_right_luma_srgb,
+            b.portrait_top_right_luma_srgb,
+        ),
+        bottom_field_luma_srgb: m(a.bottom_field_luma_srgb, b.bottom_field_luma_srgb),
+        bottom_field_ambient_rgb: [
+            m(a.bottom_field_ambient_rgb[0], b.bottom_field_ambient_rgb[0]),
+            m(a.bottom_field_ambient_rgb[1], b.bottom_field_ambient_rgb[1]),
+            m(a.bottom_field_ambient_rgb[2], b.bottom_field_ambient_rgb[2]),
+        ],
         grain_strength: m(a.grain_strength, b.grain_strength),
         drift_allowance: m(a.drift_allowance, b.drift_allowance),
+        uniform_seam_fw: m(a.uniform_seam_fw, b.uniform_seam_fw),
         white_paper_conf: m(a.white_paper_conf, b.white_paper_conf),
+        portrait_white_paper_conf: m(a.portrait_white_paper_conf, b.portrait_white_paper_conf),
         morandi_rgb: [
             m(a.morandi_rgb[0], b.morandi_rgb[0]),
             m(a.morandi_rgb[1], b.morandi_rgb[1]),
             m(a.morandi_rgb[2], b.morandi_rgb[2]),
         ],
-        uniform_seam_fw: m(a.uniform_seam_fw, b.uniform_seam_fw),
     }
 }

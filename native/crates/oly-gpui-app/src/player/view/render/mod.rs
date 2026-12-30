@@ -259,13 +259,10 @@ impl PlayerView {
                         bucket_resize: is_resizing,
                         output_size: phys,
                         fusion_mix: eff_fusion_mix,
-                        extended_mix: if lyrics_fusion || compact_fusion_enter.is_some() {
-                            1.0
-                        } else {
-                            self.extended_mix_spring.position().clamp(0.0, 1.0) as f32
-                        },
                         enter_alpha: fusion_enter_t,
-                        pump_motion: motion_visible_in_mode && !self.motion_art.frozen_for_switch,
+                        pump_motion: keep_motion_alive
+                            && motion_visible_in_mode
+                            && !self.motion_art.frozen_for_switch,
                         lyrics_x_norm: (m.lyric_viewport.x / m.win_w.max(1.0)).clamp(0.42, 0.65),
                         vertical_split_y: fusion_vertical_split,
                         center_t: if lyrics_fusion || compact_fusion_enter.is_some() {
@@ -276,7 +273,6 @@ impl PlayerView {
                         poster_beat_wobble: self.display.poster_beat_wobble,
                         cover_fade: self.motion_art.cover_fade,
                         motion_alpha,
-                        snap_polarity: self.frames <= 1 || self.cfg.capture_rgba.is_some(),
                     };
                     if let Err(error) =
                         scene.tick(now, self.position_ms, tick_playing, render_bg, fusion_cfg)
@@ -841,22 +837,25 @@ impl Render for PlayerView {
         let mut cover_bar_glass = None;
         if let Some(g_bar) = cl.cover_quick_pill {
             if !self.wp.active && self.settings_host.is_none() {
-                let pa = crate::player::transition::quintic(self.cover_pill_alpha.clamp(0.0, 1.0));
-                if overlay_uses_gpu_glass && pa > 0.01 && g_bar.pill.w >= 16.0 && g_bar.pill.h >= 16.0 {
-                    if let Some(g) = crate::player::ui_v2::ensure_overlay_glass(
+                let sa = self.cover_bar_motion.surface_alpha().clamp(0.0, 1.0);
+                let ca = self.cover_bar_motion.content_alpha().clamp(0.0, 1.0);
+                if overlay_uses_gpu_glass && sa > 0.01 && g_bar.pill.w >= 16.0 && g_bar.pill.h >= 16.0 {
+                    if let Some(g) = crate::player::ui_v2::ensure_overlay_glass_bucketed(
                         &mut self.glass.cover_bar,
                         window,
                         g_bar.pill.w,
                         g_bar.pill.h,
+                        280.0,
+                        48.0,
                         g_bar.pill.h * 0.5,
                         scale,
                         oly_ui::glass::GlassRole::Popover,
                         self.display.theme_mode.overlay_mode().to_ui(),
-                        pa,
+                        sa,
                     ) {
                         cover_bar_glass = Some(PlanPanel {
-                            content_alpha: pa,
-                            surface_alpha: pa,
+                            content_alpha: ca,
+                            surface_alpha: sa,
                             kind: PanelKind::CoverBar,
                             rect: GlassRect {
                                 left: g_bar.pill.x as f64,
@@ -1069,15 +1068,6 @@ impl Render for PlayerView {
             } else {
                 0.0
             },
-            extended_mix: if render_mode == Mode::Window && render_bg {
-                self.extended_mix_spring.position().clamp(0.0, 1.0) as f32
-            } else {
-                0.0
-            },
-            stage_polarity: self
-                .scene
-                .as_ref()
-                .map_or_else(Default::default, PlayerScene::stage_polarity),
             lyrics_fusion_morph,
             compact_morph: self.active_compact_morph,
             prev_track_title: self.presence.prev_meta.0.clone(),
@@ -1211,8 +1201,14 @@ impl Render for PlayerView {
             cover_pill_alpha: if self.wp.active {
                 0.0
             } else {
-                self.cover_pill_alpha
+                self.cover_bar_motion.content_alpha()
             },
+            cover_pill_surface_alpha: if self.wp.active {
+                0.0
+            } else {
+                self.cover_bar_motion.surface_alpha()
+            },
+            cover_pill_scale: self.cover_bar_motion.scale(),
             active_mode: if let Some(Hot::WindowModeItem(k)) = self.pressed {
                 Some(k)
             } else {

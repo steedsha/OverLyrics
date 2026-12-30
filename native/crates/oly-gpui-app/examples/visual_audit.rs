@@ -605,31 +605,10 @@ fn main() {
                             "desktopRefraction": false,
                             "windowBackground": "immersion",
                             "coverLayout": "fusion",
-                            "fusionStyle": "extended",
                             "showCover": true
                         }
                     }),
                     notes: "默认形态：延伸融合封面 + 沉浸流光背景 + AMLL 逐字歌词",
-                },
-                MainCase {
-                    id: "02_win_playing_immersion_fusion",
-                    window: "主窗口·窗口模式",
-                    mode: Mode::Window,
-                    playing: true,
-                    hover: false,
-                    theme: "dark",
-                    bg: "immersion (fusion)",
-                    patch: serde_json::json!({
-                        "display": {
-                            "themeMode": "dark",
-                            "desktopRefraction": false,
-                            "windowBackground": "immersion",
-                            "coverLayout": "fusion",
-                            "fusionStyle": "fusion",
-                            "showCover": true
-                        }
-                    }),
-                    notes: "融合封面样式 (fusion)",
                 },
                 MainCase {
                     id: "03_win_playing_immersion_classic",
@@ -1128,7 +1107,7 @@ fn main() {
                     "dark",
                     "immersion",
                     "窗口沉浸背景 · More 菜单 (深色液态玻璃)",
-                    serde_json::json!({"display": {"themeMode": "dark", "desktopRefraction": false, "windowBackground": "immersion", "coverLayout": "fusion", "fusionStyle": "extended", "showCover": true}}),
+                    serde_json::json!({"display": {"themeMode": "dark", "desktopRefraction": false, "windowBackground": "immersion", "coverLayout": "fusion", "showCover": true}}),
                 ),
                 (
                     "24_overlay_more_immersion_light",
@@ -1136,7 +1115,7 @@ fn main() {
                     "light",
                     "immersion",
                     "窗口沉浸背景 · More 菜单 (浅色主题)",
-                    serde_json::json!({"display": {"themeMode": "light", "desktopRefraction": false, "windowBackground": "immersion", "coverLayout": "fusion", "fusionStyle": "extended", "showCover": true}}),
+                    serde_json::json!({"display": {"themeMode": "light", "desktopRefraction": false, "windowBackground": "immersion", "coverLayout": "fusion", "showCover": true}}),
                 ),
                 (
                     "25_overlay_more_glass_dark",
@@ -1160,7 +1139,7 @@ fn main() {
                     "dark",
                     "immersion",
                     "音量滑块浮层 · 深色主题",
-                    serde_json::json!({"display": {"themeMode": "dark", "desktopRefraction": false, "windowBackground": "immersion", "coverLayout": "fusion", "fusionStyle": "extended", "showCover": true}}),
+                    serde_json::json!({"display": {"themeMode": "dark", "desktopRefraction": false, "windowBackground": "immersion", "coverLayout": "fusion", "showCover": true}}),
                 ),
                 (
                     "28_overlay_volume_light",
@@ -1168,7 +1147,7 @@ fn main() {
                     "light",
                     "immersion",
                     "音量滑块浮层 · 浅色主题",
-                    serde_json::json!({"display": {"themeMode": "light", "desktopRefraction": false, "windowBackground": "immersion", "coverLayout": "fusion", "fusionStyle": "extended", "showCover": true}}),
+                    serde_json::json!({"display": {"themeMode": "light", "desktopRefraction": false, "windowBackground": "immersion", "coverLayout": "fusion", "showCover": true}}),
                 ),
                 (
                     "29_overlay_picker_dark",
@@ -1176,7 +1155,7 @@ fn main() {
                     "dark",
                     "immersion",
                     "歌词版本选择器浮层 · 深色主题",
-                    serde_json::json!({"display": {"themeMode": "dark", "desktopRefraction": false, "windowBackground": "immersion", "coverLayout": "fusion", "fusionStyle": "extended", "showCover": true}}),
+                    serde_json::json!({"display": {"themeMode": "dark", "desktopRefraction": false, "windowBackground": "immersion", "coverLayout": "fusion", "showCover": true}}),
                 ),
                 (
                     "30_overlay_picker_light",
@@ -1184,7 +1163,7 @@ fn main() {
                     "light",
                     "immersion",
                     "歌词版本选择器浮层 · 浅色主题",
-                    serde_json::json!({"display": {"themeMode": "light", "desktopRefraction": false, "windowBackground": "immersion", "coverLayout": "fusion", "fusionStyle": "extended", "showCover": true}}),
+                    serde_json::json!({"display": {"themeMode": "light", "desktopRefraction": false, "windowBackground": "immersion", "coverLayout": "fusion", "showCover": true}}),
                 ),
             ];
             for (id, ov, theme, bg, notes, patch) in overlay_cases {

@@ -17,10 +17,7 @@ pub struct ExtensionWorkingGrid {
     pub height: usize,
     pub linear_rgb: Vec<[f32; 3]>,
     pub grain_strength: f32,
-    pub bottom_left_luma_srgb: f32,
-    pub bottom_left_contrast: f32,
-    pub bottom_center_luma_srgb: f32,
-    pub bottom_center_contrast: f32,
+    pub portrait_top_right_luma_srgb: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -28,17 +25,16 @@ pub struct ExtensionMetrics {
     pub edge_inset_x: f32,
     pub right_luma_srgb: f32,
     pub right_ambient_rgb: [f32; 3],
-    pub right_ink_rgb: [f32; 3],
     pub top_right_luma_srgb: f32,
-    pub bottom_left_luma_srgb: f32,
-    pub bottom_left_contrast: f32,
-    pub bottom_center_luma_srgb: f32,
-    pub bottom_center_contrast: f32,
+    pub portrait_top_right_luma_srgb: f32,
+    pub bottom_field_luma_srgb: f32,
+    pub bottom_field_ambient_rgb: [f32; 3],
     pub grain_strength: f32,
     pub drift_allowance: f32,
-    pub white_paper_conf: f32,
-    pub morandi_rgb: [f32; 3],
     pub uniform_seam_fw: f32,
+    pub white_paper_conf: f32,
+    pub portrait_white_paper_conf: f32,
+    pub morandi_rgb: [f32; 3],
 }
 
 impl Default for ExtensionMetrics {
@@ -47,17 +43,16 @@ impl Default for ExtensionMetrics {
             edge_inset_x: 0.015,
             right_luma_srgb: 0.25,
             right_ambient_rgb: [0.25, 0.25, 0.25],
-            right_ink_rgb: [0.08, 0.085, 0.10],
             top_right_luma_srgb: 0.25,
-            bottom_left_luma_srgb: 0.25,
-            bottom_left_contrast: 0.0,
-            bottom_center_luma_srgb: 0.25,
-            bottom_center_contrast: 0.0,
+            portrait_top_right_luma_srgb: 0.25,
+            bottom_field_luma_srgb: 0.25,
+            bottom_field_ambient_rgb: [0.25, 0.25, 0.25],
             grain_strength: 0.0,
             drift_allowance: 0.0,
-            white_paper_conf: 0.0,
-            morandi_rgb: [0.43, 0.44, 0.47],
             uniform_seam_fw: 0.105,
+            white_paper_conf: 0.0,
+            portrait_white_paper_conf: 0.0,
+            morandi_rgb: [0.320, 0.322, 0.334],
         }
     }
 }
@@ -159,10 +154,7 @@ impl ExtensionWorkingGrid {
                 height: dim,
                 linear_rgb: vec![[0.0; 3]; dim * dim],
                 grain_strength: 0.0,
-                bottom_left_luma_srgb: 0.25,
-                bottom_left_contrast: 0.0,
-                bottom_center_luma_srgb: 0.25,
-                bottom_center_contrast: 0.0,
+                portrait_top_right_luma_srgb: 0.25,
             };
         }
 
@@ -202,20 +194,15 @@ impl ExtensionWorkingGrid {
         }
 
         let grain_strength = measure_film_grain(img);
-        let (bottom_left_luma_srgb, bottom_left_contrast) =
-            measure_region_luma_contrast(&linear_rgb, dim, dim, 0.05, 0.42, 0.82, 0.96);
-        let (bottom_center_luma_srgb, bottom_center_contrast) =
-            measure_region_luma_contrast(&linear_rgb, dim, dim, 0.25, 0.75, 0.82, 0.96);
+        let portrait_top_right_luma_srgb =
+            measure_region_luma(&linear_rgb, dim, dim, 0.68, 0.98, 0.02, 0.16);
 
         Self {
             width: dim,
             height: dim,
             linear_rgb,
             grain_strength,
-            bottom_left_luma_srgb,
-            bottom_left_contrast,
-            bottom_center_luma_srgb,
-            bottom_center_contrast,
+            portrait_top_right_luma_srgb,
         }
     }
 }
@@ -326,7 +313,7 @@ fn measure_film_grain(img: &RgbaImage) -> f32 {
     smoothstep(0.0018, 0.013, median_mad)
 }
 
-fn measure_region_luma_contrast(
+fn measure_region_luma(
     linear_rgb: &[[f32; 3]],
     w: usize,
     h: usize,
@@ -334,9 +321,9 @@ fn measure_region_luma_contrast(
     x1_f: f32,
     y0_f: f32,
     y1_f: f32,
-) -> (f32, f32) {
+) -> f32 {
     if w == 0 || h == 0 || linear_rgb.len() < w * h {
-        return (0.25, 0.0);
+        return 0.25;
     }
     let x0 = ((x0_f * w as f32).floor() as usize).min(w - 1);
     let x1 = ((x1_f * w as f32).ceil() as usize).max(x0 + 1).min(w);
@@ -348,28 +335,17 @@ fn measure_region_luma_contrast(
         let row = y * w;
         for x in x0..x1 {
             let l = srgb_luma_of_linear(linear_rgb[row + x]);
-            samples.push(l);
             sum += l;
+            samples.push(l);
         }
     }
     if samples.is_empty() {
-        return (0.25, 0.0);
+        return 0.25;
     }
     let mean = sum / samples.len() as f32;
-    let var = samples
-        .iter()
-        .map(|&v| {
-            let d = v - mean;
-            d * d
-        })
-        .sum::<f32>()
-        / samples.len() as f32;
-    let std_dev = var.sqrt();
     samples.sort_by(|a, b| a.total_cmp(b));
-    let p25 = samples[samples.len() / 4];
-    let p75 = samples[(samples.len() * 3) / 4];
-    let contrast = (std_dev * 1.6 + (p75 - p25) * 0.65).clamp(0.0, 1.0);
-    (mean.clamp(0.0, 1.0), contrast)
+    let p80 = samples[((samples.len() - 1) * 4) / 5];
+    (0.40 * mean + 0.60 * p80).clamp(0.0, 1.0)
 }
 
 /// Quantizes interior cut columns to 0.04 steps in `[0.56, 1.0]`; values `>= 0.96`
@@ -547,9 +523,37 @@ fn analyze_perimeter_backdrop(
     (dom, uniform_conf)
 }
 
-/// Extracts a refined, luminous Morandi atmospheric color from the cover's non-white,
-/// non-black subject interior for pure-white paper covers (W2), ensuring white lyrics
-/// always have gallery-grade contrast and harmony instead of harsh black-on-white.
+/// Maps a raw subject RGB average into a soft, restrained dark-gallery charcoal/slate
+/// tone (sRGB luma ≈ 0.320, subtle chroma 0.018..0.048) matching high-contrast dark
+/// gallery framing for pure-white and off-white paper covers.
+fn tune_gallery_morandi_rgb(raw: [f32; 3]) -> [f32; 3] {
+    const NEUTRAL_GALLERY: [f32; 3] = [0.320, 0.322, 0.334];
+    let l_raw = rgb_luma(raw);
+    let mut d = [raw[0] - l_raw, raw[1] - l_raw, raw[2] - l_raw];
+    // Gently tame sickly olive-green cast without forcing warm hues into salmon pink.
+    if d[1] > d[0] && d[1] > d[2] && d[0] > d[2] {
+        let olive = (d[1] - d[0]).min(d[0] - d[2]) * 0.45;
+        d[1] -= olive;
+        d[2] += olive * 0.50;
+    }
+    let d_span = d[0].max(d[1]).max(d[2]) - d[0].min(d[1]).min(d[2]);
+    if d_span < 0.030 {
+        return NEUTRAL_GALLERY;
+    }
+    // Restrained gallery envelope: airy charcoal/taupe (L ≈ 0.320) with whisper-subtle
+    // subject temperature echo so white lyrics stay effortlessly legible without heavy cast.
+    let target_l = 0.320f32;
+    let target_chroma = (d_span * 0.16).clamp(0.018, 0.048);
+    let scale = target_chroma / d_span;
+    [
+        (target_l + d[0] * scale).clamp(0.20, 0.42),
+        (target_l + d[1] * scale).clamp(0.20, 0.42),
+        (target_l + d[2] * scale).clamp(0.20, 0.42),
+    ]
+}
+
+/// Extracts a deep, restrained Morandi dark-gallery tone from the cover's non-white,
+/// non-black subject interior for white/off-white paper covers.
 fn extract_subject_morandi_atmosphere(
     srgb: &[[f32; 3]],
     sticker: &[f32],
@@ -572,7 +576,6 @@ fn extract_subject_morandi_atmosphere(
             let max_c = c[0].max(c[1]).max(c[2]);
             let min_c = c[0].min(c[1]).min(c[2]);
             let chroma = max_c - min_c;
-            // Skip pure white paper & dark shadow hair/ink; favor vivid subject/frame accents.
             let not_paper = 1.0 - smoothstep(0.76, 0.90, l);
             let not_dark_shadow = smoothstep(0.14, 0.28, l);
             let subject_w = not_paper * not_dark_shadow;
@@ -584,10 +587,8 @@ fn extract_subject_morandi_atmosphere(
             fallback_sum[2] += c[2] * subject_w;
             fallback_w += subject_w;
 
-            if chroma > 0.06 {
-                // Cubic chroma weighting lets true cover accents (e.g. crimson frame)
-                // dominate over dull brown hair or skin shadows.
-                let cw = subject_w * chroma * chroma * chroma;
+            if chroma > 0.05 {
+                let cw = subject_w * chroma * chroma;
                 hue_sum[0] += c[0] * cw;
                 hue_sum[1] += c[1] * cw;
                 hue_sum[2] += c[2] * cw;
@@ -605,31 +606,107 @@ fn extract_subject_morandi_atmosphere(
             fallback_sum[2] / fallback_w,
         ]
     } else {
-        // Pure monochrome white+black cover: calm warm-cool gallery slate.
-        return [0.43, 0.44, 0.47];
+        return [0.320, 0.322, 0.334];
+    };
+    tune_gallery_morandi_rgb(raw)
+}
+
+/// Lightweight white-paper / Morandi detector for 64×64 live motion video frames,
+/// returning `(landscape_white_conf, portrait_white_conf, morandi_rgb)`.
+pub fn analyze_morandi_from_rgba(pixels: &[u8], width: u32, height: u32) -> (f32, f32, [f32; 3]) {
+    let w = width as usize;
+    let h = height as usize;
+    let neutral = [0.320, 0.322, 0.334];
+    if w < 8 || h < 8 || pixels.len() < w * h * 4 {
+        return (0.0, 0.0, neutral);
+    }
+    let px_srgb = |x: usize, y: usize| -> [f32; 3] {
+        let off = (y * w + x) * 4;
+        [
+            pixels[off] as f32 / 255.0,
+            pixels[off + 1] as f32 / 255.0,
+            pixels[off + 2] as f32 / 255.0,
+        ]
     };
 
-    let l_raw = rgb_luma(raw);
-    let mut d = [raw[0] - l_raw, raw[1] - l_raw, raw[2] - l_raw];
-    // De-muddy warm orange-brown hues toward refined dusty rose-mauve / warm stone.
-    if d[0] > 0.02 && d[1] > d[2] {
-        let yellow_excess = (d[1] - d[2]).min(d[0] - d[2]) * 0.62;
-        d[1] -= yellow_excess * 0.70;
-        d[2] += yellow_excess * 0.65;
+    // Sample outer perimeter strips (top, bottom, left, right) and bottom lyrics band.
+    let mut perim_white = 0.0f32;
+    let mut perim_cnt = 0.0f32;
+    let mut perim_l_sum = 0.0f32;
+    let mut perim_c_sum = 0.0f32;
+    let mut bot_white = 0.0f32;
+    let mut bot_cnt = 0.0f32;
+    let m = (w.min(h) / 16).max(1);
+    let step_x = (w / 16).max(1);
+    let step_y = (h / 16).max(1);
+    let mut acc_perim = |c: [f32; 3], is_bottom: bool| {
+        let l = rgb_luma(c);
+        let ch = c[0].max(c[1]).max(c[2]) - c[0].min(c[1]).min(c[2]);
+        let wp = smoothstep(0.75, 0.87, l) * (1.0 - smoothstep(0.07, 0.16, ch));
+        perim_white += wp;
+        perim_l_sum += l * (0.25 + 0.75 * wp);
+        perim_c_sum += ch * (0.25 + 0.75 * wp);
+        perim_cnt += 1.0;
+        if is_bottom {
+            bot_white += wp;
+            bot_cnt += 1.0;
+        }
+    };
+    let mut x = m;
+    while x < w - m {
+        acc_perim(px_srgb(x, m), false);
+        acc_perim(px_srgb(x, h - 1 - m), true);
+        x += step_x;
     }
-    let d_span = d[0].max(d[1]).max(d[2]) - d[0].min(d[1]).min(d[2]);
-    if d_span < 0.035 {
-        return [0.43, 0.44, 0.47];
+    let mut y = m;
+    while y < h - m {
+        acc_perim(px_srgb(m, y), false);
+        acc_perim(px_srgb(w - 1 - m, y), false);
+        y += step_y;
     }
-    // Curated Morandi envelope: airy luminous mid-tone (L ≈ 0.44) with refined dusty chroma.
-    let target_l = 0.44f32;
-    let target_chroma = (d_span * 0.60).clamp(0.11, 0.21);
-    let scale = target_chroma / d_span;
-    [
-        (target_l + d[0] * scale).clamp(0.20, 0.68),
-        (target_l + d[1] * scale).clamp(0.20, 0.68),
-        (target_l + d[2] * scale).clamp(0.20, 0.68),
-    ]
+    let perim_frac = (perim_white / perim_cnt.max(1.0)).clamp(0.0, 1.0);
+    let bot_frac = (bot_white / bot_cnt.max(1.0)).clamp(0.0, 1.0);
+    let _ = (perim_l_sum, perim_c_sum);
+    let landscape_conf = smoothstep(0.38, 0.64, perim_frac);
+    let portrait_conf = landscape_conf.max(smoothstep(0.58, 0.80, bot_frac));
+    if portrait_conf <= 0.01 {
+        return (0.0, 0.0, neutral);
+    }
+
+    let mut hue_sum = [0.0f32; 3];
+    let mut w_sum = 0.0f32;
+    let mut fb_sum = [0.0f32; 3];
+    let mut fb_w = 0.0f32;
+    for sy in (2..h - 2).step_by(2) {
+        for sx in (2..w - 2).step_by(2) {
+            let c = px_srgb(sx, sy);
+            let l = rgb_luma(c);
+            let ch = c[0].max(c[1]).max(c[2]) - c[0].min(c[1]).min(c[2]);
+            let sw = (1.0 - smoothstep(0.76, 0.90, l)) * smoothstep(0.14, 0.28, l);
+            if sw <= 0.01 {
+                continue;
+            }
+            fb_sum[0] += c[0] * sw;
+            fb_sum[1] += c[1] * sw;
+            fb_sum[2] += c[2] * sw;
+            fb_w += sw;
+            if ch > 0.05 {
+                let cw = sw * ch * ch;
+                hue_sum[0] += c[0] * cw;
+                hue_sum[1] += c[1] * cw;
+                hue_sum[2] += c[2] * cw;
+                w_sum += cw;
+            }
+        }
+    }
+    let morandi = if w_sum > 1e-4 {
+        tune_gallery_morandi_rgb([hue_sum[0] / w_sum, hue_sum[1] / w_sum, hue_sum[2] / w_sum])
+    } else if fb_w > 1e-2 {
+        tune_gallery_morandi_rgb([fb_sum[0] / fb_w, fb_sum[1] / fb_w, fb_sum[2] / fb_w])
+    } else {
+        neutral
+    };
+    (landscape_conf, portrait_conf, morandi)
 }
 
 /// Measures how far inward from `col_edge` clean uniform white paper extends before
@@ -716,13 +793,16 @@ pub fn analyze_extension_from_grid(grid: &ExtensionWorkingGrid, cut_x: f32) -> E
             let mut min_l = 1.0f32;
             let mut max_l = 0.0f32;
             let mut hi_grad = 0usize;
+            let mut chroma_sum = 0.0f32;
             let mut cnt = 0usize;
             for yy in y0..=y1 {
                 let row = yy * w;
                 for xx in x0..=x1 {
+                    let c = srgb[row + xx];
                     let l = srgb_luma[row + xx];
                     min_l = min_l.min(l);
                     max_l = max_l.max(l);
+                    chroma_sum += c[0].max(c[1]).max(c[2]) - c[0].min(c[1]).min(c[2]);
                     if grad[row + xx] > 0.22 {
                         hi_grad += 1;
                     }
@@ -730,9 +810,14 @@ pub fn analyze_extension_from_grid(grid: &ExtensionWorkingGrid, cut_x: f32) -> E
                 }
             }
             let range = max_l - min_l;
-            let density = hi_grad as f32 / cnt.max(1) as f32;
+            let inv_c = 1.0 / cnt.max(1) as f32;
+            let density = hi_grad as f32 * inv_c;
+            let mean_chroma = chroma_sum * inv_c;
+            // Real Parental Advisory corner stickers are achromatic black-and-white
+            // boxes, never colorful foliage/sunlight gaps.
+            let achromatic = 1.0 - smoothstep(0.08, 0.18, mean_chroma);
             sticker[y * w + x] =
-                smoothstep(0.48, 0.72, range) * smoothstep(0.20, 0.44, density);
+                smoothstep(0.48, 0.72, range) * smoothstep(0.20, 0.44, density) * achromatic;
         }
     }
 
@@ -922,21 +1007,22 @@ pub fn analyze_extension_from_grid(grid: &ExtensionWorkingGrid, cut_x: f32) -> E
         let run_len = run_end - run_start;
         let in_corner_band = run_start < 12 || run_end > EXT_FIELD_H.saturating_sub(12);
         if in_corner_band && run_len <= max_sticker_span {
-            let above = (0..run_start)
-                .rev()
-                .take(4)
-                .find(|&idx| local_clutter[idx] < 0.22 && row_sticker[idx] < 0.05);
-            let below = (run_end..EXT_FIELD_H)
-                .take(4)
-                .find(|&idx| local_clutter[idx] < 0.22 && row_sticker[idx] < 0.05);
+            // Require genuinely smooth/calm surrounding backdrop (e.g. uniform sky around
+            // a Parental Advisory box), never textured foliage canopy + sky gaps.
+            let calm_neighbor = |idx: usize| {
+                local_clutter[idx] < 0.15 && row_tex_detail[idx] < 0.16 && row_sticker[idx] < 0.05
+            };
+            let above = (0..run_start).rev().take(4).find(|&idx| calm_neighbor(idx));
+            let below = (run_end..EXT_FIELD_H).take(4).find(|&idx| calm_neighbor(idx));
             let coherent_surround = match (above, below) {
                 (Some(a), Some(b)) => {
                     rgb_dist(
                         linear_to_srgb_rgb(edge_rgb[a]),
                         linear_to_srgb_rgb(edge_rgb[b]),
-                    ) < 0.22
+                    ) < 0.18
                 }
-                (Some(_), None) | (None, Some(_)) => true,
+                (Some(a), None) => run_end >= EXT_FIELD_H - 2 && row_tex_detail[a] < 0.12,
+                (None, Some(b)) => run_start <= 2 && row_tex_detail[b] < 0.12,
                 (None, None) => false,
             };
             if coherent_surround {
@@ -1237,42 +1323,39 @@ pub fn analyze_extension_from_grid(grid: &ExtensionWorkingGrid, cut_x: f32) -> E
         }
     }
 
-    // 8. Pure-White Paper W2 Gallery Atmosphere (strictly for pure white paper covers
-    //    like `minor` / `Blowing Smoke`). Chromatic solid & sky covers (e.g. `brat` neon
-    //    lime green, `honeybee` sunlit sky) stay 100% faithful to their true cover color
-    //    with zero artificial darkening curtain; lyric contrast is handled by the adaptive
-    //    ambient soft halo on the typography layer.
+    // 8. White / Off-White Paper Dark-Gallery Atmosphere (`minor`, `Age of the Exhibitionist`,
+    //    `brand new eyes`, `RIOT!`). Chromatic solid & sky covers (`brat`, `honeybee`) stay
+    //    100% pure untouched original color seamless.
     let morandi_base_srgb = extract_subject_morandi_atmosphere(&srgb, &sticker, w, h);
-    let white_paper_conf = smoothstep(0.76, 0.88, dom_perim_luma)
-        * (1.0 - smoothstep(0.06, 0.14, dom_perim_chroma))
-        * smoothstep(0.42, 0.65, uniform_backdrop_conf);
+    let white_paper_conf = smoothstep(0.75, 0.87, dom_perim_luma)
+        * (1.0 - smoothstep(0.07, 0.16, dom_perim_chroma))
+        * smoothstep(0.38, 0.62, uniform_backdrop_conf);
     let white_margin_depth = if white_paper_conf > 0.15 {
         measure_white_margin_depth(&srgb, &grad, w, h, col_edge, dom_perim_srgb)
     } else {
         0.0
     };
 
-    for r in 0..EXT_FIELD_H {
-        let row_off = r * EXT_FIELD_W;
-        let yf = r as f32 / (EXT_FIELD_H - 1) as f32;
-        let v_scale = 1.07 - 0.16 * yf;
-        let morandi_row_srgb = [
-            (morandi_base_srgb[0] * v_scale).clamp(0.14, 0.68),
-            (morandi_base_srgb[1] * v_scale).clamp(0.14, 0.68),
-            (morandi_base_srgb[2] * v_scale).clamp(0.14, 0.68),
-        ];
-        let morandi_row_lin = srgb_to_linear_rgb(morandi_row_srgb);
-
-        if white_paper_conf > 0.001 {
+    if white_paper_conf > 0.001 {
+        for r in 0..EXT_FIELD_H {
+            let row_off = r * EXT_FIELD_W;
+            let yf = r as f32 / (EXT_FIELD_H - 1) as f32;
+            let v_scale = 1.07 - 0.18 * yf;
+            let morandi_row_srgb = [
+                (morandi_base_srgb[0] * v_scale).clamp(0.18, 0.44),
+                (morandi_base_srgb[1] * v_scale).clamp(0.18, 0.44),
+                (morandi_base_srgb[2] * v_scale).clamp(0.18, 0.44),
+            ];
+            let morandi_row_lin = srgb_to_linear_rgb(morandi_row_srgb);
             for u in 0..EXT_FIELD_W {
                 let ut = u as f32 / (EXT_FIELD_W - 1) as f32;
                 let dx = ut - 0.24;
-                let dy = yf - 0.32;
-                let rad_glow = 1.0 + 0.14 * (-(dx * dx * 2.0 + dy * dy * 2.4)).exp() - 0.08 * ut;
+                let dy = yf - 0.30;
+                let rad_glow = 1.0 + 0.05 * (-(dx * dx * 2.0 + dy * dy * 2.4)).exp() - 0.06 * ut;
                 let m_srgb = [
-                    (morandi_row_srgb[0] * rad_glow).clamp(0.16, 0.68),
-                    (morandi_row_srgb[1] * rad_glow).clamp(0.16, 0.68),
-                    (morandi_row_srgb[2] * rad_glow).clamp(0.16, 0.68),
+                    (morandi_row_srgb[0] * rad_glow).clamp(0.18, 0.44),
+                    (morandi_row_srgb[1] * rad_glow).clamp(0.18, 0.44),
+                    (morandi_row_srgb[2] * rad_glow).clamp(0.18, 0.44),
                 ];
                 let m_lin = srgb_to_linear_rgb(m_srgb);
                 let ramp = if white_paper_conf > 0.45 {
@@ -1281,7 +1364,8 @@ pub fn analyze_extension_from_grid(grid: &ExtensionWorkingGrid, cut_x: f32) -> E
                     smoothstep(0.04, 0.36, ut)
                 };
                 let cur = field_rgb[row_off + u];
-                field_rgb[row_off + u] = lerp_rgb(cur, m_lin, (white_paper_conf * ramp).clamp(0.0, 1.0));
+                field_rgb[row_off + u] =
+                    lerp_rgb(cur, m_lin, (white_paper_conf * ramp).clamp(0.0, 1.0));
             }
             let cur_l = [left_edge_rgb[r][0], left_edge_rgb[r][1], left_edge_rgb[r][2]];
             let blended = lerp_rgb(cur_l, morandi_row_lin, white_paper_conf);
@@ -1290,7 +1374,7 @@ pub fn analyze_extension_from_grid(grid: &ExtensionWorkingGrid, cut_x: f32) -> E
     }
 
     let (right_luma_srgb, right_ambient_rgb) = measure_field_luma_rgb_srgb(&field_rgb, 10, 59, 10, 54);
-    let (top_right_luma_srgb, _) = measure_field_luma_rgb_srgb(&field_rgb, 28, 64, 0, 9);
+    let (top_right_luma_srgb, _) = measure_field_luma_rgb_srgb(&field_rgb, 28, 64, 0, 10);
 
     let mut field = Vec::with_capacity(EXT_FIELD_W * EXT_FIELD_H);
     for r in 0..EXT_FIELD_H {
@@ -1302,29 +1386,28 @@ pub fn analyze_extension_from_grid(grid: &ExtensionWorkingGrid, cut_x: f32) -> E
         }
     }
 
-    // 9. Unified Row-Invariant Cinema Seam LUT (`[sticker_mask, feather_w, white_bias, dof_mix]`):
-    //    - `sticker_mask` (x): `1.0` strictly on verified top/bottom 19% corner sticker rows
-    //      (e.g. Parental Advisory badge on `honeybee`), `0.0` everywhere else so the GPU
-    //      optical field skips badge pixels cleanly while keeping badges razor-sharp.
-    //    - `feather_w` (y): tight `0.028` strictly on verified corner stickers, and a smooth
-    //      globally consistent cinema width (`0.080..0.125`, or elliptical `0.10..0.175` on
-    //      pure-white W2 covers) everywhere else — ZERO jagged per-row steps across cropped
-    //      foreground arms/gloves/steering wheels!
-    //    - `white_bias` (z): elliptical gallery wrap strictly for W2 pure-white paper covers;
-    //      `0.0` elsewhere so `x_end` stays straight and steady.
+    // 9. Unified Row-Invariant Cinema Seam LUT (`[sticker_mask, feather_w, 0.0, dof_mix]`):
+    //    - `sticker_mask` (x): `1.0` strictly on verified top/bottom corner achromatic badges
+    //      on smooth sky (`honeybee`), `0.0` everywhere else.
+    //    - `feather_w` (y): tight `0.028` on verified corner stickers (vertically smoothed so
+    //      no 1-row geometric notch ever forms!), smooth uniform cinema width (`0.075..0.125`,
+    //      or wide flat C2 `0.135..0.185` on W2 Morandi white paper covers) everywhere else.
     //    - `dof_mix` (w): smooth macro progressive lens-DoF strength (`0.18..0.62`, suppressed
-    //      on stickers and pure-white paper).
+    //      on stickers and W2 white paper).
     let mut seam_lut = [[0.0f32; 4]; EXT_FIELD_H];
     let white_feather_base = if white_paper_conf > 0.25 {
-        (white_margin_depth * 0.62).clamp(0.135, 0.195) * white_paper_conf
+        (white_margin_depth * 0.72).clamp(0.165, 0.215) * white_paper_conf
     } else {
         0.0
     };
     let mut max_fg = 0.0f32;
     let mut mean_tex = 0.0f32;
     let mut non_sticker_cnt = 0.0f32;
+    let mut any_sticker = false;
     for r in 0..EXT_FIELD_H {
-        if !sticker_repaired[r] {
+        if sticker_repaired[r] {
+            any_sticker = true;
+        } else {
             max_fg = max_fg.max(fg_outlier[r]);
             mean_tex += row_tex_detail[r];
             non_sticker_cnt += 1.0;
@@ -1334,25 +1417,26 @@ pub fn analyze_extension_from_grid(grid: &ExtensionWorkingGrid, cut_x: f32) -> E
     let scene_activity = smoothstep(0.08, 0.52, mean_tex).max(smoothstep(0.28, 0.72, max_fg));
     let uniform_seam_fw = (0.075 + 0.050 * scene_activity)
         .max(white_feather_base)
-        .clamp(0.065, 0.175);
+        .clamp(0.065, 0.215);
     let macro_dof_mix = ((0.18 + 0.44 * scene_activity) * (1.0 - white_paper_conf * 0.90))
         .clamp(0.0, 0.64);
 
     for r in 0..EXT_FIELD_H {
-        let dy = (r as f32 / (EXT_FIELD_H - 1) as f32 - 0.5) * 2.0; // -1..1
-        let dy2 = dy * dy;
-        let white_feather = white_feather_base * (0.94 + 0.24 * dy2);
-        let white_bias = (0.12 + 0.38 * dy2) * white_paper_conf;
-
         if sticker_repaired[r] {
-            seam_lut[r] = [1.0, 0.028f32.max(white_feather), white_bias, 0.0];
+            seam_lut[r] = [1.0, 0.028f32.max(white_feather_base), 0.0, 0.0];
         } else {
-            let fw = if white_paper_conf > 0.25 {
-                white_feather.max(0.085)
-            } else {
-                uniform_seam_fw
-            };
-            seam_lut[r] = [0.0, fw.clamp(0.028, 0.195), white_bias.clamp(0.0, 1.0), macro_dof_mix];
+            seam_lut[r] = [0.0, uniform_seam_fw.clamp(0.028, 0.215), 0.0, macro_dof_mix];
+        }
+    }
+    if any_sticker {
+        for _ in 0..2 {
+            let prev = seam_lut;
+            for r in 0..EXT_FIELD_H {
+                let up = prev[r.saturating_sub(1)];
+                let dn = prev[(r + 1).min(EXT_FIELD_H - 1)];
+                seam_lut[r][1] = 0.20 * up[1] + 0.60 * prev[r][1] + 0.20 * dn[1];
+                seam_lut[r][3] = 0.20 * up[3] + 0.60 * prev[r][3] + 0.20 * dn[3];
+            }
         }
     }
 
@@ -1366,9 +1450,16 @@ pub fn analyze_extension_from_grid(grid: &ExtensionWorkingGrid, cut_x: f32) -> E
     let drift_allowance = (not_pure_black * richness.max(white_paper_conf * 0.22)).clamp(0.0, 1.0);
 
     let grain_backdrop_gate = smoothstep(0.04, 0.14, right_luma_srgb)
-        * (1.0 - smoothstep(0.90, 0.97, right_luma_srgb))
-        * (1.0 - white_paper_conf * 0.65);
-    let right_ink_rgb = compute_tinted_dark_ink(&srgb);
+        * (1.0 - smoothstep(0.90, 0.97, right_luma_srgb));
+    let (raw_bot_luma, raw_bot_amb) = estimate_vertical_bottom_stage(&srgb, w, h, edge_inset_x);
+    let bot_c = raw_bot_amb[0].max(raw_bot_amb[1]).max(raw_bot_amb[2])
+        - raw_bot_amb[0].min(raw_bot_amb[1]).min(raw_bot_amb[2]);
+    let bot_white_conf =
+        smoothstep(0.76, 0.88, raw_bot_luma) * (1.0 - smoothstep(0.07, 0.16, bot_c));
+    let portrait_white_paper_conf = white_paper_conf.max(bot_white_conf);
+    let bottom_field_ambient_rgb =
+        lerp_rgb(raw_bot_amb, morandi_base_srgb, portrait_white_paper_conf);
+    let bottom_field_luma_srgb = rgb_luma(bottom_field_ambient_rgb).clamp(0.0, 1.0);
 
     ExtensionAnalysis {
         cut_x,
@@ -1379,19 +1470,157 @@ pub fn analyze_extension_from_grid(grid: &ExtensionWorkingGrid, cut_x: f32) -> E
             edge_inset_x,
             right_luma_srgb,
             right_ambient_rgb,
-            right_ink_rgb,
             top_right_luma_srgb,
-            bottom_left_luma_srgb: grid.bottom_left_luma_srgb,
-            bottom_left_contrast: grid.bottom_left_contrast,
-            bottom_center_luma_srgb: grid.bottom_center_luma_srgb,
-            bottom_center_contrast: grid.bottom_center_contrast,
+            portrait_top_right_luma_srgb: grid.portrait_top_right_luma_srgb,
+            bottom_field_luma_srgb,
+            bottom_field_ambient_rgb,
             grain_strength: (grid.grain_strength * grain_backdrop_gate).clamp(0.0, 1.0),
             drift_allowance,
-            white_paper_conf,
-            morandi_rgb: morandi_base_srgb,
             uniform_seam_fw,
+            white_paper_conf,
+            portrait_white_paper_conf,
+            morandi_rgb: morandi_base_srgb,
         },
     }
+}
+
+/// Estimates lower-half lyrics background luminance & ambient RGB for Portrait
+/// Vertical Optical Extension, mirroring `ps_ext_field_gpu_v`'s 8-tap bottom
+/// medoid, corner agreement, and gated dark-void consensus.
+fn estimate_vertical_bottom_stage(
+    srgb: &[[f32; 3]],
+    w: usize,
+    h: usize,
+    inset_x: f32,
+) -> (f32, [f32; 3]) {
+    if w < 4 || h < 4 || srgb.len() < w * h {
+        return (0.25, [0.25; 3]);
+    }
+    let inset = inset_x.clamp(0.015, 0.085);
+    let y_b = ((1.0 - inset) * (h - 1) as f32).round() as usize;
+    let y0 = y_b.saturating_sub(3);
+    let sample_patch = |cx_f: f32, cy_f: f32| -> [f32; 3] {
+        let cx = ((cx_f * (w - 1) as f32).round() as usize).min(w - 1);
+        let cy = ((cy_f * (h - 1) as f32).round() as usize).min(h - 1);
+        let x0 = cx.saturating_sub(1);
+        let x1 = (cx + 1).min(w - 1);
+        let py0 = cy.saturating_sub(1);
+        let py1 = (cy + 1).min(h - 1);
+        let mut s = [0.0f32; 3];
+        let mut n = 0.0f32;
+        for y in py0..=py1 {
+            let row = y * w;
+            for x in x0..=x1 {
+                let c = srgb[row + x];
+                s[0] += c[0];
+                s[1] += c[1];
+                s[2] += c[2];
+                n += 1.0;
+            }
+        }
+        let inv = 1.0 / n.max(1.0);
+        [s[0] * inv, s[1] * inv, s[2] * inv]
+    };
+    let mut bot = [[0.0f32; 3]; 8];
+    let mut bot_mean = [0.0f32; 3];
+    let mut min_l = 1.0f32;
+    let mut max_l = 0.0f32;
+    for (b, slot) in bot.iter_mut().enumerate() {
+        let ub = 0.05 + 0.90 * (b as f32 / 7.0);
+        let x_c = ((ub * (w - 1) as f32).round() as usize).min(w - 1);
+        let x0 = x_c.saturating_sub(1);
+        let x1 = (x_c + 1).min(w - 1);
+        let mut s = [0.0f32; 3];
+        let mut n = 0.0f32;
+        for y in y0..=y_b {
+            let row = y * w;
+            for x in x0..=x1 {
+                let c = srgb[row + x];
+                s[0] += c[0];
+                s[1] += c[1];
+                s[2] += c[2];
+                n += 1.0;
+            }
+        }
+        let inv = 1.0 / n.max(1.0);
+        let col = [s[0] * inv, s[1] * inv, s[2] * inv];
+        *slot = col;
+        for ch in 0..3 {
+            bot_mean[ch] += col[ch] * 0.125;
+        }
+        let l = rgb_luma(col);
+        min_l = min_l.min(l);
+        max_l = max_l.max(l);
+    }
+    let bot_h_var: f32 = bot.iter().map(|&c| rgb_dist(c, bot_mean)).sum::<f32>() * 0.125;
+    let bot_h_span = max_l - min_l;
+
+    let mut dom_sum = [0.0f32; 3];
+    let mut dom_w = 0.0f32;
+    for &ci in &bot {
+        let sim: f32 = bot.iter().map(|&cj| (-10.0 * rgb_dist(ci, cj)).exp()).sum();
+        let w_i = sim * sim;
+        for ch in 0..3 {
+            dom_sum[ch] += ci[ch] * w_i;
+        }
+        dom_w += w_i;
+    }
+    let inv_dw = 1.0 / dom_w.max(1e-4);
+    let dom_bot = [dom_sum[0] * inv_dw, dom_sum[1] * inv_dw, dom_sum[2] * inv_dw];
+
+    let mut dark_sum = [0.0f32; 3];
+    let mut dark_w = 0.0f32;
+    let mut dark_frac = 0.0f32;
+    let perim_pts = [
+        sample_patch(inset, 0.18),
+        sample_patch(1.0 - inset, 0.18),
+        sample_patch(inset, 0.48),
+        sample_patch(1.0 - inset, 0.48),
+        sample_patch(inset, 0.80),
+        sample_patch(1.0 - inset, 0.80),
+        sample_patch(0.18, inset),
+        sample_patch(0.50, inset),
+        sample_patch(0.82, inset),
+        bot[0],
+        bot[7],
+    ];
+    for c in perim_pts {
+        let l = rgb_luma(c);
+        let dw = (-14.0 * l).exp();
+        for ch in 0..3 {
+            dark_sum[ch] += c[ch] * dw;
+        }
+        dark_w += dw;
+        dark_frac += 1.0 - smoothstep(0.045, 0.16, l);
+    }
+    dark_frac /= perim_pts.len() as f32;
+    let inv_dark = 1.0 / dark_w.max(1e-4);
+    let dark_col = [
+        dark_sum[0] * inv_dark,
+        dark_sum[1] * inv_dark,
+        dark_sum[2] * inv_dark,
+    ];
+    let dark_l = rgb_luma(dark_col);
+
+    let bot_disrupted = smoothstep(0.12, 0.26, bot_h_var) * smoothstep(0.24, 0.46, bot_h_span);
+    let dark_bot_anchor = 1.0 - smoothstep(0.055, 0.16, min_l);
+    let dark_void_conf = smoothstep(0.22, 0.42, dark_frac)
+        * (1.0 - smoothstep(0.045, 0.15, dark_l))
+        * (bot_disrupted * dark_bot_anchor)
+            .max(smoothstep(0.55, 0.78, dark_frac) * dark_bot_anchor);
+
+    let corners_match = 1.0 - smoothstep(0.05, 0.17, rgb_dist(bot[0], bot[7]));
+    let corner_avg = [
+        0.5 * (bot[0][0] + bot[7][0]),
+        0.5 * (bot[0][1] + bot[7][1]),
+        0.5 * (bot[0][2] + bot[7][2]),
+    ];
+    let corner_vs_dom = smoothstep(0.10, 0.24, rgb_dist(dom_bot, corner_avg));
+    let corner_bg_w = corners_match * bot_disrupted.max(corner_vs_dom);
+
+    let mut amb = lerp_rgb(dom_bot, corner_avg, corner_bg_w);
+    amb = lerp_rgb(amb, dark_col, dark_void_conf);
+    (rgb_luma(amb).clamp(0.0, 1.0), amb)
 }
 
 fn measure_field_luma_rgb_srgb(
@@ -1460,44 +1689,6 @@ fn measure_field_richness(field_rgb: &[[f32; 3]]) -> ([f32; 3], f32, f32) {
     (mean, (spread_sq * inv).sqrt(), mean_chroma)
 }
 
-/// Derives refined deep charcoal ink subtly tinted ~15% toward the cover's dominant
-/// hue, clamped strictly to `sRGB luma <= 0.10` for crisp contrast on bright & mid-sky stages.
-fn compute_tinted_dark_ink(srgb: &[[f32; 3]]) -> [f32; 3] {
-    let base = [0.075f32, 0.080, 0.095];
-    let mut hue_sum = [0.0f32; 3];
-    let mut w_sum = 0.0f32;
-    for &c in srgb.iter().step_by(4) {
-        let max_c = c[0].max(c[1]).max(c[2]);
-        let min_c = c[0].min(c[1]).min(c[2]);
-        let chroma = max_c - min_c;
-        if chroma > 0.08 {
-            let wt = chroma * chroma;
-            hue_sum[0] += c[0] * wt;
-            hue_sum[1] += c[1] * wt;
-            hue_sum[2] += c[2] * wt;
-            w_sum += wt;
-        }
-    }
-    if w_sum <= 1e-4 {
-        return base;
-    }
-    let dom = [hue_sum[0] / w_sum, hue_sum[1] / w_sum, hue_sum[2] / w_sum];
-    let max_d = dom[0].max(dom[1]).max(dom[2]).max(1e-4);
-    let norm = [dom[0] / max_d, dom[1] / max_d, dom[2] / max_d];
-    let tinted = [
-        base[0] * 0.85 + norm[0] * 0.11 * 0.15,
-        base[1] * 0.85 + norm[1] * 0.11 * 0.15,
-        base[2] * 0.85 + norm[2] * 0.11 * 0.15,
-    ];
-    let l = rgb_luma(tinted);
-    if l > 0.10 {
-        let s = 0.10 / l;
-        [tinted[0] * s, tinted[1] * s, tinted[2] * s]
-    } else {
-        tinted
-    }
-}
-
 pub fn analyze_extension(img: &RgbaImage) -> ExtensionAnalysis {
     let grid = ExtensionWorkingGrid::from_rgba(img);
     analyze_extension_from_grid(&grid, 1.0)
@@ -1538,17 +1729,26 @@ pub fn blend_extensions(a: &ExtensionAnalysis, b: &ExtensionAnalysis, t: f32) ->
             edge_inset_x: lerp(ma.edge_inset_x, mb.edge_inset_x),
             right_luma_srgb: lerp(ma.right_luma_srgb, mb.right_luma_srgb),
             right_ambient_rgb: lerp_rgb(ma.right_ambient_rgb, mb.right_ambient_rgb, t),
-            right_ink_rgb: lerp_rgb(ma.right_ink_rgb, mb.right_ink_rgb, t),
             top_right_luma_srgb: lerp(ma.top_right_luma_srgb, mb.top_right_luma_srgb),
-            bottom_left_luma_srgb: lerp(ma.bottom_left_luma_srgb, mb.bottom_left_luma_srgb),
-            bottom_left_contrast: lerp(ma.bottom_left_contrast, mb.bottom_left_contrast),
-            bottom_center_luma_srgb: lerp(ma.bottom_center_luma_srgb, mb.bottom_center_luma_srgb),
-            bottom_center_contrast: lerp(ma.bottom_center_contrast, mb.bottom_center_contrast),
+            portrait_top_right_luma_srgb: lerp(
+                ma.portrait_top_right_luma_srgb,
+                mb.portrait_top_right_luma_srgb,
+            ),
+            bottom_field_luma_srgb: lerp(ma.bottom_field_luma_srgb, mb.bottom_field_luma_srgb),
+            bottom_field_ambient_rgb: lerp_rgb(
+                ma.bottom_field_ambient_rgb,
+                mb.bottom_field_ambient_rgb,
+                t,
+            ),
             grain_strength: lerp(ma.grain_strength, mb.grain_strength),
             drift_allowance: lerp(ma.drift_allowance, mb.drift_allowance),
-            white_paper_conf: lerp(ma.white_paper_conf, mb.white_paper_conf),
-            morandi_rgb: lerp_rgb(ma.morandi_rgb, mb.morandi_rgb, t),
             uniform_seam_fw: lerp(ma.uniform_seam_fw, mb.uniform_seam_fw),
+            white_paper_conf: lerp(ma.white_paper_conf, mb.white_paper_conf),
+            portrait_white_paper_conf: lerp(
+                ma.portrait_white_paper_conf,
+                mb.portrait_white_paper_conf,
+            ),
+            morandi_rgb: lerp_rgb(ma.morandi_rgb, mb.morandi_rgb, t),
         },
     }
 }
@@ -1633,7 +1833,6 @@ mod tests {
             }
         }
         assert!(ext.metrics.right_luma_srgb > 0.66);
-        assert!(ext.metrics.white_paper_conf < 0.01);
         assert!(ext.metrics.drift_allowance < 0.05);
     }
 
@@ -1728,7 +1927,7 @@ mod tests {
     }
 
     #[test]
-    fn pure_white_studio_uses_subject_morandi_and_keeps_bottom_left_clean() {
+    fn pure_white_studio_uses_curated_morandi_gallery_atmosphere() {
         let img = make_img(128, 128, |x, y| {
             let dx = x as f32 - 64.0;
             let dy = y as f32 - 72.0;
@@ -1741,17 +1940,46 @@ mod tests {
         let ext = analyze_extension(&img);
         for row in 0..EXT_FIELD_H {
             let c = ext.field[row * EXT_FIELD_W + 50];
-            let l = srgb_luma_of_linear([c[0], c[1], c[2]]);
+            let s = linear_to_srgb_rgb([c[0], c[1], c[2]]);
+            let l = rgb_luma(s);
+            let chroma = s[0].max(s[1]).max(s[2]) - s[0].min(s[1]).min(s[2]);
             assert!(
-                (0.32..=0.54).contains(&l) && c[0] > c[2],
-                "white studio should produce warm Morandi at row {row}: luma={l} rgb={c:?}"
+                (0.24..=0.42).contains(&l) && chroma <= 0.08,
+                "white studio right wing should land in deep reference Morandi band at row {row}: luma={l} chroma={chroma} srgb={s:?}"
             );
         }
-        // Right lyrics stay white-friendly (< 0.56); bottom-left stays crisp white paper (> 0.80).
-        assert!((0.34..=0.52).contains(&ext.metrics.right_luma_srgb));
-        assert!(ext.metrics.bottom_left_luma_srgb > 0.80);
-        assert!(ext.metrics.bottom_left_contrast < 0.12);
+        assert!(ext.metrics.white_paper_conf > 0.85);
+        assert!(ext.metrics.portrait_white_paper_conf > 0.85);
+        assert!((0.22..=0.36).contains(&ext.metrics.right_luma_srgb));
+        assert!(ext.metrics.portrait_top_right_luma_srgb > 0.88);
         assert!(ext.metrics.grain_strength < 0.08);
+    }
+
+    #[test]
+    fn canopy_sky_gaps_do_not_false_trigger_sticker_notch() {
+        // Simulates Don't Delete the Kisses: dark green tree foliage with bright sunlit sky
+        // gaps along the upper-right edge — must NOT false-trigger corner sticker repair.
+        let mut seed = 0x9988_7766u32;
+        let img = make_img(128, 128, |x, y| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let n = (seed >> 24) as u8;
+            if y < 28 && x > 86 {
+                if n > 190 {
+                    [235, 242, 250, 255]
+                } else {
+                    [18, 28, 16, 255]
+                }
+            } else {
+                [22 + (n % 24), 28 + (n % 28), 18 + (n % 16), 255]
+            }
+        });
+        let ext = analyze_extension(&img);
+        let fw_min = ext.seam_lut.iter().map(|r| r[1]).fold(f32::MAX, f32::min);
+        let fw_max = ext.seam_lut.iter().map(|r| r[1]).fold(0.0f32, f32::max);
+        assert!(
+            fw_max - fw_min < 0.015,
+            "tree canopy sky gaps caused discontinuous seam notch: min={fw_min} max={fw_max}"
+        );
     }
 
     #[test]
@@ -1918,7 +2146,7 @@ mod tests {
     }
 
     #[test]
-    fn uniform_white_studio_with_hair_and_text_at_edge_produces_cohesive_morandi() {
+    fn uniform_white_studio_with_hair_and_text_at_edge_uses_morandi_gallery() {
         let img = make_img(128, 128, |x, y| {
             if x >= 88 && (28..42).contains(&y) {
                 [235, 205, 55, 255]
@@ -1929,20 +2157,21 @@ mod tests {
             }
         });
         let ext = analyze_extension(&img);
+        assert!(ext.metrics.white_paper_conf > 0.65);
         for row in 10..56 {
             let c = ext.field[row * EXT_FIELD_W + 48];
             let l = srgb_luma_of_linear([c[0], c[1], c[2]]);
             assert!(
-                (0.32..=0.54).contains(&l),
-                "white studio Morandi luma out of range at row {row}: luma={l} rgb={c:?}"
+                (0.20..=0.40).contains(&l),
+                "white studio right field outside deep Morandi band at row {row}: luma={l} rgb={c:?}"
             );
             assert!(
-                ext.seam_lut[row][1] >= 0.075,
-                "white studio W2 feather too abrupt at row {row}: {}",
+                ext.seam_lut[row][1] >= 0.085,
+                "white studio feather too abrupt at row {row}: {}",
                 ext.seam_lut[row][1]
             );
         }
-        assert!((0.34..=0.52).contains(&ext.metrics.right_luma_srgb));
+        assert!((0.22..=0.38).contains(&ext.metrics.right_luma_srgb));
     }
 
     #[test]

@@ -13,7 +13,7 @@ use oly_render::background::artwork::{RgbaImage, prepare_artwork};
 use oly_render::background::extension::{
     ExtensionWorkingGrid, analyze_extension_from_grid, compute_visible_cut_x, quantize_cut_x,
 };
-use oly_render::background::fusion::{PosterBlendParams, StagePolaritySmoother};
+use oly_render::background::fusion::PosterBlendParams;
 use oly_render::background::fusion_gpu::{FusionCompositor, StaticCoverTexture};
 use oly_render::background::gpu::{BackgroundRenderer, Sampling};
 use oly_render::background::presentation::{WindowMode, immersion_scrim};
@@ -156,6 +156,8 @@ fn main() -> Result<()> {
     let mut overlay_swatch = false;
     let mut debug_seam = false;
     let mut motion_mode = false;
+    let mut portrait_mode = false;
+    let mut classic_mode = false;
     let mut inputs = Vec::new();
 
     while let Some(arg) = args.next() {
@@ -173,6 +175,16 @@ fn main() -> Result<()> {
             "--overlay-swatch" => overlay_swatch = true,
             "--debug-seam" => debug_seam = true,
             "--motion-mode" => motion_mode = true,
+            "--portrait" => {
+                portrait_mode = true;
+                out_w = 760;
+                out_h = 1300;
+            }
+            "--classic" => {
+                classic_mode = true;
+                out_w = 1272;
+                out_h = 843;
+            }
             _ => inputs.push(PathBuf::from(arg)),
         }
     }
@@ -204,11 +216,16 @@ fn main() -> Result<()> {
             lyrics_x,
         ));
         let ext = analyze_extension_from_grid(&grid, cut_x);
-        let mut pol_sm = StagePolaritySmoother::default();
-        pol_sm.snap(1.0, 0.0, Some(&ext.metrics));
-        let pol = pol_sm.current().quantized();
-
         let prepared = prepare_artwork(&rgba);
+        let top_right_luma = if classic_mode {
+            prepared.stage_luma_srgb.min(0.76)
+        } else if portrait_mode {
+            ext.metrics.portrait_top_right_luma_srgb
+        } else {
+            ext.metrics.top_right_luma_srgb
+        };
+
+        bg.clear();
         bg.set_artwork(&prepared)?;
         let mut t = 0.0;
         while !bg.is_ready() && bg.has_work() {
@@ -230,15 +247,30 @@ fn main() -> Result<()> {
             ],
             motion: [0.0, 0.0, 0.0, 0.0],
             blend: [
-                1.0,
+                if classic_mode { 0.0 } else { 1.0 },
                 cover_tex.avg_luma,
                 if motion_mode { 1.0 } else { 0.0 },
                 cover_tex.bottom_luma,
             ],
             spill: [0.0; 4],
-            layout: [lyrics_x, 0.0, 0.0, 1.0],
-            poster_b_dims: [rgba.width as f32, rgba.height as f32, 1.0, 0.0],
-            ext_style: [m.grain_strength, m.drift_allowance, m.edge_inset_x, 1.0],
+            layout: [
+                if portrait_mode { -0.555 } else { lyrics_x },
+                0.0,
+                0.0,
+                if classic_mode { 0.0 } else { 1.0 },
+            ],
+            poster_b_dims: [
+                rgba.width as f32,
+                rgba.height as f32,
+                if classic_mode { 0.0 } else { 1.0 },
+                0.0,
+            ],
+            ext_style: [
+                m.grain_strength,
+                m.drift_allowance,
+                m.edge_inset_x,
+                if classic_mode { 0.0 } else { 1.0 },
+            ],
             ext_gpu: [
                 cut_x,
                 if motion_mode { 0.115 } else { m.uniform_seam_fw },
@@ -249,104 +281,101 @@ fn main() -> Result<()> {
                 m.morandi_rgb[0],
                 m.morandi_rgb[1],
                 m.morandi_rgb[2],
-                if motion_mode { 0.0 } else { m.white_paper_conf },
+                if classic_mode {
+                    0.0
+                } else if portrait_mode {
+                    m.portrait_white_paper_conf
+                } else {
+                    m.white_paper_conf
+                },
             ],
         };
         comp.render(cover_tex.srv(), bg.present_srv(), None, params)?;
         let mut out_rgba = readback_rgba(&device, &context, comp.output_texture(), out_w, out_h)?;
 
-        if overlay_swatch {
-            // Simulated active + inactive lyric bars on right (including soft ambient halo
-            // on bright seamless covers) and title bar on bottom-left.
-            let lx = (out_w as f32 * 0.53) as u32;
-            let bar_w = (out_w as f32 * 0.36) as u32;
-            let bar_h = (out_h as f32 * 0.032) as u32;
-            let sh = pol.lyrics_shadow_rgba;
-            if sh[3] > 0.01 {
-                for &(ry, rw, scale) in &[
-                    ((out_h as f32 * 0.35) as u32, bar_w, 1.0f32),
-                    ((out_h as f32 * 0.45) as u32, (bar_w as f32 * 0.85) as u32, 0.65f32),
-                ] {
-                    // Smooth rounded Gaussian halo matching AMLL's 4-pass Kawase ambient shadow.
-                    let rad = 28i32;
-                    let sigma = 11.5f32;
-                    let inv_2s2 = 0.5 / (sigma * sigma);
-                    let x0 = (lx as i32 - rad).max(0) as u32;
-                    let x1 = (lx as i32 + rw as i32 + rad).min(out_w as i32) as u32;
-                    let y0 = (ry as i32 + 2 - rad).max(0) as u32;
-                    let y1 = (ry as i32 + bar_h as i32 + 2 + rad).min(out_h as i32) as u32;
-                    for y in y0..y1 {
-                        let dy = if (y as i32) < ry as i32 + 2 {
-                            (ry as i32 + 2 - y as i32) as f32
-                        } else if (y as i32) > ry as i32 + bar_h as i32 + 2 {
-                            (y as i32 - (ry as i32 + bar_h as i32 + 2)) as f32
-                        } else {
-                            0.0
-                        };
-                        for x in x0..x1 {
-                            let dx = if (x as i32) < lx as i32 {
-                                (lx as i32 - x as i32) as f32
-                            } else if (x as i32) > lx as i32 + rw as i32 {
-                                (x as i32 - (lx as i32 + rw as i32)) as f32
-                            } else {
-                                0.0
-                            };
-                            let d2 = dx * dx + dy * dy;
-                            let g = (-d2 * inv_2s2).exp();
-                            let a = (sh[3] * scale * g).clamp(0.0, 1.0);
-                            if a <= 0.002 {
-                                continue;
-                            }
-                            let off = ((y * out_w + x) * 4) as usize;
-                            for ch in 0..3 {
-                                let dst = out_rgba[off + ch] as f32 / 255.0;
-                                let out_c = dst * (1.0 - a) + sh[ch] * a;
-                                out_rgba[off + ch] = (out_c.clamp(0.0, 1.0) * 255.0).round() as u8;
-                            }
-                        }
+        if classic_mode {
+            // Blit crisp classic square cover card on left so Classic fluid bg can be judged in context.
+            let card_s = (out_h as f32 * 0.52).round() as u32;
+            let cx0 = (out_w as f32 * 0.075).round() as u32;
+            let cy0 = (out_h as f32 * 0.16).round() as u32;
+            let src_img = image::RgbaImage::from_raw(rgba.width, rgba.height, rgba.pixels.clone())
+                .context("rebuild rgba")?;
+            let resized = image::imageops::resize(
+                &src_img,
+                card_s,
+                card_s,
+                image::imageops::FilterType::Triangle,
+            );
+            for y in 0..card_s {
+                for x in 0..card_s {
+                    let p = resized.get_pixel(x, y);
+                    let dx = cx0 + x;
+                    let dy = cy0 + y;
+                    if dx < out_w && dy < out_h {
+                        let off = ((dy * out_w + dx) * 4) as usize;
+                        out_rgba[off] = p[0];
+                        out_rgba[off + 1] = p[1];
+                        out_rgba[off + 2] = p[2];
+                        out_rgba[off + 3] = 255;
                     }
                 }
             }
-            fill_rect_alpha(
-                &mut out_rgba,
-                out_w,
-                out_h,
-                lx,
-                (out_h as f32 * 0.35) as u32,
-                bar_w,
-                bar_h,
-                pol.lyrics_ink_rgb,
-                0.95,
-            );
-            let boost = pol.lyrics_light_t.max(pol.lyrics_bright_boost);
-            let inactive_a = 0.42 + (0.58 - 0.42) * boost;
-            fill_rect_alpha(
-                &mut out_rgba,
-                out_w,
-                out_h,
-                lx,
-                (out_h as f32 * 0.45) as u32,
-                (bar_w as f32 * 0.85) as u32,
-                bar_h,
-                pol.lyrics_ink_rgb,
-                inactive_a,
-            );
-            let bot_ink = if pol.bottom_light_t > 0.5 {
-                [0.095, 0.095, 0.107]
+        }
+
+        if overlay_swatch {
+            // Simulated pure-white shadowless active + inactive lyric bars.
+            let (lx, bar_w, bar_h, y_active, y_idle) = if portrait_mode {
+                (
+                    (out_w as f32 * 0.08) as u32,
+                    (out_w as f32 * 0.78) as u32,
+                    (out_h as f32 * 0.024) as u32,
+                    (out_h as f32 * 0.68) as u32,
+                    (out_h as f32 * 0.76) as u32,
+                )
             } else {
-                [1.0, 1.0, 1.0]
+                (
+                    (out_w as f32 * 0.53) as u32,
+                    (out_w as f32 * 0.36) as u32,
+                    (out_h as f32 * 0.032) as u32,
+                    (out_h as f32 * 0.35) as u32,
+                    (out_h as f32 * 0.45) as u32,
+                )
             };
             fill_rect_alpha(
                 &mut out_rgba,
                 out_w,
                 out_h,
-                (out_w as f32 * 0.19) as u32,
-                (out_h as f32 * 0.89) as u32,
-                (out_w as f32 * 0.12) as u32,
-                (out_h as f32 * 0.022) as u32,
-                bot_ink,
-                0.94,
+                lx,
+                y_active,
+                bar_w,
+                bar_h,
+                [1.0, 1.0, 1.0],
+                0.95,
             );
+            fill_rect_alpha(
+                &mut out_rgba,
+                out_w,
+                out_h,
+                lx,
+                y_idle,
+                (bar_w as f32 * 0.85) as u32,
+                bar_h,
+                [1.0, 1.0, 1.0],
+                0.42,
+            );
+            if !portrait_mode {
+                fill_rect_alpha(
+                    &mut out_rgba,
+                    out_w,
+                    out_h,
+                    (out_w as f32 * 0.19) as u32,
+                    (out_h as f32 * 0.89) as u32,
+                    (out_w as f32 * 0.12) as u32,
+                    (out_h as f32 * 0.022) as u32,
+                    [1.0, 1.0, 1.0],
+                    0.94,
+                );
+            }
         }
 
         let stem = path
@@ -367,7 +396,7 @@ fn main() -> Result<()> {
             .map(|r| r[0])
             .fold(0.0f32, f32::max);
         println!(
-            "[{:02}] {} ({}x{}) -> {} | cut={:.2} inset={:.3} right_L={:.2} topR_L={:.2} botL_L={:.2} botL_C={:.2} grain={:.2} drift={:.2} max_clutter={:.2} | ink_light={:.0} bot_light={:.0} scrim={:.2}",
+            "[{:02}] {} ({}x{}) -> {} | cut={:.2} inset={:.3} right_L={:.2} topR_L={:.2} white_p={:.2} grain={:.2} drift={:.2} max_clutter={:.2}",
             idx + 1,
             stem,
             rgba.width,
@@ -376,15 +405,11 @@ fn main() -> Result<()> {
             cut_x,
             m.edge_inset_x,
             m.right_luma_srgb,
-            m.top_right_luma_srgb,
-            m.bottom_left_luma_srgb,
-            m.bottom_left_contrast,
+            top_right_luma,
+            if portrait_mode { m.portrait_white_paper_conf } else { m.white_paper_conf },
             m.grain_strength,
             m.drift_allowance,
             max_clutter,
-            pol.lyrics_light_t,
-            pol.bottom_light_t,
-            pol.bottom_scrim_need,
         );
         if debug_seam {
             for r in (0..64).step_by(4) {

@@ -203,8 +203,6 @@ impl PlayerView {
         };
         let target_cover_vis = if self.display.show_cover { 1.0 } else { 0.0 };
         let target_fusion_mix = if effective_fusion { 1.0 } else { 0.0 };
-        let target_extended_mix =
-            if self.display.uses_extended_glass() && has_active_cover { 1.0 } else { 0.0 };
         let target_lyrics_fusion = if self.is_lyrics_fusion(Mode::Lyrics) { 1.0 } else { 0.0 };
         let in_compact_lyrics_morph = self
             .active_compact_morph
@@ -215,7 +213,6 @@ impl PlayerView {
             self.cover_scale_spring.set_position(target_cover_scale);
             self.cover_vis_spring.set_position(target_cover_vis);
             self.fusion_mix_spring.set_position(target_fusion_mix);
-            self.extended_mix_spring.set_position(target_extended_mix);
             self.lyrics_fusion_morph.set_position(target_lyrics_fusion);
             self.lyrics_fusion_morph.set_target_position(target_lyrics_fusion);
             if render_mode != Mode::Lyrics && !in_compact_lyrics_morph {
@@ -234,8 +231,6 @@ impl PlayerView {
             self.cover_vis_spring.update(dt / 1000.0);
             self.fusion_mix_spring.set_target_position(target_fusion_mix);
             self.fusion_mix_spring.update(dt / 1000.0);
-            self.extended_mix_spring.set_target_position(target_extended_mix);
-            self.extended_mix_spring.update(dt / 1000.0);
             if render_mode == Mode::Lyrics || in_compact_lyrics_morph {
                 self.lyrics_fusion_morph.set_target_position(target_lyrics_fusion);
                 self.lyrics_fusion_morph.update(dt / 1000.0);
@@ -1024,20 +1019,43 @@ impl PlayerView {
         if !cover_bar_eligible {
             self.cover_bar_open = false;
         }
-        self.cover_pill_alpha = model::step_opacity(
-            self.cover_pill_alpha,
-            if self.cover_bar_open { 1.0 } else { 0.0 },
-            dt,
-            if self.cover_bar_open { 150.0 } else { 180.0 },
-            false,
-        );
-        let allow_cover_hide = render_mode == Mode::Window;
-        let cover_quick_pill = (cover_bar_eligible && self.cover_pill_alpha > 0.01).then(|| {
-            cover_quick_pill_layout(self.cover_bar_anchor, m.win_w, m.win_h, allow_cover_hide)
+        let cover_bar_target_open = self.cover_bar_open && cover_bar_eligible;
+        if cover_bar_target_open {
+            self.cover_bar_allow_hide = render_mode == Mode::Window;
+        }
+        if self.wp.active || self.settings_host.is_some() {
+            self.cover_bar_motion = PanelMotion::default();
+        } else {
+            let was_visible = self.cover_bar_motion.visible();
+            self.cover_bar_motion.step(cover_bar_target_open, dt);
+            if cover_bar_target_open && !was_visible {
+                // Start the segment highlight cleanly on the active slot without sweeping from x=0.
+                self.cover_lens = chrome::SegmentedLens::default();
+            }
+        }
+        let cover_quick_pill = (!self.wp.active
+            && self.settings_host.is_none()
+            && self.cover_bar_motion.visible())
+        .then(|| {
+            let base = cover_quick_pill_layout(
+                self.cover_bar_anchor,
+                m.win_w,
+                m.win_h,
+                self.cover_bar_allow_hide,
+            );
+            let p = self.cover_bar_motion.progress() as f32;
+            let dy = 8.0 * (1.0 - p);
+            cover_quick_pill_layout_animated(
+                base,
+                self.cover_bar_motion.scale(),
+                dy,
+                m.win_w,
+                m.win_h,
+            )
         });
         self.cover_bar_rect = cover_quick_pill.map(|g| g.pill);
         if let Some(g) = cover_quick_pill {
-            if self.cover_pill_alpha > 0.05 {
+            if cover_bar_target_open && self.cover_bar_motion.content_alpha() > 0.20 {
                 for i in 0..g.seg_count {
                     hot.push((Hot::CoverQuickSeg(i as u8), g.seg_rects[i]));
                 }

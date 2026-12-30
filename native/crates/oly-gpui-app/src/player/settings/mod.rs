@@ -671,7 +671,6 @@ impl Settings {
                 "beatWobbleStrength" => return json!(1.20),
                 "posterBeatWobble" => return json!(0.4),
                 "coverLayout" => return json!("fusion"),
-                "fusionStyle" => return json!("extended"),
                 "motionUltraHevc" => return json!(false),
                 "desktopRefraction" => return json!(false),
                 "ddaGlassStyle" => return json!("clear"),

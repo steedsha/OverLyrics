@@ -148,6 +148,16 @@ impl ColourParams {
     }
 }
 
+/// Summary metrics returned by [`colour_artwork_with_metrics`].
+#[derive(Clone, Copy, Debug)]
+pub struct ColourArtworkMetrics {
+    pub gain: f64,
+    pub mono_factor: f32,
+    pub light_paper_mix: f32,
+    pub stage_luma_srgb: f32,
+    pub stage_ambient_rgb: [f32; 3],
+}
+
 /// Runs the perceptual OKLCH tone-map and entropy-aware Oklab palette flow
 /// over a 200x200 RGBA8 scene source.
 ///
@@ -163,23 +173,23 @@ pub fn colour_artwork(
     cover: CoverSample<'_>,
     params: &mut ColourParams,
 ) -> f64 {
-    colour_artwork_with_mono(pixels, cover, params).0
+    colour_artwork_with_metrics(pixels, cover, params).gain
 }
 
-/// Same as [`colour_artwork`], also returning `mono_factor` (`0.0..=1.0`,
-/// where `1.0` means monochrome / single-hue cover).
-pub fn colour_artwork_with_mono(
+/// Same as [`colour_artwork`], also returning monochrome factor, high-key paper
+/// weight, and approximate post-shader display luminance/ambient RGB.
+pub fn colour_artwork_with_metrics(
     pixels: &mut [u8],
     cover: CoverSample<'_>,
     params: &mut ColourParams,
-) -> (f64, f32) {
+) -> ColourArtworkMetrics {
     assert_eq!(
         pixels.len(),
         SIZE * SIZE * 4,
         "scene source must be 200x200 RGBA8"
     );
     oklch_tone_map(pixels, 1.22, 0.05);
-    let mono = blend_palette_flow(pixels, cover.rgba);
+    let flow = blend_palette_flow(pixels, cover.rgba);
 
     if params.light > 0.0 {
         apply_top_left_light(pixels, params.light);
@@ -188,7 +198,13 @@ pub fn colour_artwork_with_mono(
     if params.auto {
         params.gain = 1.0;
     }
-    (params.gain, mono)
+    ColourArtworkMetrics {
+        gain: params.gain,
+        mono_factor: flow.mono_factor,
+        light_paper_mix: flow.light_paper_mix,
+        stage_luma_srgb: flow.stage_luma_srgb,
+        stage_ambient_rgb: flow.stage_ambient_rgb,
+    }
 }
 
 fn srgb_u8_to_linear(v: u8) -> f64 {
@@ -342,9 +358,11 @@ fn oklch_tone_map(pixels: &mut [u8], chroma_boost: f64, hue_lift: f64) {
             let scale_l = 0.40 / mean_l.max(1e-4);
             let base_l = (l * (0.40 + 0.60 * scale_l) + we_lift)
                 .clamp(0.15, 0.48 + we_lift * 1.1);
-            // Keep white / cream paper pixels softly lifted in the smoked-stone range
-            // so the direct pixel blend stays airy and cohesive instead of muddy dark.
-            let ln = base_l * (1.0 - 0.10 * paper_px);
+            // Keep white / off-white paper pixels in the refined mid-silver range
+            // so the direct pixel blend harmonizes with the silver lobes instead of
+            // dragging white covers down into dark charcoal/mud.
+            let paper_l = (0.66 * l.clamp(0.76, 1.0)).clamp(0.50, 0.68);
+            let ln = base_l * (1.0 - paper_px) + paper_l * paper_px;
             // Compensate chroma when darkening bright pastel/sky colours, but gate out
             // low-chroma off-white paper (any hue) and yellow/cream mud.
             let mud_comp_mask = (1.0 - mud_h) * (1.0 - near_white_paper);

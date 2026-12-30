@@ -103,7 +103,6 @@ pub struct Display {
     pub beat_wobble_strength: f32,
     pub poster_beat_wobble: f32,
     pub cover_layout: CoverLayout,
-    pub fusion_style: FusionStyle,
     pub motion_ultra_hevc: bool,
     pub motion_cache_mb: u64,
     pub show_progress: bool,
@@ -120,13 +119,6 @@ pub struct Display {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum CoverLayout {
     Classic,
-    #[default]
-    Fusion,
-    Extended,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum FusionStyle {
     #[default]
     Fusion,
     Extended,
@@ -344,14 +336,6 @@ impl Display {
                 "extended" => CoverLayout::Extended,
                 _ => CoverLayout::Fusion,
             },
-            fusion_style: match string("fusionStyle").trim().to_ascii_lowercase().as_str() {
-                "fusion" => FusionStyle::Fusion,
-                "extended" => FusionStyle::Extended,
-                _ if string("coverLayout").trim().eq_ignore_ascii_case("extended") => {
-                    FusionStyle::Extended
-                }
-                _ => FusionStyle::Fusion,
-            },
             motion_ultra_hevc: boolean("motionUltraHevc", false),
             motion_cache_mb: (num("motionCoverCacheMB", 500.0).clamp(50.0, 4096.0).round()) as u64,
             show_progress: boolean("showProgress", true),
@@ -410,10 +394,6 @@ impl Display {
         matches!(self.cover_layout, CoverLayout::Fusion | CoverLayout::Extended)
             && self.immersion_background
             && self.show_cover
-    }
-
-    pub fn uses_extended_glass(&self) -> bool {
-        self.uses_fusion() && self.fusion_style == FusionStyle::Extended
     }
 
     /// Caps top anchor when passed lines are hidden in NoCover mode so the upper

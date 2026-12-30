@@ -72,7 +72,6 @@ impl PlayerView {
             || !self.cover_scale_spring.arrived()
             || !self.cover_vis_spring.arrived()
             || !self.fusion_mix_spring.arrived()
-            || !self.extended_mix_spring.arrived()
             || !self.lyrics_fusion_morph.arrived()
             || !self.portrait_morph.arrived()
             || !self.cover_swipe_spring.arrived()
@@ -140,10 +139,9 @@ impl PlayerView {
                     || (!self.rows.is_empty() && self.interlude_dots.pending())
                     || self.scroll.engine().is_interacting()
                     || self.scroll.engine().has_inertia()))
-            || self
-                .scene
-                .as_ref()
-                .is_some_and(|s| s.has_background_work() || s.is_polarity_animating())
+            || self.scene.as_ref().is_some_and(|s| {
+                s.has_background_work() || s.is_ext_transition_settling()
+            })
             || (!inp.use_amll && self.playing && inp.lyrics_visible && !self.rows.is_empty())
             || self.scenario.is_some()
             || self.cfg.seconds.is_some()
@@ -157,7 +155,7 @@ impl PlayerView {
             || (self.more_dock_expand > 0.001 && self.more_dock_expand < 0.999)
             || !self.more_dock_width_spring.arrived()
             || !self.more_dock_scroll_x.arrived()
-            || (self.cover_pill_alpha > 0.001 && self.cover_pill_alpha < 0.999);
+            || self.cover_bar_motion.pending();
         // 60 Hz pacing for dynamic immersion background / motion cover when no
         // native-refresh UI morph or lyric scroll animation needs 239 Hz.
         let motion_visible_in_mode =

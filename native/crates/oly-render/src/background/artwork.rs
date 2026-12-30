@@ -447,6 +447,13 @@ pub struct PreparedArtwork {
     pub field: [u8; 3],
     /// 0.0 (multi-hue) .. 1.0 (monochrome / single-hue cover).
     pub mono_factor: f32,
+    /// 0.0 (standard dark/vivid cover) .. 1.0 (white/off-white paper dominant cover).
+    pub light_paper_mix: f32,
+    /// Approximate post-shader sRGB display luminance (`0..=0.76`) for Classic-mode
+    /// adaptive lyric contrast protection.
+    pub stage_luma_srgb: f32,
+    /// Approximate post-shader sRGB ambient tint for harmonizing Classic-mode lyric halo.
+    pub stage_ambient_rgb: [f32; 3],
 }
 
 /// Bytes of CPU bitmap a finished [`PreparedArtwork`] hands to its caller: the
@@ -513,7 +520,7 @@ pub fn prepare_artwork_tracked(image: &RgbaImage, ledger: &mut BitmapLedger) -> 
     // so the exposure stays a property of the artwork.
     let mut pixels = geometry.source.pixels;
     let mut params = ColourParams::for_inner(geometry.inner);
-    let (gain, mono_factor) = super::colour::colour_artwork_with_mono(
+    let cm = super::colour::colour_artwork_with_metrics(
         &mut pixels,
         CoverSample::new(&geometry.sample),
         &mut params,
@@ -526,11 +533,14 @@ pub fn prepare_artwork_tracked(image: &RgbaImage, ledger: &mut BitmapLedger) -> 
             pixels,
         },
         sample: geometry.sample,
-        gain,
+        gain: cm.gain,
         inner: geometry.inner,
         framed: geometry.framed,
         field: geometry.field,
-        mono_factor,
+        mono_factor: cm.mono_factor,
+        light_paper_mix: cm.light_paper_mix,
+        stage_luma_srgb: cm.stage_luma_srgb,
+        stage_ambient_rgb: cm.stage_ambient_rgb,
     }
 }
 

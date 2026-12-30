@@ -199,9 +199,10 @@ pub struct PlayerView {
     more_dock_strip_rect: Option<Box4>,
     more_dock_strip_drag: Option<(f32, f32, bool)>,
     cover_bar_open: bool,
+    cover_bar_allow_hide: bool,
     cover_bar_anchor: (f32, f32),
     cover_bar_rect: Option<Box4>,
-    cover_pill_alpha: f32,
+    cover_bar_motion: PanelMotion,
     last_cover_rect: Box4,
     portrait_header_wake_ms: f64,
     portrait_fusion_header_alpha: f32,
@@ -261,7 +262,6 @@ pub struct PlayerView {
     cover_scale_spring: oly_core::scroll::Spring,
     cover_vis_spring: oly_core::scroll::Spring,
     fusion_mix_spring: oly_core::scroll::Spring,
-    extended_mix_spring: oly_core::scroll::Spring,
     lyrics_fusion_morph: oly_core::scroll::Spring,
     portrait_morph: oly_core::scroll::Spring,
     portrait_target: f64,
@@ -474,7 +474,7 @@ impl PlayerView {
             shaper,
             display: Display::default(),
             settings:Settings::default(),
-            sync,pending_mode:None,active_switch_rubber:None,switch_rubbers:Vec::new(),segmented_drag:None,source_reorder_drag:None,pre_fullscreen_mode:2,last_fullscreen:false,always_on_top:false,applied_always_on_top:None,window_controls_alpha:0.0,mode_bar_open:false,mode_bar_expand:0.0,more_dock_page:super::ui_v2::more_menu::MoreDockPage::Root,more_dock_expand:0.0,more_dock_width_spring:{let mut s=oly_core::scroll::Spring::new(0.0);s.update_params(oly_core::scroll::SpringParams::new(280.0,33.5));s},more_dock_scroll_x:{let mut s=oly_core::scroll::Spring::new(0.0);s.update_params(oly_core::scroll::SpringParams::new(240.0,26.0));s},more_dock_max_scroll_x:0.0,more_dock_rect:None,more_dock_strip_rect:None,more_dock_strip_drag:None,cover_bar_open:false,cover_bar_anchor:(0.0,0.0),cover_bar_rect:None,cover_pill_alpha:0.0,last_cover_rect:Box4::default(),portrait_header_wake_ms:-10_000.0,portrait_fusion_header_alpha:0.0,portrait_header_hide_pending:false,pending_minimize:false,pending_quit:false,quitting:false,picker_scroll_spring:{let mut s=oly_core::scroll::Spring::new(0.0);s.update_params(oly_core::scroll::SpringParams::new(220.0,26.0));s},picker_capacity:4,picker_kind:PickerKind::Lyrics,picker_locked:false,cover_hover_enter_ms:None,last_cover_sub_rect:None,hover_seek_enter_ms:None,hover_seek_preview_ms:None,fps_window_start_ms:0.0,fps_window_frames:0,fps_display:0,manual_search:ManualSearchState::default(),chrome_wake_ms:0.,cursor_idle_ms:0.,cursor_hide_pending:false,slider_last_click:None,slider_fine_anchor:None,toast:None,toast_alpha:0.0,tooltip_hover:None,tooltip_last:None,tooltip_alpha:0.0,tooltip_wake_pending:false,browse_idle_ms:0.,lyrics_user_hidden:false,lyrics_auto_hidden:start_idle,lyrics_user_force_shown:false,lyrics_center:{let mut s=oly_core::scroll::Spring::new(if start_idle {1.0} else {0.0});s.update_params(oly_core::scroll::SpringParams::new(140.0,22.0));s},lyrics_reveal_alpha:if start_idle {0.0} else {1.0},staged_mode:None,wide_size:None,last_window_bounds:None,
+            sync,pending_mode:None,active_switch_rubber:None,switch_rubbers:Vec::new(),segmented_drag:None,source_reorder_drag:None,pre_fullscreen_mode:2,last_fullscreen:false,always_on_top:false,applied_always_on_top:None,window_controls_alpha:0.0,mode_bar_open:false,mode_bar_expand:0.0,more_dock_page:super::ui_v2::more_menu::MoreDockPage::Root,more_dock_expand:0.0,more_dock_width_spring:{let mut s=oly_core::scroll::Spring::new(0.0);s.update_params(oly_core::scroll::SpringParams::new(280.0,33.5));s},more_dock_scroll_x:{let mut s=oly_core::scroll::Spring::new(0.0);s.update_params(oly_core::scroll::SpringParams::new(240.0,26.0));s},more_dock_max_scroll_x:0.0,more_dock_rect:None,more_dock_strip_rect:None,more_dock_strip_drag:None,cover_bar_open:false,cover_bar_allow_hide:true,cover_bar_anchor:(0.0,0.0),cover_bar_rect:None,cover_bar_motion:PanelMotion::default(),last_cover_rect:Box4::default(),portrait_header_wake_ms:-10_000.0,portrait_fusion_header_alpha:0.0,portrait_header_hide_pending:false,pending_minimize:false,pending_quit:false,quitting:false,picker_scroll_spring:{let mut s=oly_core::scroll::Spring::new(0.0);s.update_params(oly_core::scroll::SpringParams::new(220.0,26.0));s},picker_capacity:4,picker_kind:PickerKind::Lyrics,picker_locked:false,cover_hover_enter_ms:None,last_cover_sub_rect:None,hover_seek_enter_ms:None,hover_seek_preview_ms:None,fps_window_start_ms:0.0,fps_window_frames:0,fps_display:0,manual_search:ManualSearchState::default(),chrome_wake_ms:0.,cursor_idle_ms:0.,cursor_hide_pending:false,slider_last_click:None,slider_fine_anchor:None,toast:None,toast_alpha:0.0,tooltip_hover:None,tooltip_last:None,tooltip_alpha:0.0,tooltip_wake_pending:false,browse_idle_ms:0.,lyrics_user_hidden:false,lyrics_auto_hidden:start_idle,lyrics_user_force_shown:false,lyrics_center:{let mut s=oly_core::scroll::Spring::new(if start_idle {1.0} else {0.0});s.update_params(oly_core::scroll::SpringParams::new(140.0,22.0));s},lyrics_reveal_alpha:if start_idle {0.0} else {1.0},staged_mode:None,wide_size:None,last_window_bounds:None,
             mode_transition:None,active_compact_morph:None,geometry_memory:Default::default(),
             vol_sync:VolumeSyncState::default(),
             motion_art:MotionSurfaceState::default(),
@@ -492,11 +492,6 @@ impl PlayerView {
             },
             fusion_mix_spring: {
                 let mut s = oly_core::scroll::Spring::new(1.0);
-                s.update_params(oly_core::scroll::SpringParams::new(72.0, 17.0));
-                s
-            },
-            extended_mix_spring: {
-                let mut s = oly_core::scroll::Spring::new(0.0);
                 s.update_params(oly_core::scroll::SpringParams::new(72.0, 17.0));
                 s
             },

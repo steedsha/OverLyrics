@@ -108,7 +108,6 @@
     "beatWobbleStrength": 1.2,
     "posterBeatWobble": 0.4,
     "coverLayout": "fusion",
-    "fusionStyle": "extended",
     "coverRadius": 20,
     "coverShadow": true,
     "cornerRadius": 20,

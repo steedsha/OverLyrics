@@ -386,7 +386,7 @@ impl PlayerView {
             .then(|| {
                 let mode_bar_gpu = cl.mode_bar.expand > 0.85 && self.glass.mode_bar.is_some();
                 let cover_bar_gpu =
-                    self.cover_pill_alpha > 0.85 && self.glass.cover_bar.is_some();
+                    self.cover_bar_motion.content_alpha() > 0.85 && self.glass.cover_bar.is_some();
                 self.hot
                     .iter()
                     .filter_map(|&(hk, r)| {
@@ -526,7 +526,7 @@ impl PlayerView {
                             | Hot::WindowModeWallpaper => {
                                 self.window_controls_alpha * cl.mode_bar.expand
                             }
-                            Hot::CoverQuickMotion => self.cover_pill_alpha,
+                            Hot::CoverQuickMotion => self.cover_bar_motion.content_alpha(),
                             _ => self.more_dock_expand,
                         };
                         let lens_alpha = (owner_alpha
@@ -735,7 +735,7 @@ impl PlayerView {
                     g.pill.h + 6.0,
                 );
                 let swell = self.cover_lens.swell();
-                let lens_alpha = crate::player::transition::quintic(self.cover_pill_alpha.clamp(0.0, 1.0));
+                let lens_alpha = self.cover_bar_motion.content_alpha().clamp(0.0, 1.0);
                 let glass = if swell > 0.005 && lens_alpha > 0.05 && mode_bar_lens.as_ref().is_none_or(|(_, _, g)| g.is_none()) {
                     self.build_segmented_lens_glass(
                         window,

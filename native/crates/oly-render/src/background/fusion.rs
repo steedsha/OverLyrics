@@ -40,9 +40,11 @@ pub struct PosterBlendParams {
     pub poster_b_dims: [f32; 4],
     /// `(grain_strength, drift_allowance, right_edge_inset, ext_v2_active)`
     pub ext_style: [f32; 4],
-    /// `(cut_x, uniform_seam_fw, temporal_alpha, motion_gpu_mode)`
+    /// `(cut_x, uniform_seam_fw, temporal_alpha_signed, motion_gpu_mode)`
+    /// Note: negative `temporal_alpha_signed` applies `|alpha|` while suppressing
+    /// fast-cut snap during Static <-> Motion crossfade transitions.
     pub ext_gpu: [f32; 4],
-    /// `(morandi_r, morandi_g, morandi_b, white_paper_conf)`
+    /// `(morandi_r, morandi_g, morandi_b, white_paper_conf)` W2 white-paper gallery mood
     pub ext_morandi: [f32; 4],
 }
 
@@ -67,236 +69,6 @@ impl PosterBlendParams {
             }
         }
         debug_assert_eq!(at, 144);
-        out
-    }
-}
-
-/// 3-zone adaptive stage polarity driving lyrics ink, soft ambient lyric contrast
-/// halo on bright seamless stages, bottom caption/playbar polarity, and top-right controls.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct StagePolarity {
-    pub lyrics_light_t: f32,
-    pub lyrics_ink_rgb: [f32; 3],
-    /// Soft ambient shadow behind white lyrics on bright seamless stages (`brat`, `honeybee`),
-    /// `[r, g, b, alpha]` in `0.0..=1.0`. Zero alpha on dark/mid stages.
-    pub lyrics_shadow_rgba: [f32; 4],
-    /// Smooth `[0.0..=1.0]` legibility boost for unlit/inactive white lyrics on bright stages.
-    pub lyrics_bright_boost: f32,
-    pub bottom_light_t: f32,
-    pub bottom_scrim_need: f32,
-    pub top_right_light_t: f32,
-}
-
-impl Default for StagePolarity {
-    fn default() -> Self {
-        Self {
-            lyrics_light_t: 0.0,
-            lyrics_ink_rgb: [1.0, 1.0, 1.0],
-            lyrics_shadow_rgba: [0.0; 4],
-            lyrics_bright_boost: 0.0,
-            bottom_light_t: 0.0,
-            bottom_scrim_need: 0.0,
-            top_right_light_t: 0.0,
-        }
-    }
-}
-
-impl StagePolarity {
-    pub fn quantized(self) -> Self {
-        let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() / 255.0;
-        Self {
-            lyrics_light_t: q(self.lyrics_light_t),
-            lyrics_ink_rgb: [
-                q(self.lyrics_ink_rgb[0]),
-                q(self.lyrics_ink_rgb[1]),
-                q(self.lyrics_ink_rgb[2]),
-            ],
-            lyrics_shadow_rgba: [
-                q(self.lyrics_shadow_rgba[0]),
-                q(self.lyrics_shadow_rgba[1]),
-                q(self.lyrics_shadow_rgba[2]),
-                q(self.lyrics_shadow_rgba[3]),
-            ],
-            lyrics_bright_boost: q(self.lyrics_bright_boost),
-            bottom_light_t: q(self.bottom_light_t),
-            bottom_scrim_need: q(self.bottom_scrim_need),
-            top_right_light_t: q(self.top_right_light_t),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-pub struct StagePolaritySmoother {
-    current: StagePolarity,
-    lyrics_is_light: bool,
-    bottom_is_light: bool,
-    top_right_is_light: bool,
-    animating: bool,
-}
-
-impl StagePolaritySmoother {
-    pub fn current(&self) -> StagePolarity {
-        self.current
-    }
-
-    pub fn is_animating(&self) -> bool {
-        self.animating
-    }
-
-    fn evaluate_targets(
-        &mut self,
-        extended_gate: f32,
-        center_t: f32,
-        metrics: Option<&ExtensionMetrics>,
-    ) -> StagePolarity {
-        let gate = extended_gate.clamp(0.0, 1.0);
-        let center_t = center_t.clamp(0.0, 1.0);
-        let Some(m) = metrics.filter(|_| gate > 0.001) else {
-            self.lyrics_is_light = false;
-            self.bottom_is_light = false;
-            self.top_right_is_light = false;
-            return StagePolarity::default();
-        };
-
-        // White lyrics everywhere on dark, Morandi, bright sky (`honeybee`), and bright
-        // neon (`brat`) stages; only fall back to dark ink on extreme near-white stages
-        // (> 0.86) that somehow bypassed W2 Morandi.
-        if self.lyrics_is_light {
-            if m.right_luma_srgb < 0.78 {
-                self.lyrics_is_light = false;
-            }
-        } else if m.right_luma_srgb > 0.86 {
-            self.lyrics_is_light = true;
-        }
-
-        let eff_bot_luma =
-            m.bottom_left_luma_srgb + (m.bottom_center_luma_srgb - m.bottom_left_luma_srgb) * center_t;
-        if self.bottom_is_light {
-            if eff_bot_luma < 0.66 {
-                self.bottom_is_light = false;
-            }
-        } else if eff_bot_luma > 0.74 {
-            self.bottom_is_light = true;
-        }
-
-        // Thin hairline top-right window caption icons flip to charcoal slightly earlier
-        // (0.66 / 0.58) so close/min/max glyphs stay sharp on bright neon/sky covers.
-        if self.top_right_is_light {
-            if m.top_right_luma_srgb < 0.58 {
-                self.top_right_is_light = false;
-            }
-        } else if m.top_right_luma_srgb > 0.66 {
-            self.top_right_is_light = true;
-        }
-
-        let lyrics_t = if self.lyrics_is_light { gate } else { 0.0 };
-        let bottom_t = if self.bottom_is_light { gate } else { 0.0 };
-        let top_right_t = if self.top_right_is_light { gate } else { 0.0 };
-        let eff_bot_contrast = m.bottom_left_contrast
-            + (m.bottom_center_contrast - m.bottom_left_contrast) * center_t;
-        let scrim_need = smoothstep_f32(0.10, 0.28, eff_bot_contrast) * gate;
-        let ink = [
-            1.0 + (m.right_ink_rgb[0] - 1.0) * lyrics_t,
-            1.0 + (m.right_ink_rgb[1] - 1.0) * lyrics_t,
-            1.0 + (m.right_ink_rgb[2] - 1.0) * lyrics_t,
-        ];
-        // Soft ambient hue-harmonized shadow & contrast lift behind white lyrics on
-        // seamless bright stages (e.g. brat green L≈0.69, honeybee sky L≈0.64).
-        let bright_boost = smoothstep_f32(0.48, 0.68, m.right_luma_srgb) * (1.0 - lyrics_t) * gate;
-        let shadow_rgb = harmonize_shadow_rgb(m.right_ambient_rgb);
-        let shadow_rgba = [
-            shadow_rgb[0],
-            shadow_rgb[1],
-            shadow_rgb[2],
-            (0.46 * bright_boost).clamp(0.0, 0.52),
-        ];
-        StagePolarity {
-            lyrics_light_t: lyrics_t,
-            lyrics_ink_rgb: ink,
-            lyrics_shadow_rgba: shadow_rgba,
-            lyrics_bright_boost: bright_boost,
-            bottom_light_t: bottom_t,
-            bottom_scrim_need: scrim_need,
-            top_right_light_t: top_right_t,
-        }
-    }
-
-    pub fn snap(
-        &mut self,
-        extended_gate: f32,
-        center_t: f32,
-        metrics: Option<&ExtensionMetrics>,
-    ) {
-        self.lyrics_is_light = false;
-        self.bottom_is_light = false;
-        self.top_right_is_light = false;
-        self.current = self.evaluate_targets(extended_gate, center_t, metrics);
-        self.animating = false;
-    }
-
-    pub fn step(
-        &mut self,
-        dt_ms: f64,
-        is_motion: bool,
-        extended_gate: f32,
-        center_t: f32,
-        metrics: Option<&ExtensionMetrics>,
-    ) -> StagePolarity {
-        let target = self.evaluate_targets(extended_gate, center_t, metrics);
-        let tau = if is_motion { 600.0 } else { 260.0 };
-        let ease = (1.0 - (-dt_ms.clamp(0.0, 200.0) / tau).exp()).clamp(0.01, 0.45) as f32;
-        let mut moving = false;
-        let mut approach = |cur: &mut f32, tgt: f32| {
-            let next = *cur + (tgt - *cur) * ease;
-            if (next - tgt).abs() < 0.002 {
-                *cur = tgt;
-            } else {
-                *cur = next;
-                moving = true;
-            }
-        };
-        approach(&mut self.current.lyrics_light_t, target.lyrics_light_t);
-        for c in 0..3 {
-            approach(&mut self.current.lyrics_ink_rgb[c], target.lyrics_ink_rgb[c]);
-        }
-        for c in 0..4 {
-            approach(
-                &mut self.current.lyrics_shadow_rgba[c],
-                target.lyrics_shadow_rgba[c],
-            );
-        }
-        approach(
-            &mut self.current.lyrics_bright_boost,
-            target.lyrics_bright_boost,
-        );
-        approach(&mut self.current.bottom_light_t, target.bottom_light_t);
-        approach(&mut self.current.bottom_scrim_need, target.bottom_scrim_need);
-        approach(&mut self.current.top_right_light_t, target.top_right_light_t);
-        self.animating = moving;
-        self.current
-    }
-}
-
-/// Derives a deeply harmonized ambient shadow color from the right-stage background
-/// color (e.g. deep olive on neon lime green, deep cerulean on sunlit sky, charcoal on
-/// achromatic grey), capped strictly at sRGB luma `<= 0.11`.
-fn harmonize_shadow_rgb(bg_srgb: [f32; 3]) -> [f32; 3] {
-    let max_c = bg_srgb[0].max(bg_srgb[1]).max(bg_srgb[2]).max(1e-4);
-    let min_c = bg_srgb[0].min(bg_srgb[1]).min(bg_srgb[2]);
-    let chroma = (max_c - min_c).clamp(0.0, 1.0);
-    let norm = [bg_srgb[0] / max_c, bg_srgb[1] / max_c, bg_srgb[2] / max_c];
-    let tint_w = (chroma * 1.45).clamp(0.0, 0.72);
-    let base = [0.050f32, 0.056, 0.068];
-    let out = [
-        base[0] * (1.0 - tint_w) + norm[0] * 0.14 * tint_w,
-        base[1] * (1.0 - tint_w) + norm[1] * 0.14 * tint_w,
-        base[2] * (1.0 - tint_w) + norm[2] * 0.14 * tint_w,
-    ];
-    let l = 0.2126 * out[0] + 0.7152 * out[1] + 0.0722 * out[2];
-    if l > 0.11 {
-        let s = 0.11 / l;
-        [out[0] * s, out[1] * s, out[2] * s]
-    } else {
         out
     }
 }
@@ -387,10 +159,12 @@ pub struct VideoColorSync {
     right_luma_srgb: f32,
     right_ambient_rgb: [f32; 3],
     top_right_luma_srgb: f32,
-    bottom_left_luma_srgb: f32,
-    bottom_left_contrast: f32,
-    bottom_center_luma_srgb: f32,
-    bottom_center_contrast: f32,
+    bottom_field_luma_srgb: f32,
+    bottom_field_ambient_rgb: [f32; 3],
+    white_paper_conf: f32,
+    portrait_white_paper_conf: f32,
+    morandi_rgb: [f32; 3],
+    morandi_seeded: bool,
 }
 
 impl VideoColorSync {
@@ -412,10 +186,21 @@ impl VideoColorSync {
         self.right_luma_srgb = 0.25;
         self.right_ambient_rgb = [0.25, 0.25, 0.25];
         self.top_right_luma_srgb = 0.25;
-        self.bottom_left_luma_srgb = 0.25;
-        self.bottom_left_contrast = 0.0;
-        self.bottom_center_luma_srgb = 0.25;
-        self.bottom_center_contrast = 0.0;
+        self.bottom_field_luma_srgb = 0.25;
+        self.bottom_field_ambient_rgb = [0.25, 0.25, 0.25];
+        self.white_paper_conf = 0.0;
+        self.portrait_white_paper_conf = 0.0;
+        self.morandi_rgb = [0.320, 0.322, 0.334];
+        self.morandi_seeded = false;
+    }
+
+    /// Seeds initial Morandi gallery state from the same track's static cover so
+    /// Static -> Motion upgrades glide seamlessly with zero white-flash pop.
+    pub fn seed_morandi(&mut self, white_conf: f32, portrait_white_conf: f32, morandi_rgb: [f32; 3]) {
+        self.white_paper_conf = white_conf.clamp(0.0, 1.0);
+        self.portrait_white_paper_conf = portrait_white_conf.clamp(0.0, 1.0);
+        self.morandi_rgb = morandi_rgb;
+        self.morandi_seeded = true;
     }
 
     pub fn is_synced(&self) -> bool {
@@ -443,24 +228,25 @@ impl VideoColorSync {
         self.spill_strength
     }
 
-    /// Lightweight macro stage metrics derived from the live 64×64 video sample
-    /// solely for smooth UI chrome & lyric-halo polarity (never drives GPU seams).
+    /// Lightweight macro stage metrics derived from the live 64×64 video sample,
+    /// including smoothed white-paper Morandi detection for motion covers.
     pub fn motion_stage_metrics(&self) -> ExtensionMetrics {
+        let white_c = self.white_paper_conf.clamp(0.0, 1.0);
+        let port_white_c = self.portrait_white_paper_conf.clamp(0.0, 1.0);
         ExtensionMetrics {
             edge_inset_x: 0.015,
             right_luma_srgb: self.right_luma_srgb,
             right_ambient_rgb: self.right_ambient_rgb,
-            right_ink_rgb: [0.08, 0.085, 0.10],
             top_right_luma_srgb: self.top_right_luma_srgb,
-            bottom_left_luma_srgb: self.bottom_left_luma_srgb,
-            bottom_left_contrast: self.bottom_left_contrast,
-            bottom_center_luma_srgb: self.bottom_center_luma_srgb,
-            bottom_center_contrast: self.bottom_center_contrast,
+            portrait_top_right_luma_srgb: self.top_right_luma_srgb,
+            bottom_field_luma_srgb: self.bottom_field_luma_srgb,
+            bottom_field_ambient_rgb: self.bottom_field_ambient_rgb,
             grain_strength: 0.0,
             drift_allowance: 0.0,
-            white_paper_conf: 0.0,
-            morandi_rgb: [0.43, 0.44, 0.47],
-            uniform_seam_fw: 0.115,
+            uniform_seam_fw: (0.115 + 0.080 * white_c).clamp(0.085, 0.215),
+            white_paper_conf: white_c,
+            portrait_white_paper_conf: port_white_c,
+            morandi_rgb: self.morandi_rgb,
         }
     }
 
@@ -478,8 +264,10 @@ impl VideoColorSync {
             extract_right_edge_spill(&frame.pixels, frame.width, frame.height, avg_luma);
         self.spill_rgb = spill_rgb;
         self.spill_strength = spill_strength;
-        let (r_luma, r_rgb, tr_luma, bl_luma, bl_con, bc_luma, bc_con) =
+        let (r_luma, r_rgb, tr_luma, bf_luma, bf_rgb) =
             sample_motion_stage_stats(&frame.pixels, frame.width, frame.height);
+        let (w_conf, pw_conf, m_rgb) =
+            super::extension::analyze_morandi_from_rgba(&frame.pixels, frame.width, frame.height);
 
         if !self.synced_for_motion {
             self.avg_luma = avg_luma;
@@ -487,10 +275,22 @@ impl VideoColorSync {
             self.right_luma_srgb = r_luma;
             self.right_ambient_rgb = r_rgb;
             self.top_right_luma_srgb = tr_luma;
-            self.bottom_left_luma_srgb = bl_luma;
-            self.bottom_left_contrast = bl_con;
-            self.bottom_center_luma_srgb = bc_luma;
-            self.bottom_center_contrast = bc_con;
+            self.bottom_field_luma_srgb = bf_luma;
+            self.bottom_field_ambient_rgb = bf_rgb;
+            if !self.morandi_seeded {
+                self.white_paper_conf = w_conf;
+                self.portrait_white_paper_conf = pw_conf;
+                self.morandi_rgb = m_rgb;
+            } else {
+                self.white_paper_conf += (w_conf - self.white_paper_conf) * 0.25;
+                self.portrait_white_paper_conf +=
+                    (pw_conf - self.portrait_white_paper_conf) * 0.25;
+                if pw_conf > 0.05 {
+                    for c in 0..3 {
+                        self.morandi_rgb[c] += (m_rgb[c] - self.morandi_rgb[c]) * 0.25;
+                    }
+                }
+            }
             self.first_frame_attempts += 1;
             if avg_luma < 0.045 && self.first_frame_attempts < 4 {
                 return None;
@@ -509,14 +309,20 @@ impl VideoColorSync {
         self.bottom_luma += (bottom_luma - self.bottom_luma) * 0.10;
         let m_ease = 0.16f32;
         self.right_luma_srgb += (r_luma - self.right_luma_srgb) * m_ease;
+        self.top_right_luma_srgb += (tr_luma - self.top_right_luma_srgb) * m_ease;
+        self.bottom_field_luma_srgb += (bf_luma - self.bottom_field_luma_srgb) * m_ease;
+        self.white_paper_conf += (w_conf - self.white_paper_conf) * 0.12;
+        self.portrait_white_paper_conf += (pw_conf - self.portrait_white_paper_conf) * 0.12;
+        if pw_conf > 0.05 {
+            for c in 0..3 {
+                self.morandi_rgb[c] += (m_rgb[c] - self.morandi_rgb[c]) * 0.12;
+            }
+        }
         for c in 0..3 {
             self.right_ambient_rgb[c] += (r_rgb[c] - self.right_ambient_rgb[c]) * m_ease;
+            self.bottom_field_ambient_rgb[c] +=
+                (bf_rgb[c] - self.bottom_field_ambient_rgb[c]) * m_ease;
         }
-        self.top_right_luma_srgb += (tr_luma - self.top_right_luma_srgb) * m_ease;
-        self.bottom_left_luma_srgb += (bl_luma - self.bottom_left_luma_srgb) * m_ease;
-        self.bottom_left_contrast += (bl_con - self.bottom_left_contrast) * m_ease;
-        self.bottom_center_luma_srgb += (bc_luma - self.bottom_center_luma_srgb) * m_ease;
-        self.bottom_center_contrast += (bc_con - self.bottom_center_contrast) * m_ease;
 
         let rgb_len = (frame.pixels.len() / 4) * 3;
         if self.ema_pixels.len() != rgb_len {
@@ -738,19 +544,18 @@ fn sample_motion_stage_stats(
     pixels: &[u8],
     width: u32,
     height: u32,
-) -> (f32, [f32; 3], f32, f32, f32, f32, f32) {
+) -> (f32, [f32; 3], f32, f32, [f32; 3]) {
     let w = width.max(1) as usize;
     let h = height.max(1) as usize;
     if pixels.len() < w * h * 4 {
-        return (0.25, [0.25; 3], 0.25, 0.25, 0.0, 0.25, 0.0);
+        return (0.25, [0.25; 3], 0.25, 0.25, [0.25; 3]);
     }
-    let region = |x0_f: f32, x1_f: f32, y0_f: f32, y1_f: f32| -> (f32, [f32; 3], f32) {
+    let region = |x0_f: f32, x1_f: f32, y0_f: f32, y1_f: f32| -> (f32, [f32; 3]) {
         let x0 = ((x0_f * w as f32).floor() as usize).min(w - 1);
         let x1 = ((x1_f * w as f32).ceil() as usize).max(x0 + 1).min(w);
         let y0 = ((y0_f * h as f32).floor() as usize).min(h - 1);
         let y1 = ((y1_f * h as f32).ceil() as usize).max(y0 + 1).min(h);
         let mut sum_l = 0.0f32;
-        let mut sum_sq = 0.0f32;
         let mut sum_rgb = [0.0f32; 3];
         let mut cnt = 0.0f32;
         for y in y0..y1 {
@@ -762,7 +567,6 @@ fn sample_motion_stage_stats(
                 let b = pixels[off + 2] as f32 / 255.0;
                 let l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
                 sum_l += l;
-                sum_sq += l * l;
                 sum_rgb[0] += r;
                 sum_rgb[1] += g;
                 sum_rgb[2] += b;
@@ -770,23 +574,19 @@ fn sample_motion_stage_stats(
             }
         }
         let inv = 1.0 / cnt.max(1.0);
-        let mean_l = (sum_l * inv).clamp(0.0, 1.0);
-        let std_l = (sum_sq * inv - mean_l * mean_l).max(0.0).sqrt();
         (
-            mean_l,
+            (sum_l * inv).clamp(0.0, 1.0),
             [
                 (sum_rgb[0] * inv).clamp(0.0, 1.0),
                 (sum_rgb[1] * inv).clamp(0.0, 1.0),
                 (sum_rgb[2] * inv).clamp(0.0, 1.0),
             ],
-            (std_l * 2.2).clamp(0.0, 1.0),
         )
     };
-    let (r_luma, r_rgb, _) = region(0.84, 0.98, 0.14, 0.86);
-    let (tr_luma, _, _) = region(0.82, 0.98, 0.02, 0.18);
-    let (bl_luma, _, bl_con) = region(0.05, 0.42, 0.82, 0.96);
-    let (bc_luma, _, bc_con) = region(0.25, 0.75, 0.82, 0.96);
-    (r_luma, r_rgb, tr_luma, bl_luma, bl_con, bc_luma, bc_con)
+    let (r_luma, r_rgb) = region(0.84, 0.98, 0.14, 0.86);
+    let (tr_luma, _) = region(0.70, 0.98, 0.02, 0.18);
+    let (bc_luma, bc_rgb) = region(0.14, 0.86, 0.84, 0.98);
+    (r_luma, r_rgb, tr_luma, bc_luma, bc_rgb)
 }
 
 fn smoothstep_f32(edge0: f32, edge1: f32, x: f32) -> f32 {
@@ -842,104 +642,29 @@ mod tests {
     }
 
     #[test]
-    fn stage_polarity_hysteresis_and_bright_ambient_shadow_halo() {
-        let mut sm = StagePolaritySmoother::default();
-        let make_m = |luma: f32, amb: [f32; 3]| ExtensionMetrics {
-            right_luma_srgb: luma,
-            right_ambient_rgb: amb,
-            right_ink_rgb: [0.10, 0.10, 0.12],
-            top_right_luma_srgb: luma,
-            bottom_left_luma_srgb: luma,
-            bottom_left_contrast: 0.04,
-            bottom_center_luma_srgb: luma,
-            bottom_center_contrast: 0.04,
-            ..ExtensionMetrics::default()
-        };
-        // Brat neon green (L ≈ 0.69) and bright sky (L ≈ 0.65) MUST keep pure white lyrics
-        // while enabling soft harmonized ambient shadow halo + bright boost!
-        let brat = make_m(0.69, [0.54, 0.81, 0.0]);
-        for _ in 0..60 {
-            sm.step(50.0, false, 1.0, 0.0, Some(&brat));
+    fn video_color_sync_detects_white_paper_motion_morandi() {
+        let w = 64u32;
+        let h = 64u32;
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let off = ((y * w + x) * 4) as usize;
+                let c = if (20..44).contains(&x) && (20..44).contains(&y) {
+                    [155, 65, 58, 255]
+                } else {
+                    [248, 247, 245, 255]
+                };
+                px[off..off + 4].copy_from_slice(&c);
+            }
         }
-        let p_brat = sm.current().quantized();
-        assert_eq!(p_brat.lyrics_light_t, 0.0);
-        assert_eq!(p_brat.lyrics_ink_rgb, [1.0, 1.0, 1.0]);
-        assert!(p_brat.lyrics_bright_boost > 0.90, "brat boost missed: {p_brat:?}");
-        assert!(p_brat.lyrics_shadow_rgba[3] > 0.35, "brat shadow halo missed: {p_brat:?}");
-        assert!(
-            p_brat.lyrics_shadow_rgba[1] > p_brat.lyrics_shadow_rgba[2],
-            "brat shadow not harmonized toward green: {:?}",
-            p_brat.lyrics_shadow_rgba
-        );
-        assert_eq!(p_brat.top_right_light_t, 1.0, "top-right chrome icons should flip on brat");
-
-        // Oscillating inside [0.78, 0.86] hysteresis band must never flip lyrics to dark ink.
-        for i in 0..40 {
-            let l = if i % 2 == 0 { 0.78 } else { 0.85 };
-            let p = sm.step(50.0, false, 1.0, 0.0, Some(&make_m(l, [l, l, l])));
-            assert!(p.lyrics_light_t < 0.01, "false flip inside hysteresis: {p:?}");
-        }
-        // Extreme white fallback (> 0.86) flips smoothly to dark ink and clears white halo.
-        let bright = make_m(0.92, [0.92, 0.92, 0.92]);
-        for _ in 0..60 {
-            sm.step(50.0, false, 1.0, 0.0, Some(&bright));
-        }
-        let p_bright = sm.current().quantized();
-        assert_eq!(p_bright.lyrics_light_t, 1.0);
-        assert!(p_bright.lyrics_shadow_rgba[3] < 0.02);
-        let ink_luma = 0.2126 * p_bright.lyrics_ink_rgb[0]
-            + 0.7152 * p_bright.lyrics_ink_rgb[1]
-            + 0.0722 * p_bright.lyrics_ink_rgb[2];
-        assert!(ink_luma <= 0.14, "dark ink too bright: {ink_luma}");
-
-        // Switching to Classic / Fusion (`extended_gate = 0.0`) relaxes back to pure white, zero shadow.
-        for _ in 0..60 {
-            sm.step(50.0, false, 0.0, 0.0, Some(&bright));
-        }
-        let p_off = sm.current().quantized();
-        assert_eq!(p_off.lyrics_light_t, 0.0);
-        assert_eq!(p_off.lyrics_ink_rgb, [1.0, 1.0, 1.0]);
-        assert_eq!(p_off.lyrics_shadow_rgba[3], 0.0);
-    }
-
-    #[test]
-    fn stage_polarity_quantized_settles_to_exact_steady_state() {
-        let mut sm = StagePolaritySmoother::default();
-        let bright = ExtensionMetrics {
-            right_luma_srgb: 0.92,
-            right_ink_rgb: [0.11, 0.10, 0.12],
-            top_right_luma_srgb: 0.90,
-            bottom_left_luma_srgb: 0.90,
-            ..ExtensionMetrics::default()
-        };
-        sm.step(16.0, false, 1.0, 0.0, Some(&bright));
-        assert!(sm.is_animating(), "should be animating right after polarity change");
-        for _ in 0..160 {
-            sm.step(16.0, false, 1.0, 0.0, Some(&bright));
-        }
-        assert!(!sm.is_animating(), "failed to settle to steady state: {:?}", sm.current());
-        assert_eq!(sm.current().quantized().lyrics_light_t, 1.0);
-    }
-
-    #[test]
-    fn stage_polarity_bottom_scrim_and_center_mode_routing() {
-        let mut sm = StagePolaritySmoother::default();
-        let clean_white = ExtensionMetrics {
-            bottom_left_luma_srgb: 0.94,
-            bottom_left_contrast: 0.04,
-            bottom_center_luma_srgb: 0.12,
-            bottom_center_contrast: 0.34,
-            ..ExtensionMetrics::default()
-        };
-        sm.snap(1.0, 0.0, Some(&clean_white));
-        let p_side = sm.current();
-        assert_eq!(p_side.bottom_light_t, 1.0);
-        assert_eq!(p_side.bottom_scrim_need, 0.0);
-
-        sm.snap(1.0, 1.0, Some(&clean_white));
-        let p_center = sm.current();
-        assert_eq!(p_center.bottom_light_t, 0.0);
-        assert!(p_center.bottom_scrim_need > 0.70, "busy bottom_center should request scrim: {}", p_center.bottom_scrim_need);
+        let frame = RgbaImage::new(w, h, px);
+        let mut sync = VideoColorSync::default();
+        sync.ingest_frame(0.0, &frame, 0.85, 0.90);
+        let m = sync.motion_stage_metrics();
+        assert!(m.white_paper_conf > 0.85, "motion white_paper_conf={}", m.white_paper_conf);
+        assert!(m.portrait_white_paper_conf > 0.85);
+        let l = 0.2126 * m.morandi_rgb[0] + 0.7152 * m.morandi_rgb[1] + 0.0722 * m.morandi_rgb[2];
+        assert!((0.24..=0.34).contains(&l), "morandi luma out of deep gallery range: {l}");
     }
 
     #[cfg(target_os = "windows")]
@@ -955,11 +680,11 @@ mod tests {
             (c"ps_poster_blend", c"ps_4_1"),
             (c"ps_copy", c"ps_4_1"),
             (c"ps_ext_prep", c"ps_4_1"),
-            (c"ps_v_glass_prep", c"ps_4_1"),
             (c"ps_ext_blur_h", c"ps_4_1"),
             (c"ps_ext_blur_v", c"ps_4_1"),
             (c"ps_ext_amb_prep", c"ps_4_1"),
             (c"ps_ext_field_gpu", c"ps_4_1"),
+            (c"ps_ext_field_gpu_v", c"ps_4_1"),
             (c"ps_ext_temporal", c"ps_4_1"),
             (c"ps_ext_left_edge", c"ps_4_1"),
         ] {

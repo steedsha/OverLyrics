@@ -16,11 +16,6 @@ impl PlayerView {
             .set_position(if want_fusion { 1.0 } else { 0.0 });
         self.fusion_mix_spring
             .set_target_position(if want_fusion { 1.0 } else { 0.0 });
-        let want_ext = self.display.uses_extended_glass() && has_cover;
-        self.extended_mix_spring
-            .set_position(if want_ext { 1.0 } else { 0.0 });
-        self.extended_mix_spring
-            .set_target_position(if want_ext { 1.0 } else { 0.0 });
         let want_cov = if self.display.show_cover { 1.0 } else { 0.0 };
         self.cover_vis_spring.set_position(want_cov);
         self.cover_vis_spring.set_target_position(want_cov);
@@ -62,11 +57,6 @@ impl PlayerView {
             .set_position(if want_fusion { 1.0 } else { 0.0 });
         self.fusion_mix_spring
             .set_target_position(if want_fusion { 1.0 } else { 0.0 });
-        let want_ext = self.display.uses_extended_glass();
-        self.extended_mix_spring
-            .set_position(if want_ext { 1.0 } else { 0.0 });
-        self.extended_mix_spring
-            .set_target_position(if want_ext { 1.0 } else { 0.0 });
         self.cover_scale_spring.set_position(1.0);
         self.cover_scale_spring.set_target_position(1.0);
         self.sync_desktop_bridge();
@@ -98,8 +88,6 @@ impl PlayerView {
         self.play_morph.set_target_position(0.0);
         self.fusion_mix_spring.set_position(0.0);
         self.fusion_mix_spring.set_target_position(0.0);
-        self.extended_mix_spring.set_position(0.0);
-        self.extended_mix_spring.set_target_position(0.0);
         self.cover_scale_spring.set_position(0.74);
         self.cover_scale_spring.set_target_position(0.74);
         self.sync_profile_display();

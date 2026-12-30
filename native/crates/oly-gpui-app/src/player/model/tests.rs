@@ -121,31 +121,22 @@ mod tests {
         let cfg = serde_json::json!({
             "display": {
                 "coverLayout": "fusion",
-                "fusionStyle": "extended",
                 "windowBackground": "immersion",
                 "showCover": true
             }
         });
         let d = Display::from_config(&cfg);
-        assert_eq!(d.fusion_style, FusionStyle::Extended);
         assert!(d.uses_fusion());
-        assert!(d.uses_extended_glass());
-        // Turning off fusion cover (classic) disables extended glass while keeping fusionStyle preference.
         let classic = Display::from_config(&serde_json::json!({
-            "display": { "coverLayout": "classic", "fusionStyle": "extended" }
+            "display": { "coverLayout": "classic" }
         }));
-        assert_eq!(classic.fusion_style, FusionStyle::Extended);
-        assert!(!classic.uses_extended_glass());
-        let fusion_only = Display::from_config(&serde_json::json!({
-            "display": { "coverLayout": "fusion", "fusionStyle": "fusion" }
-        }));
-        assert!(!fusion_only.uses_extended_glass());
-        let legacy_override = Display::from_config(&serde_json::json!({
+        assert!(!classic.uses_fusion());
+        // Legacy "extended" coverLayout value still maps cleanly to the unified extended fusion pipeline.
+        let legacy_extended = Display::from_config(&serde_json::json!({
             "display": { "coverLayout": "extended", "fusionStyle": "fusion" }
         }));
-        assert_eq!(legacy_override.fusion_style, FusionStyle::Fusion);
-        assert!(!legacy_override.uses_extended_glass());
-        assert!(Display::default().uses_extended_glass());
+        assert!(legacy_extended.uses_fusion());
+        assert!(Display::default().uses_fusion());
     }
 
     #[test]
