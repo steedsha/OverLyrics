@@ -482,11 +482,10 @@ impl FusionCompositor {
         mut params: PosterBlendParams,
     ) -> Result<()> {
         let is_vertical = params.layout[0] < 0.0;
-        let run_optical_ext = true;
         // Reset temporal history cleanly if orientation changed between landscape & portrait.
         let hist_same_orient = self.ext_gpu_hist_valid.get()
             && self.ext_gpu_hist_vertical.get() == is_vertical;
-        let use_temporal = run_optical_ext && hist_same_orient && params.ext_gpu[2].abs() < 0.999;
+        let use_temporal = hist_same_orient && params.ext_gpu[2].abs() < 0.999;
         if !use_temporal {
             params.ext_gpu[2] = 1.0;
         }
@@ -516,8 +515,7 @@ impl FusionCompositor {
             ctx.PSSetConstantBuffers(1, Some(&[Some(self.params_cb.clone())]));
             ctx.PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
 
-            if run_optical_ext {
-                let mk_vp = |vw: u32, vh: u32| D3D11_VIEWPORT {
+            let mk_vp = |vw: u32, vh: u32| D3D11_VIEWPORT {
                     TopLeftX: 0.0,
                     TopLeftY: 0.0,
                     Width: vw as f32,
@@ -544,6 +542,21 @@ impl FusionCompositor {
                 };
                 let amb_vp = mk_vp(EXT_AMB_DIM, EXT_AMB_DIM);
                 let field_vp = mk_vp(EXT_FIELD_W as u32, EXT_FIELD_H as u32);
+                let blur_hv = |a_rtv: &ID3D11RenderTargetView,
+                               a_srv: &ID3D11ShaderResourceView,
+                               b_rtv: &ID3D11RenderTargetView,
+                               b_srv: &ID3D11ShaderResourceView| {
+                    ctx.OMSetRenderTargets(Some(&[Some(b_rtv.clone())]), None);
+                    ctx.PSSetShader(&self.ps_ext_blur_h, None);
+                    ctx.PSSetShaderResources(0, Some(&[Some(a_srv.clone())]));
+                    ctx.Draw(4, 0);
+                    ctx.PSSetShaderResources(0, Some(&[None]));
+                    ctx.OMSetRenderTargets(Some(&[Some(a_rtv.clone())]), None);
+                    ctx.PSSetShader(&self.ps_ext_blur_v, None);
+                    ctx.PSSetShaderResources(0, Some(&[Some(b_srv.clone())]));
+                    ctx.Draw(4, 0);
+                    ctx.PSSetShaderResources(0, Some(&[None]));
+                };
 
                 // Pass 1-3: pixel-aligned medium optical bokeh for Stage 1 lens DoF -> mid_a
                 ctx.RSSetViewports(Some(&[mid_vp]));
@@ -555,16 +568,7 @@ impl FusionCompositor {
                 );
                 ctx.Draw(4, 0);
                 ctx.PSSetShaderResources(0, Some(&[None, None, None]));
-                ctx.OMSetRenderTargets(Some(&[Some(mid_b_rtv.clone())]), None);
-                ctx.PSSetShader(&self.ps_ext_blur_h, None);
-                ctx.PSSetShaderResources(0, Some(&[Some(mid_a_srv.clone())]));
-                ctx.Draw(4, 0);
-                ctx.PSSetShaderResources(0, Some(&[None]));
-                ctx.OMSetRenderTargets(Some(&[Some(mid_a_rtv.clone())]), None);
-                ctx.PSSetShader(&self.ps_ext_blur_v, None);
-                ctx.PSSetShaderResources(0, Some(&[Some(mid_b_srv.clone())]));
-                ctx.Draw(4, 0);
-                ctx.PSSetShaderResources(0, Some(&[None]));
+                blur_hv(mid_a_rtv, mid_a_srv, mid_b_rtv, mid_b_srv);
 
                 // Pass 4-6 (24x24, linear): zero-latency low-frequency cover ambient -> ext_amb_a
                 ctx.RSSetViewports(Some(&[amb_vp]));
@@ -576,16 +580,12 @@ impl FusionCompositor {
                 );
                 ctx.Draw(4, 0);
                 ctx.PSSetShaderResources(0, Some(&[None, None, None]));
-                ctx.OMSetRenderTargets(Some(&[Some(self.ext_amb_b_rtv.clone())]), None);
-                ctx.PSSetShader(&self.ps_ext_blur_h, None);
-                ctx.PSSetShaderResources(0, Some(&[Some(self.ext_amb_a_srv.clone())]));
-                ctx.Draw(4, 0);
-                ctx.PSSetShaderResources(0, Some(&[None]));
-                ctx.OMSetRenderTargets(Some(&[Some(self.ext_amb_a_rtv.clone())]), None);
-                ctx.PSSetShader(&self.ps_ext_blur_v, None);
-                ctx.PSSetShaderResources(0, Some(&[Some(self.ext_amb_b_srv.clone())]));
-                ctx.Draw(4, 0);
-                ctx.PSSetShaderResources(0, Some(&[None]));
+                blur_hv(
+                    &self.ext_amb_a_rtv,
+                    &self.ext_amb_a_srv,
+                    &self.ext_amb_b_rtv,
+                    &self.ext_amb_b_srv,
+                );
 
                 // Pass 7 (64x64, linear): pure GPU zero-latency 2D optical field -> ext_gpu_a
                 ctx.RSSetViewports(Some(&[field_vp]));
@@ -613,16 +613,12 @@ impl FusionCompositor {
                 ctx.PSSetShaderResources(0, Some(&[None, None, None, None, None, None]));
 
                 // Pass 8-9 (64x64, linear): silky C-inf optical blur H -> V -> ext_gpu_a
-                ctx.OMSetRenderTargets(Some(&[Some(self.ext_gpu_b_rtv.clone())]), None);
-                ctx.PSSetShader(&self.ps_ext_blur_h, None);
-                ctx.PSSetShaderResources(0, Some(&[Some(self.ext_gpu_a_srv.clone())]));
-                ctx.Draw(4, 0);
-                ctx.PSSetShaderResources(0, Some(&[None]));
-                ctx.OMSetRenderTargets(Some(&[Some(self.ext_gpu_a_rtv.clone())]), None);
-                ctx.PSSetShader(&self.ps_ext_blur_v, None);
-                ctx.PSSetShaderResources(0, Some(&[Some(self.ext_gpu_b_srv.clone())]));
-                ctx.Draw(4, 0);
-                ctx.PSSetShaderResources(0, Some(&[None]));
+                blur_hv(
+                    &self.ext_gpu_a_rtv,
+                    &self.ext_gpu_a_srv,
+                    &self.ext_gpu_b_rtv,
+                    &self.ext_gpu_b_srv,
+                );
 
                 // Pass 10 (64x64, linear): adaptive beat-locked GPU temporal smoothing -> ext_gpu_b + hist
                 if use_temporal {
@@ -658,7 +654,6 @@ impl FusionCompositor {
                     ctx.Draw(4, 0);
                     ctx.PSSetShaderResources(0, Some(&[None, None, None]));
                 }
-            }
 
             let ext_deep_srv = if final_gpu_field_is_b {
                 &self.ext_gpu_b_srv

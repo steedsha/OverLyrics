@@ -84,15 +84,6 @@ fn decompress_gz_static(raw: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-fn fnv1a64(bytes: &[u8]) -> u64 {
-    let mut h = 0xcbf2_9ce4_8422_2325u64;
-    for &b in bytes {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    h
-}
-
 fn font_cache_dir() -> Option<PathBuf> {
     Some(oly_core::paths::AppPaths::global().fonts_cache_dir())
 }
@@ -101,7 +92,7 @@ fn font_cache_dir() -> Option<PathBuf> {
 /// can memory-map the file instead of copying megabytes into private heap commit.
 fn materialize_embedded_font(cache_dir: &Path, stem: &str, ext: &str, gz: &[u8]) -> Option<PathBuf> {
     std::fs::create_dir_all(cache_dir).ok()?;
-    let target_name = format!("{stem}-{:016x}.{ext}", fnv1a64(gz));
+    let target_name = format!("{stem}-{:016x}.{ext}", super::translation::fnv1a64(&[gz]));
     let target = cache_dir.join(&target_name);
     if std::fs::metadata(&target).is_ok_and(|m| m.len() > 0) {
         return Some(target);
@@ -172,43 +163,14 @@ fn collect_paths() -> Vec<PathBuf> {
 /// Read every `.ttf`/`.otf`/`.ttf.gz`/`.otf.gz` the search finds. Duplicate file names keep the
 /// first hit, so an installed bundle is never mixed with the dev tree.
 pub fn collect() -> Vec<Face> {
-    let mut faces: Vec<Face> = Vec::new();
-    let mut seen = BTreeSet::new();
-    for dir in search_dirs() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Some(name) = path.file_name().and_then(|n| n.to_str()).map(str::to_string)
-            else {
-                continue;
-            };
-            let lower = name.to_ascii_lowercase();
-            let is_font = lower.ends_with(".ttf")
-                || lower.ends_with(".otf")
-                || lower.ends_with(".ttf.gz")
-                || lower.ends_with(".otf.gz");
-            if !is_font {
-                continue;
-            }
-            let dedup_key = lower.strip_suffix(".gz").unwrap_or(&lower).to_string();
-            if !seen.insert(dedup_key) {
-                continue;
-            }
-            if lower.starts_with("pretendardvariable.") && seen.contains("pretendard.ttf")
-                || lower.starts_with("pretendard.") && seen.contains("pretendardvariable.ttf")
-            {
-                continue;
-            }
-            if let Ok(raw) = std::fs::read(&path) {
-                if let Some(bytes) = decode_font_bytes(&path, raw) {
-                    faces.push(Face { path, bytes });
-                }
-            }
-        }
-    }
-    faces
+    collect_paths()
+        .into_iter()
+        .filter_map(|path| {
+            let raw = std::fs::read(&path).ok()?;
+            let bytes = decode_font_bytes(&path, raw)?;
+            Some(Face { path, bytes })
+        })
+        .collect()
 }
 
 static MAPPED_FONT_PATHS: OnceLock<Vec<PathBuf>> = OnceLock::new();

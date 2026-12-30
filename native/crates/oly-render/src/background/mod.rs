@@ -35,7 +35,7 @@ pub use colour::{
 };
 pub use extension::{
     EXT_FIELD_H, EXT_FIELD_W, ExtensionAnalysis, ExtensionMetrics, ExtensionWorkingGrid,
-    WORKING_GRID_DIM, analyze_extension, analyze_extension_from_grid, blend_extensions,
+    WORKING_GRID_DIM, analyze_extension, analyze_extension_from_grid,
     compute_visible_cut_x, quantize_cut_x,
 };
 pub use lifecycle::{

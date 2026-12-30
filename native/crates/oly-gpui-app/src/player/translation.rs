@@ -58,7 +58,7 @@ pub fn engine_tier(engine: Engine) -> &'static str {
     }
 }
 
-fn fnv1a64(parts: &[&[u8]]) -> u64 {
+pub(super) fn fnv1a64(parts: &[&[u8]]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for part in parts {
         for &b in *part {

@@ -61,7 +61,6 @@ impl Default for ExtensionMetrics {
 pub struct ExtensionAnalysis {
     pub cut_x: f32,
     pub field: Vec<[f32; 4]>,
-    pub left_edge_rgb: [[f32; 4]; EXT_FIELD_H],
     pub seam_lut: [[f32; 4]; EXT_FIELD_H],
     pub metrics: ExtensionMetrics,
 }
@@ -71,7 +70,6 @@ impl Default for ExtensionAnalysis {
         Self {
             cut_x: 1.0,
             field: vec![[0.0; 4]; EXT_FIELD_W * EXT_FIELD_H],
-            left_edge_rgb: [[0.0; 4]; EXT_FIELD_H],
             seam_lut: [[0.0, 0.026, 0.0, 0.0]; EXT_FIELD_H],
             metrics: ExtensionMetrics::default(),
         }
@@ -836,9 +834,7 @@ pub fn analyze_extension_from_grid(grid: &ExtensionWorkingGrid, cut_x: f32) -> E
         analyze_perimeter_backdrop(&srgb, &grad, &sticker, w, h, left_col, col_edge);
     let dom_perim_lin = srgb_to_linear_rgb(dom_perim_srgb);
 
-    // 2. Extract symmetric left-edge profile + cleanliness (for both Centered wings
-    //    and left-right background continuity checks).
-    let mut left_edge_rgb = [[0.0f32; 4]; EXT_FIELD_H];
+    // 2. Extract symmetric left-edge profile + cleanliness (for left-right background continuity checks).
     let mut left_edge_srgb = [[0.0f32; 3]; EXT_FIELD_H];
     let mut left_clutter = [0.0f32; EXT_FIELD_H];
     for r in 0..EXT_FIELD_H {
@@ -872,7 +868,6 @@ pub fn analyze_extension_from_grid(grid: &ExtensionWorkingGrid, cut_x: f32) -> E
         } else {
             grid.linear_rgb[y0 * w + left_col]
         };
-        left_edge_rgb[r] = [rgb[0], rgb[1], rgb[2], 1.0];
         left_edge_srgb[r] = linear_to_srgb_rgb(rgb);
         left_clutter[r] = smoothstep(0.055, 0.24, g_sum / g_cnt.max(1.0));
     }
@@ -1346,7 +1341,6 @@ pub fn analyze_extension_from_grid(grid: &ExtensionWorkingGrid, cut_x: f32) -> E
                 (morandi_base_srgb[1] * v_scale).clamp(0.18, 0.44),
                 (morandi_base_srgb[2] * v_scale).clamp(0.18, 0.44),
             ];
-            let morandi_row_lin = srgb_to_linear_rgb(morandi_row_srgb);
             for u in 0..EXT_FIELD_W {
                 let ut = u as f32 / (EXT_FIELD_W - 1) as f32;
                 let dx = ut - 0.24;
@@ -1367,9 +1361,6 @@ pub fn analyze_extension_from_grid(grid: &ExtensionWorkingGrid, cut_x: f32) -> E
                 field_rgb[row_off + u] =
                     lerp_rgb(cur, m_lin, (white_paper_conf * ramp).clamp(0.0, 1.0));
             }
-            let cur_l = [left_edge_rgb[r][0], left_edge_rgb[r][1], left_edge_rgb[r][2]];
-            let blended = lerp_rgb(cur_l, morandi_row_lin, white_paper_conf);
-            left_edge_rgb[r] = [blended[0], blended[1], blended[2], 1.0];
         }
     }
 
@@ -1464,7 +1455,6 @@ pub fn analyze_extension_from_grid(grid: &ExtensionWorkingGrid, cut_x: f32) -> E
     ExtensionAnalysis {
         cut_x,
         field,
-        left_edge_rgb,
         seam_lut,
         metrics: ExtensionMetrics {
             edge_inset_x,
@@ -1692,65 +1682,6 @@ fn measure_field_richness(field_rgb: &[[f32; 3]]) -> ([f32; 3], f32, f32) {
 pub fn analyze_extension(img: &RgbaImage) -> ExtensionAnalysis {
     let grid = ExtensionWorkingGrid::from_rgba(img);
     analyze_extension_from_grid(&grid, 1.0)
-}
-
-pub fn blend_extensions(a: &ExtensionAnalysis, b: &ExtensionAnalysis, t: f32) -> ExtensionAnalysis {
-    let t = t.clamp(0.0, 1.0);
-    if t <= 0.0005 {
-        return a.clone();
-    }
-    if t >= 0.9995 {
-        return b.clone();
-    }
-    let mut field = vec![[0.0f32; 4]; EXT_FIELD_W * EXT_FIELD_H];
-    for (out, (pa, pb)) in field.iter_mut().zip(a.field.iter().zip(b.field.iter())) {
-        for ch in 0..4 {
-            out[ch] = pa[ch] + (pb[ch] - pa[ch]) * t;
-        }
-    }
-    let mut left_edge_rgb = [[0.0f32; 4]; EXT_FIELD_H];
-    let mut seam_lut = [[0.0f32; 4]; EXT_FIELD_H];
-    for r in 0..EXT_FIELD_H {
-        for ch in 0..4 {
-            left_edge_rgb[r][ch] =
-                a.left_edge_rgb[r][ch] + (b.left_edge_rgb[r][ch] - a.left_edge_rgb[r][ch]) * t;
-            seam_lut[r][ch] = a.seam_lut[r][ch] + (b.seam_lut[r][ch] - a.seam_lut[r][ch]) * t;
-        }
-    }
-    let ma = a.metrics;
-    let mb = b.metrics;
-    let lerp = |x: f32, y: f32| x + (y - x) * t;
-    ExtensionAnalysis {
-        cut_x: lerp(a.cut_x, b.cut_x),
-        field,
-        left_edge_rgb,
-        seam_lut,
-        metrics: ExtensionMetrics {
-            edge_inset_x: lerp(ma.edge_inset_x, mb.edge_inset_x),
-            right_luma_srgb: lerp(ma.right_luma_srgb, mb.right_luma_srgb),
-            right_ambient_rgb: lerp_rgb(ma.right_ambient_rgb, mb.right_ambient_rgb, t),
-            top_right_luma_srgb: lerp(ma.top_right_luma_srgb, mb.top_right_luma_srgb),
-            portrait_top_right_luma_srgb: lerp(
-                ma.portrait_top_right_luma_srgb,
-                mb.portrait_top_right_luma_srgb,
-            ),
-            bottom_field_luma_srgb: lerp(ma.bottom_field_luma_srgb, mb.bottom_field_luma_srgb),
-            bottom_field_ambient_rgb: lerp_rgb(
-                ma.bottom_field_ambient_rgb,
-                mb.bottom_field_ambient_rgb,
-                t,
-            ),
-            grain_strength: lerp(ma.grain_strength, mb.grain_strength),
-            drift_allowance: lerp(ma.drift_allowance, mb.drift_allowance),
-            uniform_seam_fw: lerp(ma.uniform_seam_fw, mb.uniform_seam_fw),
-            white_paper_conf: lerp(ma.white_paper_conf, mb.white_paper_conf),
-            portrait_white_paper_conf: lerp(
-                ma.portrait_white_paper_conf,
-                mb.portrait_white_paper_conf,
-            ),
-            morandi_rgb: lerp_rgb(ma.morandi_rgb, mb.morandi_rgb, t),
-        },
-    }
 }
 
 #[cfg(test)]

@@ -36,15 +36,11 @@ impl Render for WallpaperControlBar {
             }
         }
 
-        let _ = self.picker_open_flag.load(Ordering::Relaxed);
         if self.pending_picker_close {
             self.pending_picker_close = false;
-            self.pending_picker_resize = None;
             self.clear_picker_manual_search();
             self.picker_popover.hide(cx);
             self.picker_open_flag.store(false, Ordering::SeqCst);
-        } else if let Some(focus) = self.pending_picker_resize.take() {
-            self.resize_picker_side(focus, window, cx);
         }
 
         let now = self.started.elapsed().as_secs_f64() * 1000.0;

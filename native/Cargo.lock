@@ -3729,6 +3729,7 @@ dependencies = [
  "log",
  "oly-contracts",
  "oly-core",
+ "proptest",
  "serde_json",
  "sha2 0.10.9",
  "unicode-segmentation",
@@ -3742,6 +3743,7 @@ dependencies = [
  "anyhow",
  "gpui",
  "log",
+ "proptest",
  "raw-window-handle",
  "windows 0.62.2",
 ]

@@ -81,7 +81,6 @@ pub struct WallpaperControlBar {
     more_popover: ui_v2::ReusablePopover,
     picker_popover: ui_v2::ReusablePopover,
     last_picker_more_rect: Box4,
-    pending_picker_resize: Option<bool>,
     pending_picker_close: bool,
     picker_open_flag: Arc<AtomicBool>,
     idle_poll_pending: bool,
@@ -122,7 +121,6 @@ impl WallpaperControlBar {
             more_popover: ui_v2::ReusablePopover::default(),
             picker_popover: ui_v2::ReusablePopover::default(),
             last_picker_more_rect: Box4::default(),
-            pending_picker_resize: None,
             pending_picker_close: false,
             picker_open_flag: Arc::new(AtomicBool::new(false)),
             idle_poll_pending: false,
@@ -161,7 +159,6 @@ impl WallpaperControlBar {
     /// Destroys all pooled popover windows permanently (called when exiting Wallpaper Mode).
     pub(crate) fn close_popovers(&mut self, cx: &mut App) {
         self.picker_open_flag.store(false, Ordering::SeqCst);
-        self.pending_picker_resize = None;
         self.pending_picker_close = false;
         self.clear_picker_manual_search();
         self.volume_popover.destroy(cx);
@@ -172,7 +169,6 @@ impl WallpaperControlBar {
     /// Hides all pooled popovers (`SW_HIDE`) for instant reuse on next open.
     pub(super) fn hide_popovers(&mut self, cx: &mut App) {
         self.picker_open_flag.store(false, Ordering::SeqCst);
-        self.pending_picker_resize = None;
         self.pending_picker_close = false;
         self.clear_picker_manual_search();
         self.volume_popover.hide(cx);
@@ -182,7 +178,6 @@ impl WallpaperControlBar {
 
     pub(super) fn close_side_popovers(&mut self, cx: &mut App) {
         self.picker_open_flag.store(false, Ordering::SeqCst);
-        self.pending_picker_resize = None;
         self.pending_picker_close = false;
         self.clear_picker_manual_search();
         self.picker_popover.hide(cx);
@@ -209,12 +204,6 @@ impl WallpaperControlBar {
             self.hide_popovers(cx);
             self.dl_bridge.mark_wallpaper_more_closed();
         }
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn request_resize_picker(&mut self, focus: bool, cx: &mut Context<Self>) {
-        self.pending_picker_resize = Some(focus);
-        cx.notify();
     }
 
     pub(crate) fn request_close_picker(&mut self, cx: &mut Context<Self>) {
@@ -352,28 +341,6 @@ impl WallpaperControlBar {
             PickerHostTarget::Wallpaper(cx.entity().downgrade()),
             more_rect,
             true,
-            window,
-            cx,
-        );
-    }
-
-    fn resize_picker_side(
-        &mut self,
-        focus: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.picker_popover.is_visible(cx) || self.last_picker_more_rect.w <= 1.0 {
-            return;
-        }
-        self.picker_open_flag.store(true, Ordering::SeqCst);
-        open_or_resize_lyrics_picker(
-            &mut self.picker_popover,
-            "OverLyrics Wallpaper Lyrics",
-            &self.dl_bridge,
-            PickerHostTarget::Wallpaper(cx.entity().downgrade()),
-            self.last_picker_more_rect,
-            focus,
             window,
             cx,
         );
