@@ -58,10 +58,18 @@ impl WallpaperRuntimeState {
             self.sleeping = false;
             return false;
         }
+        if !now.is_finite() {
+            return self.sleeping;
+        }
         if playing {
             self.paused_since_ms = None;
-        } else if self.paused_since_ms.is_none() {
-            self.paused_since_ms = Some(now);
+        } else {
+            let needs_anchor = self
+                .paused_since_ms
+                .is_none_or(|t| !t.is_finite() || now < t);
+            if needs_anchor {
+                self.paused_since_ms = Some(now);
+            }
         }
         self.pause_idle = self
             .paused_since_ms
@@ -578,7 +586,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "BUG-R2-05: WallpaperRuntimeState::update_sleep_state poisons on NaN now (queued for Stage 5)"]
     fn wallpaper_sleep_state_recovers_from_nan_timestamp() {
         let mut wp = WallpaperRuntimeState {
             active: true,

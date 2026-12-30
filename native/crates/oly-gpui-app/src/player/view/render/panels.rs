@@ -804,12 +804,21 @@ impl PlayerView {
                         }
                     }
                 }
-                self.settings.step_tooltip(r, self.cursor, now, dt);
+                self.settings.step_tooltip(
+                    r,
+                    self.cursor,
+                    now,
+                    dt,
+                    oly_ui::win32_window::is_left_mouse_down(),
+                );
                 settings_paint = Some(self.settings.presentation(r));
                 if let Some(sp) = settings_paint.as_mut() {
-                    if sp.kind == settings::SettingsKind::Application
-                        && (sp.page == 7 || sp.outgoing_page == Some(7))
-                    {
+                    let is_about = settings::APPLICATION_PAGES.get(sp.page).copied() == Some("关于")
+                        || sp
+                            .outgoing_page
+                            .and_then(|i| settings::APPLICATION_PAGES.get(i).copied())
+                            == Some("关于");
+                    if sp.kind == settings::SettingsKind::Application && is_about {
                         sp.about_icon = self.ensure_about_icon_surface(window);
                     }
                     if let Some(modal) = &sp.modal {

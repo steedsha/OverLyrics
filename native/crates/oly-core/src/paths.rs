@@ -491,7 +491,13 @@ fn normalize_target_dir(raw: &Path) -> PathBuf {
 }
 
 fn norm_key(path: &Path) -> String {
-    let s = path.to_string_lossy().replace('/', "\\");
+    let mut s = path.to_string_lossy().replace('/', "\\");
+    // Strip Windows extended-length verbatim prefixes so `\\?\D:\foo` overlaps `D:\foo`.
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\").or_else(|| s.strip_prefix(r"\\?\unc\")) {
+        s = format!(r"\\{rest}");
+    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+        s = rest.to_string();
+    }
     let trimmed = s.trim_end_matches('\\');
     #[cfg(windows)]
     {
@@ -519,7 +525,9 @@ fn ensure_dir_writable(dir: &Path) -> bool {
     if fs::create_dir_all(dir).is_err() {
         return false;
     }
-    let probe = dir.join(format!(".oly-probe-{}", std::process::id()));
+    static PROBE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = PROBE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let probe = dir.join(format!(".oly-probe-{}-{seq}", std::process::id()));
     match fs::OpenOptions::new()
         .create(true)
         .write(true)
@@ -779,7 +787,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "BUG-R2-04: norm_key does not strip Windows \\\\?\\ prefix (queued for Stage 5)"]
     fn paths_overlap_detects_windows_extended_prefix() {
         let plain = Path::new(r"D:\OverLyricsData");
         let verbatim = Path::new(r"\\?\D:\OverLyricsData\sub");

@@ -67,7 +67,6 @@ proptest! {
 }
 
 #[test]
-#[ignore = "BUG-R2-02: FusionSmoother::step propagates NaN dt_ms/targets (queued for Stage 5)"]
 fn fusion_smoother_rejects_nan_dt_and_targets() {
     let mut s = FusionSmoother::new(0.35, 0.35);
     s.step(f64::NAN, true, false, 0.5, 0.4, [0.2, 0.3, 0.4], 0.5);

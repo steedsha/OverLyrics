@@ -18,7 +18,7 @@ pub(super) fn clamp_aspect_size_px(
     max_w_px: i32,
     work_px: Option<(i32, i32)>,
 ) -> (i32, i32) {
-    let aspect = aspect.clamp(0.25, 4.0);
+    let aspect = if aspect.is_finite() { aspect.clamp(0.25, 4.0) } else { 1.0 };
     let min_w = min_w_px.max(120) as f32;
     let mut max_w = max_w_px.max(min_w_px).max(120) as f32;
     if let Some((work_w, work_h)) = work_px {
@@ -109,7 +109,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "BUG-R2-03: clamp_aspect_size_px does not guard NaN aspect (queued for Stage 5)"]
     fn aspect_clamp_rejects_nan_aspect() {
         let (w, h) = clamp_aspect_size_px(400.0, f32::NAN, 240, 1200, Some((1920, 1080)));
         assert!(w >= 120 && h >= 120, "got degenerate size ({w}, {h})");

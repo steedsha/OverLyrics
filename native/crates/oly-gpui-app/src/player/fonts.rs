@@ -98,7 +98,9 @@ fn materialize_embedded_font(cache_dir: &Path, stem: &str, ext: &str, gz: &[u8])
         return Some(target);
     }
     let decoded = decompress_gz_static(gz)?;
-    let tmp = cache_dir.join(format!("{target_name}.tmp.{}", std::process::id()));
+    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = cache_dir.join(format!("{target_name}.tmp.{}.{seq}", std::process::id()));
     std::fs::write(&tmp, &decoded).ok()?;
     if std::fs::rename(&tmp, &target).is_err() {
         let _ = std::fs::remove_file(&tmp);

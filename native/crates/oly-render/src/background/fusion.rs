@@ -114,20 +114,39 @@ impl FusionSmoother {
         target_spill_rgb: [f32; 3],
         target_spill_strength: f32,
     ) {
+        let dt = if dt_ms.is_finite() { dt_ms.max(0.0) } else { 0.0 };
         let luma_tau = if is_motion { 420.0 } else { 240.0 };
-        let luma_ease = (1.0 - (-dt_ms / luma_tau).exp()).clamp(0.01, 0.35) as f32;
-        self.avg_luma += (target_avg_luma - self.avg_luma) * luma_ease;
-        self.bottom_luma += (target_bottom_luma - self.bottom_luma) * luma_ease;
+        let luma_ease = (1.0 - (-dt / luma_tau).exp()).clamp(0.01, 0.35) as f32;
+        if target_avg_luma.is_finite() {
+            let cur = if self.avg_luma.is_finite() { self.avg_luma } else { target_avg_luma };
+            self.avg_luma = cur + (target_avg_luma - cur) * luma_ease;
+        }
+        if target_bottom_luma.is_finite() {
+            let cur = if self.bottom_luma.is_finite() { self.bottom_luma } else { target_bottom_luma };
+            self.bottom_luma = cur + (target_bottom_luma - cur) * luma_ease;
+        }
 
         if !is_paused || !is_motion {
-            let spill_rgb_ease = (1.0 - (-dt_ms / 650.0).exp()).clamp(0.008, 0.25) as f32;
-            let spill_str_ease = (1.0 - (-dt_ms / 520.0).exp()).clamp(0.008, 0.25) as f32;
+            let spill_rgb_ease = (1.0 - (-dt / 650.0).exp()).clamp(0.008, 0.25) as f32;
+            let spill_str_ease = (1.0 - (-dt / 520.0).exp()).clamp(0.008, 0.25) as f32;
             for c in 0..3 {
-                self.spill_rgb[c] +=
-                    (target_spill_rgb[c] - self.spill_rgb[c]) * spill_rgb_ease;
+                if target_spill_rgb[c].is_finite() {
+                    let cur = if self.spill_rgb[c].is_finite() {
+                        self.spill_rgb[c]
+                    } else {
+                        target_spill_rgb[c]
+                    };
+                    self.spill_rgb[c] = cur + (target_spill_rgb[c] - cur) * spill_rgb_ease;
+                }
             }
-            self.spill_strength +=
-                (target_spill_strength - self.spill_strength) * spill_str_ease;
+            if target_spill_strength.is_finite() {
+                let cur = if self.spill_strength.is_finite() {
+                    self.spill_strength
+                } else {
+                    target_spill_strength
+                };
+                self.spill_strength = cur + (target_spill_strength - cur) * spill_str_ease;
+            }
         }
     }
 }

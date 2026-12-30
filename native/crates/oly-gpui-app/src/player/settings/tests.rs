@@ -499,19 +499,25 @@ mod separation_tests {
         let first_row = settings.rows(rect)[0].2;
         let cards = Settings::visual_card_rects(first_row, 2);
         let pos0 = Some(cards[0].centre());
-        settings.step_tooltip(rect, pos0, 100.0, 16.0);
-        settings.step_tooltip(rect, pos0, 599.0, 16.0);
+        settings.step_tooltip(rect, pos0, 100.0, 16.0, false);
+        settings.step_tooltip(rect, pos0, 599.0, 16.0, false);
         assert_eq!(settings.tooltip_progress, 0.0);
-        settings.step_tooltip(rect, pos0, 900.0, 16.0);
+        settings.step_tooltip(rect, pos0, 900.0, 16.0, false);
         assert!((settings.tooltip_progress - 0.5).abs() < 0.01);
-        settings.step_tooltip(rect, pos0, 1200.0, 16.0);
+        settings.step_tooltip(rect, pos0, 1200.0, 16.0, false);
         assert_eq!(settings.tooltip_progress, 1.0);
         assert!(settings.tooltip_alpha > 0.0);
 
+        // Mouse-down suppresses tooltip cleanly without querying global OS state.
+        settings.step_tooltip(rect, pos0, 1220.0, 16.0, true);
+        assert_eq!(settings.tooltip_progress, 0.0);
+        assert_eq!(settings.tooltip_alpha, 0.0);
+
         // Switching directly to the sibling option card resets dwell progress (re-wait) and target.
+        settings.step_tooltip(rect, pos0, 1230.0, 16.0, false);
         let prev_target = settings.tooltip_target;
         let pos1 = Some(cards[1].centre());
-        settings.step_tooltip(rect, pos1, 1250.0, 16.0);
+        settings.step_tooltip(rect, pos1, 1250.0, 16.0, false);
         assert_ne!(settings.tooltip_target, prev_target);
         assert_eq!(settings.tooltip_progress, 0.0);
         assert_eq!(settings.tooltip_alpha, 0.0);

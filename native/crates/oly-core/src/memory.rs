@@ -120,11 +120,11 @@ impl MemoryLifecycle {
 
         let effectively_hidden = !input.visible || input.wallpaper_occluded;
         if effectively_hidden {
-            let since = *self.hidden_since_ms.get_or_insert(now);
+            let since = anchor_elapsed(&mut self.hidden_since_ms, now);
             self.no_track_since_ms = None;
             self.paused_since_ms = None;
 
-            let hidden_elapsed = (now - since).max(0.0);
+            let hidden_elapsed = now - since;
             if hidden_elapsed >= HIDDEN_DELAY_MS {
                 if self.tier != MemoryTier::Hidden {
                     self.tier = MemoryTier::Hidden;
@@ -137,8 +137,8 @@ impl MemoryLifecycle {
                     out.enter_hidden = true;
                 }
                 if !self.working_set_trimmed {
-                    let cold_since = *self.cold_entered_ms.get_or_insert(now);
-                    let cold_elapsed = (now - cold_since).max(0.0);
+                    let cold_since = anchor_elapsed(&mut self.cold_entered_ms, now);
+                    let cold_elapsed = now - cold_since;
                     if cold_elapsed >= WORKING_SET_TRIM_DELAY_MS {
                         self.working_set_trimmed = true;
                         out.trim_working_set = true;
@@ -200,8 +200,8 @@ impl MemoryLifecycle {
         // Visible, not playing, not interacting.
         if !input.has_track {
             self.paused_since_ms = None;
-            let since = *self.no_track_since_ms.get_or_insert(now);
-            let idle_elapsed = (now - since).max(0.0);
+            let since = anchor_elapsed(&mut self.no_track_since_ms, now);
+            let idle_elapsed = now - since;
             if idle_elapsed >= DEEP_IDLE_DELAY_MS {
                 if self.tier < MemoryTier::DeepIdle {
                     self.tier = MemoryTier::DeepIdle;
@@ -214,8 +214,8 @@ impl MemoryLifecycle {
                     out.enter_deep_idle = true;
                 }
                 if !self.working_set_trimmed {
-                    let cold_since = *self.cold_entered_ms.get_or_insert(now);
-                    let cold_elapsed = (now - cold_since).max(0.0);
+                    let cold_since = anchor_elapsed(&mut self.cold_entered_ms, now);
+                    let cold_elapsed = now - cold_since;
                     if cold_elapsed >= WORKING_SET_TRIM_DELAY_MS {
                         self.working_set_trimmed = true;
                         out.trim_working_set = true;
@@ -242,8 +242,8 @@ impl MemoryLifecycle {
             self.cold_entered_ms = None;
             out.woke_up = true;
         }
-        let since = *self.paused_since_ms.get_or_insert(now);
-        let paused_elapsed = (now - since).max(0.0);
+        let since = anchor_elapsed(&mut self.paused_since_ms, now);
+        let paused_elapsed = now - since;
         if paused_elapsed >= SOFT_IDLE_DELAY_MS {
             if self.tier < MemoryTier::SoftIdle {
                 self.tier = MemoryTier::SoftIdle;
@@ -258,6 +258,17 @@ impl MemoryLifecycle {
 
         out.tier = self.tier;
         out
+    }
+}
+
+#[inline]
+fn anchor_elapsed(slot: &mut Option<f64>, now: f64) -> f64 {
+    match slot {
+        Some(prev) if *prev <= now => *prev,
+        _ => {
+            *slot = Some(now);
+            now
+        }
     }
 }
 
@@ -434,5 +445,25 @@ mod tests {
         assert!(!c.trim_working_set);
         assert!(c.suspend_swap_chain);
         assert_eq!(c.next_wakeup_ms, None);
+    }
+
+    #[test]
+    fn backward_clock_jump_reanchors_grace_window() {
+        let mut lc = MemoryLifecycle::new();
+        let hidden = MemoryInput {
+            visible: false,
+            playing: false,
+            has_track: true,
+            interacting: false,
+            wallpaper_occluded: false,
+        };
+        let _ = lc.step(10_000.0, hidden);
+        // Clock jumps backward to 1_000 ms; grace window must re-anchor to 1_000 ms.
+        let a = lc.step(1_000.0, hidden);
+        assert_eq!(a.tier, MemoryTier::Active);
+        assert!(!a.enter_hidden);
+        let b = lc.step(1_000.0 + HIDDEN_DELAY_MS, hidden);
+        assert_eq!(b.tier, MemoryTier::Hidden);
+        assert!(b.enter_hidden);
     }
 }

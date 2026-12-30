@@ -591,12 +591,19 @@ impl Settings {
     }
 
     /// Updates the 1-second circular-progress hover tooltip state for technical settings.
-    pub fn step_tooltip(&mut self, rect: Box4, cursor: Option<(f32, f32)>, now: f64, dt_ms: f64) {
+    pub fn step_tooltip(
+        &mut self,
+        rect: Box4,
+        cursor: Option<(f32, f32)>,
+        now: f64,
+        dt_ms: f64,
+        mouse_down: bool,
+    ) {
         let suppressed = self.open_choice.is_some()
             || self.modal.is_some()
             || self.segmented_drag.is_some()
             || self.source_drag.is_some()
-            || oly_ui::win32_window::is_left_mouse_down();
+            || mouse_down;
         let hit = if suppressed {
             None
         } else {
