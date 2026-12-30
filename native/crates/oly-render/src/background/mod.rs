@@ -34,8 +34,8 @@ pub use colour::{
     ColourParams, CoverSample, CoverStats, SAMPLE_SIZE, SIZE, colour_artwork, hsv_to_rgb, rgb_to_hsv,
 };
 pub use extension::{
-    EXT_FIELD_H, EXT_FIELD_W, ExtensionAnalysis, ExtensionMetrics, ExtensionWorkingGrid,
-    WORKING_GRID_DIM, analyze_extension, analyze_extension_from_grid,
+    EXT_FIELD_H, EXT_FIELD_W, ExtensionAnalysis, ExtensionMetrics, ExtensionUpload,
+    ExtensionWorkingGrid, WORKING_GRID_DIM, analyze_extension, analyze_extension_from_grid,
     compute_visible_cut_x, quantize_cut_x,
 };
 pub use lifecycle::{

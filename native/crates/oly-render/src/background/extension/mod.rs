@@ -57,6 +57,24 @@ impl Default for ExtensionMetrics {
     }
 }
 
+/// Compact upload payload containing only the seam LUT and metrics actually
+/// consumed by the v4 GPU compositor (~1.1 KiB inline vs 65.5 KiB full field).
+#[derive(Clone, Copy, Debug)]
+pub struct ExtensionUpload {
+    pub seam_lut: [[f32; 4]; EXT_FIELD_H],
+    pub metrics: ExtensionMetrics,
+}
+
+impl ExtensionAnalysis {
+    #[inline]
+    pub fn to_upload(&self) -> ExtensionUpload {
+        ExtensionUpload {
+            seam_lut: self.seam_lut,
+            metrics: self.metrics,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ExtensionAnalysis {
     pub cut_x: f32,

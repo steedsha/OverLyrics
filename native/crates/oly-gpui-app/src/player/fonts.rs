@@ -97,11 +97,23 @@ fn materialize_embedded_font(cache_dir: &Path, stem: &str, ext: &str, gz: &[u8])
     if std::fs::metadata(&target).is_ok_and(|m| m.len() > 0) {
         return Some(target);
     }
-    let decoded = decompress_gz_static(gz)?;
     static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = cache_dir.join(format!("{target_name}.tmp.{}.{seq}", std::process::id()));
-    std::fs::write(&tmp, &decoded).ok()?;
+    // Stream decompression straight to disk (64 KiB buffer vs ~30 MiB full Vec per CJK font).
+    let stream_ok = (|| -> std::io::Result<()> {
+        use std::io::Write;
+        let file = std::fs::File::create(&tmp)?;
+        let mut writer = std::io::BufWriter::with_capacity(64 * 1024, file);
+        let mut decoder = flate2::read::GzDecoder::new(gz);
+        std::io::copy(&mut decoder, &mut writer)?;
+        writer.flush()?;
+        Ok(())
+    })();
+    if stream_ok.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return None;
+    }
     if std::fs::rename(&tmp, &target).is_err() {
         let _ = std::fs::remove_file(&tmp);
         if !std::fs::metadata(&target).is_ok_and(|m| m.len() > 0) {

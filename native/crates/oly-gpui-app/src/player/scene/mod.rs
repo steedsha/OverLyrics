@@ -21,7 +21,7 @@ use oly_platform_win::audio::{
 use oly_platform_win::media::VideoDecoder;
 use oly_render::background::artwork::{PreparedArtwork, RgbaImage, prepare_artwork};
 use oly_render::background::extension::{
-    ExtensionAnalysis, ExtensionWorkingGrid, analyze_extension_from_grid,
+    ExtensionAnalysis, ExtensionUpload, ExtensionWorkingGrid, analyze_extension_from_grid,
 };
 use oly_render::background::fusion::{FusionSmoother, VideoColorSync};
 use oly_render::background::fusion_gpu::{FusionCompositor, StaticCoverTexture, VideoFrameSampler};
@@ -214,9 +214,9 @@ pub struct PlayerScene {
     fusion_last_cover_sig: Option<(usize, u64)>,
     static_prepared: Option<Arc<PreparedArtwork>>,
     static_ext_grid: Option<Arc<ExtensionWorkingGrid>>,
-    static_ext_default: Option<Arc<ExtensionAnalysis>>,
-    cached_cut_ext: Option<((usize, u64), u32, Arc<ExtensionAnalysis>)>,
-    prev_ext_analysis: Option<Arc<ExtensionAnalysis>>,
+    static_ext_default: Option<ExtensionUpload>,
+    cached_cut_ext: Option<((usize, u64), u32, ExtensionUpload)>,
+    prev_ext_analysis: Option<ExtensionUpload>,
     last_uploaded_ext_sig: Option<(Option<(usize, u64)>, u32, u16)>,
     last_ext_motion_track_gen: Option<u64>,
     last_ext_render_ms: Option<f64>,
@@ -591,7 +591,7 @@ impl PlayerScene {
                         .cached_cut_ext
                         .take()
                         .map(|(_, _, ext)| ext)
-                        .or_else(|| self.static_ext_default.clone());
+                        .or(self.static_ext_default);
                     if self.fusion_prev_cover.is_none() {
                         self.fusion_smoother = FusionSmoother::new(tex.avg_luma, tex.bottom_luma);
                     }
@@ -599,7 +599,7 @@ impl PlayerScene {
                     self.fusion_static_cover_gen = track_gen;
                     self.fusion_last_cover_sig = Some(cover.sig);
                     self.static_ext_grid = Some(cover.ext_grid.clone());
-                    self.static_ext_default = Some(cover.ext_default.clone());
+                    self.static_ext_default = Some(cover.ext_default.to_upload());
                     self.last_uploaded_ext_sig = None;
                 }
                 Err(err) => {
@@ -692,7 +692,7 @@ impl PlayerScene {
         let same_track_upgrade =
             track_gen.is_some() && track_gen == self.fusion_static_cover_gen;
         if same_track_upgrade {
-            if let Some(ext) = self.static_ext_default.as_deref() {
+            if let Some(ext) = self.static_ext_default.as_ref() {
                 self.video_sync.seed_morandi(
                     ext.metrics.white_paper_conf,
                     ext.metrics.portrait_white_paper_conf,

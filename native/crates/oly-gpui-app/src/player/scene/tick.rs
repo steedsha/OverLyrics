@@ -1,10 +1,8 @@
-use std::sync::Arc;
-
 use anyhow::Result;
 use oly_contracts::MediaMs;
 use oly_render::background::artwork::prepare_artwork;
 use oly_render::background::extension::{
-    ExtensionAnalysis, ExtensionMetrics, analyze_extension_from_grid, compute_visible_cut_x,
+    ExtensionMetrics, ExtensionUpload, analyze_extension_from_grid, compute_visible_cut_x,
     quantize_cut_x,
 };
 use oly_render::background::fusion::PosterBlendParams;
@@ -540,9 +538,9 @@ impl PlayerScene {
         ));
         let cut_q_key = (cut_x_q * 100.0).round() as u32;
 
-        // Resolve viewport-cut-aligned static ExtensionAnalysis (zero work on 16:9 + 1:1).
-        let static_ext: Option<Arc<ExtensionAnalysis>> = if cut_x_q >= 0.999 {
-            self.static_ext_default.clone()
+        // Resolve viewport-cut-aligned static ExtensionUpload (~1.1 KiB inline vs 65.5 KiB Arc).
+        let static_ext: Option<ExtensionUpload> = if cut_x_q >= 0.999 {
+            self.static_ext_default
         } else if let (Some(sig), Some(grid)) =
             (self.fusion_last_cover_sig, self.static_ext_grid.as_ref())
         {
@@ -550,44 +548,44 @@ impl PlayerScene {
                 .cached_cut_ext
                 .as_ref()
                 .filter(|(s, q, _)| *s == sig && *q == cut_q_key)
-                .map(|(_, _, ext)| ext.clone());
+                .map(|(_, _, ext)| *ext);
             if let Some(ext) = hit {
                 Some(ext)
             } else {
-                let computed = Arc::new(analyze_extension_from_grid(grid, cut_x_q));
-                self.cached_cut_ext = Some((sig, cut_q_key, computed.clone()));
+                let computed = analyze_extension_from_grid(grid, cut_x_q).to_upload();
+                self.cached_cut_ext = Some((sig, cut_q_key, computed));
                 Some(computed)
             }
         } else {
-            self.static_ext_default.clone()
+            self.static_ext_default
         };
 
         // Upload static seam hints (`sticker_mask`, smooth feather, W2 elliptical wrap)
         // only when static cover or cut changes; live motion frames run 100% pure GPU!
         let (upload_a, upload_b, upload_alpha): (
-            Option<&ExtensionAnalysis>,
-            Option<&ExtensionAnalysis>,
+            Option<&ExtensionUpload>,
+            Option<&ExtensionUpload>,
             f32,
         ) = if !is_motion && poster_b_srv.is_some() {
-            match (self.prev_ext_analysis.as_deref(), static_ext.as_deref()) {
+            match (self.prev_ext_analysis.as_ref(), static_ext.as_ref()) {
                 (Some(pa), Some(sa)) => (Some(pa), Some(sa), poster_b_alpha),
                 (None, Some(sa)) => (Some(sa), None, 0.0),
                 (Some(pa), None) => (Some(pa), None, 0.0),
                 (None, None) => (None, None, 0.0),
             }
         } else {
-            (static_ext.as_deref(), None, 0.0)
+            (static_ext.as_ref(), None, 0.0)
         };
         let alpha_q = (upload_alpha.clamp(0.0, 1.0) * 255.0).round() as u16;
         let ext_upload_sig = (self.fusion_last_cover_sig, cut_q_key, alpha_q);
         if self.last_uploaded_ext_sig != Some(ext_upload_sig) || !comp.has_extension() {
             match (upload_a, upload_b) {
                 (Some(a), Some(b)) => {
-                    comp.upload_extension_blended(a, b, upload_alpha);
+                    comp.upload_seam_lut_blended(&a.seam_lut, &b.seam_lut, upload_alpha);
                     self.last_uploaded_ext_sig = Some(ext_upload_sig);
                 }
                 (Some(a), None) => {
-                    comp.upload_extension(a);
+                    comp.upload_seam_lut(&a.seam_lut);
                     self.last_uploaded_ext_sig = Some(ext_upload_sig);
                 }
                 _ => {}
@@ -600,14 +598,14 @@ impl PlayerScene {
             .then(|| self.video_sync.motion_stage_metrics());
         let active_metrics: Option<ExtensionMetrics> = if is_motion {
             if poster_b_srv.is_some() {
-                match (static_ext.as_deref().map(|e| e.metrics), motion_metrics) {
+                match (static_ext.as_ref().map(|e| e.metrics), motion_metrics) {
                     (Some(sa), Some(mm)) => Some(lerp_ext_metrics(sa, mm, poster_b_alpha)),
                     (Some(sa), None) => Some(sa),
                     (None, Some(mm)) => Some(mm),
                     (None, None) => None,
                 }
             } else {
-                motion_metrics.or_else(|| static_ext.as_deref().map(|e| e.metrics))
+                motion_metrics.or_else(|| static_ext.as_ref().map(|e| e.metrics))
             }
         } else {
             match (upload_a, upload_b) {

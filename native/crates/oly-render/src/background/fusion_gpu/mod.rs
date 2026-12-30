@@ -425,41 +425,7 @@ impl FusionCompositor {
         self.has_extension
     }
 
-    pub fn upload_extension(&mut self, ext: &ExtensionAnalysis) {
-        unsafe {
-            self.context.UpdateSubresource(
-                &self.seam_lut_tex,
-                0,
-                None,
-                ext.seam_lut.as_ptr() as *const c_void,
-                (EXT_FIELD_H * 16) as u32,
-                0,
-            );
-        }
-        self.has_extension = true;
-    }
-
-    pub fn upload_extension_blended(
-        &mut self,
-        a: &ExtensionAnalysis,
-        b: &ExtensionAnalysis,
-        alpha: f32,
-    ) {
-        let t = alpha.clamp(0.0, 1.0);
-        if t <= 0.0005 {
-            self.upload_extension(a);
-            return;
-        }
-        if t >= 0.9995 {
-            self.upload_extension(b);
-            return;
-        }
-        let mut lut = [[0.0f32; 4]; EXT_FIELD_H];
-        for r in 0..EXT_FIELD_H {
-            for ch in 0..4 {
-                lut[r][ch] = a.seam_lut[r][ch] + (b.seam_lut[r][ch] - a.seam_lut[r][ch]) * t;
-            }
-        }
+    pub fn upload_seam_lut(&mut self, lut: &[[f32; 4]; EXT_FIELD_H]) {
         unsafe {
             self.context.UpdateSubresource(
                 &self.seam_lut_tex,
@@ -471,6 +437,43 @@ impl FusionCompositor {
             );
         }
         self.has_extension = true;
+    }
+
+    pub fn upload_seam_lut_blended(
+        &mut self,
+        a: &[[f32; 4]; EXT_FIELD_H],
+        b: &[[f32; 4]; EXT_FIELD_H],
+        alpha: f32,
+    ) {
+        let t = alpha.clamp(0.0, 1.0);
+        if t <= 0.0005 {
+            self.upload_seam_lut(a);
+            return;
+        }
+        if t >= 0.9995 {
+            self.upload_seam_lut(b);
+            return;
+        }
+        let mut lut = [[0.0f32; 4]; EXT_FIELD_H];
+        for r in 0..EXT_FIELD_H {
+            for ch in 0..4 {
+                lut[r][ch] = a[r][ch] + (b[r][ch] - a[r][ch]) * t;
+            }
+        }
+        self.upload_seam_lut(&lut);
+    }
+
+    pub fn upload_extension(&mut self, ext: &ExtensionAnalysis) {
+        self.upload_seam_lut(&ext.seam_lut);
+    }
+
+    pub fn upload_extension_blended(
+        &mut self,
+        a: &ExtensionAnalysis,
+        b: &ExtensionAnalysis,
+        alpha: f32,
+    ) {
+        self.upload_seam_lut_blended(&a.seam_lut, &b.seam_lut, alpha);
     }
 
     /// Renders the Fusion composite into `self.output_tex`.
