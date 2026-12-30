@@ -44,3 +44,18 @@
 | `REG-25` | Custom `aiBaseUrl` leaking built-in API credential | `oly-contracts/tests/translation_settings.rs` | Never forward official key to non-official endpoint; preserve key on disk |
 | `REG-26` | `ConfigStore` compatibility & atomic write (`docs/gpui/CONFIG_COMPAT.md`) | `oly-core/tests/config_compat.rs` | Preserve unknown keys; non-boolean override must not shadow defaults |
 | `REG-27` | QRC/KRC/YRC embedded bilingual merge & untrusted lyric fuzzing (`v1.2.4`, `ff08e2b`) | `native/fuzz/fuzz_targets/{krc_decrypt,lyric_parsers}.rs` | Bounded, panic-free decryption & parsing |
+
+## 5. Round-2 Additions: v1.3.0 & Extended Fusion v4 (`137e221..be6eee1`)
+| ID | Historical Issue / Milestone | Guard / Verification | Must-Not-Delete Defense |
+| :--- | :--- | :--- | :--- |
+| `REG-28` | `FigmaGlassSpec::lerp` field mismatch from v1.3.0 checkpoint (`575f2d0`) | `oly-ui` unit & glass tests | Interpolate every field of `FigmaGlassSpec` without drift |
+| `REG-29` | Extended Fusion v4 optical archetypes (solid Brat green, Morandi white studio, black+cyan void, dark-top/light-bottom, night sky zero upward bleed, sticker/canopy rejection) (`2027242`, `3519a28`) | `oly-render` `extension::tests` + `fusion_gpu::tests` + `fusion_bench` 6-cover matrix | Keep per-row seam LUT semantics, W2 Morandi rules, and TPDF dithering |
+| `REG-30` | Hinted CFF OTF font disk-mapping & 1x native DPI lyric rasterization (`d83fee2`) | `player/fonts.rs` tests + `amll-lyrics-d3d11` tests | Keep `materialize_embedded_font` + `MAPPED_FONT_PATHS` (prevents DirectWrite private-heap bloat) & stale hash pruning |
+| `REG-31` | `MemoryLifecycle` 4-tier hysteresis (`Active -> SoftIdle -> DeepIdle -> Hidden`) (`f28316b`) | `oly-core/src/memory.rs` tests | Keep grace periods & `mark_hidden_immediate` swapchain/trim scheduling |
+| `REG-32` | `AppPaths` legacy migration, custom root relocation & overlap blocking (`f28316b`) | `oly-core/src/paths.rs` tests | Keep overlap guard, writability probe, and atomic bootstrap write |
+| `REG-33` | Aspect resize lock off-top height collapse (`f28316b`) | `oly-ui/src/win32_window/hooks.rs` `aspect_lock_rejects_off_top_height_collapse_and_preserves_width` | Keep `WM_NCLBUTTONDBLCLK`/`SC_MAXIMIZE` suppression & height-collapse guard |
+| `REG-34` | Apple Music unauthenticated zero-HTTP & public AMP collision gate (`f28316b`) | `oly-engine/src/apple_music.rs` tests | Keep zero-HTTP shortcut when logged out, strict artist/album gate, and network cooldown |
+| `REG-35` | Cross-lang rescue kana filter & NetEase/AMLL DB fallback (`f28316b`) | `oly-engine/src/service/search/rescue.rs` tests | Keep kana filter blocking Japanese kanji false positives |
+| `REG-36` | `PresenceState` / `should_retire_motion` cross-track & mid-fade freeze guards (`3519a28`, `f28316b`) | `oly-gpui-app/src/player/view/state.rs` tests | Keep `track_gen` & frozen-switch retirement checks |
+| `REG-37` | `FusionCacheKey` 1/1000 quantization preventing 239 Hz asymptotic creep redraws (`3519a28`) | `oly-gpui-app/src/player/scene/mod.rs` & `tick.rs` | Do not feed raw unquantized smoothed f32 into cache key |
+| `REG-38` | `step_tooltip` test coupled to live OS `is_left_mouse_down()` (`be6eee1` baseline flake) | Logged as `BUG-R2-01` (fix in Stage 5 by injecting `mouse_down: bool`) | Keep tooltip dwell wait (500ms grace / 1100ms total) & sibling reset |

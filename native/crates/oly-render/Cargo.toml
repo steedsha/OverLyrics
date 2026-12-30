@@ -43,6 +43,10 @@ path = "tests/gpu_interop.rs"
 harness = false
 required-features = ["qa-capture"]
 
+[[bench]]
+name = "hotpaths"
+harness = false
+
 [dev-dependencies]
 env_logger.workspace = true
 gpui_platform = { workspace = true, features = ["test-support"] }

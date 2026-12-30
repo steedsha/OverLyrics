@@ -9,13 +9,28 @@ fn bench<F: FnMut()>(name: &str, iters: u64, mut f: F) {
     for _ in 0..(iters / 10).clamp(10, 2_000) {
         f();
     }
-    let t0 = Instant::now();
-    for _ in 0..iters {
-        f();
+    let samples: usize = 100;
+    let batch = (iters / samples as u64).max(1);
+    let mut per_op = Vec::with_capacity(samples);
+    let mut total_ns = 0.0_f64;
+    for _ in 0..samples {
+        let t0 = Instant::now();
+        for _ in 0..batch {
+            f();
+        }
+        let ns = t0.elapsed().as_nanos() as f64;
+        total_ns += ns;
+        per_op.push(ns / batch as f64);
     }
-    let dt = t0.elapsed();
-    let ns = dt.as_nanos() as f64 / iters as f64;
-    println!("{name:<34} {ns:>10.1} ns/op  ({iters} iters, {:.2} ms)", dt.as_secs_f64() * 1000.0);
+    per_op.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let mean = total_ns / (samples as u64 * batch) as f64;
+    let p50 = per_op[samples / 2];
+    let p95 = per_op[(samples * 95) / 100];
+    let p99 = per_op[(samples * 99) / 100];
+    println!(
+        "{name:<34} mean={mean:>8.1} p50={p50:>8.1} p95={p95:>8.1} p99={p99:>8.1} ns/op ({:.2} ms)",
+        total_ns / 1_000_000.0
+    );
 }
 
 fn sample_lrc() -> String {

@@ -1,0 +1,566 @@
+{
+  "fusion_stage1": {
+    "01_01_sky_sticker_1920x1080.png": {
+      "bytes": 2515174,
+      "sha256": "320d670306cffe8cdb2bc7a79afd5cde2f8863ec6582cda472a0332e1c102be0",
+      "size": [
+        1920,
+        1080
+      ]
+    },
+    "02_02_grad_grain_1920x1080.png": {
+      "bytes": 2511206,
+      "sha256": "83a6fe4ae0ebd9151192f4001b9079d4cfc196a47fdf2dcc9c40735849cdc058",
+      "size": [
+        1920,
+        1080
+      ]
+    },
+    "03_03_dark_top_light_bot_1920x1080.png": {
+      "bytes": 2446792,
+      "sha256": "8724aff6f738e07de8c02fcb717fabf0b826c63276c4b21ae98989268b1f78dd",
+      "size": [
+        1920,
+        1080
+      ]
+    },
+    "04_04_night_clutter_1920x1080.png": {
+      "bytes": 2412906,
+      "sha256": "d9f2f886d29f2edf36adb3a6d685da8bef58e9868914e7192cf1ef9c8d30589a",
+      "size": [
+        1920,
+        1080
+      ]
+    },
+    "05_05_white_studio_1920x1080.png": {
+      "bytes": 2456931,
+      "sha256": "05c46d4b42ef0fdb7f699aec8f69f8a482e7683d26585b75b381fd79bd660a1b",
+      "size": [
+        1920,
+        1080
+      ]
+    },
+    "06_06_black_cyan_1920x1080.png": {
+      "bytes": 2227188,
+      "sha256": "adfab71c92514abde1d1a4110caa2b19eaf1934093cc8def423817d467fff13e",
+      "size": [
+        1920,
+        1080
+      ]
+    }
+  },
+  "visual_stage1": {
+    "01_win_playing_immersion_extended.png": {
+      "bytes": 1194657,
+      "sha256": "fa9cbb0b2aa5283fb3c964808fe89d3fc0aa9b5a898f95a9fb777ae42178ffb3",
+      "size": [
+        1320,
+        891
+      ]
+    },
+    "03_win_playing_immersion_classic.png": {
+      "bytes": 1165410,
+      "sha256": "c0585321e7c01cc113e4a4b68dd1624a57958f8b01f40ca603567fb05729e99f",
+      "size": [
+        1320,
+        891
+      ]
+    },
+    "04_win_playing_immersion_nocover.png": {
+      "bytes": 1173296,
+      "sha256": "0b5f526645bfecaced8a9d8e9abd54630fb87f170d665449d4fae5b61c9b94e1",
+      "size": [
+        1320,
+        891
+      ]
+    },
+    "05_win_playing_glass_dark.png": {
+      "bytes": 1128320,
+      "sha256": "25d2ed69c6d7e7336296c9d7a5cd96cd51fa51c86722b3e0ceba59029d3af09c",
+      "size": [
+        1320,
+        891
+      ]
+    },
+    "06_win_playing_glass_light.png": {
+      "bytes": 1175452,
+      "sha256": "c611d77b7a295f6dda836e73e8b2620ecad62ba18e8b17d442e94637f21d3afa",
+      "size": [
+        1320,
+        891
+      ]
+    },
+    "07_win_idle_immersion.png": {
+      "bytes": 1233454,
+      "sha256": "7f92016a203c60cab60a8625ea8a2a468905d07fd80e448acf093bf8c6105827",
+      "size": [
+        1320,
+        891
+      ]
+    },
+    "08_win_idle_glass_dark.png": {
+      "bytes": 1233295,
+      "sha256": "e8e46e3f9471dad6f6df3ae98fe5c6f944621a5bf291ea96005254e09dcb88b6",
+      "size": [
+        1320,
+        891
+      ]
+    },
+    "09_win_idle_glass_light.png": {
+      "bytes": 1233295,
+      "sha256": "e8e46e3f9471dad6f6df3ae98fe5c6f944621a5bf291ea96005254e09dcb88b6",
+      "size": [
+        1320,
+        891
+      ]
+    },
+    "10_lyrics_playing_immersion.png": {
+      "bytes": 317624,
+      "sha256": "55f3a1062995e8004c61e4b3e857363700cd3d948dfde6523c1ebff5159cc15a",
+      "size": [
+        428,
+        698
+      ]
+    },
+    "10b_lyrics_record_immersion.png": {
+      "bytes": 285074,
+      "sha256": "5bb0dfca845ccd11067efc71165b96050741e6fc50a7a7c8606d5a99138716ba",
+      "size": [
+        428,
+        698
+      ]
+    },
+    "10c_lyrics_record_glass.png": {
+      "bytes": 277237,
+      "sha256": "a058efef388f00ac3f3cc15d4486d302a63d4b2cd883eaa60aa8beb4aa4aba58",
+      "size": [
+        428,
+        698
+      ]
+    },
+    "11_lyrics_playing_glass_dark.png": {
+      "bytes": 317100,
+      "sha256": "fbec235d3bbf07452e56c3cdf0afd46d04c2a3665d6f0808b70fb376553ff6c3",
+      "size": [
+        428,
+        698
+      ]
+    },
+    "12_lyrics_playing_glass_light.png": {
+      "bytes": 317066,
+      "sha256": "b42770b268b5755ba8a8eb375d2ac6472c9623b6ff4ba134f55d73f5612c0e3b",
+      "size": [
+        428,
+        698
+      ]
+    },
+    "13_lyrics_idle_immersion.png": {
+      "bytes": 291745,
+      "sha256": "68ba84dae2e2aa2ea14bb060716bd933ff82f21ed21718a342c4a0222312ec05",
+      "size": [
+        428,
+        698
+      ]
+    },
+    "14_lyrics_idle_glass_dark.png": {
+      "bytes": 291745,
+      "sha256": "68ba84dae2e2aa2ea14bb060716bd933ff82f21ed21718a342c4a0222312ec05",
+      "size": [
+        428,
+        698
+      ]
+    },
+    "15_mini_playing_immersion.png": {
+      "bytes": 92551,
+      "sha256": "802a7631962519e5e3055b15ac479d83c7d3f265f39b87f46e8197a43fb0415e",
+      "size": [
+        428,
+        224
+      ]
+    },
+    "16_mini_playing_glass_dark.png": {
+      "bytes": 92436,
+      "sha256": "b98b5df41bfebb24eb9cba0d0bcd4795aab340109a7e846b9da85cfa496adb7c",
+      "size": [
+        428,
+        224
+      ]
+    },
+    "17_mini_playing_glass_light.png": {
+      "bytes": 92436,
+      "sha256": "b98b5df41bfebb24eb9cba0d0bcd4795aab340109a7e846b9da85cfa496adb7c",
+      "size": [
+        428,
+        224
+      ]
+    },
+    "18_mini_idle_immersion.png": {
+      "bytes": 91112,
+      "sha256": "68e60324f88d1b3a399750687616f403c7185bc9c05ed3676d4a51dfde702424",
+      "size": [
+        428,
+        224
+      ]
+    },
+    "19_mini_idle_glass_dark.png": {
+      "bytes": 91112,
+      "sha256": "68e60324f88d1b3a399750687616f403c7185bc9c05ed3676d4a51dfde702424",
+      "size": [
+        428,
+        224
+      ]
+    },
+    "20_album_playing_rest.png": {
+      "bytes": 136874,
+      "sha256": "2935f15190047537bbaabdc62372cb03ad2fadfdeb72b31968bdeeee381c3f55",
+      "size": [
+        398,
+        398
+      ]
+    },
+    "21_album_playing_hover.png": {
+      "bytes": 155403,
+      "sha256": "0f51f1bc7d58306a4e0fa21c29e58092b3fc0fdaf412414ae03ffe747162b12a",
+      "size": [
+        398,
+        398
+      ]
+    },
+    "22_album_idle.png": {
+      "bytes": 193013,
+      "sha256": "5dd8b8d38dad18c0284ee7c293b41ef06a6fd785f89ebe84746f3840ed4697d6",
+      "size": [
+        398,
+        398
+      ]
+    },
+    "23_overlay_more_immersion_dark.png": {
+      "bytes": 1182249,
+      "sha256": "900f3928b865b293efc7192372a831568013f58ac0b57f2d69ca95a3daea7cff",
+      "size": [
+        1312,
+        883
+      ]
+    },
+    "24_overlay_more_immersion_light.png": {
+      "bytes": 1179239,
+      "sha256": "a11947e6d9b7a2de723fb407715dd0de4dad160f6beaf09c861c7ee386d68c90",
+      "size": [
+        1312,
+        883
+      ]
+    },
+    "25_overlay_more_glass_dark.png": {
+      "bytes": 1170748,
+      "sha256": "fcf7440d766512c7115d905129df99ee1098fa2ed2756dd7c1591ff34647fc6c",
+      "size": [
+        1312,
+        883
+      ]
+    },
+    "26_overlay_more_glass_light.png": {
+      "bytes": 1164810,
+      "sha256": "ecb6c08ee1dd7c511b342d68ce13d1b86b9260d1f794a850e73eab2152aac549",
+      "size": [
+        1312,
+        883
+      ]
+    },
+    "27_overlay_volume_dark.png": {
+      "bytes": 1174479,
+      "sha256": "56ddd373aef60c66c3649f11669c161be97d02c932c84a82a03d1de8c13e809e",
+      "size": [
+        1312,
+        883
+      ]
+    },
+    "28_overlay_volume_light.png": {
+      "bytes": 1170695,
+      "sha256": "06a86263898467e0e79b5b3a3ccea81d5ee3c60e24a1fbcb960e5638d30caf1e",
+      "size": [
+        1312,
+        883
+      ]
+    },
+    "29_overlay_picker_dark.png": {
+      "bytes": 1182204,
+      "sha256": "b5ecba8f57d6f4628849602bc3a083dcfeba04df83f63828da1b4145fc4fef05",
+      "size": [
+        1312,
+        883
+      ]
+    },
+    "30_overlay_picker_light.png": {
+      "bytes": 1179191,
+      "sha256": "85ff316efc287906d21a13d3b0429148f842697fd60cfa836b842a2c9dafbfee",
+      "size": [
+        1312,
+        883
+      ]
+    },
+    "31_settings_dark_appearance.png": {
+      "bytes": 368012,
+      "sha256": "dd8e8baa90a36e5ffc758f596083bba742634dce710c9d7e213d1e458ac90290",
+      "size": [
+        680,
+        544
+      ]
+    },
+    "32_settings_light_appearance.png": {
+      "bytes": 193186,
+      "sha256": "6f6027e20d9feb25efbb1b233ee47f0954e51637825db3954a233853e129142e",
+      "size": [
+        680,
+        544
+      ]
+    },
+    "33_settings_dark_visual.png": {
+      "bytes": 398169,
+      "sha256": "3e96655329d932765689cc518c3d53c1e2372383058801c4cefa4a35a6c8083e",
+      "size": [
+        680,
+        544
+      ]
+    },
+    "34_settings_light_visual.png": {
+      "bytes": 191821,
+      "sha256": "b4c2b547204c081299b573eb7e9f6db757c2d1088a23c867253299da437a4331",
+      "size": [
+        680,
+        544
+      ]
+    },
+    "35_settings_dark_lyrics.png": {
+      "bytes": 392612,
+      "sha256": "ede5b8bc4c44aaff9a1787f2eaaa7ed64dc0234acc2b19e529a8c2a64aa68c82",
+      "size": [
+        680,
+        544
+      ]
+    },
+    "36_settings_dark_experimental.png": {
+      "bytes": 380665,
+      "sha256": "b27571c9e0147f537779ea81fe02b74a9f350c804d911992515cc882d4f552f8",
+      "size": [
+        680,
+        544
+      ]
+    },
+    "37_desktop_horiz_playing_rest.png": {
+      "bytes": 121395,
+      "sha256": "dc83ffc435831b4084984dce1d593928737d5898513ee4ce8032b18fbf6c13dd",
+      "size": [
+        840,
+        184
+      ]
+    },
+    "38_desktop_horiz_playing_hover_dark.png": {
+      "bytes": 124366,
+      "sha256": "b5a5e8b334199e6a594a8cdac988d3aa06cf77726e0eff74fc369d774e207135",
+      "size": [
+        840,
+        184
+      ]
+    },
+    "38b_desktop_horiz_top_half_hover_dark.png": {
+      "bytes": 135086,
+      "sha256": "d44220bb108e6b50053525771b01f964440b77e82eff1adc7f60c1e9cb7711cb",
+      "size": [
+        840,
+        184
+      ]
+    },
+    "39_desktop_horiz_playing_hover_light.png": {
+      "bytes": 124042,
+      "sha256": "124efeb11e15eb5ca047f8e3d337b3fa46cb36ceb96ad253d7281ce6b6aecf82",
+      "size": [
+        840,
+        184
+      ]
+    },
+    "40_desktop_horiz_idle_hover.png": {
+      "bytes": 108714,
+      "sha256": "5490794944196ff5d3b6b5bac69f7c7e64cf3d1bcf28c26a2a393fc67e815c64",
+      "size": [
+        840,
+        184
+      ]
+    },
+    "41_desktop_vert_playing.png": {
+      "bytes": 100099,
+      "sha256": "f2ca94883fe036d71ca27e006a29664dc23c6c42974e5cfd50b2c6b7da37e228",
+      "size": [
+        184,
+        840
+      ]
+    },
+    "42_desktop_vert_idle.png": {
+      "bytes": 87967,
+      "sha256": "512b760a2cc3d61fec1438936a2bfd64ec42ca1ed7fbfbe36d01cf5b9a412603",
+      "size": [
+        184,
+        840
+      ]
+    },
+    "43_close_dialog_dark.png": {
+      "bytes": 63864,
+      "sha256": "d947338fa55a749133790d144283e767ce325f3f159471c52f906e9164cb7655",
+      "size": [
+        320,
+        188
+      ]
+    },
+    "44_close_dialog_light.png": {
+      "bytes": 46733,
+      "sha256": "5829873782898b2ce884f10dd4b236a16d099289b3c901f905ff836a9124d43d",
+      "size": [
+        320,
+        188
+      ]
+    },
+    "45_tray_menu_dark.png": {
+      "bytes": 73007,
+      "sha256": "b704e5c0b0551f2cdac05254dac56e3cf3673bb9b343f2b144274f3d5e1e399c",
+      "size": [
+        248,
+        281
+      ]
+    },
+    "46_tray_menu_light.png": {
+      "bytes": 47381,
+      "sha256": "57b83299b290369d35497c3e1d941bb11fcca25ed343f3e7ec575e248d169d82",
+      "size": [
+        248,
+        281
+      ]
+    },
+    "47_wallpaper_bar_collapsed_dark.png": {
+      "bytes": 27558,
+      "sha256": "bb2d036ff4858c2eedc200f1913799d1fc6d41d1bc46beeca60ba147ebc72ece",
+      "size": [
+        356,
+        118
+      ]
+    },
+    "48_wallpaper_bar_expanded_dark.png": {
+      "bytes": 37686,
+      "sha256": "f00c5cd213069d4e27cb3847e77cb53b20ef97f9a09975cb1240fc667a804994",
+      "size": [
+        356,
+        118
+      ]
+    },
+    "49_wallpaper_bar_expanded_light.png": {
+      "bytes": 30242,
+      "sha256": "859b92a99257c3aeaa41ea755e835db89e24f6510ea13b0955b1c46010f7949f",
+      "size": [
+        356,
+        118
+      ]
+    },
+    "50_lyric_editor_playing.png": {
+      "bytes": 242071,
+      "sha256": "c343006a49638ccf0e4288d296531d74d1ace416934df3164277adc0e8385cff",
+      "size": [
+        1192,
+        752
+      ]
+    },
+    "51_lyric_editor_empty.png": {
+      "bytes": 171125,
+      "sha256": "14efed7e37fa2a0953157fa66f448244acdbacd642154da54646c3dd8bea06d1",
+      "size": [
+        1192,
+        752
+      ]
+    },
+    "52_dda_win_clear_playing.png": {
+      "bytes": 883001,
+      "sha256": "944989c608a81adbf999a777dba8a6e50151b5cebf221b67feec044b5b1be276",
+      "size": [
+        1272,
+        843
+      ]
+    },
+    "53_dda_win_frost_playing.png": {
+      "bytes": 814697,
+      "sha256": "e3417bbf21e4ffb4200f6800f4d4c02e69c983d197bb1c81a5afe2d6373ff978",
+      "size": [
+        1272,
+        843
+      ]
+    },
+    "54_dda_win_lens_playing.png": {
+      "bytes": 711377,
+      "sha256": "7797e24cd0b126eaf52a8d916d8b06c7a39ae6ae7db7c9b372de30b708ef3a4b",
+      "size": [
+        1272,
+        843
+      ]
+    },
+    "55_dda_win_prism_playing.png": {
+      "bytes": 676842,
+      "sha256": "89e2957421b635677299967fc9747edfca58a47be64a3ced17be059034d74d79",
+      "size": [
+        1272,
+        843
+      ]
+    },
+    "56_dda_win_clear_idle.png": {
+      "bytes": 989679,
+      "sha256": "26b18ed41844c49b202c1e3ed3c01fd4e8eb2a167ac57e737f5ccb1aa3b8ffef",
+      "size": [
+        1272,
+        843
+      ]
+    },
+    "57_dda_mini_clear_playing.png": {
+      "bytes": 52216,
+      "sha256": "67a1a4b0e6c29a303b5e6799b9bdf2ae70a55a2f8796a5283df8221fa2849f14",
+      "size": [
+        380,
+        176
+      ]
+    },
+    "58_dda_lyrics_clear_playing.png": {
+      "bytes": 182438,
+      "sha256": "4e3c6e884761ac6a370a5aa24e2a2ef804ab47a9a286fe22cac772e367a6c519",
+      "size": [
+        380,
+        650
+      ]
+    },
+    "59_dda_bitblt_invisible_proof.png": {
+      "bytes": 810152,
+      "sha256": "30ef83d04ed9f2e408e9dbce9f440ea996e7a5b2f9cc125ed0266a3c0abd6ff3",
+      "size": [
+        1320,
+        891
+      ]
+    },
+    "60_dda_settings_glass.png": {
+      "bytes": 213442,
+      "sha256": "5fa1c81a9a77d31efb7828668cce0618f5f6e66fec6e360aaca2edc4cf5203ed",
+      "size": [
+        632,
+        496
+      ]
+    },
+    "61_dda_close_dialog_glass.png": {
+      "bytes": 34912,
+      "sha256": "89fceebec5b3471275d6531db161340fb8d5e6e6ef18df77cb96ae151cce22f6",
+      "size": [
+        320,
+        190
+      ]
+    },
+    "62_dda_tray_menu_glass.png": {
+      "bytes": 32142,
+      "sha256": "0cd7b67d2ff473e65d67c121338404a81050f19d537072df0d8521a1a1279191",
+      "size": [
+        264,
+        299
+      ]
+    }
+  }
+}
