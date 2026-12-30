@@ -576,4 +576,29 @@ mod tests {
         }
         assert!(!p.is_animating(0xFF_6A_2B, 0.0));
     }
+
+    #[test]
+    #[ignore = "BUG-R2-05: WallpaperRuntimeState::update_sleep_state poisons on NaN now (queued for Stage 5)"]
+    fn wallpaper_sleep_state_recovers_from_nan_timestamp() {
+        let mut wp = WallpaperRuntimeState {
+            active: true,
+            ..Default::default()
+        };
+        assert!(!wp.update_sleep_state(false, f64::NAN));
+        assert!(!wp.update_sleep_state(false, 1_000.0));
+        assert!(wp.update_sleep_state(false, 32_000.0));
+    }
+
+    #[test]
+    fn presence_state_survives_sleep_resume_dt_and_nan() {
+        let mut p = PresenceState::new(false);
+        p.step_immersion(false, 3_600_000.0, false);
+        p.step_cover_presence(false, 3_600_000.0, false);
+        assert!(p.immersion_alpha.is_finite() && (0.0..=1.0).contains(&p.immersion_alpha));
+        assert!(p.cover_presence.is_finite() && (0.0..=1.0).contains(&p.cover_presence));
+        p.step_immersion(true, f64::NAN, false);
+        p.step_cover_presence(true, f64::NAN, false);
+        assert!(p.immersion_alpha.is_finite() && (0.0..=1.0).contains(&p.immersion_alpha));
+        assert!(p.cover_presence.is_finite() && (0.0..=1.0).contains(&p.cover_presence));
+    }
 }

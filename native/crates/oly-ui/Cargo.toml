@@ -12,6 +12,9 @@ gpui.workspace = true
 log.workspace = true
 raw-window-handle = "0.6"
 
+[dev-dependencies]
+proptest.workspace = true
+
 [target.'cfg(target_os = "windows")'.dependencies.windows]
 version = "0.62"
 features = [

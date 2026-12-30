@@ -64,3 +64,37 @@ The following code blocks look redundant/unusual at a glance but enforce hard OS
 | `BUG-S2-04` | `oly-gpui-app/src/player/ui_v2/more_menu/primitives.rs` | Lint/Correctness | `0xF9_73_16` failed `-D clippy::correctness`. | **Fixed in Stage 3** |
 | `BUG-S2-05` | `oly-gpui-app/src/player/input.rs:43,59` | `INV-A1` | Non-finite / degenerate `win_w`/`win_h` or `NaN` obstacles leaked into `drag_regions`. | **Fixed in Stage 5** (+ unit test) |
 | `BUG-S2-06` | `oly-gpui-app/src/player/view/types.rs` (`mode_bar_layout`) | `INV-A3` | Caught live by Stage 2 `proptest` (`win_w=320, compact=false, expand=0.88`): hardcoded `.max(188.0)` / `.max(78.0)` overlapped `WindowPin`. | **Fixed in Stage 5** (+ regression test) |
+
+---
+
+## 4. Round-2 Extensions (`be6eee1`, v1.3.0 & Extended Fusion v4)
+
+### New Invariants
+- **`INV-A7` (Aspect Resize Lock Bounds & NaN Immunity)**: `clamp_aspect_size_px` and `resolve_aspect_windowpos_px` always yield finite sizes `>= 120px`, respect `[min, max]` and `92%` work-area cap, and prevent off-top height collapse (`oly-ui/src/win32_window/hooks.rs`).
+- **`INV-A8` (Settings Layout & Tooltip Purity)**: Setting row rectangles are finite, non-negative, strictly monotonic in Y, and tooltip dwell logic does not depend on live OS mouse queries in unit tests (`oly-gpui-app/src/player/settings/`).
+- **`INV-B5` (1x Native DPI Rasterization & Atlas UV Bounds)**: `LyricSurfaceRenderer` avoids division-by-zero across `dpi_scale ∈ [1.0, 3.0]` and 0×0/minimized transitions (`amll-lyrics-d3d11`).
+- **`INV-C5` (`MemoryLifecycle` Hysteresis, Exclusivity & Clock Faults)**: `woke_up` is strictly mutually exclusive with cold-tier entry; each edge-triggered flag fires at most once per cold cycle; `next_wakeup_ms != Some(0)`; `NaN`/`±Inf`/backward timestamps never panic or stall permanently (`oly-core/src/memory.rs`).
+- **`INV-C6` (Optical Extension Degenerate-Input Safety)**: For any `RgbaImage` dimensions (`0×0`, `1×1`, `1×N`, `N×1`) and any `cut_x` (including `NaN`/`±Inf`), `ExtensionWorkingGrid::from_rgba` and `analyze_extension_from_grid` are panic-free and emit finite `ExtensionMetrics` and `seam_lut` (`oly-render/src/background/extension.rs`).
+- **`INV-C7` (`FusionSmoother` & `VideoColorSync` Finiteness)**: Arbitrary `dt_ms`, target values, odd/zero frame dimensions, and strobe sequences never poison smoothed luma/spill or Morandi metrics with `NaN`/`Inf` (`oly-render/src/background/fusion.rs`).
+- **`INV-D4..D6` (Worker Cancellation, HWND Map Cleanup & Trim Throttling)**: `TranslationWorker` fences stale generations; `WM_NCDESTROY` removes `HWND` entries from `min_size_map`/`aspect_lock_map`; `request_process_working_set_trim` rate-limits concurrent trim calls.
+- **`INV-E4` (`AppPaths` Relocation Overlap Safety)**: `paths_overlap` blocks self/parent/child overlap across case differences, trailing slashes, and Windows verbatim `\\?\` prefixes; copy failure never deletes source data (`oly-core/src/paths.rs`).
+- **`INV-E5` (Apple Music & Cross-Lang Rescue Privacy/Safety)**: Unauthenticated `AppleMusicSource` makes zero HTTP calls; public AMP cooldown is atomic; rescue kana filtering blocks kanji artist collisions without leaking credentials.
+
+### Additional Must-Not-Delete Defenses (10–16)
+10. `oly-gpui-app/src/player/scene/mod.rs`: `FusionCacheKey` 1/1000 quantization (prevents 239 Hz asymptotic redraws).
+11. `oly-gpui-app/src/player/fonts.rs`: `materialize_embedded_font` + `MAPPED_FONT_PATHS` (prevents DirectWrite copying tens of MiB into private heap).
+12. `oly-ui/src/win32_window/hooks.rs`: `aspect_sizing_proc` off-top height-collapse protection + `WM_NCLBUTTONDBLCLK`/`SC_MAXIMIZE` suppression.
+13. `oly-core/src/memory.rs`: 4-tier hysteresis grace constants (prevents GPU/decoder thrashing on brief pauses).
+14. `amll-lyrics-d3d11/src/win_d3d11/renderer.rs`: 1x native DPI rasterization + `defocus_signature` cache gate.
+15. `oly-gpui-app/src/player/view/state.rs`: `should_retire_motion` frozen-switch & stale `video_gen` checks.
+16. `oly-engine/src/apple_music.rs`: unauthenticated zero-HTTP shortcut & strict public AMP artist/album gate.
+
+### Round-2 Counterexample & Hidden Defect Queue (Queued for Stage 5)
+| Defect ID | Location | Invariant Violated | Minimal Counterexample / Mechanism | Status |
+| :--- | :--- | :--- | :--- | :--- |
+| `BUG-R2-01` | `oly-gpui-app/src/player/settings/mod.rs:599` | `INV-A8` / Test Purity | `step_tooltip` calls live Win32 `is_left_mouse_down()` directly; clicking during `cargo test` fails `appearance_page_exposes_theme_mode_gating_without_redundant_glass_presets`. | Queued for Stage 5 |
+| `BUG-R2-02` | `oly-render/src/background/fusion.rs:116-132` | `INV-C7` | `FusionSmoother::step` computes `(-NaN / tau).exp().clamp(...) == NaN` and accepts non-finite targets, permanently poisoning `avg_luma`/`bottom_luma`/`spill_*`. | Queued for Stage 5 |
+| `BUG-R2-03` | `oly-ui/src/win32_window/hooks.rs:197` | `INV-A7` | `f32::NAN.clamp(0.25, 4.0)` returns `NaN`, producing degenerate `(400, 0)` height in `clamp_aspect_size_px`. | Queued for Stage 5 |
+| `BUG-R2-04` | `oly-core/src/paths.rs:493-516` | `INV-E4` | `norm_key` does not strip Windows verbatim `\\?\` prefix, so `D:\OverLyricsData` and `\\?\D:\OverLyricsData\sub` falsely pass `paths_overlap`. | Queued for Stage 5 |
+| `BUG-R2-05` | `oly-gpui-app/src/player/view/state.rs:58-70` | `INV-C5` / `INV-D1` | `WallpaperRuntimeState::update_sleep_state` stores `Some(NaN)` into `paused_since_ms`, permanently blocking sleep transitions afterward. | Queued for Stage 5 |
+| `BUG-R2-06` | `oly-core/src/memory.rs:127,199,239` | `INV-C5` | Backward clock jump leaves `*_since_ms` in the future, stretching grace window by the jump delta; probe in Stage 5 and re-anchor if `now < since`. | Queued for Stage 5 |

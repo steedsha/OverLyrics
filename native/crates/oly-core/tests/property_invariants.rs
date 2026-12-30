@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use oly_contracts::{PlaybackStatus, PlayerPacket};
 use oly_core::config::{self, ConfigStore, DataRoot};
 use oly_core::{
-    LineWindow, STALL_NOPKT_MS, ScrollEngine, Spring, SpringParams, TextureCache, Timeline,
-    TransportClock, pos_y_spring_policy,
+    LineWindow, MemoryInput, MemoryLifecycle, MemoryTier, STALL_NOPKT_MS, ScrollEngine, Spring,
+    SpringParams, TextureCache, Timeline, TransportClock, pos_y_spring_policy,
 };
 use proptest::prelude::*;
 
@@ -390,6 +390,105 @@ proptest! {
                 prop_assert!(cache.used_bytes() <= max_bytes);
                 prop_assert_eq!(cache.used_bytes(), after_bytes);
             }
+        }
+    }
+}
+
+// =========================================================================
+// Family 7 (Round-2): MemoryLifecycle hysteresis, exclusivity, clock faults
+// =========================================================================
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    #[test]
+    fn memory_lifecycle_exclusivity_and_no_zero_wakeup(
+        steps in prop::collection::vec(
+            (
+                0.0f64..25_000.0,
+                any::<bool>(),
+                any::<bool>(),
+                any::<bool>(),
+                any::<bool>(),
+                any::<bool>(),
+            ),
+            1..80,
+        ),
+    ) {
+        let mut lc = MemoryLifecycle::new();
+        let mut now = 0.0;
+        let mut entered_soft = false;
+        let mut entered_deep = false;
+        let mut entered_hidden = false;
+        let mut suspended = false;
+        let mut trimmed = false;
+        for (dt, visible, playing, has_track, interacting, occluded) in steps {
+            now += dt;
+            let a = lc.step(
+                now,
+                MemoryInput {
+                    visible,
+                    playing,
+                    has_track,
+                    interacting,
+                    wallpaper_occluded: occluded,
+                },
+            );
+            // next_wakeup_ms must never be Some(0) (busy-loop guard).
+            prop_assert_ne!(a.next_wakeup_ms, Some(0));
+            // woke_up and any cold-tier entry must be mutually exclusive.
+            let any_enter = a.enter_soft_idle || a.enter_deep_idle || a.enter_hidden;
+            prop_assert!(!(a.woke_up && any_enter), "woke_up coincided with cold entry: {a:?}");
+            // Returned tier must match accessor.
+            prop_assert_eq!(a.tier, lc.tier());
+
+            if a.woke_up || a.tier == MemoryTier::Active {
+                entered_soft = false;
+                entered_deep = false;
+                entered_hidden = false;
+                suspended = false;
+                trimmed = false;
+            }
+            if a.enter_soft_idle {
+                prop_assert!(!entered_soft, "duplicate enter_soft_idle in same cold cycle");
+                entered_soft = true;
+            }
+            if a.enter_deep_idle {
+                prop_assert!(!entered_deep, "duplicate enter_deep_idle in same cold cycle");
+                entered_deep = true;
+            }
+            if a.enter_hidden {
+                prop_assert!(!entered_hidden, "duplicate enter_hidden in same cold cycle");
+                entered_hidden = true;
+            }
+            if a.suspend_swap_chain {
+                prop_assert!(!suspended, "duplicate suspend_swap_chain in same cold cycle");
+                suspended = true;
+            }
+            if a.trim_working_set {
+                prop_assert!(!trimmed, "duplicate trim_working_set in same cold cycle");
+                trimmed = true;
+            }
+        }
+    }
+
+    #[test]
+    fn memory_lifecycle_survives_nan_inf_and_backward_clocks(
+        raw_ts in prop::collection::vec(prop::num::f64::ANY, 1..40),
+    ) {
+        let mut lc = MemoryLifecycle::new();
+        for ts in raw_ts {
+            let a = lc.step(
+                ts,
+                MemoryInput {
+                    visible: false,
+                    playing: false,
+                    has_track: false,
+                    interacting: false,
+                    wallpaper_occluded: false,
+                },
+            );
+            prop_assert_ne!(a.next_wakeup_ms, Some(0));
         }
     }
 }

@@ -51,5 +51,6 @@ harness = false
 env_logger.workspace = true
 gpui_platform = { workspace = true, features = ["test-support"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
+proptest.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

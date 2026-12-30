@@ -777,4 +777,12 @@ mod tests {
 
         let _ = fs::remove_dir_all(&base);
     }
+
+    #[test]
+    #[ignore = "BUG-R2-04: norm_key does not strip Windows \\\\?\\ prefix (queued for Stage 5)"]
+    fn paths_overlap_detects_windows_extended_prefix() {
+        let plain = Path::new(r"D:\OverLyricsData");
+        let verbatim = Path::new(r"\\?\D:\OverLyricsData\sub");
+        assert!(paths_overlap(plain, verbatim));
+    }
 }

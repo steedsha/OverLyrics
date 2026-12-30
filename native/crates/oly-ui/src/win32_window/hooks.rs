@@ -723,4 +723,11 @@ mod tests {
         assert_eq!((min_w, min_h), (320, 547));
         assert!(max_w <= 560 && max_h <= (1032.0_f32 * 0.92).ceil() as i32);
     }
+
+    #[test]
+    #[ignore = "BUG-R2-03: clamp_aspect_size_px does not guard NaN aspect (queued for Stage 5)"]
+    fn aspect_clamp_rejects_nan_aspect() {
+        let (w, h) = clamp_aspect_size_px(400.0, f32::NAN, 240, 1200, Some((1920, 1080)));
+        assert!(w >= 120 && h >= 120, "got degenerate size ({w}, {h})");
+    }
 }
