@@ -96,6 +96,7 @@ impl Default for ExtensionAnalysis {
 
 
 mod color;
+pub(super) use color::srgb_u8_to_linear;
 mod grid;
 mod morandi;
 mod perimeter;

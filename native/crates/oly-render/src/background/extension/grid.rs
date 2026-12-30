@@ -1,5 +1,5 @@
 use super::*;
-use super::color::{srgb_luma_of_linear, srgb_to_linear};
+use super::color::{srgb_luma_of_linear, srgb_u8_to_linear};
 
 impl ExtensionWorkingGrid {
     pub fn from_rgba(img: &RgbaImage) -> Self {
@@ -38,12 +38,9 @@ impl ExtensionWorkingGrid {
                     let mut x = x0;
                     while x < x1 {
                         let off = (row + x) * 4;
-                        let r = img.pixels[off] as f32 / 255.0;
-                        let g = img.pixels[off + 1] as f32 / 255.0;
-                        let b = img.pixels[off + 2] as f32 / 255.0;
-                        sr += srgb_to_linear(r);
-                        sg += srgb_to_linear(g);
-                        sb += srgb_to_linear(b);
+                        sr += srgb_u8_to_linear(img.pixels[off]);
+                        sg += srgb_u8_to_linear(img.pixels[off + 1]);
+                        sb += srgb_u8_to_linear(img.pixels[off + 2]);
                         count += 1.0;
                         x += sx_step;
                     }

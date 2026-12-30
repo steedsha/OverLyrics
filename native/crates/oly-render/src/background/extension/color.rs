@@ -3,6 +3,14 @@ pub(super) fn srgb_to_linear(v: f32) -> f32 {
     v.clamp(0.0, 1.0).powf(2.2)
 }
 
+/// Exact 256-entry lookup table avoiding ~786k `powf(2.2)` calls per cover decode.
+#[inline]
+pub(crate) fn srgb_u8_to_linear(v: u8) -> f32 {
+    static LUT: std::sync::OnceLock<[f32; 256]> = std::sync::OnceLock::new();
+    let table = LUT.get_or_init(|| std::array::from_fn(|i| (i as f32 / 255.0).powf(2.2)));
+    table[v as usize]
+}
+
 #[inline]
 pub(super) fn linear_to_srgb(v: f32) -> f32 {
     v.clamp(0.0, 1.0).powf(1.0 / 2.2)

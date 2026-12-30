@@ -528,9 +528,9 @@ pub fn extract_right_edge_spill(
             if weight <= 1e-6 {
                 continue;
             }
-            sum_r += (r.powf(2.2) as f64) * weight;
-            sum_g += (g.powf(2.2) as f64) * weight;
-            sum_b += (b.powf(2.2) as f64) * weight;
+            sum_r += (super::extension::srgb_u8_to_linear(pixels[off]) as f64) * weight;
+            sum_g += (super::extension::srgb_u8_to_linear(pixels[off + 1]) as f64) * weight;
+            sum_b += (super::extension::srgb_u8_to_linear(pixels[off + 2]) as f64) * weight;
             sum_chroma += (chroma as f64) * weight;
             sum_w += weight;
         }

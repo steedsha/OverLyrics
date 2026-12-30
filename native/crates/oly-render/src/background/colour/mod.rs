@@ -394,7 +394,16 @@ fn oklch_tone_map(pixels: &mut [u8], chroma_boost: f64, hue_lift: f64) {
         };
 
         let c_clamped = c_new.min(0.24);
-        let lin = oklab_to_linear(l_new, c_clamped * h_eff.cos(), c_clamped * h_eff.sin());
+        let (a_new, b_new) = if mud_shift > 0.01 && h_deg > 52.0 {
+            let (sin_h, cos_h) = h_eff.sin_cos();
+            (c_clamped * cos_h, c_clamped * sin_h)
+        } else if c > 1e-12 {
+            let scale = c_clamped / c;
+            (a * scale, b * scale)
+        } else {
+            (0.0, 0.0)
+        };
+        let lin = oklab_to_linear(l_new, a_new, b_new);
         pixels[i * 4] = linear_to_srgb_u8(lin[0]);
         pixels[i * 4 + 1] = linear_to_srgb_u8(lin[1]);
         pixels[i * 4 + 2] = linear_to_srgb_u8(lin[2]);
