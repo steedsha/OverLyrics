@@ -2,8 +2,11 @@
 //! panic-freedom, finiteness, set containment, and cache accounting invariants.
 
 use crate::cache::TextureCache;
+use crate::memory::{MemoryInput, MemoryLifecycle, MemoryTier};
+use crate::paths::paths_overlap;
 use crate::scroll::{Spring, SpringParams};
 use crate::timeline::{LineWindow, Timeline};
+use std::path::Path;
 
 #[kani::proof]
 #[kani::unwind(6)]
@@ -144,4 +147,81 @@ fn prove_texture_cache_overflow_refusal_preserves_accounting() {
         assert_eq!(cache.used_bytes(), b1 + b2);
         assert_eq!(cache.len(), 2);
     }
+}
+
+#[kani::proof]
+#[kani::unwind(6)]
+fn prove_memory_lifecycle_hysteresis_and_exclusivity() {
+    let mut lc = MemoryLifecycle::new();
+    let mut now = 0.0_f64;
+    let mut entered_soft = false;
+    let mut entered_deep = false;
+    let mut entered_hidden = false;
+    for _ in 0..4 {
+        let dt: f64 = kani::any();
+        kani::assume(dt.is_finite() && dt >= 0.0 && dt <= 25_000.0);
+        now += dt;
+        let a = lc.step(
+            now,
+            MemoryInput {
+                visible: kani::any(),
+                playing: kani::any(),
+                has_track: kani::any(),
+                interacting: kani::any(),
+                wallpaper_occluded: kani::any(),
+            },
+        );
+        assert_ne!(a.next_wakeup_ms, Some(0));
+        assert_eq!(a.tier, lc.tier());
+        let any_enter = a.enter_soft_idle || a.enter_deep_idle || a.enter_hidden;
+        assert!(!(a.woke_up && any_enter));
+        if a.woke_up || a.tier == MemoryTier::Active {
+            entered_soft = false;
+            entered_deep = false;
+            entered_hidden = false;
+        }
+        if a.enter_soft_idle {
+            assert!(!entered_soft);
+            entered_soft = true;
+        }
+        if a.enter_deep_idle {
+            assert!(!entered_deep);
+            entered_deep = true;
+        }
+        if a.enter_hidden {
+            assert!(!entered_hidden);
+            entered_hidden = true;
+        }
+    }
+}
+
+#[kani::proof]
+#[kani::unwind(4)]
+fn prove_memory_lifecycle_clock_fault_immunity() {
+    let mut lc = MemoryLifecycle::new();
+    let input = MemoryInput {
+        visible: false,
+        playing: false,
+        has_track: false,
+        interacting: false,
+        wallpaper_occluded: false,
+    };
+    let t1: f64 = kani::any();
+    let t2: f64 = kani::any();
+    let a1 = lc.step(t1, input);
+    let a2 = lc.step(t2, input);
+    assert_ne!(a1.next_wakeup_ms, Some(0));
+    assert_ne!(a2.next_wakeup_ms, Some(0));
+    assert_eq!(a2.tier, lc.tier());
+}
+
+#[kani::proof]
+fn prove_paths_overlap_safety() {
+    let root = Path::new(r"D:\OverLyricsData");
+    let child = Path::new(r"\\?\D:\OverLyricsData\cache");
+    let sibling = Path::new(r"D:\OverLyricsData2");
+    assert!(paths_overlap(root, root));
+    assert!(paths_overlap(root, child));
+    assert!(paths_overlap(child, root));
+    assert!(!paths_overlap(root, sibling));
 }

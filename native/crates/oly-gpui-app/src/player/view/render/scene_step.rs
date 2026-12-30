@@ -1,7 +1,7 @@
 use super::*;
 
 #[cfg(feature = "qa-capture")]
-pub(super) struct CornerBackdrop;
+pub(in crate::player::view) struct CornerBackdrop;
 #[cfg(feature = "qa-capture")]
 impl Render for CornerBackdrop {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {

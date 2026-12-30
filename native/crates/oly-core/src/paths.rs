@@ -513,7 +513,7 @@ fn paths_equal(a: &Path, b: &Path) -> bool {
     norm_key(a) == norm_key(b)
 }
 
-fn paths_overlap(a: &Path, b: &Path) -> bool {
+pub(crate) fn paths_overlap(a: &Path, b: &Path) -> bool {
     let ka = norm_key(a);
     let kb = norm_key(b);
     ka == kb

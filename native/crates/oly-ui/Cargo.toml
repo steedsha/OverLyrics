@@ -15,6 +15,9 @@ raw-window-handle = "0.6"
 [dev-dependencies]
 proptest.workspace = true
 
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
+
 [target.'cfg(target_os = "windows")'.dependencies.windows]
 version = "0.62"
 features = [

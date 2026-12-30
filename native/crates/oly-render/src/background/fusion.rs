@@ -650,6 +650,30 @@ fn mean_rgb_diff(a: &[u8], b: &[u8]) -> f32 {
     (sum / n as f64) as f32
 }
 
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+    use crate::background::extension::quantize_cut_x;
+
+    #[kani::proof]
+    fn prove_fusion_smoother_and_cut_x_bounded_finite() {
+        let raw_cut: f32 = kani::any();
+        let q = quantize_cut_x(raw_cut);
+        assert!(q.is_finite() && q >= 0.56 && q <= 1.0);
+
+        let mut s = FusionSmoother::new(0.35, 0.35);
+        let dt: f64 = kani::any();
+        let ta: f32 = kani::any();
+        let tb: f32 = kani::any();
+        let ts: f32 = kani::any();
+        s.step(dt, kani::any(), kani::any(), ta, tb, [ta, tb, ts], ts);
+        assert!(s.avg_luma.is_finite());
+        assert!(s.bottom_luma.is_finite());
+        assert!(s.spill_strength.is_finite());
+        assert!(s.spill_rgb[0].is_finite() && s.spill_rgb[1].is_finite() && s.spill_rgb[2].is_finite());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

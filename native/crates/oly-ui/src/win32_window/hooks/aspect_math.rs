@@ -114,3 +114,21 @@ mod tests {
         assert!(w >= 120 && h >= 120, "got degenerate size ({w}, {h})");
     }
 }
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn prove_aspect_clamp_and_windowpos_non_collapse() {
+        let raw_w: f32 = kani::any();
+        let aspect: f32 = kani::any();
+        let min_w: i32 = kani::any();
+        let max_w: i32 = kani::any();
+        kani::assume(min_w >= 120 && min_w <= 600);
+        kani::assume(max_w >= min_w && max_w <= 2000);
+        let (w, h) = clamp_aspect_size_px(raw_w, aspect, min_w, max_w, Some((1920, 1080)));
+        assert!(w >= 120 && h >= 120);
+        let _ = resolve_aspect_windowpos_px(w, h, aspect, min_w, max_w, Some((1920, 1080)), None);
+    }
+}
