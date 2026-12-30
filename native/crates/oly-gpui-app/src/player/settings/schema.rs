@@ -121,7 +121,7 @@ pub(super) enum ConfigPath<'a> {
 pub(super) fn config_path(key: &str) -> ConfigPath<'_> {
     if key.contains('.') { return ConfigPath::Document(key); }
     if matches!(key, "showCover" | "showProgress" | "autoHideWindowControls" | "uiAccentColor" | "coverRadius"
-        | "coverLayout" | "fusionStyle" | "cornerRadius" | "motionCover" | "motionUltraHevc" | "motionCoverCacheMB" | "windowBackground"
+        | "coverLayout" | "cornerRadius" | "motionCover" | "motionUltraHevc" | "motionCoverCacheMB" | "windowBackground"
         | "immersionCompact" | "desktopRefraction" | "showLyricFps" | "maxFps" | "hdrOutput" | "hdrPeakBoost" | "lyricEditorEnabled" | "beatFollow" | "beatFlashThreshold" | "beatFlashStrength"
         | "beatWobbleThreshold" | "beatWobbleStrength" | "posterBeatWobble" | "backdropStyle" | "themeMode"
         | "ddaGlassStyle" | "lyricEngine") {
@@ -165,7 +165,6 @@ pub fn item_tooltip(key: &str) -> Option<&'static str> {
         "beatFollow" => Some("通过 WASAPI 环回实时分析播放音频律动，驱动沉浸背景与封面随鼓点呼吸。"),
         "hdCoverUpgrade" => Some("原封面分辨率较低或缺失时自动检索高清静态封面。"),
         "motionUltraHevc" => Some("优先拉取更高码率的 HEVC 超清动态封面，画面更细腻，但会增加解码功耗与缓存占用。"),
-        "fusionStyle" => Some("仅宽屏沉浸背景生效，控制封面与歌词区域的衔接方式。"),
         "lineBreakMode" => Some("控制长歌词折行时的断行策略。"),
         "lyrics.tierPreference" => Some("控制自动匹配歌词时的词源与质量徽章优先级。"),
         "lyrics.matchThreshold" => Some("自动匹配歌词所需的最低相似度门槛，调高可减少错配，调低可提升冷门曲目命中率。"),
@@ -194,8 +193,6 @@ pub fn option_tooltip(key: &str, opt_key: &str) -> Option<&'static str> {
         ("ddaGlassStyle", "frost") => Some("柔雾：增强背景扩散模糊，视觉更柔和耐看。"),
         ("ddaGlassStyle", "lens") => Some("透镜：强化边缘凸面光学折射与立体感。"),
         ("ddaGlassStyle", "prism") => Some("棱镜：边缘带彩色色散折射光晕。"),
-        ("fusionStyle", "fusion") => Some("融合：封面边缘自然融入流光背景，适应更多封面构图。"),
-        ("fusionStyle", "extended") => Some("延伸：直接延展封面画面本身，更贴近原图氛围。"),
         ("lineBreakMode", "natural") => Some("自然：按行宽顺序依次折行。"),
         ("lineBreakMode", "balanced") => Some("均衡：尽量让折行后的多行长度接近，减少末尾孤字。"),
         ("lyrics.tierPreference", "source") => Some("按顺序：严格按词源列表先后自动选词。"),
@@ -225,7 +222,6 @@ pub(super) fn application_items(page: usize) -> Vec<Item> {
             toggle("beatFollow", "沉浸背景跟随鼓点"),
             toggle("hdCoverUpgrade", "超清静态封面补齐"),
             toggle("motionUltraHevc", "超清动态封面扩展"),
-            segmented("fusionStyle", "融合封面样式", &[("fusion", "融合"), ("extended", "延伸")]),
             toggle("coverShadow", "封面外圈阴影"),
             slider("coverRadius", "封面圆角", 0., 48., 1.),
         ],

@@ -438,6 +438,7 @@ pub(crate) fn project_rows(rows: &[Row]) -> Vec<CoreLine> {
         .collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn build_style_and_motion(
     d: &Display,
     m: &Metrics,
@@ -479,6 +480,7 @@ pub(crate) fn build_style_and_motion(
         font_crispness: FontCrispness::Balanced,
         align,
         text_rgb: [1.0, 1.0, 1.0],
+        text_shadow_rgba: [0.0; 4],
         hover_bg_alpha: if wallpaper_mode { 0.0 } else { d.hover_bg_alpha },
         hover_radius_px: (m.font * d.line_radius).clamp(0.0, 48.0),
         duet_narrow_all: has_duet,
@@ -595,6 +597,7 @@ mod tests {
             build_style_and_motion(&d, &m, Mode::Window, false, false, 18.0, false);
         assert_eq!(style_main.align, LineAlign::Right);
         assert_eq!(style_main.text_rgb, [1.0, 1.0, 1.0]);
+        assert_eq!(style_main.text_shadow_rgba, [0.0; 4]);
         assert!(style_main.balanced_wrap);
         assert!((style_main.hover_radius_px - (m.font * 0.5).clamp(0.0, 48.0)).abs() < 1e-4);
         assert!(motion.enable_blur);

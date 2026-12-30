@@ -584,15 +584,19 @@ mod separation_tests {
         // Max knob outer edge (radius 8px) must stay strictly inside the card right margin.
         assert!(beat_tx + beat_tw + 8.0 <= beat_row.right() - 8.0);
 
-        // Fusion style visual cards provide distinct per-card tooltips and reject the gap between cards.
-        let (_, fusion_item, fusion_row) = page1.iter().find(|(_, i, _)| i.key == "fusionStyle").copied().unwrap();
-        let fcards = Settings::visual_card_rects(fusion_row, 2);
-        let t0 = Settings::tooltip_hit_for_row(fusion_item, fusion_row, fcards[0].centre().0, fcards[0].centre().1);
-        let t1 = Settings::tooltip_hit_for_row(fusion_item, fusion_row, fcards[1].centre().0, fcards[1].centre().1);
-        let gap_x = (fcards[0].right() + fcards[1].x) * 0.5;
-        assert_eq!(t0.map(|(t, _)| t), Some(TooltipTarget::Option("fusionStyle", "fusion")));
-        assert_eq!(t1.map(|(t, _)| t), Some(TooltipTarget::Option("fusionStyle", "extended")));
-        assert!(Settings::tooltip_hit_for_row(fusion_item, fusion_row, gap_x, fcards[0].centre().1).is_none());
+        // Theme mode visual cards provide distinct per-card tooltips and reject the gap between cards.
+        settings.page = 0;
+        let page0 = settings.row_rects(panel);
+        let (_, theme_item, theme_row) = page0.iter().find(|(_, i, _)| i.key == "themeMode").copied().unwrap();
+        let tcards = Settings::visual_card_rects(theme_row, 3);
+        let t0 = Settings::tooltip_hit_for_row(theme_item, theme_row, tcards[0].centre().0, tcards[0].centre().1);
+        let t1 = Settings::tooltip_hit_for_row(theme_item, theme_row, tcards[1].centre().0, tcards[1].centre().1);
+        let t2 = Settings::tooltip_hit_for_row(theme_item, theme_row, tcards[2].centre().0, tcards[2].centre().1);
+        let gap_x = (tcards[0].right() + tcards[1].x) * 0.5;
+        assert_eq!(t0.map(|(t, _)| t), Some(TooltipTarget::Option("themeMode", "glass")));
+        assert_eq!(t1.map(|(t, _)| t), Some(TooltipTarget::Option("themeMode", "light")));
+        assert_eq!(t2.map(|(t, _)| t), Some(TooltipTarget::Option("themeMode", "dark")));
+        assert!(Settings::tooltip_hit_for_row(theme_item, theme_row, gap_x, tcards[0].centre().1).is_none());
 
         // Lyrics page uses the full content viewport directly (pinned preview removed).
         settings.set_page_immediate(2);

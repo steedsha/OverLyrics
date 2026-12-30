@@ -182,6 +182,7 @@ pub(super) struct CompositeParams {
     pub(super) bloom_strength: f32,
     pub(super) clear_rgba: [f32; 4],
     pub(super) text_rgb_pad: [f32; 4],
+    pub(super) shadow_rgba: [f32; 4],
     pub(super) enable_blur: u32,
     pub(super) has_bloom: u32,
     pub(super) output_straight_alpha: u32,

@@ -845,6 +845,7 @@ impl LyricSurfaceRenderer {
         // 5. Composite `sharp_premul` OVER `bloom` into straight-alpha `present`.
         let mut comp_style = style.clone();
         comp_style.text_rgb = scene.text_rgb;
+        comp_style.text_shadow_rgba = [0.0; 4];
         comp_style.edge_feather_px = 0.0;
         comp_style.bottom_fade_inset_px = 0.0;
         unsafe {

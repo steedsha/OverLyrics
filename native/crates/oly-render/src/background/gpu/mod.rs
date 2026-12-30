@@ -223,6 +223,7 @@ struct GpuScene {
     gain: f32,
     scrim: f32,
     mono_factor: f32,
+    light_paper_mix: f32,
 }
 
 impl GpuScene {
@@ -428,6 +429,7 @@ impl BackgroundRenderer {
             &prepared.source,
             prepared.gain as f32,
             prepared.mono_factor,
+            prepared.light_paper_mix,
         )?;
         // `setArtwork` clears `acc` to opaque black once, right after the four
         // targets exist. D3D11 leaves a fresh texture's contents undefined, so
@@ -635,6 +637,7 @@ impl BackgroundRenderer {
                 opacity as f32,
             ],
             scrim: [s * 0.6, s * 0.85, s, sampling.breath.max(0.05)],
+            mesh: scene.light_paper_mix,
             target: [self.present_size.0 as f32, self.present_size.1 as f32],
             ..Params::default()
         };
@@ -902,6 +905,7 @@ impl GpuScene {
         source: &RgbaImage,
         gain: f32,
         mono_factor: f32,
+        light_paper_mix: f32,
     ) -> Result<Self> {
         let source_texture = create_texture_rgba8(device, SIZE, SIZE, &source.pixels)?;
         let source_view = create_srv(device, &source_texture)?;
@@ -912,7 +916,8 @@ impl GpuScene {
             .map(|px| (0.3 * px[0] as f32 + 0.59 * px[1] as f32 + 0.11 * px[2] as f32) / 255.0)
             .sum::<f32>()
             / n;
-        let scrim = ((mean_y - 0.18) * 0.45).clamp(0.04, 0.18);
+        let light_paper_mix = light_paper_mix.clamp(0.0, 1.0);
+        let scrim = ((mean_y - 0.18) * 0.45).clamp(0.04, 0.18) * (1.0 - 0.58 * light_paper_mix);
         Ok(Self {
             _source: source_texture,
             source_view,
@@ -923,6 +928,7 @@ impl GpuScene {
             gain,
             scrim,
             mono_factor,
+            light_paper_mix,
         })
     }
 }

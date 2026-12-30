@@ -704,10 +704,10 @@ pub(super) fn paint_window_chrome(
     }
 
     if let Some(g) = plan.cover_quick_pill {
-        let pa = (crate::player::transition::quintic(plan.cover_pill_alpha.clamp(0.0, 1.0))
-            * fg_alpha)
-            .clamp(0.0, 1.0);
-        if pa > 0.01 {
+        let sa = (plan.cover_pill_surface_alpha.clamp(0.0, 1.0) * fg_alpha).clamp(0.0, 1.0);
+        let pa = (plan.cover_pill_alpha.clamp(0.0, 1.0) * fg_alpha).clamp(0.0, 1.0);
+        let font_sz = (13.0 * plan.cover_pill_scale.clamp(0.84, 1.06)).max(10.5);
+        if sa > 0.01 || pa > 0.01 {
             chrome::set_light_theme(light_panel);
             let pill = g.pill;
             let pr = pill.h * 0.5;
@@ -721,7 +721,7 @@ pub(super) fn paint_window_chrome(
                     pr,
                     oly_ui::glass::GlassRole::Popover,
                     plan.display.theme_mode.overlay_mode().to_ui(),
-                    pa,
+                    sa,
                 );
             }
             if !has_cover_glass {
@@ -733,9 +733,10 @@ pub(super) fn paint_window_chrome(
                     pill.h,
                     pr,
                     0.85,
-                    chrome::text(0.16 * pa),
+                    chrome::text(0.16 * sa),
                 );
             }
+            if pa > 0.01 {
             chrome::paint_segmented_well(window, g.seg_well, g.seg_well.h * 0.5, pa);
             let rest_alpha = if let Some((lens_r, swell, _)) = &plan.cover_bar_lens {
                 let (ra, _) = chrome::segmented_crossfade(*swell);
@@ -780,7 +781,7 @@ pub(super) fn paint_window_chrome(
                     window,
                     COVER_BAR_LABELS[i],
                     r,
-                    13.0,
+                    font_sz,
                     if selected { 620.0 } else { 500.0 },
                     col,
                 );
@@ -815,8 +816,16 @@ pub(super) fn paint_window_chrome(
                     }
                 }
             }
-            let div_y = pill.y + (pill.h - 16.0) * 0.5;
-            chrome::fill_round(window, g.div_x, div_y, 0.85, 16.0, 0.4, chrome::text(0.16 * pa));
+            let div_y = pill.y + (pill.h - 16.0 * plan.cover_pill_scale.clamp(0.84, 1.06)) * 0.5;
+            chrome::fill_round(
+                window,
+                g.div_x,
+                div_y,
+                0.85,
+                (16.0 * plan.cover_pill_scale.clamp(0.84, 1.06)).max(10.0),
+                0.4,
+                chrome::text(0.16 * pa),
+            );
 
             let m_fb = feedback(Hot::CoverQuickMotion);
             let m_on = plan.display.motion_cover;
@@ -847,10 +856,11 @@ pub(super) fn paint_window_chrome(
                 window,
                 "动态",
                 Box4::new(motion_r.x + m_dx, motion_r.y + m_dy, motion_r.w, motion_r.h),
-                13.0,
+                font_sz,
                 if m_on { 600.0 } else { 500.0 },
                 m_col,
             );
+            }
             chrome::set_light_theme(false);
         }
     }

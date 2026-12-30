@@ -455,7 +455,7 @@ pub(super) fn paint_lyrics_column(window: &mut Window, plan: &Plan, fg_alpha: f3
                 m.lyrics,
                 15.0,
                 500.0,
-                chrome::text(0.45 * plan.lyrics_alpha * fg_alpha),
+                chrome::text((0.45 * plan.lyrics_alpha * fg_alpha).clamp(0.0, 1.0)),
             );
         }
         if let Some((amll_surface, amll_rect)) = plan.amll_lyrics {
@@ -477,40 +477,65 @@ pub(super) fn paint_lyrics_column(window: &mut Window, plan: &Plan, fg_alpha: f3
             chrome::fill_round(window, r.x, r.y + reveal_lift, r.w, r.h, m.font * plan.display.line_radius, chrome::text(alpha));
         }
         for row in &plan.rows {
-            let row_top = row.top + reveal_lift;
-            paint::paint_row(
-                window,
-                &row.lines,
-                row.bounds.x,
-                row_top,
-                row.lines.line_height,
-                row.lines.font_size,
-                &row.lines.words,
-                &row.light,
-                plan.lyric_position_ms,
-                row.scale,
-                row.wrapper,
-                feather_top,
-                lyric_bottom,
-                eff_feather,
-                row.bounds.w,
-                row.align,
-                row.blur,
-            );
-            if plan.translation {
+                let row_top = row.top + reveal_lift;
+                paint::paint_row(
+                    window,
+                    &row.lines,
+                    row.bounds.x,
+                    row_top,
+                    row.lines.line_height,
+                    row.lines.font_size,
+                    &row.lines.words,
+                    &row.light,
+                    plan.lyric_position_ms,
+                    row.scale,
+                    row.wrapper,
+                    feather_top,
+                    lyric_bottom,
+                    eff_feather,
+                    row.bounds.w,
+                    row.align,
+                    row.blur,
+                );
+                if plan.translation {
+                    let top = row_top
+                        + row.lines.lines.len() as f32 * row.lines.line_height
+                        + row.lines.trans_gap;
+                    for (i, trans) in row.lines.trans_lines.iter().enumerate() {
+                        let x = row.bounds.x + row.align.offset(row.bounds.w, f32::from(trans.width));
+                        paint::paint_translation(
+                            window,
+                            trans,
+                            x,
+                            top + i as f32 * row.lines.trans_line_height,
+                            row.lines.trans_font,
+                            row.translation_alpha,
+                            [feather_top, lyric_bottom, eff_feather],
+                            row.scale,
+                            row.align.pivot_x(row.bounds.x, row.bounds.w),
+                            row_top + row.lines.height * 0.5,
+                            row.wrapper,
+                            row.blur,
+                        );
+                    }
+                }
                 let top = row_top
                     + row.lines.lines.len() as f32 * row.lines.line_height
-                    + row.lines.trans_gap;
-                for (i, trans) in row.lines.trans_lines.iter().enumerate() {
-                    let x = row.bounds.x + row.align.offset(row.bounds.w, f32::from(trans.width));
+                    + if row.lines.trans_lines.is_empty() {
+                        0.0
+                    } else {
+                        row.lines.trans_gap + row.lines.trans_height()
+                    };
+                for (i, roman) in row.lines.roman_lines.iter().enumerate() {
+                    let x = row.bounds.x + row.align.offset(row.bounds.w, f32::from(roman.width));
                     paint::paint_translation(
                         window,
-                        trans,
+                        roman,
                         x,
-                        top + i as f32 * row.lines.trans_line_height,
-                        row.lines.trans_font,
-                        row.translation_alpha,
-                        [feather_top, lyric_bottom, eff_feather],
+                        top + i as f32 * row.lines.roman_line_height,
+                        row.lines.roman_font,
+                        row.roman_alpha,
+                        [feather_top, lyric_bottom, m.feather_px],
                         row.scale,
                         row.align.pivot_x(row.bounds.x, row.bounds.w),
                         row_top + row.lines.height * 0.5,
@@ -519,71 +544,46 @@ pub(super) fn paint_lyrics_column(window: &mut Window, plan: &Plan, fg_alpha: f3
                     );
                 }
             }
-            let top = row_top
-                + row.lines.lines.len() as f32 * row.lines.line_height
-                + if row.lines.trans_lines.is_empty() {
-                    0.0
-                } else {
-                    row.lines.trans_gap + row.lines.trans_height()
-                };
-            for (i, roman) in row.lines.roman_lines.iter().enumerate() {
-                let x = row.bounds.x + row.align.offset(row.bounds.w, f32::from(roman.width));
-                paint::paint_translation(
+            if let Some(inter) = &plan.interlude {
+                let d = inter.dot_diameter * inter.scale;
+                let g = inter.dot_gap * inter.scale;
+                let strip_w = inter.dot_diameter * 3.0 + inter.dot_gap * 2.0;
+                let cx_i = inter.x + strip_w * 0.5;
+                let cy_i = inter.y + reveal_lift + inter.dot_diameter * 0.5;
+                let feather = paint::feather(cy_i, feather_top, lyric_bottom, eff_feather);
+                paint::paint_interlude_strip(
                     window,
-                    roman,
-                    x,
-                    top + i as f32 * row.lines.roman_line_height,
-                    row.lines.roman_font,
-                    row.roman_alpha,
-                    [feather_top, lyric_bottom, m.feather_px],
-                    row.scale,
-                    row.align.pivot_x(row.bounds.x, row.bounds.w),
-                    row_top + row.lines.height * 0.5,
-                    row.wrapper,
-                    row.blur,
+                    cx_i,
+                    cy_i,
+                    d,
+                    g,
+                    inter.dot_opacities,
+                    inter.opacity * feather,
+                    false,
+                    None,
+                    None,
                 );
             }
-        }
-        if let Some(inter) = &plan.interlude {
-            let d = inter.dot_diameter * inter.scale;
-            let g = inter.dot_gap * inter.scale;
-            let strip_w = inter.dot_diameter * 3.0 + inter.dot_gap * 2.0;
-            let cx_i = inter.x + strip_w * 0.5;
-            let cy_i = inter.y + reveal_lift + inter.dot_diameter * 0.5;
-            let feather = paint::feather(cy_i, feather_top, lyric_bottom, eff_feather);
-            paint::paint_interlude_strip(
-                window,
-                cx_i,
-                cy_i,
-                d,
-                g,
-                inter.dot_opacities,
-                inter.opacity * feather,
-                false,
-                None,
-                None,
-            );
-        }
-        if let Some(bottom) = &plan.bottom {
-            let bottom_top = bottom.top + reveal_lift;
-            for (i, line) in bottom.lines.lines.iter().enumerate() {
-                let x = bottom.x_base + bottom.align.offset(bottom.wrap_width, f32::from(line.width));
-                paint::paint_translation(
-                    window,
-                    line,
-                    x,
-                    bottom_top + i as f32 * bottom.lines.line_height,
-                    bottom.lines.font_size,
-                    bottom.alpha,
-                    [feather_top, lyric_bottom, m.feather_px],
-                    1.0,
-                    bottom.align.pivot_x(bottom.x_base, bottom.wrap_width),
-                    bottom_top + bottom.lines.height * 0.5,
-                    paint::WrapperTransform::default(),
-                    bottom.blur,
-                );
+            if let Some(bottom) = &plan.bottom {
+                let bottom_top = bottom.top + reveal_lift;
+                for (i, line) in bottom.lines.lines.iter().enumerate() {
+                    let x = bottom.x_base + bottom.align.offset(bottom.wrap_width, f32::from(line.width));
+                    paint::paint_translation(
+                        window,
+                        line,
+                        x,
+                        bottom_top + i as f32 * bottom.lines.line_height,
+                        bottom.lines.font_size,
+                        bottom.alpha,
+                        [feather_top, lyric_bottom, m.feather_px],
+                        1.0,
+                        bottom.align.pivot_x(bottom.x_base, bottom.wrap_width),
+                        bottom_top + bottom.lines.height * 0.5,
+                        paint::WrapperTransform::default(),
+                        bottom.blur,
+                    );
+                }
             }
-        }
     });
 }
 
@@ -775,34 +775,6 @@ pub(super) fn paint_cover_meta(
             ));
         }
     }
-    if plan.mode == Mode::Window && fusion_mix > 0.01 && cover_alpha > 0.01 {
-        // Protective bottom vignette for Extended / Fusion widescreen so bottom-left
-        // title, artist, timestamps, and transport icons remain legible on bright covers.
-        let win_ctrl_a = crate::player::transition::quintic(plan.window_chrome_alpha.clamp(0.0, 1.0));
-        let scrim_h = (m.win_h - m.cover_meta_top + 88.0 * m.ui_scale).clamp(180.0, m.win_h * 0.48);
-        let bottom_r = win_radius.min(scrim_h * 0.5);
-        let scrim_peak = ((0.34 + 0.16 * win_ctrl_a) * fusion_mix * cover_alpha).clamp(0.0, 0.56);
-        window.paint_quad(gpui::quad(
-            gpui::bounds(
-                gpui::point(px(0.0), px(m.win_h - scrim_h)),
-                gpui::size(px(m.win_w), px(scrim_h)),
-            ),
-            gpui::Corners {
-                top_left: px(0.0),
-                top_right: px(0.0),
-                bottom_left: px(bottom_r),
-                bottom_right: px(bottom_r),
-            },
-            gpui::linear_gradient(
-                180.0,
-                gpui::linear_color_stop(Hsla::from(rgb(0x00_00_00)).opacity(0.0), 0.0),
-                gpui::linear_color_stop(Hsla::from(rgb(0x00_00_00)).opacity(scrim_peak), 1.0),
-            ),
-            gpui::Edges::default(),
-            Hsla::default(),
-            gpui::BorderStyle::Solid,
-        ));
-    }
     // Cross-dissolve weights when track title/artist change (or entering/exiting idle).
     let mf = plan.meta_fade.clamp(0.0, 1.0);
     let (prev_meta_w, prev_meta_dy, cur_meta_w, cur_meta_dy) = if mf < 0.995 {
@@ -880,8 +852,9 @@ pub(super) fn paint_cover_meta(
             let artist_w = chrome::measure(window, artist, artist_size, 420.0).0.min(max_w);
             let tx = x + ((center_x - title_w * 0.5) - x) * center_meta_t;
             let ax = x + ((center_x - artist_w * 0.5) - x) * center_meta_t;
-            if fusion_mix > 0.01 {
-                let sh = Hsla::from(rgb(0x00_00_00)).opacity(0.42 * fusion_mix * a);
+            let sh_a = 0.42 * fusion_mix * a;
+            if sh_a > 0.005 {
+                let sh = Hsla::from(rgb(0x00_00_00)).opacity(sh_a);
                 paint_meta_line(window, title, tx, title_y + dy + dy_m + 1.2 * ws, max_w, title_size, 650., sh, tm);
                 paint_meta_line(window, artist, ax, artist_y + dy + dy_m + 1.0 * ws, max_w, artist_size, 420., sh, am);
             }

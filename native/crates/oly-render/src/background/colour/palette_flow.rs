@@ -1,9 +1,19 @@
 use super::*;
 
+/// Summary signals returned by [`blend_palette_flow`] for GPU tone-mapping
+/// and Classic-mode bright-background lyric contrast protection.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct PaletteFlowMetrics {
+    pub mono_factor: f32,
+    pub light_paper_mix: f32,
+    pub stage_luma_srgb: f32,
+    pub stage_ambient_rgb: [f32; 3],
+}
+
 /// Extracts 4 chroma-weighted Oklab palette stops from the 32x32 sample and
 /// blends a multi-lobe organic gradient into `pixels` weighted by spatial
 /// color variance (higher weight for minimalist / white-bordered covers).
-pub(super) fn blend_palette_flow(pixels: &mut [u8], sample_rgba: &[u8]) -> f32 {
+pub(super) fn blend_palette_flow(pixels: &mut [u8], sample_rgba: &[u8]) -> PaletteFlowMetrics {
     let sn = SAMPLE_SIZE * SAMPLE_SIZE;
     let mut labs = Vec::with_capacity(sn);
     let mut base_weights = Vec::with_capacity(sn);
@@ -17,6 +27,7 @@ pub(super) fn blend_palette_flow(pixels: &mut [u8], sample_rgba: &[u8]) -> f32 {
     let mut edge_paper_sum = [0.0f64; 4]; // top, bottom, left, right
     let mut edge_n = [0usize; 4];
     let mut core_paper_sum = 0.0f64;
+    let mut core_dark_n = 0usize;
     let mut core_n = 0usize;
 
     for (pi, px) in sample_rgba.chunks_exact(4).enumerate() {
@@ -70,6 +81,9 @@ pub(super) fn blend_palette_flow(pixels: &mut [u8], sample_rgba: &[u8]) -> f32 {
         }
         if (8..SAMPLE_SIZE - 8).contains(&sx) && (8..SAMPLE_SIZE - 8).contains(&sy) {
             core_paper_sum += pv;
+            if lab[0] < 0.25 {
+                core_dark_n += 1;
+            }
             core_n += 1;
         }
         let on_outer_border = sx < 3 || sx >= SAMPLE_SIZE - 3 || sy < 3 || sy >= SAMPLE_SIZE - 3;
@@ -77,18 +91,20 @@ pub(super) fn blend_palette_flow(pixels: &mut [u8], sample_rgba: &[u8]) -> f32 {
         base_weights.push((1.0 + 1.2 * c) * spatial_w);
     }
 
-    // Detect wide white/paper mat frames (e.g. Hounds of Love, Heroes & Villains):
-    // ALL FOUR outer edges (top/bottom/left/right) must be overwhelmingly paper so
-    // studio white-backdrop portraits (whose subject meets the bottom edge) are NOT
-    // misclassified as matted frames and stripped of their Morandi white-cover palette.
+    // Detect white-bordered dark-void covers (e.g. Heroes & Villains):
+    // ALL FOUR outer edges must be overwhelmingly paper AND the inner core must be
+    // predominantly near-black (`core_dark_ratio > 0.42`, vs ~22% on Blonde). Gallery
+    // white-mat covers with mid/bright portraits keep their dominant white-grey mat intact.
     let border_paper_ratio = border_paper_sum / border_n.max(1) as f64;
     let min_edge_paper = (0..4)
         .map(|k| edge_paper_sum[k] / edge_n[k].max(1) as f64)
         .fold(1.0f64, f64::min);
     let core_paper_ratio = core_paper_sum / core_n.max(1) as f64;
+    let core_dark_ratio = core_dark_n as f64 / core_n.max(1) as f64;
     let white_frame_mix = smoothstep_f64(0.80, 0.94, border_paper_ratio)
         * smoothstep_f64(0.72, 0.90, min_edge_paper)
-        * (1.0 - smoothstep_f64(0.18, 0.36, core_paper_ratio));
+        * (1.0 - smoothstep_f64(0.18, 0.36, core_paper_ratio))
+        * smoothstep_f64(0.42, 0.62, core_dark_ratio);
 
     let mut mask_weights = Vec::with_capacity(sn);
     let mut weights = Vec::with_capacity(sn);
@@ -142,11 +158,11 @@ pub(super) fn blend_palette_flow(pixels: &mut [u8], sample_rgba: &[u8]) -> f32 {
         .sum::<f64>()
         / mask_total.max(1e-6);
     let black_mix = ((black_ratio - 0.35) / 0.45).clamp(0.0, 1.0);
-    // Any cover with >= 38–44% unmasked pure white / paper wall reads visually as a
-    // white-backdrop studio cover (e.g. portraits on white) and should settle cleanly
-    // into the cohesive Morandi velvet palette instead of a 50/50 murky ochre hybrid.
-    let white_mix = smoothstep_f64(0.18, 0.44, white_ratio);
-    let paper_mix = smoothstep_f64(0.18, 0.44, paper_ratio);
+    // Any cover with >= 42–44% unmasked white/paper wall reads visually as a
+    // white-dominant cover and transitions cleanly into the luminous high-key
+    // silver-white fluid palette instead of murky brown/dark charcoal.
+    let white_mix = smoothstep_f64(0.20, 0.44, white_ratio);
+    let paper_mix = smoothstep_f64(0.20, 0.44, paper_ratio);
 
     // Weighted top-5% mean chroma (over unmasked content) gates pure B&W covers
     // while keeping white-bordered color accents intact.
@@ -506,56 +522,49 @@ pub(super) fn blend_palette_flow(pixels: &mut [u8], sample_rgba: &[u8]) -> f32 {
 
     let eff_paper = white_mix.max(paper_mix * 0.96);
 
-    // Unified Morandi mood colour for white/off-white covers: extract a single cohesive
-    // temperature & hue from the cover's non-paper subjects (e.g. warm cashmere-cocoa
-    // from a portrait, smoky rose-charcoal from crimson boots, warm stone-umber from a
-    // golden butterfly) so all 4 fluid lobes share one refined Morandi palette instead
-    // of cold cement grey with isolated colour stains or dark blotches.
+    // High-key silver-white temperature for white/off-white covers:
+    // - Tiny 1-5% colored text/accents (e.g. Fantôme orange text, The Wall red ink,
+    //   A Brief Inquiry pixel squares) are gated out by area (`< 5.5%`) so they NEVER
+    //   pollute a white cover into muddy brown/taupe.
+    // - Broad paper/wall hues (e.g. The 1975 blush-white wall) or substantial subjects
+    //   (>= 15% area) impart only a whisper-light airy temperature (`max_c <= 0.016`).
     let mut mood_a = 0.0f64;
     let mut mood_b = 0.0f64;
     let mut mood_w = 0.0f64;
     for cl in &infos {
         let non_paper = 1.0 - smoothstep_f64(0.72, 0.84, cl.lab[0])
             * (1.0 - smoothstep_f64(0.025, 0.055, cl.c));
-        let w = cl.area.powf(0.60) * (0.01 + cl.c * 3.2) * (0.18 + 0.82 * non_paper);
+        let area_sig = smoothstep_f64(0.045, 0.14, cl.area);
+        let paper_temp_w = cl.area * (1.0 - non_paper) * 0.90;
+        let subject_w = area_sig * (cl.c * 2.8) * non_paper;
+        let w = paper_temp_w + subject_w;
         mood_a += cl.lab[1] * w;
         mood_b += cl.lab[2] * w;
         mood_w += w;
     }
-    let (mut morandi_h, morandi_base_c) = if mood_w > 1e-6 {
+    let (mut silver_h, silver_base_c) = if mood_w > 1e-6 {
         let ma = mood_a / mood_w;
         let mb = mood_b / mood_w;
         let mc_raw = (ma * ma + mb * mb).sqrt();
         let mut mh = mb.atan2(ma);
         let mh_deg = mh.to_degrees().rem_euclid(360.0);
-        // Steer muddy yellow/ochre/olive-brown averages (e.g. dark brown hair + yellow
-        // title on white studio portraits) cleanly toward refined warm rose-taupe (~44 deg).
+        // Keep yellow/olive-brown averages from tinting silver-white toward dingy beige.
         let mh_mud = yellow_olive_mud(mh_deg);
         if mh_mud > 0.01 && mh_deg > 46.0 {
-            mh -= ((mh_deg - 44.0).min(56.0) * 0.82 * mh_mud).to_radians();
+            mh -= ((mh_deg - 44.0).min(56.0) * 0.72 * mh_mud).to_radians();
         }
-        // Preserve a clear warm/cool Morandi tint even on mostly-white covers with
-        // smaller portrait/accent subjects, while keeping yellow-brown hues airy
-        // rather than murky ochre and leaving pure B&W neutral.
         let max_c = if massive_paper_with_tiny_marks {
-            0.018
+            0.014
         } else {
-            0.024 - 0.005 * mh_mud
+            0.022 - 0.009 * mh_mud
         };
-        let min_tint = if achromatic_scale > 0.35 && mc_raw > 0.022 {
-            0.012
-        } else {
-            0.0
-        };
-        let mc = (mc_raw * 0.32).clamp(min_tint, max_c)
-            * achromatic_scale
-            * (1.0 - 0.32 * mh_mud);
+        let mc = (mc_raw * 0.62).min(max_c) * achromatic_scale * (1.0 - 0.50 * mh_mud);
         (mh, mc)
     } else {
         (0.0, 0.0)
     };
-    if morandi_base_c < 1e-4 {
-        morandi_h = 0.0;
+    if silver_base_c < 1e-4 {
+        silver_h = 0.0;
     }
 
     let mut tuned = [[0.0f64; 3]; K];
@@ -634,24 +643,23 @@ pub(super) fn blend_palette_flow(pixels: &mut [u8], sample_rgba: &[u8]) -> f32 {
             cn *= 1.0 - 0.55 * b_w;
         }
 
-        // Smoothly lift white & off-white studio/paper covers into a unified, velvety
-        // Morandi smoked-stone palette (Oklab L ~ 0.33..0.52, landing around
-        // #413C3B..#4F4748 after scrim): all 4 lobes share the cover's cohesive mood hue
-        // with silk-smooth analogous drift so there are zero cement-grey blotches or
-        // isolated colour stains, while beat flash/wobble blooms with subtle tinted sheen.
+        // Refined mid-silver fluid palette for white/off-white covers:
+        // White & off-white dominant covers land in airy mid-silver (Oklab L ~ 0.62..0.80,
+        // rendering around sRGB 0.50..0.56 after gentle shader scrim) with silky drifting
+        // light clouds, crisp shadowless white-lyric legibility, and zero muddy brown.
         if eff_paper > 0.0 {
             let (m_l, m_h_off_deg, m_c_mul): (f64, f64, f64) = match ci {
-                0 => (0.55, 7.0, 1.02),   // clean airy velvet highlight
-                1 => (0.48, -5.0, 0.94),  // unified Morandi velvet stage
-                2 => (0.52, 4.0, 1.24),   // gentle luminous aura (carries beat flash glow)
-                _ => (0.40, -10.0, 0.86), // lifted velvet depth (prevents gloomy mud corners)
+                0 => (0.80, 6.0, 0.90),   // luminous silver-pearl highlight cloud
+                1 => (0.72, -4.0, 0.85),  // clean calm mid-silver stage
+                2 => (0.75, 4.0, 1.25),   // delicate whisper-tinted cover aura
+                _ => (0.62, -8.0, 0.80),  // soft slate-silver depth pocket for fluid motion
             };
             let blend_w = match ci {
                 2 => 0.92 * eff_paper,
-                _ => 0.96 * eff_paper,
+                _ => 0.97 * eff_paper,
             };
-            let m_h = morandi_h + m_h_off_deg.to_radians() * achromatic_scale;
-            let m_c = (morandi_base_c * m_c_mul).min(0.028);
+            let m_h = silver_h + m_h_off_deg.to_radians() * achromatic_scale;
+            let m_c = (silver_base_c * m_c_mul).min(0.022);
             let m_a = m_c * m_h.cos();
             let m_b = m_c * m_h.sin();
             let cur_a = cn * h.cos();
@@ -671,8 +679,8 @@ pub(super) fn blend_palette_flow(pixels: &mut [u8], sample_rgba: &[u8]) -> f32 {
     // `base_pw` to 0.38 so 62% of the darkened raw pixels bleed through as murky brown.
     // Clamp the non-paper term at 0.38 BEFORE adding `eff_paper` so white-backdrop
     // covers lean cleanly on the purified Morandi velvet lobes.
-    let base_pw = (((0.26 - spatial_std) / 0.14 + 0.16 * mono).max(0.38) + 0.42 * eff_paper)
-        .clamp(0.38, 0.90);
+    let base_pw = (((0.26 - spatial_std) / 0.14 + 0.16 * mono).max(0.38) + 0.48 * eff_paper)
+        .clamp(0.38, 0.92);
     let palette_weight = base_pw + (0.94 - base_pw) * white_frame_mix;
     // Keep all 4 anchors well inside the visible 16:9 vertical band (0.21875..0.78125).
     let (acc_y, pri_y, deep_y) = if acc.cy >= 0.5 {
@@ -723,6 +731,9 @@ pub(super) fn blend_palette_flow(pixels: &mut [u8], sample_rgba: &[u8]) -> f32 {
         -0.5 / (sigmas[3] * sigmas[3]),
     ];
 
+    let mut sum_r = 0.0f64;
+    let mut sum_g = 0.0f64;
+    let mut sum_b = 0.0f64;
     for y in 0..SIZE {
         let v = y as f64 / SIZE as f64;
         let du = warp_u_by_y[y];
@@ -754,17 +765,31 @@ pub(super) fn blend_palette_flow(pixels: &mut [u8], sample_rgba: &[u8]) -> f32 {
             let dg = pixels[idx + 1] as f64 / 255.0;
             let db = pixels[idx + 2] as f64 / 255.0;
 
-            pixels[idx] = ((palette_weight * sr + (1.0 - palette_weight) * dr) * 255.0)
-                .round()
-                .clamp(0.0, 255.0) as u8;
-            pixels[idx + 1] = ((palette_weight * sg + (1.0 - palette_weight) * dg) * 255.0)
-                .round()
-                .clamp(0.0, 255.0) as u8;
-            pixels[idx + 2] = ((palette_weight * sb + (1.0 - palette_weight) * db) * 255.0)
-                .round()
-                .clamp(0.0, 255.0) as u8;
+            let out_r = (palette_weight * sr + (1.0 - palette_weight) * dr).clamp(0.0, 1.0);
+            let out_g = (palette_weight * sg + (1.0 - palette_weight) * dg).clamp(0.0, 1.0);
+            let out_b = (palette_weight * sb + (1.0 - palette_weight) * db).clamp(0.0, 1.0);
+            sum_r += out_r;
+            sum_g += out_g;
+            sum_b += out_b;
+
+            pixels[idx] = (out_r * 255.0).round() as u8;
+            pixels[idx + 1] = (out_g * 255.0).round() as u8;
+            pixels[idx + 2] = (out_b * 255.0).round() as u8;
             pixels[idx + 3] = 255;
         }
     }
-    mono.max(eff_paper * 0.38) as f32
+    let inv_n = 1.0 / (SIZE * SIZE) as f64;
+    // Approximate post-shader sRGB display luminance & ambient RGB (matching background.hlsl's
+    // ~0.89 attenuation on mid-silver white covers vs ~0.76 on standard covers).
+    let disp_scale = 0.76 + 0.13 * eff_paper;
+    let amb_r = (sum_r * inv_n * disp_scale).clamp(0.0, 0.76) as f32;
+    let amb_g = (sum_g * inv_n * disp_scale).clamp(0.0, 0.76) as f32;
+    let amb_b = (sum_b * inv_n * disp_scale).clamp(0.0, 0.76) as f32;
+    let stage_luma_srgb = (0.2126 * amb_r + 0.7152 * amb_g + 0.0722 * amb_b).clamp(0.0, 0.76);
+    PaletteFlowMetrics {
+        mono_factor: mono.max(eff_paper * 0.38) as f32,
+        light_paper_mix: eff_paper as f32,
+        stage_luma_srgb,
+        stage_ambient_rgb: [amb_r, amb_g, amb_b],
+    }
 }

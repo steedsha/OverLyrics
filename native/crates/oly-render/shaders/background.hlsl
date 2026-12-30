@@ -311,6 +311,7 @@ float4 final_fragment(QuadVertexOut input) : SV_Target
     float breath = p_scrim.a > 0.01 ? p_scrim.a : 1.0;
     float t_ribbon = p_layer.x;
     float mono = clamp(p_layer.y, 0.0, 1.0);
+    float light_paper = saturate(p_mesh);
     float beat = clamp(p_layer.z, 0.0, 2.5);
     float wobble = clamp(p_layer.w, -1.25, 2.5);
 
@@ -385,7 +386,7 @@ float4 final_fragment(QuadVertexOut input) : SV_Target
         float cloud_pos_damp = 1.0 - 0.45 * exp(-dot(lyr_cloud_d, lyr_cloud_d) * 2.5);
         cloud_mod *= cloud_pos_damp;
     }
-    float cloud_amp = lerp(0.16, 0.44, mono) + abs(wobble) * 0.06;
+    float cloud_amp = (lerp(0.16, 0.44, mono) + abs(wobble) * 0.06) * lerp(1.0, 0.62, light_paper);
     c *= max(1.0 + cloud_mod * cloud_amp, 0.25);
 
     // Intensity-graded Option 1 beat flash (toggled via 'B', scaled by panel strength):
@@ -418,10 +419,12 @@ float4 final_fragment(QuadVertexOut input) : SV_Target
     // Unified velvet dark-depth & bright-blob protection (shared by Classic and Fusion):
     // deepens murky low-luma pockets without crushing color, and softly caps bright
     // blobs in the right-hand lyrics reading zone so white lyrics stay legible.
+    // On white/off-white covers (`light_paper -> 1`), smoothly lift the ceiling into
+    // luminous silver-white instead of crushing white paper down to dark charcoal.
     float lin_luma = dot(c, float3(0.2126, 0.7152, 0.0722));
     c *= lerp(0.80, 1.00, smoothstep(0.012, 0.18, lin_luma));
     float lyr_zone = smoothstep(0.42, 0.58, screen_x);
-    float max_blob_luma = lerp(0.34, 0.24, lyr_zone);
+    float max_blob_luma = lerp(lerp(0.34, 0.24, lyr_zone), lerp(0.50, 0.44, lyr_zone), light_paper);
     float post_luma = dot(c, float3(0.2126, 0.7152, 0.0722));
     float capped = soft_compress_luma(post_luma, max_blob_luma, 0.28);
     if (capped < post_luma)
@@ -436,14 +439,14 @@ float4 final_fragment(QuadVertexOut input) : SV_Target
         ? lerp(p_scrim.x, p_scrim.y, screen_y / 0.65)
         : lerp(p_scrim.y, p_scrim.z, (screen_y - 0.65) / 0.35);
 
-    // Subtle radial vignette (corners ~8% darker) for depth framing.
+    // Subtle radial vignette (corners ~8% darker, slightly softer on mid-silver).
     float2 centered = float2(screen_x - 0.5, screen_y - 0.5) * float2(1.15, 1.0);
-    float vignette = smoothstep(0.25, 0.85, length(centered)) * 0.09;
+    float vignette = smoothstep(0.25, 0.85, length(centered)) * lerp(0.09, 0.06, light_paper);
 
     // Gentle left-cover ambient halo (+4%) vs calm right-lyrics reading zone (-3%).
     float2 cover_dist = float2((screen_x - 0.24) * 1.4, (screen_y - 0.44) * 1.1);
     float cover_halo = exp(-dot(cover_dist, cover_dist) * 2.4) * 0.045;
-    float right_calm = smoothstep(0.42, 0.85, screen_x) * 0.035;
+    float right_calm = smoothstep(0.42, 0.85, screen_x) * lerp(0.035, 0.025, light_paper);
 
     c *= clamp(1.0 - shade - vignette - right_calm + cover_halo, 0.0, 1.12);
 

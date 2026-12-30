@@ -1265,11 +1265,9 @@ fn paint_visual_card_row(
             ("ddaGlassStyle", "frost") => (0x94_A3_B8, 0x47_55_69, Some((0xFF_FF_FF, 0.30)), 0xFF_FF_FF),
             ("ddaGlassStyle", "lens") => (0x60_A5_FA, 0x1E_29_3B, Some((0xFF_FF_FF, 0.22)), 0xFF_FF_FF),
             ("ddaGlassStyle", _) => (0xF4_72_B6, 0x38_BD_F8, Some((0xFF_FF_FF, 0.22)), 0xFF_FF_FF),
-            ("fusionStyle", "fusion") => (0x1D_4E_89, 0x1C_16_35, None, 0xFF_FF_FF),
-            ("fusionStyle", _) => (0x1D_4E_89, 0x2E_68_8E, None, 0xFF_FF_FF),
             _ => (0x24_28_34, 0x18_1B_24, None, 0xFF_FF_FF),
         };
-        let angle = if item.key == "fusionStyle" { 90.0 } else { 135.0 };
+        let angle = 135.0;
         window.paint_quad(quad(
             bounds(point(px(thumb.x), px(thumb.y)), size(px(thumb.w), px(thumb.h))),
             Corners::all(px(6.5)),
@@ -1303,13 +1301,6 @@ fn paint_visual_card_row(
                 0.65,
                 Hsla::from(rgb(inner_rim)).opacity((if opt_key == "light" { 0.14 } else { 0.36 }) * opacity),
             );
-        } else if item.key == "fusionStyle" {
-            // Miniature lyric bars on the right half distinguish cover-to-fluid vs cover-extension.
-            let lx = thumb.x + thumb.w * 0.52;
-            let lw = (thumb.w * 0.38).max(16.0);
-            chrome::fill_round(window, lx, thumb.y + 10.0, lw * 0.88, 3.0, 1.5, Hsla::from(rgb(0xFF_FF_FF)).opacity(0.82 * opacity));
-            chrome::fill_round(window, lx, thumb.y + 17.0, lw * 0.62, 2.5, 1.25, Hsla::from(rgb(0xFF_FF_FF)).opacity(0.45 * opacity));
-            chrome::fill_round(window, lx, thumb.y + 24.0, lw * 0.74, 2.5, 1.25, Hsla::from(rgb(0xFF_FF_FF)).opacity(0.32 * opacity));
         }
         let label_r = Box4::new(card.x + 2.0, thumb.bottom() + 1.0, (card.w - 4.0).max(16.0), (card.bottom() - thumb.bottom() - 2.0).max(14.0));
         chrome::paint_text_box_centred(

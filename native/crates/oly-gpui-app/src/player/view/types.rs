@@ -648,7 +648,6 @@ pub(super) struct Plan {
     pub(super) immersion_alpha: f32,
     pub(super) cover_presence: f32,
     pub(super) fusion_mix: f32,
-    pub(super) lyrics_fusion: bool,
     pub(super) lyrics_fusion_morph: f32,
     pub(super) compact_morph: Option<CompactMorph>,
     pub(super) prev_track_title: String,
@@ -696,6 +695,8 @@ pub(super) struct Plan {
     pub(super) cover_bar_lens: Option<(Box4, f32, Option<PlanPanel>)>,
     pub(super) cover_bar_active: u8,
     pub(super) cover_pill_alpha: f32,
+    pub(super) cover_pill_surface_alpha: f32,
+    pub(super) cover_pill_scale: f32,
     pub(super) active_mode: Option<u8>,
     pub(super) portrait_fusion_header_alpha: f32,
     pub(super) feedback: Vec<(Hot, Feedback)>,
@@ -925,6 +926,47 @@ pub(super) fn cover_quick_pill_layout(
         seg_rects,
         div_x,
         motion,
+    }
+}
+
+/// Scales and vertically glides a [`CoverQuickPillLayout`] around its center during
+/// spring enter/exit transitions while clamping strictly inside `[8, win - 8]`.
+pub(super) fn cover_quick_pill_layout_animated(
+    base: CoverQuickPillLayout,
+    scale: f32,
+    dy: f32,
+    win_w: f32,
+    win_h: f32,
+) -> CoverQuickPillLayout {
+    let s = scale.clamp(0.78, 1.08);
+    let (cx, cy) = base.pill.centre();
+    let raw_w = (base.pill.w * s).max(120.0);
+    let raw_h = (base.pill.h * s).max(28.0);
+    let pill_w = raw_w.min((win_w - 16.0).max(120.0));
+    let pill_h = raw_h.min((win_h - 16.0).max(28.0));
+    let pill_x = (cx - pill_w * 0.5).clamp(8.0, (win_w - pill_w - 8.0).max(8.0));
+    let pill_y = (cy + dy - pill_h * 0.5).clamp(8.0, (win_h - pill_h - 8.0).max(8.0));
+    let sx = if base.pill.w > 1.0 { pill_w / base.pill.w } else { s };
+    let sy = if base.pill.h > 1.0 { pill_h / base.pill.h } else { s };
+    let map_box = |r: Box4| {
+        Box4::new(
+            pill_x + (r.x - base.pill.x) * sx,
+            pill_y + (r.y - base.pill.y) * sy,
+            (r.w * sx).max(4.0),
+            (r.h * sy).max(4.0),
+        )
+    };
+    let mut seg_rects = [Box4::default(); 3];
+    for i in 0..base.seg_count {
+        seg_rects[i] = map_box(base.seg_rects[i]);
+    }
+    CoverQuickPillLayout {
+        pill: Box4::new(pill_x, pill_y, pill_w, pill_h),
+        seg_well: map_box(base.seg_well),
+        seg_count: base.seg_count,
+        seg_rects,
+        div_x: pill_x + (base.div_x - base.pill.x) * sx,
+        motion: map_box(base.motion),
     }
 }
 

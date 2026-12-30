@@ -1,6 +1,12 @@
+use std::sync::Arc;
+
 use anyhow::Result;
 use oly_contracts::MediaMs;
 use oly_render::background::artwork::prepare_artwork;
+use oly_render::background::extension::{
+    ExtensionAnalysis, ExtensionMetrics, analyze_extension_from_grid, compute_visible_cut_x,
+    quantize_cut_x,
+};
 use oly_render::background::fusion::PosterBlendParams;
 use oly_render::background::fusion_gpu::{FusionCompositor, VideoFrameSampler};
 use oly_render::background::gpu::{BackgroundRenderer, Sampling};
@@ -49,6 +55,7 @@ impl PlayerScene {
 
         if fusion_cfg.cover_fade >= 0.999 {
             self.fusion_prev_cover = None;
+            self.prev_ext_analysis = None;
         }
 
         let bg_ready = self
@@ -339,6 +346,9 @@ impl PlayerScene {
     ) -> Result<()> {
         if !fusion_cfg.enabled {
             self.last_fusion_key = None;
+            self.last_uploaded_ext_sig = None;
+            self.ext_transition_settle_ms = 0.0;
+            self.last_ext_was_motion = false;
             if !render_background {
                 self.fusion_disabled_since_ms = None;
                 if self.fusion.take().is_some() {
@@ -381,6 +391,7 @@ impl PlayerScene {
                         let _ = comp.set_hdr_precision(true);
                     }
                     self.fusion = Some(comp);
+                    self.last_uploaded_ext_sig = None;
                     resized_or_new = true;
                 }
                 Err(err) => {
@@ -507,6 +518,105 @@ impl PlayerScene {
             return Ok(());
         };
 
+        let is_vertical = fusion_cfg.vertical_split_y.is_some();
+        let lyrics_x_clamped = fusion_cfg.lyrics_x_norm.clamp(0.42, 0.65);
+        let eff_poster_w = poster_a_size.0.max(1) as f32
+            + (poster_b_size.0.max(1) as f32 - poster_a_size.0.max(1) as f32) * poster_b_alpha;
+        let eff_poster_h = poster_a_size.1.max(1) as f32
+            + (poster_b_size.1.max(1) as f32 - poster_a_size.1.max(1) as f32) * poster_b_alpha;
+        let live_cut_x = compute_visible_cut_x(
+            out_w as f32,
+            out_h as f32,
+            eff_poster_w,
+            eff_poster_h,
+            lyrics_x_clamped,
+        );
+        let cut_x_q = quantize_cut_x(compute_visible_cut_x(
+            out_w as f32,
+            out_h as f32,
+            poster_a_size.0.max(1) as f32,
+            poster_a_size.1.max(1) as f32,
+            lyrics_x_clamped,
+        ));
+        let cut_q_key = (cut_x_q * 100.0).round() as u32;
+
+        // Resolve viewport-cut-aligned static ExtensionAnalysis (zero work on 16:9 + 1:1).
+        let static_ext: Option<Arc<ExtensionAnalysis>> = if cut_x_q >= 0.999 {
+            self.static_ext_default.clone()
+        } else if let (Some(sig), Some(grid)) =
+            (self.fusion_last_cover_sig, self.static_ext_grid.as_ref())
+        {
+            let hit = self
+                .cached_cut_ext
+                .as_ref()
+                .filter(|(s, q, _)| *s == sig && *q == cut_q_key)
+                .map(|(_, _, ext)| ext.clone());
+            if let Some(ext) = hit {
+                Some(ext)
+            } else {
+                let computed = Arc::new(analyze_extension_from_grid(grid, cut_x_q));
+                self.cached_cut_ext = Some((sig, cut_q_key, computed.clone()));
+                Some(computed)
+            }
+        } else {
+            self.static_ext_default.clone()
+        };
+
+        // Upload static seam hints (`sticker_mask`, smooth feather, W2 elliptical wrap)
+        // only when static cover or cut changes; live motion frames run 100% pure GPU!
+        let (upload_a, upload_b, upload_alpha): (
+            Option<&ExtensionAnalysis>,
+            Option<&ExtensionAnalysis>,
+            f32,
+        ) = if !is_motion && poster_b_srv.is_some() {
+            match (self.prev_ext_analysis.as_deref(), static_ext.as_deref()) {
+                (Some(pa), Some(sa)) => (Some(pa), Some(sa), poster_b_alpha),
+                (None, Some(sa)) => (Some(sa), None, 0.0),
+                (Some(pa), None) => (Some(pa), None, 0.0),
+                (None, None) => (None, None, 0.0),
+            }
+        } else {
+            (static_ext.as_deref(), None, 0.0)
+        };
+        let alpha_q = (upload_alpha.clamp(0.0, 1.0) * 255.0).round() as u16;
+        let ext_upload_sig = (self.fusion_last_cover_sig, cut_q_key, alpha_q);
+        if self.last_uploaded_ext_sig != Some(ext_upload_sig) || !comp.has_extension() {
+            match (upload_a, upload_b) {
+                (Some(a), Some(b)) => {
+                    comp.upload_extension_blended(a, b, upload_alpha);
+                    self.last_uploaded_ext_sig = Some(ext_upload_sig);
+                }
+                (Some(a), None) => {
+                    comp.upload_extension(a);
+                    self.last_uploaded_ext_sig = Some(ext_upload_sig);
+                }
+                _ => {}
+            }
+        }
+
+        let motion_metrics = self
+            .video_sync
+            .is_synced()
+            .then(|| self.video_sync.motion_stage_metrics());
+        let active_metrics: Option<ExtensionMetrics> = if is_motion {
+            if poster_b_srv.is_some() {
+                match (static_ext.as_deref().map(|e| e.metrics), motion_metrics) {
+                    (Some(sa), Some(mm)) => Some(lerp_ext_metrics(sa, mm, poster_b_alpha)),
+                    (Some(sa), None) => Some(sa),
+                    (None, Some(mm)) => Some(mm),
+                    (None, None) => None,
+                }
+            } else {
+                motion_metrics.or_else(|| static_ext.as_deref().map(|e| e.metrics))
+            }
+        } else {
+            match (upload_a, upload_b) {
+                (Some(a), Some(b)) => Some(lerp_ext_metrics(a.metrics, b.metrics, upload_alpha)),
+                (Some(a), None) => Some(a.metrics),
+                _ => None,
+            }
+        };
+
         self.fusion_smoother.step(
             dt_ms,
             is_motion,
@@ -523,6 +633,49 @@ impl PlayerScene {
             fusion_cfg.poster_beat_wobble.clamp(0.0, 2.0)
         };
         let sim_sec = (self.sim_clock_ms.unwrap_or(now_ms) * 0.001) as f32;
+        let ext_v2_active = if !is_vertical { 1.0 } else { 0.0 };
+        let ext_m = active_metrics.unwrap_or_default();
+        let eff_white_conf = if is_vertical {
+            ext_m.portrait_white_paper_conf
+        } else {
+            ext_m.white_paper_conf
+        };
+        let cur_motion_gen = self.video.as_ref().and_then(|v| v.track_gen);
+        let same_track_as_static =
+            cur_motion_gen.is_some() && cur_motion_gen == self.fusion_static_cover_gen;
+        if is_motion {
+            if cur_motion_gen != self.last_ext_motion_track_gen && !same_track_as_static {
+                comp.reset_temporal_history();
+            }
+            self.last_ext_motion_track_gen = cur_motion_gen;
+        }
+        let was_settling = self.ext_transition_settle_ms > 0.0;
+        let motion_state_changed = is_motion != self.last_ext_was_motion;
+        let in_motion_fade = (0.001..0.999).contains(&motion_blend);
+        if in_motion_fade || motion_state_changed {
+            self.ext_transition_settle_ms = 360.0;
+        } else if self.ext_transition_settle_ms > 0.0 {
+            self.ext_transition_settle_ms = (self.ext_transition_settle_ms - dt_ms).max(0.0);
+        }
+        self.last_ext_was_motion = is_motion;
+
+        let ext_dt_ms = self
+            .last_ext_render_ms
+            .map_or(dt_ms, |prev| (now_ms - prev).clamp(4.0, 200.0));
+        let motion_gpu_mode = if is_motion { motion_blend } else { 0.0 };
+        let temporal_alpha_signed = if in_motion_fade || self.ext_transition_settle_ms > 0.0 {
+            // Negative sign tells `ps_ext_temporal` to suppress fast beat-cut snapping
+            // so Static <-> Motion switches glide cleanly without right-wing twitching.
+            let a = (1.0 - (-ext_dt_ms / 120.0).exp()).clamp(0.015, 0.42) as f32;
+            -a
+        } else if is_motion && playing {
+            (1.0 - (-ext_dt_ms / 75.0).exp()).clamp(0.02, 0.55) as f32
+        } else {
+            1.0
+        };
+        let motion_fw = (0.115 + 0.080 * eff_white_conf).clamp(0.085, 0.215);
+        let uniform_seam_fw =
+            ext_m.uniform_seam_fw + (motion_fw - ext_m.uniform_seam_fw) * motion_gpu_mode;
         let params = PosterBlendParams {
             dims: [
                 out_w as f32,
@@ -547,7 +700,7 @@ impl PlayerScene {
                 if let Some(vy) = fusion_cfg.vertical_split_y {
                     -vy.clamp(0.35, 0.70)
                 } else {
-                    fusion_cfg.lyrics_x_norm.clamp(0.42, 0.65)
+                    lyrics_x_clamped
                 },
                 fusion_cfg.center_t.clamp(0.0, 1.0),
                 poster_b_alpha,
@@ -556,8 +709,26 @@ impl PlayerScene {
             poster_b_dims: [
                 poster_b_size.0.max(1) as f32,
                 poster_b_size.1.max(1) as f32,
-                fusion_cfg.extended_mix.clamp(0.0, 1.0),
+                1.0,
                 0.0,
+            ],
+            ext_style: [
+                ext_m.grain_strength,
+                ext_m.drift_allowance,
+                ext_m.edge_inset_x,
+                ext_v2_active,
+            ],
+            ext_gpu: [
+                live_cut_x,
+                uniform_seam_fw,
+                temporal_alpha_signed,
+                motion_gpu_mode,
+            ],
+            ext_morandi: [
+                ext_m.morandi_rgb[0],
+                ext_m.morandi_rgb[1],
+                ext_m.morandi_rgb[2],
+                eff_white_conf,
             ],
         };
         if let Some(bg) = self.background.as_ref() {
@@ -568,19 +739,36 @@ impl PlayerScene {
             for c in &mut key_params.spill {
                 *c = (*c * 1000.0).round() * 0.001;
             }
+            for c in &mut key_params.ext_style[..3] {
+                *c = (*c * 1000.0).round() * 0.001;
+            }
+            for c in &mut key_params.ext_morandi {
+                *c = (*c * 1000.0).round() * 0.001;
+            }
+            key_params.ext_gpu[0] = (key_params.ext_gpu[0] * 200.0).round() * 0.005;
+            key_params.ext_gpu[1] = (key_params.ext_gpu[1] * 200.0).round() * 0.005;
+            key_params.ext_gpu[2] = 0.0;
+            key_params.ext_gpu[3] = (key_params.ext_gpu[3] * 200.0).round() * 0.005;
             let key = super::FusionCacheKey {
                 bg_epoch: bg.present_epoch(),
                 motion_active: is_motion,
                 motion_pts_ms: self.video.as_ref().and_then(|v| v.last_rendered_pts_ms),
-                motion_track_gen: self.video.as_ref().and_then(|v| v.track_gen),
+                motion_track_gen: cur_motion_gen,
                 static_cover_gen: self.fusion_static_cover_gen,
                 has_poster_b: poster_b_srv.is_some(),
                 hdr_16f: self.hdr_16f,
+                ext_cut_q: cut_q_key,
                 params_key: key_params.to_bytes(),
             };
-            if resized_or_new || motion_updated || self.last_fusion_key != Some(key) {
+            if resized_or_new
+                || motion_updated
+                || was_settling
+                || self.ext_transition_settle_ms > 0.0
+                || self.last_fusion_key != Some(key)
+            {
                 comp.render(poster_a_srv, bg.present_srv(), poster_b_srv, params)?;
                 self.last_fusion_key = Some(key);
+                self.last_ext_render_ms = Some(now_ms);
             }
             if !self.fusion_active_output || resized_or_new {
                 self.fusion_active_output = true;
@@ -588,5 +776,40 @@ impl PlayerScene {
             }
         }
         Ok(())
+    }
+}
+
+fn lerp_ext_metrics(a: ExtensionMetrics, b: ExtensionMetrics, t: f32) -> ExtensionMetrics {
+    let t = t.clamp(0.0, 1.0);
+    let m = |x: f32, y: f32| x + (y - x) * t;
+    ExtensionMetrics {
+        edge_inset_x: m(a.edge_inset_x, b.edge_inset_x),
+        right_luma_srgb: m(a.right_luma_srgb, b.right_luma_srgb),
+        right_ambient_rgb: [
+            m(a.right_ambient_rgb[0], b.right_ambient_rgb[0]),
+            m(a.right_ambient_rgb[1], b.right_ambient_rgb[1]),
+            m(a.right_ambient_rgb[2], b.right_ambient_rgb[2]),
+        ],
+        top_right_luma_srgb: m(a.top_right_luma_srgb, b.top_right_luma_srgb),
+        portrait_top_right_luma_srgb: m(
+            a.portrait_top_right_luma_srgb,
+            b.portrait_top_right_luma_srgb,
+        ),
+        bottom_field_luma_srgb: m(a.bottom_field_luma_srgb, b.bottom_field_luma_srgb),
+        bottom_field_ambient_rgb: [
+            m(a.bottom_field_ambient_rgb[0], b.bottom_field_ambient_rgb[0]),
+            m(a.bottom_field_ambient_rgb[1], b.bottom_field_ambient_rgb[1]),
+            m(a.bottom_field_ambient_rgb[2], b.bottom_field_ambient_rgb[2]),
+        ],
+        grain_strength: m(a.grain_strength, b.grain_strength),
+        drift_allowance: m(a.drift_allowance, b.drift_allowance),
+        uniform_seam_fw: m(a.uniform_seam_fw, b.uniform_seam_fw),
+        white_paper_conf: m(a.white_paper_conf, b.white_paper_conf),
+        portrait_white_paper_conf: m(a.portrait_white_paper_conf, b.portrait_white_paper_conf),
+        morandi_rgb: [
+            m(a.morandi_rgb[0], b.morandi_rgb[0]),
+            m(a.morandi_rgb[1], b.morandi_rgb[1]),
+            m(a.morandi_rgb[2], b.morandi_rgb[2]),
+        ],
     }
 }

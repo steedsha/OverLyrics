@@ -4,6 +4,7 @@
 //! Zero Win32/D3D11 dependencies outside the Windows-only shader compile test.
 
 use super::artwork::RgbaImage;
+use super::extension::ExtensionMetrics;
 
 /// HLSL source for `vs_main`, `ps_poster_blend`, and `ps_copy` (`shaders/fusion.hlsl`).
 #[cfg(any(test, not(oly_precompiled_shaders)))]
@@ -21,7 +22,7 @@ pub const VIDEO_SUSTAINED_SHIFT_COOLDOWN_MS: f64 = 4800.0;
 pub const DEFAULT_POSTER_WOBBLE: f32 = 0.55;
 
 /// Constant buffer layout for `cbuffer PosterBlendParams : register(b1)` in
-/// `shaders/fusion.hlsl` (96 bytes, 16-byte aligned).
+/// `shaders/fusion.hlsl` (144 bytes, 16-byte aligned).
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct PosterBlendParams {
@@ -35,13 +36,21 @@ pub struct PosterBlendParams {
     pub spill: [f32; 4],
     /// `(lyrics_x_norm, center_t, poster_b_alpha, enter_alpha)`
     pub layout: [f32; 4],
-    /// `(poster_b_w, poster_b_h, extended_glass_mix, 0.0)`
+    /// `(poster_b_w, poster_b_h, extended_glass_mix, hdr_16f)`
     pub poster_b_dims: [f32; 4],
+    /// `(grain_strength, drift_allowance, right_edge_inset, ext_v2_active)`
+    pub ext_style: [f32; 4],
+    /// `(cut_x, uniform_seam_fw, temporal_alpha_signed, motion_gpu_mode)`
+    /// Note: negative `temporal_alpha_signed` applies `|alpha|` while suppressing
+    /// fast-cut snap during Static <-> Motion crossfade transitions.
+    pub ext_gpu: [f32; 4],
+    /// `(morandi_r, morandi_g, morandi_b, white_paper_conf)` W2 white-paper gallery mood
+    pub ext_morandi: [f32; 4],
 }
 
 impl PosterBlendParams {
-    pub fn to_bytes(self) -> [u8; 96] {
-        let mut out = [0u8; 96];
+    pub fn to_bytes(self) -> [u8; 144] {
+        let mut out = [0u8; 144];
         let mut at = 0;
         for row in [
             self.dims,
@@ -50,13 +59,16 @@ impl PosterBlendParams {
             self.spill,
             self.layout,
             self.poster_b_dims,
+            self.ext_style,
+            self.ext_gpu,
+            self.ext_morandi,
         ] {
             for v in row {
                 out[at..at + 4].copy_from_slice(&v.to_le_bytes());
                 at += 4;
             }
         }
-        debug_assert_eq!(at, 96);
+        debug_assert_eq!(at, 144);
         out
     }
 }
@@ -144,6 +156,15 @@ pub struct VideoColorSync {
     bottom_luma: f32,
     spill_rgb: [f32; 3],
     spill_strength: f32,
+    right_luma_srgb: f32,
+    right_ambient_rgb: [f32; 3],
+    top_right_luma_srgb: f32,
+    bottom_field_luma_srgb: f32,
+    bottom_field_ambient_rgb: [f32; 3],
+    white_paper_conf: f32,
+    portrait_white_paper_conf: f32,
+    morandi_rgb: [f32; 3],
+    morandi_seeded: bool,
 }
 
 impl VideoColorSync {
@@ -162,6 +183,24 @@ impl VideoColorSync {
         self.bottom_luma = 0.35;
         self.spill_rgb = [0.0; 3];
         self.spill_strength = 0.0;
+        self.right_luma_srgb = 0.25;
+        self.right_ambient_rgb = [0.25, 0.25, 0.25];
+        self.top_right_luma_srgb = 0.25;
+        self.bottom_field_luma_srgb = 0.25;
+        self.bottom_field_ambient_rgb = [0.25, 0.25, 0.25];
+        self.white_paper_conf = 0.0;
+        self.portrait_white_paper_conf = 0.0;
+        self.morandi_rgb = [0.320, 0.322, 0.334];
+        self.morandi_seeded = false;
+    }
+
+    /// Seeds initial Morandi gallery state from the same track's static cover so
+    /// Static -> Motion upgrades glide seamlessly with zero white-flash pop.
+    pub fn seed_morandi(&mut self, white_conf: f32, portrait_white_conf: f32, morandi_rgb: [f32; 3]) {
+        self.white_paper_conf = white_conf.clamp(0.0, 1.0);
+        self.portrait_white_paper_conf = portrait_white_conf.clamp(0.0, 1.0);
+        self.morandi_rgb = morandi_rgb;
+        self.morandi_seeded = true;
     }
 
     pub fn is_synced(&self) -> bool {
@@ -189,6 +228,28 @@ impl VideoColorSync {
         self.spill_strength
     }
 
+    /// Lightweight macro stage metrics derived from the live 64×64 video sample,
+    /// including smoothed white-paper Morandi detection for motion covers.
+    pub fn motion_stage_metrics(&self) -> ExtensionMetrics {
+        let white_c = self.white_paper_conf.clamp(0.0, 1.0);
+        let port_white_c = self.portrait_white_paper_conf.clamp(0.0, 1.0);
+        ExtensionMetrics {
+            edge_inset_x: 0.015,
+            right_luma_srgb: self.right_luma_srgb,
+            right_ambient_rgb: self.right_ambient_rgb,
+            top_right_luma_srgb: self.top_right_luma_srgb,
+            portrait_top_right_luma_srgb: self.top_right_luma_srgb,
+            bottom_field_luma_srgb: self.bottom_field_luma_srgb,
+            bottom_field_ambient_rgb: self.bottom_field_ambient_rgb,
+            grain_strength: 0.0,
+            drift_allowance: 0.0,
+            uniform_seam_fw: (0.115 + 0.080 * white_c).clamp(0.085, 0.215),
+            white_paper_conf: white_c,
+            portrait_white_paper_conf: port_white_c,
+            morandi_rgb: self.morandi_rgb,
+        }
+    }
+
     /// Ingests one 64x64 RGBA8 video sample. Returns `Some(RgbaImage)` only when
     /// the caller should feed a new palette anchor to `BackgroundRenderer::set_artwork`.
     pub fn ingest_frame(
@@ -203,10 +264,33 @@ impl VideoColorSync {
             extract_right_edge_spill(&frame.pixels, frame.width, frame.height, avg_luma);
         self.spill_rgb = spill_rgb;
         self.spill_strength = spill_strength;
+        let (r_luma, r_rgb, tr_luma, bf_luma, bf_rgb) =
+            sample_motion_stage_stats(&frame.pixels, frame.width, frame.height);
+        let (w_conf, pw_conf, m_rgb) =
+            super::extension::analyze_morandi_from_rgba(&frame.pixels, frame.width, frame.height);
 
         if !self.synced_for_motion {
             self.avg_luma = avg_luma;
             self.bottom_luma = bottom_luma;
+            self.right_luma_srgb = r_luma;
+            self.right_ambient_rgb = r_rgb;
+            self.top_right_luma_srgb = tr_luma;
+            self.bottom_field_luma_srgb = bf_luma;
+            self.bottom_field_ambient_rgb = bf_rgb;
+            if !self.morandi_seeded {
+                self.white_paper_conf = w_conf;
+                self.portrait_white_paper_conf = pw_conf;
+                self.morandi_rgb = m_rgb;
+            } else {
+                self.white_paper_conf += (w_conf - self.white_paper_conf) * 0.25;
+                self.portrait_white_paper_conf +=
+                    (pw_conf - self.portrait_white_paper_conf) * 0.25;
+                if pw_conf > 0.05 {
+                    for c in 0..3 {
+                        self.morandi_rgb[c] += (m_rgb[c] - self.morandi_rgb[c]) * 0.25;
+                    }
+                }
+            }
             self.first_frame_attempts += 1;
             if avg_luma < 0.045 && self.first_frame_attempts < 4 {
                 return None;
@@ -223,6 +307,22 @@ impl VideoColorSync {
 
         self.avg_luma += (avg_luma - self.avg_luma) * 0.14;
         self.bottom_luma += (bottom_luma - self.bottom_luma) * 0.10;
+        let m_ease = 0.16f32;
+        self.right_luma_srgb += (r_luma - self.right_luma_srgb) * m_ease;
+        self.top_right_luma_srgb += (tr_luma - self.top_right_luma_srgb) * m_ease;
+        self.bottom_field_luma_srgb += (bf_luma - self.bottom_field_luma_srgb) * m_ease;
+        self.white_paper_conf += (w_conf - self.white_paper_conf) * 0.12;
+        self.portrait_white_paper_conf += (pw_conf - self.portrait_white_paper_conf) * 0.12;
+        if pw_conf > 0.05 {
+            for c in 0..3 {
+                self.morandi_rgb[c] += (m_rgb[c] - self.morandi_rgb[c]) * 0.12;
+            }
+        }
+        for c in 0..3 {
+            self.right_ambient_rgb[c] += (r_rgb[c] - self.right_ambient_rgb[c]) * m_ease;
+            self.bottom_field_ambient_rgb[c] +=
+                (bf_rgb[c] - self.bottom_field_ambient_rgb[c]) * m_ease;
+        }
 
         let rgb_len = (frame.pixels.len() / 4) * 3;
         if self.ema_pixels.len() != rgb_len {
@@ -440,6 +540,55 @@ pub fn extract_right_edge_spill(
     ([sr, sg, sb], strength)
 }
 
+fn sample_motion_stage_stats(
+    pixels: &[u8],
+    width: u32,
+    height: u32,
+) -> (f32, [f32; 3], f32, f32, [f32; 3]) {
+    let w = width.max(1) as usize;
+    let h = height.max(1) as usize;
+    if pixels.len() < w * h * 4 {
+        return (0.25, [0.25; 3], 0.25, 0.25, [0.25; 3]);
+    }
+    let region = |x0_f: f32, x1_f: f32, y0_f: f32, y1_f: f32| -> (f32, [f32; 3]) {
+        let x0 = ((x0_f * w as f32).floor() as usize).min(w - 1);
+        let x1 = ((x1_f * w as f32).ceil() as usize).max(x0 + 1).min(w);
+        let y0 = ((y0_f * h as f32).floor() as usize).min(h - 1);
+        let y1 = ((y1_f * h as f32).ceil() as usize).max(y0 + 1).min(h);
+        let mut sum_l = 0.0f32;
+        let mut sum_rgb = [0.0f32; 3];
+        let mut cnt = 0.0f32;
+        for y in y0..y1 {
+            let row = y * w;
+            for x in x0..x1 {
+                let off = (row + x) * 4;
+                let r = pixels[off] as f32 / 255.0;
+                let g = pixels[off + 1] as f32 / 255.0;
+                let b = pixels[off + 2] as f32 / 255.0;
+                let l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                sum_l += l;
+                sum_rgb[0] += r;
+                sum_rgb[1] += g;
+                sum_rgb[2] += b;
+                cnt += 1.0;
+            }
+        }
+        let inv = 1.0 / cnt.max(1.0);
+        (
+            (sum_l * inv).clamp(0.0, 1.0),
+            [
+                (sum_rgb[0] * inv).clamp(0.0, 1.0),
+                (sum_rgb[1] * inv).clamp(0.0, 1.0),
+                (sum_rgb[2] * inv).clamp(0.0, 1.0),
+            ],
+        )
+    };
+    let (r_luma, r_rgb) = region(0.84, 0.98, 0.14, 0.86);
+    let (tr_luma, _) = region(0.70, 0.98, 0.02, 0.18);
+    let (bc_luma, bc_rgb) = region(0.14, 0.86, 0.84, 0.98);
+    (r_luma, r_rgb, tr_luma, bc_luma, bc_rgb)
+}
+
 fn smoothstep_f32(edge0: f32, edge1: f32, x: f32) -> f32 {
     let t = ((x - edge0) / (edge1 - edge0).max(1e-5)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -488,8 +637,34 @@ mod tests {
 
     #[test]
     fn poster_blend_params_is_16_byte_aligned() {
-        assert_eq!(std::mem::size_of::<PosterBlendParams>(), 96);
+        assert_eq!(std::mem::size_of::<PosterBlendParams>(), 144);
         assert_eq!(std::mem::size_of::<PosterBlendParams>() % 16, 0);
+    }
+
+    #[test]
+    fn video_color_sync_detects_white_paper_motion_morandi() {
+        let w = 64u32;
+        let h = 64u32;
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let off = ((y * w + x) * 4) as usize;
+                let c = if (20..44).contains(&x) && (20..44).contains(&y) {
+                    [155, 65, 58, 255]
+                } else {
+                    [248, 247, 245, 255]
+                };
+                px[off..off + 4].copy_from_slice(&c);
+            }
+        }
+        let frame = RgbaImage::new(w, h, px);
+        let mut sync = VideoColorSync::default();
+        sync.ingest_frame(0.0, &frame, 0.85, 0.90);
+        let m = sync.motion_stage_metrics();
+        assert!(m.white_paper_conf > 0.85, "motion white_paper_conf={}", m.white_paper_conf);
+        assert!(m.portrait_white_paper_conf > 0.85);
+        let l = 0.2126 * m.morandi_rgb[0] + 0.7152 * m.morandi_rgb[1] + 0.0722 * m.morandi_rgb[2];
+        assert!((0.24..=0.34).contains(&l), "morandi luma out of deep gallery range: {l}");
     }
 
     #[cfg(target_os = "windows")]
@@ -505,9 +680,13 @@ mod tests {
             (c"ps_poster_blend", c"ps_4_1"),
             (c"ps_copy", c"ps_4_1"),
             (c"ps_ext_prep", c"ps_4_1"),
-            (c"ps_v_glass_prep", c"ps_4_1"),
             (c"ps_ext_blur_h", c"ps_4_1"),
             (c"ps_ext_blur_v", c"ps_4_1"),
+            (c"ps_ext_amb_prep", c"ps_4_1"),
+            (c"ps_ext_field_gpu", c"ps_4_1"),
+            (c"ps_ext_field_gpu_v", c"ps_4_1"),
+            (c"ps_ext_temporal", c"ps_4_1"),
+            (c"ps_ext_left_edge", c"ps_4_1"),
         ] {
             let mut blob = None;
             let mut err = None;
