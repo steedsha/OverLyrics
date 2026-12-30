@@ -258,15 +258,15 @@ fn bundled_pretendard_and_qinfeng_chs_fonts_resolve() {
         std::process::id()
     ));
     let _ = std::fs::create_dir_all(&tmp_dir);
-    let p_path = tmp_dir.join("Pretendard.ttf");
-    let q_path = tmp_dir.join("QynFlavorGroteskCHS-Medium.ttf");
-    std::fs::write(&p_path, read_test_font(&font_dir, "Pretendard.ttf"))
-        .expect("write temp Pretendard.ttf");
+    let p_path = tmp_dir.join("Pretendard-Regular.otf");
+    let q_path = tmp_dir.join("QynFlavorGroteskCHS-Medium.otf");
+    std::fs::write(&p_path, read_test_font(&font_dir, "Pretendard-Regular.otf"))
+        .expect("write temp Pretendard-Regular.otf");
     std::fs::write(
         &q_path,
-        read_test_font(&font_dir, "QynFlavorGroteskCHS-Medium.ttf"),
+        read_test_font(&font_dir, "QynFlavorGroteskCHS-Medium.otf"),
     )
-    .expect("write temp QynFlavorGroteskCHS-Medium.ttf");
+    .expect("write temp QynFlavorGroteskCHS-Medium.otf");
 
     let renderer = LyricSurfaceRenderer::from_device_with_font_files(
         base.device().clone(),
@@ -478,8 +478,8 @@ fn overlyrics_shared_device_straight_alpha_hidpi_and_memory_fonts_contract() {
         .join("..")
         .join("assets")
         .join("fonts");
-    let pretendard = read_test_font(&font_dir, "Pretendard.ttf");
-    let qinfeng = read_test_font(&font_dir, "QynFlavorGroteskCHS-Medium.ttf");
+    let pretendard = read_test_font(&font_dir, "Pretendard-Regular.otf");
+    let qinfeng = read_test_font(&font_dir, "QynFlavorGroteskCHS-Medium.otf");
     let blobs: [&[u8]; 2] = [&pretendard, &qinfeng];
 
     let mut renderer = LyricSurfaceRenderer::from_device_with_fonts(
@@ -729,8 +729,8 @@ fn intermediate_weight_650_matches_bold_700_for_cjk() {
         .join("assets")
         .join("fonts");
     let base = LyricSurfaceRenderer::new_own().expect("device");
-    let pretendard = read_test_font(&font_dir, "Pretendard.ttf");
-    let qinfeng = read_test_font(&font_dir, "QynFlavorGroteskCHS-Medium.ttf");
+    let pretendard = read_test_font(&font_dir, "Pretendard-Bold.otf");
+    let qinfeng = read_test_font(&font_dir, "QynFlavorGroteskCHS-Medium.otf");
     let mut renderer = LyricSurfaceRenderer::from_device_with_fonts(
         base.device().clone(),
         base.context().clone(),
@@ -815,4 +815,70 @@ fn linear_a8_rendering_params_avoid_double_gamma_and_shader_ratios_are_monotonic
         (0.64..=0.73).contains(&mid),
         "expected single-pass 50% white lift in 0.64..=0.73, got {mid}"
     );
+}
+
+#[test]
+fn native_1x_snaps_small_lines_to_integer_atlas_pixels_at_100_dpi() {
+    let Ok(base) = LyricSurfaceRenderer::new_own() else {
+        return;
+    };
+    let font_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("assets")
+        .join("fonts");
+    let p_reg = read_test_font(&font_dir, "Pretendard-Regular.otf");
+    let p_bld = read_test_font(&font_dir, "Pretendard-Bold.otf");
+    let q_med = read_test_font(&font_dir, "QynFlavorGroteskCHS-Medium.otf");
+    let mut renderer = LyricSurfaceRenderer::from_device_with_fonts(
+        base.device().clone(),
+        base.context().clone(),
+        &[&p_reg, &p_bld, &q_med],
+    )
+    .expect("CFF OTF renderer");
+    renderer.resize_scaled(400, 200, 1.0).unwrap();
+
+    let mut style = LyricStyle::default();
+    style.font_family = "Pretendard".into();
+    style.trans_font_family = "檎风黑体 CHS".into();
+    style.font_size = 22.0;
+    style.trans_font_size = 12.0;
+    style.show_translation = true;
+    let motion = MotionConfig::default();
+    let doc = LyricDoc {
+        lines: vec![LyricLine {
+            start: Some(0),
+            end: Some(5000),
+            text: "Keep ya head up".into(),
+            trans: "把你脑袋从裤裆里抬起来".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut stage = LyricStage::new(style.clone(), motion.clone());
+    stage.load_doc(&doc);
+    let frame = stage.step(
+        FrameInput {
+            playhead_ms: 1000.0,
+            wall_ms: 1000.0,
+            dt_ms: 16.0,
+            is_playing: true,
+            viewport_w: 400.0,
+            viewport_h: 200.0,
+            force_seek: true,
+        },
+        None,
+    );
+    renderer.render(&frame, &style, &motion, [0.0; 4]).unwrap();
+    let main_slot = renderer
+        .atlas_slot(super::atlas::AtlasKey::RowMain(0))
+        .expect("main slot");
+    let trans_slot = renderer
+        .atlas_slot(super::atlas::AtlasKey::RowTrans(0))
+        .expect("trans slot");
+    assert!((main_slot.scale - 1.0).abs() < 1e-4, "22px main at 100% DPI should use 1x, got {}", main_slot.scale);
+    assert!((trans_slot.scale - 1.0).abs() < 1e-4, "12px trans at 100% DPI should use 1x, got {}", trans_slot.scale);
+    assert!((main_slot.dip_x0.fract()).abs() < 1e-4 && (main_slot.dip_y0.fract()).abs() < 1e-4);
+    assert!((trans_slot.dip_x0.fract()).abs() < 1e-4 && (trans_slot.dip_y0.fract()).abs() < 1e-4);
+    assert!(count_visible_alpha_pixels(&renderer) > 100);
 }

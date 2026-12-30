@@ -262,11 +262,15 @@ pub(super) struct RasterJob {
     pub(super) dip_h: f32,
     pub(super) is_color: bool,
     pub(super) use_outline: bool,
+    /// Rasterize at native `dpi_scale` (1x on 100% DPI) with integer-pixel origin
+    /// snapping so hinted CFF stems align 1:1 to screen pixels without 2x box-blur.
+    pub(super) native_1x: bool,
 }
 
 pub(super) struct RowAtlas {
     pub(super) pages: Vec<AtlasPage>,
     slots: HashMap<AtlasKey, AtlasSlot>,
+    dpi_scale: f32,
     raster_scale: f32,
     page_w: u32,
     page_h: u32,
@@ -279,6 +283,7 @@ impl RowAtlas {
         Self {
             pages: Vec::new(),
             slots: HashMap::new(),
+            dpi_scale: 1.0,
             raster_scale: 2.0,
             page_w: 2048,
             page_h: 2048,
@@ -294,14 +299,20 @@ impl RowAtlas {
     /// Updates target supersampling scale & page dimensions (4096×2048 A8 for 4K wide lines,
     /// 2048×2048 A8 for standard/Fusion lyric columns so dense wrapped verses never thrash).
     pub(super) fn configure(&mut self, dpi_scale: f32, logical_w: f32) {
-        let target_scale = dpi_scale.max(2.0).clamp(1.0, 3.0);
+        let clamped_dpi = dpi_scale.clamp(1.0, 3.0);
+        let target_scale = clamped_dpi.max(2.0);
         let max_line_px = (logical_w * target_scale).ceil() as u32 + 64;
         let (pw, ph) = if max_line_px > 2048 {
             (4096, 2048)
         } else {
             (2048, 2048)
         };
-        if (self.raster_scale - target_scale).abs() > 1e-3 || self.page_w != pw || self.page_h != ph {
+        if (self.dpi_scale - clamped_dpi).abs() > 1e-3
+            || (self.raster_scale - target_scale).abs() > 1e-3
+            || self.page_w != pw
+            || self.page_h != ph
+        {
+            self.dpi_scale = clamped_dpi;
             self.raster_scale = target_scale;
             self.page_w = pw;
             self.page_h = ph;
@@ -385,16 +396,30 @@ impl RowAtlas {
             };
             let max_w = target_pw.saturating_sub(SLOT_GUTTER_PX * 2).max(64);
             let max_h = self.page_h.saturating_sub(SLOT_GUTTER_PX * 2).max(64);
-            let mut scale = self.raster_scale;
-            let raw_w = (job.dip_w * scale).ceil().max(1.0);
+            let use_native = job.native_1x && !job.use_outline && self.dpi_scale < 1.5;
+            let mut scale = if use_native {
+                self.dpi_scale
+            } else {
+                self.raster_scale
+            };
+            let (dip_x0, dip_y0, dip_w, dip_h) = if use_native {
+                let x0 = (job.dip_x0 * scale).floor() / scale;
+                let y0 = (job.dip_y0 * scale).floor() / scale;
+                let w = (job.dip_x0 + job.dip_w - x0).max(1.0);
+                let h = (job.dip_y0 + job.dip_h - y0).max(1.0);
+                (x0, y0, w, h)
+            } else {
+                (job.dip_x0, job.dip_y0, job.dip_w, job.dip_h)
+            };
+            let raw_w = (dip_w * scale).ceil().max(1.0);
             if raw_w > max_w as f32 {
                 scale *= max_w as f32 / raw_w;
             }
-            if (job.dip_h * scale).ceil() > max_h as f32 {
-                scale *= max_h as f32 / (job.dip_h * scale).ceil();
+            if (dip_h * scale).ceil() > max_h as f32 {
+                scale *= max_h as f32 / (dip_h * scale).ceil();
             }
-            let px_w = (job.dip_w * scale).ceil().clamp(1.0, max_w as f32) as u32;
-            let px_h = (job.dip_h * scale).ceil().clamp(1.0, max_h as f32) as u32;
+            let px_w = (dip_w * scale).ceil().clamp(1.0, max_w as f32) as u32;
+            let px_h = (dip_h * scale).ceil().clamp(1.0, max_h as f32) as u32;
 
             let alloc = self.alloc_slot(device, d2d_factory, px_w, px_h, job.is_color)?;
             let Some((page_idx, px_x, px_y)) = alloc else {
@@ -418,10 +443,10 @@ impl RowAtlas {
                 v0: px_y as f32 * inv_h,
                 du: px_w as f32 * inv_w,
                 dv: px_h as f32 * inv_h,
-                dip_x0: job.dip_x0,
-                dip_y0: job.dip_y0,
-                dip_w: job.dip_w,
-                dip_h: job.dip_h,
+                dip_x0,
+                dip_y0,
+                dip_w,
+                dip_h,
                 scale,
             };
             scheduled.push((page_idx, ji, slot));
@@ -573,8 +598,10 @@ mod tests {
         let mut atlas = RowAtlas::new();
         atlas.configure(1.0, 820.0);
         assert_eq!((atlas.page_w, atlas.page_h), (2048, 2048));
+        assert!((atlas.dpi_scale - 1.0).abs() < 1e-4);
         atlas.configure(2.0, 1280.0);
         assert_eq!((atlas.page_w, atlas.page_h), (4096, 2048));
+        assert!((atlas.dpi_scale - 2.0).abs() < 1e-4);
         assert!(MAX_MONO_PAGES >= 4);
     }
 }

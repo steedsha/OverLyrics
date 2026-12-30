@@ -97,11 +97,11 @@ fn font_cache_dir() -> Option<PathBuf> {
     Some(oly_core::paths::AppPaths::global().fonts_cache_dir())
 }
 
-/// Decompresses an embedded `.ttf.gz` once into `cache_dir` so DirectWrite can
-/// memory-map the file instead of copying ~19 MB into private heap commit.
-fn materialize_embedded_font(cache_dir: &Path, stem: &str, gz: &[u8]) -> Option<PathBuf> {
+/// Decompresses an embedded `.otf.gz`/`.ttf.gz` once into `cache_dir` so DirectWrite
+/// can memory-map the file instead of copying megabytes into private heap commit.
+fn materialize_embedded_font(cache_dir: &Path, stem: &str, ext: &str, gz: &[u8]) -> Option<PathBuf> {
     std::fs::create_dir_all(cache_dir).ok()?;
-    let target_name = format!("{stem}-{:016x}.ttf", fnv1a64(gz));
+    let target_name = format!("{stem}-{:016x}.{ext}", fnv1a64(gz));
     let target = cache_dir.join(&target_name);
     if std::fs::metadata(&target).is_ok_and(|m| m.len() > 0) {
         return Some(target);
@@ -120,7 +120,10 @@ fn materialize_embedded_font(cache_dir: &Path, stem: &str, gz: &[u8]) -> Option<
         for entry in entries.flatten() {
             let name = entry.file_name();
             let Some(s) = name.to_str() else { continue };
-            if s.starts_with(&prefix) && s.ends_with(".ttf") && s != target_name {
+            if s.starts_with(&prefix)
+                && (s.ends_with(".ttf") || s.ends_with(".otf"))
+                && s != target_name
+            {
                 let _ = std::fs::remove_file(entry.path());
             }
         }
@@ -210,10 +213,38 @@ pub fn collect() -> Vec<Face> {
 
 static MAPPED_FONT_PATHS: OnceLock<Vec<PathBuf>> = OnceLock::new();
 
-const EMBEDDED_PRETENDARD_GZ: &[u8] =
-    include_bytes!("../../../../assets/fonts/Pretendard.ttf.gz");
-const EMBEDDED_QINFENG_GZ: &[u8] =
-    include_bytes!("../../../../assets/fonts/QynFlavorGroteskCHS-Medium.ttf.gz");
+const EMBEDDED_FONTS: &[(&str, &str, &[u8])] = &[
+    (
+        "Pretendard-Regular",
+        "otf",
+        include_bytes!("../../../../assets/fonts/Pretendard-Regular.otf.gz"),
+    ),
+    (
+        "Pretendard-Medium",
+        "otf",
+        include_bytes!("../../../../assets/fonts/Pretendard-Medium.otf.gz"),
+    ),
+    (
+        "Pretendard-SemiBold",
+        "otf",
+        include_bytes!("../../../../assets/fonts/Pretendard-SemiBold.otf.gz"),
+    ),
+    (
+        "Pretendard-Bold",
+        "otf",
+        include_bytes!("../../../../assets/fonts/Pretendard-Bold.otf.gz"),
+    ),
+    (
+        "Pretendard-ExtraBold",
+        "otf",
+        include_bytes!("../../../../assets/fonts/Pretendard-ExtraBold.otf.gz"),
+    ),
+    (
+        "QynFlavorGroteskCHS-Medium",
+        "otf",
+        include_bytes!("../../../../assets/fonts/QynFlavorGroteskCHS-Medium.otf.gz"),
+    ),
+];
 
 /// Disk paths of bundled/cached fonts registered with DirectWrite so secondary
 /// renderers (`amll-lyrics-d3d11`) memory-map the exact same files with zero extra
@@ -224,12 +255,16 @@ pub fn mapped_font_paths() -> &'static [PathBuf] {
 
 /// Decompresses the embedded fonts on demand when disk-mapped font paths are unavailable.
 pub fn decompress_embedded_fonts() -> Vec<Vec<u8>> {
-    let (pretendard, qinfeng) = std::thread::scope(|s| {
-        let h1 = s.spawn(|| decompress_gz_static(EMBEDDED_PRETENDARD_GZ));
-        let h2 = s.spawn(|| decompress_gz_static(EMBEDDED_QINFENG_GZ));
-        (h1.join().ok().flatten(), h2.join().ok().flatten())
-    });
-    [pretendard, qinfeng].into_iter().flatten().collect()
+    std::thread::scope(|s| {
+        let handles: Vec<_> = EMBEDDED_FONTS
+            .iter()
+            .map(|&(_, _, gz)| s.spawn(move || decompress_gz_static(gz)))
+            .collect();
+        handles
+            .into_iter()
+            .filter_map(|h| h.join().ok().flatten())
+            .collect()
+    })
 }
 
 /// Register the faces once and report what the text system ended up with.
@@ -248,16 +283,22 @@ pub fn register(
         Some(text_system.all_font_names().into_iter().collect())
     };
     if using_embedded {
-        log::info!("no on-disk fonts beside the executable; using embedded Pretendard + Qinfeng Hei CHS faces");
+        log::info!("no on-disk fonts beside the executable; using embedded hinted CFF Pretendard + Qinfeng Hei CHS faces");
         let cached_files: Option<Vec<PathBuf>> = font_cache_dir().and_then(|dir| {
-            let (p1, p2) = std::thread::scope(|s| {
-                let h1 = s.spawn(|| materialize_embedded_font(&dir, "Pretendard", EMBEDDED_PRETENDARD_GZ));
-                let h2 = s.spawn(|| {
-                    materialize_embedded_font(&dir, "QynFlavorGroteskCHS-Medium", EMBEDDED_QINFENG_GZ)
-                });
-                (h1.join().ok().flatten(), h2.join().ok().flatten())
-            });
-            Some(vec![p1?, p2?])
+            std::thread::scope(|s| {
+                let handles: Vec<_> = EMBEDDED_FONTS
+                    .iter()
+                    .map(|&(stem, ext, gz)| {
+                        let d = &dir;
+                        s.spawn(move || materialize_embedded_font(d, stem, ext, gz))
+                    })
+                    .collect();
+                let mut out = Vec::with_capacity(handles.len());
+                for h in handles {
+                    out.push(h.join().ok().flatten()?);
+                }
+                Some(out)
+            })
         });
         let mapped_ok = match cached_files {
             Some(paths) => match text_system.add_font_files(paths.clone()) {
@@ -293,13 +334,20 @@ pub fn register(
                 log::info!("registering file-mapped font {}", path.display());
                 file_paths.push(path);
             } else if let Ok(raw) = std::fs::read(&path) {
-                let stem = path
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .map(|s| s.trim_end_matches(".ttf").trim_end_matches(".otf"))
-                    .unwrap_or("font");
+                let inner_name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("font.ttf");
+                let ext = if inner_name.to_ascii_lowercase().ends_with(".otf") {
+                    "otf"
+                } else {
+                    "ttf"
+                };
+                let stem = inner_name
+                    .strip_suffix(".otf")
+                    .or_else(|| inner_name.strip_suffix(".OTF"))
+                    .or_else(|| inner_name.strip_suffix(".ttf"))
+                    .or_else(|| inner_name.strip_suffix(".TTF"))
+                    .unwrap_or(inner_name);
                 if let Some(cached) = font_cache_dir()
-                    .and_then(|dir| materialize_embedded_font(&dir, stem, &raw))
+                    .and_then(|dir| materialize_embedded_font(&dir, stem, ext, &raw))
                 {
                     log::info!("registering cached font {}", cached.display());
                     file_paths.push(cached);
@@ -599,11 +647,12 @@ mod tests {
         enc.write_all(b"fake-ttf-payload-12345").unwrap();
         let gz = enc.finish().unwrap();
 
-        let p1 = materialize_embedded_font(&dir, "DemoFont", &gz).expect("first write");
+        let p1 = materialize_embedded_font(&dir, "DemoFont", "otf", &gz).expect("first write");
+        assert!(p1.extension().is_some_and(|e| e == "otf"));
         assert_eq!(std::fs::read(&p1).unwrap(), b"fake-ttf-payload-12345");
         assert!(!stale.exists(), "older hash for same stem should be pruned");
 
-        let p2 = materialize_embedded_font(&dir, "DemoFont", &gz).expect("cache hit");
+        let p2 = materialize_embedded_font(&dir, "DemoFont", "otf", &gz).expect("cache hit");
         assert_eq!(p1, p2);
 
         let _ = std::fs::remove_dir_all(&dir);

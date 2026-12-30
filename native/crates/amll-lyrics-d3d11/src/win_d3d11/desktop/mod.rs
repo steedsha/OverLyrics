@@ -642,6 +642,7 @@ impl LyricSurfaceRenderer {
                             dip_h: (entry.main_height + pad_y * 2.0).max(1.0),
                             is_color: entry.main_is_color,
                             use_outline: false,
+                            native_1x: entry.font_size <= 28.0,
                         });
                     }
                     if entry.word_geoms.len() == hrow.row.words.len() {
@@ -666,6 +667,7 @@ impl LyricSurfaceRenderer {
                                         dip_h: ce_entry.layout_h + DESKTOP_CHAR_PAD * 2.0,
                                         is_color: ce_entry.is_color,
                                         use_outline: true,
+                                        native_1x: false,
                                     });
                                 }
                             }

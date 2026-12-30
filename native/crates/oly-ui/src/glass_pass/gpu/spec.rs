@@ -369,6 +369,7 @@ impl FigmaGlassSpec {
         let t = t.clamp(0.0, 1.0);
         let m = |x: f32, y: f32| x + (y - x) * t;
         Self {
+            corner_radius: m(a.corner_radius, b.corner_radius),
             corner_smoothing: m(a.corner_smoothing, b.corner_smoothing),
             frost_radius: m(a.frost_radius, b.frost_radius),
             refraction: m(a.refraction, b.refraction),
@@ -382,7 +383,11 @@ impl FigmaGlassSpec {
             stroke_top_alpha: m(a.stroke_top_alpha, b.stroke_top_alpha),
             stroke_mid_alpha: m(a.stroke_mid_alpha, b.stroke_mid_alpha),
             stroke_bot_alpha: m(a.stroke_bot_alpha, b.stroke_bot_alpha),
+            inner_top_y: m(a.inner_top_y, b.inner_top_y),
+            inner_top_blur: m(a.inner_top_blur, b.inner_top_blur),
             inner_top_alpha: m(a.inner_top_alpha, b.inner_top_alpha),
+            inner_bot_y: m(a.inner_bot_y, b.inner_bot_y),
+            inner_bot_blur: m(a.inner_bot_blur, b.inner_bot_blur),
             inner_bot_alpha: m(a.inner_bot_alpha, b.inner_bot_alpha),
             drop1_y: m(a.drop1_y, b.drop1_y),
             drop1_blur: m(a.drop1_blur, b.drop1_blur),
@@ -390,12 +395,7 @@ impl FigmaGlassSpec {
             drop2_y: m(a.drop2_y, b.drop2_y),
             drop2_blur: m(a.drop2_blur, b.drop2_blur),
             drop2_alpha: m(a.drop2_alpha, b.drop2_alpha),
-            lens_mode: if t < 0.5 { a.lens_mode } else { b.lens_mode },
-            tint_rgb: [
-                m(a.tint_rgb[0], b.tint_rgb[0]),
-                m(a.tint_rgb[1], b.tint_rgb[1]),
-                m(a.tint_rgb[2], b.tint_rgb[2]),
-            ],
+            opacity: m(a.opacity, b.opacity),
         }
     }
 

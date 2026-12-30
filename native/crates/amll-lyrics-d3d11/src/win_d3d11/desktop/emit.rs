@@ -29,6 +29,7 @@ pub(super) fn queue_text_job(
         dip_h: (entry.height + pad_y * 2.0).max(1.0),
         is_color: entry.is_color,
         use_outline: false,
+        native_1x: entry.height <= 40.0,
     });
 }
 

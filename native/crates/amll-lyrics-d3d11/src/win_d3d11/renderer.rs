@@ -516,6 +516,11 @@ impl LyricSurfaceRenderer {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn atlas_slot(&self, key: super::atlas::AtlasKey) -> Option<super::atlas::AtlasSlot> {
+        self.atlas.get(&key).copied()
+    }
+
     /// Render the lyric frame into the offscreen BGRA8 `present` texture using the
     /// cached `A8_UNORM` RowAtlas + instanced GPU quad shader + lazy `R8_UNORM`
     /// Dual Kawase depth-of-field blur & long-syllable bloom pyramids.
@@ -886,6 +891,7 @@ impl LyricSurfaceRenderer {
                         dip_h: (cached.main_height + pad_y * 2.0).max(1.0),
                         is_color: cached.main_is_color,
                         use_outline: false,
+                        native_1x: cached.font_size <= 28.0,
                     });
                 }
                 if let Some(tlayout) = &cached.trans_layout {
@@ -902,6 +908,7 @@ impl LyricSurfaceRenderer {
                             dip_h: (cached.trans_height + STRIP_MIN_PAD_Y * 2.0).max(1.0),
                             is_color: cached.trans_is_color,
                             use_outline: false,
+                            native_1x: style.trans_font_size <= 28.0,
                         });
                     }
                 }
@@ -919,6 +926,7 @@ impl LyricSurfaceRenderer {
                             dip_h: (cached.roma_height + STRIP_MIN_PAD_Y * 2.0).max(1.0),
                             is_color: cached.roma_is_color,
                             use_outline: false,
+                            native_1x: true,
                         });
                     }
                 }
@@ -944,6 +952,7 @@ impl LyricSurfaceRenderer {
                                     dip_h: ce_entry.layout_h + CHAR_CELL_PAD * 2.0,
                                     is_color: ce_entry.is_color,
                                     use_outline: true,
+                                    native_1x: false,
                                 });
                             }
                         }
@@ -965,6 +974,7 @@ impl LyricSurfaceRenderer {
                     dip_h: (cred.height + STRIP_MIN_PAD_Y * 2.0).max(1.0),
                     is_color: cred.is_color,
                     use_outline: false,
+                    native_1x: true,
                 });
             }
 
