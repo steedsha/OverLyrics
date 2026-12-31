@@ -27,7 +27,7 @@
 </p>
 
 <p align="center">
-  ▶ Demo Video: <a href="https://www.bilibili.com/video/BV1P6UAzWEzJ/" target="_blank" rel="noopener noreferrer"><strong>Blinding Lights - OverLyrics Lyrics Demo (Bilibili)</strong></a>
+  ▶ Demo Video: <a href="https://www.bilibili.com/video/BV1yY2uzeEi3" target="_blank" rel="noopener noreferrer"><strong>Cruel World - OverLyrics Lyrics Demo (Bilibili)</strong></a>
 </p>
 
 > [!NOTE]
@@ -38,14 +38,14 @@
 > - **Revamped Interactions & Settings**: Many button interactions, settings layouts, and control flows were reworked, adding a short learning curve.
 > - **Consolidated Cover Fusion Options**: Previous separate fusion style variants have been merged into a single fixed **Fusion** option.
 >
-> If you run into any bugs or rough edges, please feel free to open an Issue—we will follow up and fix them as quickly as possible.
+> If you run into any bugs or rough edges, please feel free to open an Issue—we will follow up and fix them as quickly as possible. Thank you all for your feedback!
 
 ## Latest Updates (v1.3.0)
 
-- **Redesigned Cover Fusion Backdrop**: Rebuilt cover extension with symmetric 2D optical wings so static, portrait, centered, and motion covers integrate seamlessly into the backdrop; preserves active motion covers seamlessly across same-album track switches, with refined black/white palette balance and cleaner sleeve shadows.
-- **Revamped Interaction & Settings**: Reworked Liquid Glass bubble interactions, the settings panel, and Wallpaper Mode controls, with practical additions such as a custom data directory.
-- **Improved Cover & Lyric Matching**: Significantly improved matching accuracy for album art, motion covers, and multi-source lyrics; switched the default CJK face to native Microsoft YaHei for sharper standard-DPI clarity and a smaller standalone executable.
-- **Core Upgrade & Performance**: Migrated to official GPUI 0.3.0 with comprehensive memory/VRAM reclamation, text shaping/truncation caching, smarter steady-playback redraw pacing, and fixes for multiple known issues.
+- **Redesigned Cover Fusion & Visuals**: Rebuilt cover extension with symmetric 2D optical wings so static, portrait, centered, and motion covers integrate seamlessly into the backdrop, preserving active motion covers across same-album track switches; refined the glass visual experience, black/white palette balance, and sleeve shadows.
+- **Revamped Interaction & Settings**: Reworked button interactions, the settings panel, and Wallpaper Mode controls, with practical additions such as a custom data directory.
+- **Improved Cover & Lyric Matching**: Significantly improved matching accuracy for album art, motion covers, and multi-source lyrics.
+- **Core Upgrade & Performance**: Migrated to official GPUI 0.3.0 with comprehensive memory/VRAM reclamation, text shaping/truncation caching, smarter steady-playback redraw pacing, sharper standard-DPI clarity, a smaller standalone executable, and fixes for multiple known issues.
 
 > See full release notes on <a href="https://github.com/steedsha/OverLyrics/releases/tag/v1.3.0" target="_blank" rel="noopener noreferrer"><strong>GitHub Releases (v1.3.0)</strong></a>.
 
