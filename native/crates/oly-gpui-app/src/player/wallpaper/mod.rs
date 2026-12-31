@@ -23,6 +23,7 @@ pub enum WallpaperCommand {
     ToggleFusionCover,
     SetCoverMode { show_cover: bool, fusion: bool },
     SaveBarPos(f32, f32),
+    HideControlBar,
     ExitWallpaper,
 }
 
@@ -52,6 +53,10 @@ impl SharedWallpaperBridge {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(cmd);
+    }
+
+    pub fn has_pending(&self) -> bool {
+        !self.commands.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
     }
 
     pub fn drain_commands(&self) -> Vec<WallpaperCommand> {

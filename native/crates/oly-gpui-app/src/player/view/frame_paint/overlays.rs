@@ -226,7 +226,7 @@ pub(super) fn paint_panels(
                         volume_value,
                         plan.volume_enabled,
                         plan.status.as_str(),
-                        plan.volume_label.as_str(),
+                        plan.volume_label,
                         plan.display.accent_hex,
                         eff_light,
                         feedback(Hot::VolumeTrack),
@@ -291,7 +291,13 @@ pub(super) fn paint_overlays_and_hud(
                 chrome::paint_tooltip_pill(window, anchor, win_bounds, tip, ta);
             }
             if let Some((ref msg, ta)) = plan.toast {
-                let bottom_margin = if matches!(plan.mode, Mode::Mini | Mode::Lyrics) { 14.0 } else { 26.0 };
+                let bottom_margin = if plan.wallpaper_mode {
+                    76.0
+                } else if matches!(plan.mode, Mode::Mini | Mode::Lyrics) {
+                    14.0
+                } else {
+                    26.0
+                };
                 chrome::paint_toast_pill_in(window, win_bounds, bottom_margin, msg, plan.display.accent_hex, ta);
             }
         });

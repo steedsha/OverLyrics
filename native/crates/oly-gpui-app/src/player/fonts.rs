@@ -60,27 +60,35 @@ pub fn search_dirs() -> Vec<PathBuf> {
     out
 }
 
+#[derive(Clone, Copy)]
+enum FontCodec {
+    Gzip,
+    Brotli,
+}
+
 fn decode_font_bytes(path: &Path, raw: Vec<u8>) -> Option<Vec<u8>> {
     let lower = path
         .file_name()
         .and_then(|n| n.to_str())
         .map(str::to_ascii_lowercase)?;
-    if lower.ends_with(".gz") {
-        use std::io::Read;
-        let mut dec = flate2::read::GzDecoder::new(raw.as_slice());
-        let mut out = Vec::with_capacity(raw.len() * 2);
-        dec.read_to_end(&mut out).ok()?;
-        Some(out)
+    if lower.ends_with(".br") {
+        decompress_static(raw.as_slice(), FontCodec::Brotli)
+    } else if lower.ends_with(".gz") {
+        decompress_static(raw.as_slice(), FontCodec::Gzip)
     } else {
         Some(raw)
     }
 }
 
-fn decompress_gz_static(raw: &[u8]) -> Option<Vec<u8>> {
+fn decompress_static(raw: &[u8], codec: FontCodec) -> Option<Vec<u8>> {
     use std::io::Read;
-    let mut dec = flate2::read::GzDecoder::new(raw);
     let mut out = Vec::with_capacity(raw.len() * 2);
-    dec.read_to_end(&mut out).ok()?;
+    match codec {
+        FontCodec::Gzip => flate2::read::GzDecoder::new(raw).read_to_end(&mut out).ok()?,
+        FontCodec::Brotli => brotli_decompressor::Decompressor::new(raw, 64 * 1024)
+            .read_to_end(&mut out)
+            .ok()?,
+    };
     Some(out)
 }
 
@@ -88,11 +96,20 @@ fn font_cache_dir() -> Option<PathBuf> {
     Some(oly_core::paths::AppPaths::global().fonts_cache_dir())
 }
 
-/// Decompresses an embedded `.otf.gz`/`.ttf.gz` once into `cache_dir` so DirectWrite
-/// can memory-map the file instead of copying megabytes into private heap commit.
-fn materialize_embedded_font(cache_dir: &Path, stem: &str, ext: &str, gz: &[u8]) -> Option<PathBuf> {
+/// Decompresses an embedded/compressed `.otf.{br,gz}`/`.ttf.{br,gz}` once into `cache_dir`
+/// so DirectWrite can memory-map the file instead of copying megabytes into private heap commit.
+fn materialize_embedded_font(
+    cache_dir: &Path,
+    stem: &str,
+    ext: &str,
+    compressed: &[u8],
+    codec: FontCodec,
+) -> Option<PathBuf> {
     std::fs::create_dir_all(cache_dir).ok()?;
-    let target_name = format!("{stem}-{:016x}.{ext}", super::translation::fnv1a64(&[gz]));
+    let target_name = format!(
+        "{stem}-{:016x}.{ext}",
+        super::translation::fnv1a64(&[compressed])
+    );
     let target = cache_dir.join(&target_name);
     if std::fs::metadata(&target).is_ok_and(|m| m.len() > 0) {
         return Some(target);
@@ -105,8 +122,16 @@ fn materialize_embedded_font(cache_dir: &Path, stem: &str, ext: &str, gz: &[u8])
         use std::io::Write;
         let file = std::fs::File::create(&tmp)?;
         let mut writer = std::io::BufWriter::with_capacity(64 * 1024, file);
-        let mut decoder = flate2::read::GzDecoder::new(gz);
-        std::io::copy(&mut decoder, &mut writer)?;
+        match codec {
+            FontCodec::Gzip => {
+                let mut decoder = flate2::read::GzDecoder::new(compressed);
+                std::io::copy(&mut decoder, &mut writer)?;
+            }
+            FontCodec::Brotli => {
+                let mut decoder = brotli_decompressor::Decompressor::new(compressed, 64 * 1024);
+                std::io::copy(&mut decoder, &mut writer)?;
+            }
+        }
         writer.flush()?;
         Ok(())
     })();
@@ -154,12 +179,18 @@ fn collect_paths() -> Vec<PathBuf> {
             let lower = name.to_ascii_lowercase();
             let is_font = lower.ends_with(".ttf")
                 || lower.ends_with(".otf")
+                || lower.ends_with(".ttf.br")
+                || lower.ends_with(".otf.br")
                 || lower.ends_with(".ttf.gz")
                 || lower.ends_with(".otf.gz");
             if !is_font {
                 continue;
             }
-            let dedup_key = lower.strip_suffix(".gz").unwrap_or(&lower).to_string();
+            let dedup_key = lower
+                .strip_suffix(".br")
+                .or_else(|| lower.strip_suffix(".gz"))
+                .unwrap_or(&lower)
+                .to_string();
             if !seen.insert(dedup_key) {
                 continue;
             }
@@ -193,32 +224,27 @@ const EMBEDDED_FONTS: &[(&str, &str, &[u8])] = &[
     (
         "Pretendard-Regular",
         "otf",
-        include_bytes!("../../../../assets/fonts/Pretendard-Regular.otf.gz"),
+        include_bytes!("../../../../assets/fonts/Pretendard-Regular.otf.br"),
     ),
     (
         "Pretendard-Medium",
         "otf",
-        include_bytes!("../../../../assets/fonts/Pretendard-Medium.otf.gz"),
+        include_bytes!("../../../../assets/fonts/Pretendard-Medium.otf.br"),
     ),
     (
         "Pretendard-SemiBold",
         "otf",
-        include_bytes!("../../../../assets/fonts/Pretendard-SemiBold.otf.gz"),
+        include_bytes!("../../../../assets/fonts/Pretendard-SemiBold.otf.br"),
     ),
     (
         "Pretendard-Bold",
         "otf",
-        include_bytes!("../../../../assets/fonts/Pretendard-Bold.otf.gz"),
+        include_bytes!("../../../../assets/fonts/Pretendard-Bold.otf.br"),
     ),
     (
         "Pretendard-ExtraBold",
         "otf",
-        include_bytes!("../../../../assets/fonts/Pretendard-ExtraBold.otf.gz"),
-    ),
-    (
-        "QynFlavorGroteskCHS-Medium",
-        "otf",
-        include_bytes!("../../../../assets/fonts/QynFlavorGroteskCHS-Medium.otf.gz"),
+        include_bytes!("../../../../assets/fonts/Pretendard-ExtraBold.otf.br"),
     ),
 ];
 
@@ -234,7 +260,7 @@ pub fn decompress_embedded_fonts() -> Vec<Vec<u8>> {
     std::thread::scope(|s| {
         let handles: Vec<_> = EMBEDDED_FONTS
             .iter()
-            .map(|&(_, _, gz)| s.spawn(move || decompress_gz_static(gz)))
+            .map(|&(_, _, br)| s.spawn(move || decompress_static(br, FontCodec::Brotli)))
             .collect();
         handles
             .into_iter()
@@ -258,15 +284,30 @@ pub fn register(
     } else {
         Some(text_system.all_font_names().into_iter().collect())
     };
+    if let Some(dir) = font_cache_dir()
+        && let Ok(entries) = std::fs::read_dir(&dir)
+    {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if name
+                .to_str()
+                .is_some_and(|s| s.starts_with("QynFlavorGroteskCHS-"))
+            {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
     if using_embedded {
-        log::info!("no on-disk fonts beside the executable; using embedded hinted CFF Pretendard + Qinfeng Hei CHS faces");
+        log::info!("no on-disk fonts beside the executable; using embedded hinted CFF Pretendard faces");
         let cached_files: Option<Vec<PathBuf>> = font_cache_dir().and_then(|dir| {
             std::thread::scope(|s| {
                 let handles: Vec<_> = EMBEDDED_FONTS
                     .iter()
-                    .map(|&(stem, ext, gz)| {
+                    .map(|&(stem, ext, br)| {
                         let d = &dir;
-                        s.spawn(move || materialize_embedded_font(d, stem, ext, gz))
+                        s.spawn(move || {
+                            materialize_embedded_font(d, stem, ext, br, FontCodec::Brotli)
+                        })
                     })
                     .collect();
                 let mut out = Vec::with_capacity(handles.len());
@@ -302,14 +343,23 @@ pub fn register(
         let mut file_paths = Vec::new();
         let mut mem_payload = Vec::new();
         for path in disk_paths {
-            let is_gz = path
+            let codec = path
                 .file_name()
                 .and_then(|n| n.to_str())
-                .is_some_and(|n| n.to_ascii_lowercase().ends_with(".gz"));
-            if !is_gz {
+                .and_then(|n| {
+                    let lower = n.to_ascii_lowercase();
+                    if lower.ends_with(".br") {
+                        Some(FontCodec::Brotli)
+                    } else if lower.ends_with(".gz") {
+                        Some(FontCodec::Gzip)
+                    } else {
+                        None
+                    }
+                });
+            if codec.is_none() {
                 log::info!("registering file-mapped font {}", path.display());
                 file_paths.push(path);
-            } else if let Ok(raw) = std::fs::read(&path) {
+            } else if let (Some(codec), Ok(raw)) = (codec, std::fs::read(&path)) {
                 let inner_name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("font.ttf");
                 let ext = if inner_name.to_ascii_lowercase().ends_with(".otf") {
                     "otf"
@@ -323,7 +373,7 @@ pub fn register(
                     .or_else(|| inner_name.strip_suffix(".TTF"))
                     .unwrap_or(inner_name);
                 if let Some(cached) = font_cache_dir()
-                    .and_then(|dir| materialize_embedded_font(&dir, stem, ext, &raw))
+                    .and_then(|dir| materialize_embedded_font(&dir, stem, ext, &raw, codec))
                 {
                     log::info!("registering cached font {}", cached.display());
                     file_paths.push(cached);
@@ -375,7 +425,7 @@ pub fn register(
 
 /// Which families the layout asks for, for the delivery record.
 pub fn requested_families() -> (&'static str, &'static str) {
-    ("Pretendard", "檎风黑体 CHS")
+    ("Pretendard", "微软雅黑")
 }
 
 /// True when `names` contains a family the request needs (case-insensitive,
@@ -406,27 +456,50 @@ pub fn cjk_status(registration: &Registration) -> String {
 
 const DEFAULT_PRIMARY_FONTS: &[(&str, &str)] = &[
     ("Pretendard", "Pretendard"),
-    ("檎风黑体 CHS", "檎风黑体 CHS"),
-    ("微软雅黑", "微软雅黑"),
-    ("宋体", "宋体"),
-    ("黑体", "黑体"),
-    ("楷体", "楷体"),
-    ("仿宋", "仿宋"),
-    ("等线", "等线"),
+    ("Segoe UI", "Segoe UI"),
+    ("Arial", "Arial"),
     ("Consolas", "Consolas"),
 ];
 
 const DEFAULT_TRANS_FONTS: &[(&str, &str)] = &[
-    ("", "继承"),
-    ("檎风黑体 CHS", "檎风黑体 CHS"),
-    ("Pretendard", "Pretendard"),
     ("微软雅黑", "微软雅黑"),
-    ("宋体", "宋体"),
+    ("等线", "等线"),
     ("黑体", "黑体"),
+    ("宋体", "宋体"),
     ("楷体", "楷体"),
     ("仿宋", "仿宋"),
-    ("等线", "等线"),
-    ("Consolas", "Consolas"),
+];
+
+/// Preferred Latin/Western fonts pinned to the top of the primary picker when installed.
+const PINNED_PRIMARY_FONTS: &[&str] = &[
+    "Pretendard",
+    "SF Pro Display",
+    "SF Pro Text",
+    "SF Pro",
+    "Inter",
+    "Segoe UI Variable",
+    "Segoe UI",
+    "Helvetica Neue",
+    "Roboto",
+    "Arial",
+    "Consolas",
+];
+
+/// Preferred CJK fonts pinned to the top of the CJK picker when installed.
+const PINNED_TRANS_FONTS: &[&str] = &[
+    "微软雅黑",
+    "PingFang SC",
+    "苹方-简",
+    "HarmonyOS Sans SC",
+    "MiSans",
+    "Noto Sans SC",
+    "Source Han Sans SC",
+    "思源黑体",
+    "等线",
+    "黑体",
+    "宋体",
+    "楷体",
+    "仿宋",
 ];
 
 struct SystemFontCatalog {
@@ -440,8 +513,8 @@ static CUSTOM_INTERNED_FONTS: OnceLock<Mutex<Vec<&'static str>>> = OnceLock::new
 fn canonical_builtin_font(raw: &str) -> Option<&'static str> {
     match raw.trim() {
         "Pretendard" => Some("Pretendard"),
-        "檎风黑体 CHS" | "檎風黑體 CHS" | "Qyn Flavor Grotesk CHS" => Some("檎风黑体 CHS"),
-        "微软雅黑" | "Microsoft YaHei" => Some("微软雅黑"),
+        "檎风黑体 CHS" | "檎風黑體 CHS" | "Qyn Flavor Grotesk CHS" | "微软雅黑"
+        | "Microsoft YaHei" => Some("微软雅黑"),
         "宋体" | "SimSun" => Some("宋体"),
         "黑体" | "SimHei" => Some("黑体"),
         "楷体" | "KaiTi" => Some("楷体"),
@@ -452,29 +525,56 @@ fn canonical_builtin_font(raw: &str) -> Option<&'static str> {
     }
 }
 
-fn build_system_font_names(installed: &[String]) -> Vec<String> {
-    let mut seen: BTreeSet<String> = BTreeSet::new();
-    let mut out: Vec<String> = Vec::new();
-    for &(name, _) in DEFAULT_PRIMARY_FONTS {
-        seen.insert(name.to_ascii_lowercase());
-        out.push(name.to_string());
-    }
-    let mut extras: Vec<String> = Vec::new();
+fn build_ordered_font_names(
+    installed: &[String],
+    always_first: &str,
+    pinned: &[&str],
+) -> Vec<String> {
+    let mut normalized: Vec<String> = Vec::new();
+    let mut dedup_installed: BTreeSet<String> = BTreeSet::new();
     for raw in installed {
         let trimmed = raw.trim();
         if trimmed.is_empty() || trimmed.starts_with('@') {
             continue;
         }
-        if canonical_builtin_font(trimmed).is_some() {
-            continue;
-        }
-        let key = trimmed.to_ascii_lowercase();
-        if seen.insert(key) {
-            extras.push(trimmed.to_string());
+        let name = canonical_builtin_font(trimmed)
+            .map(str::to_string)
+            .unwrap_or_else(|| trimmed.to_string());
+        if dedup_installed.insert(name.to_ascii_lowercase()) {
+            normalized.push(name);
         }
     }
-    extras.sort_by(|a, b| a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase()).then_with(|| a.cmp(b)));
-    out.extend(extras);
+
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut out: Vec<String> = Vec::new();
+    seen.insert(always_first.to_ascii_lowercase());
+    out.push(always_first.to_string());
+
+    for &pref in pinned {
+        let pref_key = pref.to_ascii_lowercase();
+        if seen.contains(&pref_key) {
+            continue;
+        }
+        if let Some(matched) = normalized
+            .iter()
+            .find(|n| n.eq_ignore_ascii_case(pref))
+        {
+            if seen.insert(matched.to_ascii_lowercase()) {
+                out.push(matched.clone());
+            }
+        }
+    }
+
+    let mut rest: Vec<String> = normalized
+        .into_iter()
+        .filter(|n| seen.insert(n.to_ascii_lowercase()))
+        .collect();
+    rest.sort_by(|a, b| {
+        a.to_ascii_lowercase()
+            .cmp(&b.to_ascii_lowercase())
+            .then_with(|| a.cmp(b))
+    });
+    out.extend(rest);
     out
 }
 
@@ -485,32 +585,31 @@ pub fn init_system_font_catalog(installed: &[String]) {
     if installed.is_empty() || SYSTEM_FONTS.get().is_some() {
         return;
     }
-    let names = build_system_font_names(installed);
-    let interned: Vec<&'static str> = names
-        .into_iter()
-        .map(|s| {
-            if let Some(builtin) = canonical_builtin_font(&s) {
-                builtin
-            } else {
-                Box::leak(s.into_boxed_str()) as &'static str
-            }
-        })
-        .collect();
-    let primary_vec: Vec<(&'static str, &'static str)> =
-        interned.iter().map(|&n| (n, n)).collect();
-    let mut trans_vec: Vec<(&'static str, &'static str)> = Vec::with_capacity(interned.len() + 1);
-    trans_vec.push(("", "继承"));
-    // Keep 檎风黑体 CHS right after 继承 as the recommended default CJK translation font.
-    trans_vec.push(("檎风黑体 CHS", "檎风黑体 CHS"));
-    for &n in &interned {
-        if n != "檎风黑体 CHS" {
-            trans_vec.push((n, n));
-        }
-    }
-    let _ = SYSTEM_FONTS.set(SystemFontCatalog {
-        primary: Box::leak(primary_vec.into_boxed_slice()),
-        trans: Box::leak(trans_vec.into_boxed_slice()),
-    });
+    let intern = |names: Vec<String>| -> &'static [(&'static str, &'static str)] {
+        let vec: Vec<(&'static str, &'static str)> = names
+            .into_iter()
+            .map(|s| {
+                let st = if let Some(builtin) = canonical_builtin_font(&s) {
+                    builtin
+                } else {
+                    Box::leak(s.into_boxed_str()) as &'static str
+                };
+                (st, st)
+            })
+            .collect();
+        Box::leak(vec.into_boxed_slice())
+    };
+    let primary = intern(build_ordered_font_names(
+        installed,
+        "Pretendard",
+        PINNED_PRIMARY_FONTS,
+    ));
+    let trans = intern(build_ordered_font_names(
+        installed,
+        "微软雅黑",
+        PINNED_TRANS_FONTS,
+    ));
+    let _ = SYSTEM_FONTS.set(SystemFontCatalog { primary, trans });
 }
 
 /// Option list for the primary lyric font picker (`fontFamily`).
@@ -585,15 +684,29 @@ mod tests {
             "arial".to_string(),
             "   ".to_string(),
             "Noto Sans SC".to_string(),
+            "Bahnschrift".to_string(),
+            "Calibri".to_string(),
+            "SimSun".to_string(),
         ];
-        let names = build_system_font_names(&installed);
-        assert_eq!(names[0], "Pretendard");
-        assert_eq!(names[1], "檎风黑体 CHS");
-        assert!(!names.iter().any(|n| n.starts_with('@')));
-        assert_eq!(names.iter().filter(|n| n.eq_ignore_ascii_case("Arial")).count(), 1);
-        assert!(names.contains(&"Noto Sans SC".to_string()));
-        assert!(names.contains(&"Segoe UI".to_string()));
-        assert_eq!(resolve_font_family("Qyn Flavor Grotesk CHS"), "檎风黑体 CHS");
+        let primary = build_ordered_font_names(&installed, "Pretendard", PINNED_PRIMARY_FONTS);
+        assert_eq!(primary[0], "Pretendard");
+        assert_eq!(primary[1], "Segoe UI");
+        assert_eq!(primary[2], "Arial");
+        assert!(!primary.iter().any(|n| n.starts_with('@')));
+        assert_eq!(primary.iter().filter(|n| n.eq_ignore_ascii_case("Arial")).count(), 1);
+        // Non-pinned fonts follow in alphabetical order.
+        let rest_primary: Vec<&str> = primary[3..].iter().map(String::as_str).collect();
+        assert_eq!(rest_primary, vec!["Bahnschrift", "Calibri", "Noto Sans SC", "宋体", "微软雅黑"]);
+
+        let trans = build_ordered_font_names(&installed, "微软雅黑", PINNED_TRANS_FONTS);
+        assert_eq!(trans[0], "微软雅黑");
+        assert_eq!(trans[1], "Noto Sans SC");
+        assert_eq!(trans[2], "宋体");
+        let rest_trans: Vec<&str> = trans[3..].iter().map(String::as_str).collect();
+        assert_eq!(rest_trans, vec!["Arial", "Bahnschrift", "Calibri", "Segoe UI"]);
+
+        assert_eq!(resolve_font_family("Qyn Flavor Grotesk CHS"), "微软雅黑");
+        assert_eq!(resolve_font_family("檎风黑体 CHS"), "微软雅黑");
         assert_eq!(resolve_font_family("Noto Sans SC"), "Noto Sans SC");
         assert_eq!(resolve_font_family(""), "Pretendard");
     }
@@ -623,13 +736,22 @@ mod tests {
         enc.write_all(b"fake-ttf-payload-12345").unwrap();
         let gz = enc.finish().unwrap();
 
-        let p1 = materialize_embedded_font(&dir, "DemoFont", "otf", &gz).expect("first write");
+        let p1 = materialize_embedded_font(&dir, "DemoFont", "otf", &gz, FontCodec::Gzip)
+            .expect("first write");
         assert!(p1.extension().is_some_and(|e| e == "otf"));
         assert_eq!(std::fs::read(&p1).unwrap(), b"fake-ttf-payload-12345");
         assert!(!stale.exists(), "older hash for same stem should be pruned");
 
-        let p2 = materialize_embedded_font(&dir, "DemoFont", "otf", &gz).expect("cache hit");
+        let p2 = materialize_embedded_font(&dir, "DemoFont", "otf", &gz, FontCodec::Gzip)
+            .expect("cache hit");
         assert_eq!(p1, p2);
+
+        // Verify Brotli streaming path on a real embedded font.
+        let (stem, ext, br) = EMBEDDED_FONTS[0];
+        let p_br = materialize_embedded_font(&dir, stem, ext, br, FontCodec::Brotli)
+            .expect("brotli embedded font materialize");
+        let otf_bytes = std::fs::read(&p_br).unwrap();
+        assert!(otf_bytes.starts_with(b"OTTO"), "decompressed OTF magic header");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

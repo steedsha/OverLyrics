@@ -4,6 +4,7 @@ use super::*;
 
 pub(super) struct FrameSprings {
     pub(super) metrics: model::Metrics,
+    pub(super) fusion_lyrics_x: f32,
     pub(super) cover_vis: f32,
     pub(super) cover_scale: f32,
     pub(super) fusion_mix_raw: f32,
@@ -128,12 +129,14 @@ impl PlayerView {
                 .unwrap_or_default();
         }
         if let Some(action) = self.settings.pending_action.take() {
-            let child_poll_sel = self.settings.poll_selected_option.clone();
+            let child_poll_sels = self.settings.poll_selections.clone();
+            let child_poll_target = self.settings.poll_submit_target.take();
             if let Some(host) = self.settings_host.as_mut() {
                 let parent = host.parent.clone();
                 if let Ok((status, reset_cfg)) = parent.update(cx, |p, cx| {
                     if action == "action.submitPollVote" {
-                        p.settings.poll_selected_option = child_poll_sel;
+                        p.settings.poll_selections = child_poll_sels;
+                        p.settings.poll_submit_target = child_poll_target;
                     }
                     let res = p.execute_settings_action(action);
                     cx.notify();
@@ -344,6 +347,7 @@ impl PlayerView {
                 m.art_height = m.cover.h;
             }
         }
+        let mut fusion_lyrics_x = m.lyric_viewport.x;
         if render_mode == Mode::Window
             && fusion_mix_raw > 0.001
             && fusion_mix_raw < 0.999
@@ -364,6 +368,9 @@ impl PlayerView {
             d_fusion.cover_layout = model::CoverLayout::Fusion;
             let mc = model::metrics(vw, vh, screen, window.is_fullscreen(), &d_classic);
             let mf = model::metrics(vw, vh, screen, window.is_fullscreen(), &d_fusion);
+            // Keep Fusion's optical extension cut anchored to the target Fusion layout so
+            // Classic <-> Fusion gliding never sweeps `live_cut_x` across the cover and flickers.
+            fusion_lyrics_x = mf.lyric_viewport.x;
             let t = fusion_mix_raw;
             let lerp_f = |a: f32, b: f32| a + (b - a) * t;
             let lerp_box = |a: Box4, b: Box4| {
@@ -506,6 +513,7 @@ impl PlayerView {
 
         FrameSprings {
             metrics: m,
+            fusion_lyrics_x,
             cover_vis,
             cover_scale,
             fusion_mix_raw,
@@ -781,16 +789,26 @@ impl PlayerView {
             chrome.lyrics_toggle = Box4::default();
             // Zone 2 (center): track title·artist above a dedicated 5px interactive progress rail.
             let center_x = if self.cover_surface.is_some() {
-                ir.x + 58.0
+                ir.x + 60.0
             } else {
                 ir.x + 22.0
             };
             let center_right = chrome.prev.x - 14.0;
             let center_w = (center_right - center_x).max(40.0);
-            chrome.progress = if center_w >= 170.0 {
-                Box4::new(center_x + 34.0, iy + 36.5, (center_w - 72.0).max(40.0), 5.0)
+            let (left_slot, right_slot) = if self.duration_ms >= 3_600_000.0 {
+                (48.0, 54.0)
             } else {
-                Box4::new(center_x, iy + 36.5, center_w, 5.0)
+                (35.0, 41.0)
+            };
+            chrome.progress = if center_w >= 170.0 {
+                Box4::new(
+                    center_x + left_slot,
+                    iy + 35.0,
+                    (center_w - left_slot - right_slot).max(40.0),
+                    5.0,
+                )
+            } else {
+                Box4::new(center_x, iy + 35.0, center_w, 5.0)
             };
             Some((ir, eased))
         } else {
@@ -980,7 +998,7 @@ impl PlayerView {
             if ia >= 0.08 && self.cover_surface.is_some() {
                 hot.push((
                     Hot::IslandCoverRestore,
-                    Box4::new(ir.x + 10.0, ir.y + 9.0, 38.0, 38.0),
+                    Box4::new(ir.x + 12.0, ir.y + 10.0, 36.0, 36.0),
                 ));
             }
         }

@@ -326,6 +326,21 @@ use super::*;
             "Blonde outside mid-silver target band: {}",
             m_b.stage_luma_srgb
         );
+        let blonde_max_c = scene_b
+            .chunks_exact(4)
+            .map(|px| {
+                let lab = linear_to_oklab(
+                    srgb_to_linear(px[0] as f64 / 255.0),
+                    srgb_to_linear(px[1] as f64 / 255.0),
+                    srgb_to_linear(px[2] as f64 / 255.0),
+                );
+                (lab[1] * lab[1] + lab[2] * lab[2]).sqrt()
+            })
+            .fold(0.0f64, f64::max);
+        assert!(
+            blonde_max_c > 0.032,
+            "Blonde lost subject color blobs in silver-white flow: max_c={blonde_max_c:.4}"
+        );
 
         // 2. The Wall / Fantôme archetype: 92% pure white + 3% vivid red/orange lettering.
         let mut wall = flat_sample([252, 252, 252]);

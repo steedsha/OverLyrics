@@ -28,4 +28,5 @@ features = [
 ]
 
 [dev-dependencies]
+brotli-decompressor.workspace = true
 flate2 = "1"

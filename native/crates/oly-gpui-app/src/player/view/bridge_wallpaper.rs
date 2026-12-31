@@ -85,6 +85,9 @@ impl PlayerView {
                         }
                     }
                 }
+                crate::player::wallpaper::WallpaperCommand::HideControlBar => {
+                    self.hide_wallpaper_control_bar(cx);
+                }
                 crate::player::wallpaper::WallpaperCommand::ExitWallpaper => {
                     self.wp.pending_exit = true;
                 }
@@ -134,6 +137,7 @@ impl PlayerView {
 
         self.wp.saved_win = crate::player::wallpaper::win32_workerw::capture_window_state(hwnd);
         self.wp.active = true;
+        self.wp.bar_hidden = false;
         self.wp.target_phys = phys_rect;
         self.wp.attached_gen = self
             .children
@@ -206,7 +210,42 @@ impl PlayerView {
             });
         });
 
-        // Spawn minimalist draggable 7-button glass control bar (restoring saved pos or top-center).
+        // Spawn minimalist draggable glass control bar (restoring saved pos or top-center).
+        self.spawn_wallpaper_control_bar(Some(target), cx);
+    }
+
+    pub(super) fn spawn_wallpaper_control_bar(
+        &mut self,
+        preferred_display: Option<std::rc::Rc<dyn gpui::PlatformDisplay>>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(view) = self
+            .children
+            .wallpaper_control_bar_view
+            .take()
+            .and_then(|v| v.upgrade())
+        {
+            view.update(cx, |bar, cx| bar.close_popovers(cx));
+        }
+        if let Some(bar) = self.children.wallpaper_control_bar.take() {
+            let _ = bar.update(cx, |_, w, _| w.remove_window());
+        }
+        let target = preferred_display.or_else(|| {
+            let displays = cx.displays();
+            let pref_val = self.settings.value(oly_core::config::keys::WINDOW_WALLPAPER_DISPLAY);
+            let pref = pref_val.as_str().unwrap_or("primary");
+            if let Some(idx_str) = pref.strip_prefix("display:") {
+                if let Ok(idx) = idx_str.parse::<usize>() {
+                    if let Some(d) = displays.get(idx) {
+                        return Some(d.clone());
+                    }
+                }
+            }
+            cx.primary_display().or_else(|| displays.first().cloned())
+        });
+        let Some(target) = target else {
+            return;
+        };
         let vb = target.visible_bounds();
         let bar_w = crate::player::wallpaper::control_bar::CONTROL_BAR_W;
         let bar_h = crate::player::wallpaper::control_bar::CONTROL_BAR_H;
@@ -265,7 +304,28 @@ impl PlayerView {
                 self.children.wallpaper_control_bar_view = Some(bar_view.downgrade());
             }
             self.children.wallpaper_control_bar = Some(bar.into());
+            self.wp.bar_hidden = false;
         }
+    }
+
+    pub(super) fn hide_wallpaper_control_bar(&mut self, cx: &mut Context<Self>) {
+        if !self.wp.active {
+            return;
+        }
+        if let Some(view) = self
+            .children
+            .wallpaper_control_bar_view
+            .take()
+            .and_then(|v| v.upgrade())
+        {
+            view.update(cx, |bar, cx| bar.close_popovers(cx));
+        }
+        if let Some(bar) = self.children.wallpaper_control_bar.take() {
+            let _ = bar.update(cx, |_, w, _| w.remove_window());
+        }
+        self.wp.bar_hidden = true;
+        self.show_toast("悬浮条已隐藏，可通过托盘恢复");
+        cx.notify();
     }
 
     pub(super) fn exit_wallpaper_mode(&mut self, cx: &mut App, restore_main: bool) {
@@ -286,6 +346,7 @@ impl PlayerView {
         self.wp.taskbar_listener = None;
         self.wp.attach_seq = self.wp.attach_seq.wrapping_add(1);
         self.wp.active = false;
+        self.wp.bar_hidden = false;
         self.wp.sleeping = false;
         self.wp.pause_idle = false;
         self.wp.occluded = false;

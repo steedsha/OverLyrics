@@ -444,9 +444,20 @@ pub(super) fn blend_palette_flow(pixels: &mut [u8], sample_rgba: &[u8]) -> Palet
     // Dominant primary (>= 55% area, non-void, non-light-paper-backdrop) uses 3 : 1
     // lobe ratio. Bright cream/ivory walls release lobe 1 to Secondary so actual
     // cover subjects carry real colour instead of being drowned out by the wall.
+    // On black-heavy covers with a vivid subject, avoid letting a pure-black secondary
+    // cluster swallow lobe 1 completely by echoing the primary/accent hue softly.
+    let colored_dark = black_mix * smoothstep_f64(0.035, 0.075, c_top5);
     let lobe1_lab = if dominant_primary {
         let h1 = pri_h + 8.0f64.to_radians() * achromatic_scale;
         [pri_lab[0], pri_c * h1.cos(), pri_c * h1.sin()]
+    } else if colored_dark > 0.05 && is_extreme_void(&sec) {
+        let echo_t = 0.42 * colored_dark;
+        let ref_lab = if acc.c > pri_c { acc.lab } else { pri_lab };
+        [
+            sec.lab[0] * (1.0 - echo_t) + ref_lab[0] * echo_t,
+            sec.lab[1] * (1.0 - echo_t) + ref_lab[1] * echo_t,
+            sec.lab[2] * (1.0 - echo_t) + ref_lab[2] * echo_t,
+        ]
     } else {
         sec.lab
     };
@@ -556,9 +567,9 @@ pub(super) fn blend_palette_flow(pixels: &mut [u8], sample_rgba: &[u8]) -> Palet
         let max_c = if massive_paper_with_tiny_marks {
             0.014
         } else {
-            0.022 - 0.009 * mh_mud
+            0.026 - 0.013 * mh_mud
         };
-        let mc = (mc_raw * 0.62).min(max_c) * achromatic_scale * (1.0 - 0.50 * mh_mud);
+        let mc = (mc_raw * 0.68).min(max_c) * achromatic_scale * (1.0 - 0.58 * mh_mud);
         (mh, mc)
     } else {
         (0.0, 0.0)
@@ -567,6 +578,12 @@ pub(super) fn blend_palette_flow(pixels: &mut [u8], sample_rgba: &[u8]) -> Palet
         silver_h = 0.0;
     }
 
+    let lobe_areas = [
+        pri.area,
+        if dominant_primary { pri.area } else { sec.area },
+        acc.area,
+        pri.area,
+    ];
     let mut tuned = [[0.0f64; 3]; K];
     let mut pri_pre_ln = 0.0f64;
     for (ci, &(lab, ls, lo, lmin, lmax, cs, cmin, cmax)) in lobe_specs.iter().enumerate() {
@@ -631,22 +648,26 @@ pub(super) fn blend_palette_flow(pixels: &mut [u8], sample_rgba: &[u8]) -> Palet
             cn *= 1.0 - 0.30 * lobe_dark_mud;
         }
 
-        // Smoothly mix in more deep black for black-heavy covers (e.g. Bobby / Lost Weekend).
+        // Smoothly mix in deep shadow anchor for black-heavy covers (e.g. Lost Weekend /
+        // Bloom Baby Bloom) while preserving primary & accent colour radiance instead of
+        // crushing the whole backdrop into flat dead black.
         if black_mix > 0.0 {
             let b_w = match ci {
-                3 => 0.72 * black_mix, // deep shadow lobe -> near-black
-                1 => 0.48 * black_mix, // secondary base lobe -> darker
-                0 => 0.22 * black_mix, // primary highlight -> slightly deeper
-                _ => 0.08 * black_mix, // accent glow stays luminous
+                3 => 0.70 * black_mix, // deep shadow lobe -> moody dark anchor
+                1 => 0.40 * black_mix, // secondary base lobe -> deeper black ground
+                0 => 0.14 * black_mix, // primary highlight -> stays luminous & colourful
+                _ => 0.05 * black_mix, // accent glow -> preserves vivid spotlight colour
             };
-            ln = ln * (1.0 - b_w) + 0.05 * b_w;
-            cn *= 1.0 - 0.55 * b_w;
+            ln = ln * (1.0 - b_w) + 0.045 * b_w;
+            cn *= 1.0 - 0.28 * b_w;
         }
 
         // Refined mid-silver fluid palette for white/off-white covers:
         // White & off-white dominant covers land in airy mid-silver (Oklab L ~ 0.62..0.80,
         // rendering around sRGB 0.50..0.56 after gentle shader scrim) with silky drifting
         // light clouds, crisp shadowless white-lyric legibility, and zero muddy brown.
+        // Secondary/Accent lobes that represent real non-paper colored subjects (>= ~5% area)
+        // retain pastel-harmonized color blobs instead of being flattened to monochrome silver.
         if eff_paper > 0.0 {
             let (m_l, m_h_off_deg, m_c_mul): (f64, f64, f64) = match ci {
                 0 => (0.80, 6.0, 0.90),   // luminous silver-pearl highlight cloud
@@ -654,19 +675,41 @@ pub(super) fn blend_palette_flow(pixels: &mut [u8], sample_rgba: &[u8]) -> Palet
                 2 => (0.75, 4.0, 1.25),   // delicate whisper-tinted cover aura
                 _ => (0.62, -8.0, 0.80),  // soft slate-silver depth pocket for fluid motion
             };
-            let blend_w = match ci {
-                2 => 0.92 * eff_paper,
+            let subject_keep = if matches!(ci, 0 | 1 | 2) {
+                let area_sig = smoothstep_f64(0.038, 0.080, lobe_areas[ci]);
+                let non_paper = 1.0
+                    - smoothstep_f64(0.72, 0.84, l) * (1.0 - smoothstep_f64(0.025, 0.055, c));
+                let chroma_sig = smoothstep_f64(0.024, 0.050, c);
+                let mud_h = yellow_olive_mud(h_deg_i);
+                let dark_brown = smoothstep_f64(0.44, 0.28, l)
+                    * smoothstep_f64(34.0, 48.0, h_deg_i)
+                    * (1.0 - smoothstep_f64(104.0, 120.0, h_deg_i));
+                let muted_earth = warm_earth_factor(h_deg_i, c) * 0.75;
+                let mud_damping = 1.0 - 0.90 * mud_h.max(dark_brown).max(muted_earth);
+                area_sig * non_paper * chroma_sig * mud_damping * achromatic_scale
+            } else {
+                0.0
+            };
+            let l_blend = match ci {
+                0 | 1 | 2 => (0.94 - 0.44 * subject_keep) * eff_paper,
+                _ => 0.97 * eff_paper,
+            };
+            let c_blend = match ci {
+                0 => (0.97 - 0.72 * subject_keep) * eff_paper,
+                1 => (0.97 - 0.80 * subject_keep) * eff_paper,
+                2 => (0.92 - 0.84 * subject_keep) * eff_paper,
                 _ => 0.97 * eff_paper,
             };
             let m_h = silver_h + m_h_off_deg.to_radians() * achromatic_scale;
-            let m_c = (silver_base_c * m_c_mul).min(0.022);
+            let m_c = (silver_base_c * m_c_mul).min(0.028);
             let m_a = m_c * m_h.cos();
             let m_b = m_c * m_h.sin();
-            let cur_a = cn * h.cos();
-            let cur_b = cn * h.sin();
-            ln = ln * (1.0 - blend_w) + m_l * blend_w;
-            let out_a = cur_a * (1.0 - blend_w) + m_a * blend_w;
-            let out_b = cur_b * (1.0 - blend_w) + m_b * blend_w;
+            let cn_cap = if subject_keep > 0.01 { cn.min(0.165) } else { cn };
+            let cur_a = cn_cap * h.cos();
+            let cur_b = cn_cap * h.sin();
+            ln = ln * (1.0 - l_blend) + m_l * l_blend;
+            let out_a = cur_a * (1.0 - c_blend) + m_a * c_blend;
+            let out_b = cur_b * (1.0 - c_blend) + m_b * c_blend;
             tuned[ci] = [ln, out_a, out_b];
             continue;
         }
@@ -679,7 +722,9 @@ pub(super) fn blend_palette_flow(pixels: &mut [u8], sample_rgba: &[u8]) -> Palet
     // `base_pw` to 0.38 so 62% of the darkened raw pixels bleed through as murky brown.
     // Clamp the non-paper term at 0.38 BEFORE adding `eff_paper` so white-backdrop
     // covers lean cleanly on the purified Morandi velvet lobes.
-    let base_pw = (((0.26 - spatial_std) / 0.14 + 0.16 * mono).max(0.38) + 0.48 * eff_paper)
+    let base_pw = (((0.26 - spatial_std) / 0.14 + 0.16 * mono).max(0.38)
+        + 0.48 * eff_paper
+        + 0.28 * colored_dark)
         .clamp(0.38, 0.92);
     let palette_weight = base_pw + (0.94 - base_pw) * white_frame_mix;
     // Keep all 4 anchors well inside the visible 16:9 vertical band (0.21875..0.78125).

@@ -312,7 +312,11 @@ impl Render for WallpaperControlBar {
             window.request_animation_frame();
         } else if !self.idle_poll_pending {
             self.idle_poll_pending = true;
-            let delay_ms = if window.is_visible() { 120 } else { 500 };
+            let delay_ms = if window.is_visible() {
+                if snap.playing { 33 } else { 120 }
+            } else {
+                500
+            };
             let timer = cx
                 .background_executor()
                 .timer(std::time::Duration::from_millis(delay_ms));
@@ -534,7 +538,7 @@ fn paint_bar_canvas(
             } else {
                 (chrome::text(0.42 * prog_alpha), chrome::text(prog_alpha))
             };
-            window.paint_quad(quad(
+            window.paint_subpixel_quad(quad(
                 bounds(point(px(track_x), px(track_y)), size(px(filled), px(track_h))),
                 Corners::all(px(track_h * 0.5)),
                 linear_gradient(
@@ -546,28 +550,24 @@ fn paint_bar_canvas(
                 Hsla::default(),
                 BorderStyle::Solid,
             ));
-            let glow_w = 24.0_f32.min(filled);
-            let glow_rgb = if light_panel {
-                Hsla::from(rgb(0xFF_FF_FF))
-            } else {
-                chrome::text(1.0)
-            };
-            window.paint_quad(quad(
-                bounds(
-                    point(px(track_x + filled - glow_w), px(track_y)),
-                    size(px(glow_w), px(track_h)),
-                ),
-                Corners::all(px(track_h * 0.5)),
-                linear_gradient(
-                    90.0,
-                    linear_color_stop(glow_rgb.opacity(0.0), 0.0),
-                    linear_color_stop(glow_rgb.opacity((if light_panel { 0.45 } else { 0.72 }) * prog_alpha), 1.0),
-                ),
-                Edges::default(),
-                Hsla::default(),
-                BorderStyle::Solid,
-            ));
             if !light_panel {
+                let glow_w = 24.0_f32.min(filled);
+                let glow_rgb = chrome::text(1.0);
+                window.paint_subpixel_quad(quad(
+                    bounds(
+                        point(px(track_x + filled - glow_w), px(track_y)),
+                        size(px(glow_w), px(track_h)),
+                    ),
+                    Corners::all(px(track_h * 0.5)),
+                    linear_gradient(
+                        90.0,
+                        linear_color_stop(glow_rgb.opacity(0.0), 0.0),
+                        linear_color_stop(glow_rgb.opacity(0.72 * prog_alpha), 1.0),
+                    ),
+                    Edges::default(),
+                    Hsla::default(),
+                    BorderStyle::Solid,
+                ));
                 window.paint_drop_shadows(
                     bounds(
                         point(px(track_x + filled - glow_w), px(track_y)),

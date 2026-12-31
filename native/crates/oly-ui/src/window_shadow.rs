@@ -718,7 +718,17 @@ mod win {
             && this.last_radius_q == radius_q
             && this.last_dpi_q == dpi_q
         {
-            return;
+            if !enabled {
+                return;
+            }
+            let already_shown = hooks()
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(&owner_hwnd)
+                .is_some_and(|st| st.shown);
+            if already_shown {
+                return;
+            }
         }
         if this.owner_hwnd != 0 && this.owner_hwnd != owner_hwnd {
             detach_shadow(this);

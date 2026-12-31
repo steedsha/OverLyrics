@@ -19,7 +19,9 @@ use windows::Win32::Graphics::DirectWrite::{
 };
 use windows::core::{HSTRING, Interface};
 
-use super::fonts::{apply_script_typography, build_cjk_font_fallback, has_color_emoji};
+use super::fonts::{
+    apply_script_typography, apply_script_typography_ex, build_cjk_font_fallback, has_color_emoji,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct TextFormatKey {
@@ -366,7 +368,7 @@ impl LayoutCache {
             credits: None,
             font_collection,
             font_fallback,
-            cjk_fallback_family: "檎风黑体 CHS".to_string(),
+            cjk_fallback_family: "微软雅黑".to_string(),
         }
     }
 
@@ -571,6 +573,14 @@ impl LayoutCache {
             dwrite_factory.CreateTextLayout(&wide, &cfmt, usable_w, 256.0)
         }
         .context("CreateTextLayout(credits)")?;
+        apply_script_typography_ex(
+            &layout,
+            &ctext,
+            credits_size,
+            style,
+            &style.trans_font_family,
+            false,
+        );
         let mut cm = Default::default();
         unsafe { layout.GetMetrics(&mut cm)? };
         let tight_x0 = cm.left.floor().max(0.0);
@@ -731,6 +741,14 @@ impl LayoutCache {
                 dwrite_factory.CreateTextLayout(&twide, &trans_fmt, max_w, 2048.0)
             }
             .context("CreateTextLayout(trans)")?;
+            apply_script_typography_ex(
+                &tlayout,
+                &translation,
+                trans_size,
+                style,
+                &style.trans_font_family,
+                false,
+            );
             let mut tmetrics = Default::default();
             unsafe { tlayout.GetMetrics(&mut tmetrics)? };
             trans_height = tmetrics.height.max(1.0);
@@ -757,7 +775,7 @@ impl LayoutCache {
             let roma_size = (style.font_size * style.roman_font_scale * base_scale).max(10.0);
             let roma_fmt = self.get_or_create_format(
                 dwrite_factory,
-                &style.trans_font_family,
+                &style.font_family,
                 style.trans_font_weight,
                 roma_size,
                 1.24,
@@ -768,6 +786,14 @@ impl LayoutCache {
                 dwrite_factory.CreateTextLayout(&rwide, &roma_fmt, max_w, 2048.0)
             }
             .context("CreateTextLayout(roma)")?;
+            apply_script_typography_ex(
+                &rlayout,
+                &romanization,
+                roma_size,
+                style,
+                &style.font_family,
+                false,
+            );
             let mut rmetrics = Default::default();
             unsafe { rlayout.GetMetrics(&mut rmetrics)? };
             roma_height = rmetrics.height.max(1.0);

@@ -184,10 +184,10 @@ mod tests {
         let no_cover = Display::from_config(&no_cover);
         assert_eq!((no_cover.font_size, no_cover.top_offset, no_cover.trans_font_size), (100.0, 18.0, 90.0));
         assert!(!no_cover.enable_scale && no_cover.hide_passed_lines);
-        let inherited = Display::from_config(&serde_json::json!({"display": {"fontFamily": "宋体", "transFontFamily": "", "playingLineTopOffset": 1}}));
-        assert_eq!(inherited.font_family, "宋体");
-        assert_eq!(inherited.trans_font_family, "宋体");
-        assert_eq!(inherited.top_offset, 42.0);
+        let fallback_cjk = Display::from_config(&serde_json::json!({"display": {"fontFamily": "宋体", "transFontFamily": "", "playingLineTopOffset": 1}}));
+        assert_eq!(fallback_cjk.font_family, "宋体");
+        assert_eq!(fallback_cjk.trans_font_family, "微软雅黑");
+        assert_eq!(fallback_cjk.top_offset, 42.0);
     }
 
     #[test]

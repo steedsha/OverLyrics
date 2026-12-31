@@ -8,7 +8,7 @@ cbuffer QuadGlobals : register(b0) {
     float2 inv_viewport;    // (1/vw, 1/vh)
     float edge_feather_px;  // vertical viewport edge feather (0 = disabled)
     uint output_straight;   // 1 = straight alpha RGB, 0 = premultiplied RGBA
-    uint mask_only;         // 1 = output coverage into R8_UNORM (defocus/bloom)
+    uint mask_only;         // 0 = color/sharp (gamma), 1 = linear R8 mask (bloom/shadow), 2 = gamma R8 mask (defocus)
     uint base_instance;     // starting offset into `instances` for multi-page runs
     float bottom_fade_inset_px; // bottom fade-out inset in DIPs (0 = disabled)
     float enhanced_contrast;    // DirectWrite grayscale enhanced contrast (0..1)
@@ -156,9 +156,10 @@ float4 ps_quad(VsOut i) : SV_TARGET {
     if (mode < 0.5) {
         // Mode 0: Linear monochrome coverage in A8_UNORM (.a channel).
         cov = sample_atlas_filtered(i.uv).a;
-        if (mask_only == 0) {
+        if (mask_only != 1) {
             // Single-pass DirectWrite light-on-dark gamma & contrast compensation
-            // applied AFTER linear 4-tap supersampled area integration.
+            // applied AFTER linear 4-tap supersampled area integration (shared by
+            // sharp foreground and defocus R8 pass so blur->sharp handoff is seamless).
             float brightness = dot(rgb, float3(0.30, 0.59, 0.11));
             float k = enhanced_contrast * saturate(4.0 * (0.75 - brightness));
             float contrasted = cov * (k + 1.0) / (cov * k + 1.0);

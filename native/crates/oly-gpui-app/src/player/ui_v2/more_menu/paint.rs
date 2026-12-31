@@ -151,10 +151,12 @@ pub(in crate::player) fn paint_more_dock(
                             Hsla::from(rgb(drgb)).opacity(0.95 * item_a),
                         );
                     }
-                    chrome::paint_text_box_centred(
+                    chrome::paint_text_box_centred_offset(
                         window,
                         label,
-                        Box4::new(r.x + content_dx, r.y + 26.5 + content_dy, r.w, 15.0),
+                        Box4::new(r.x, r.y + 26.5, r.w, 15.0),
+                        content_dx,
+                        content_dy,
                         10.5,
                         if active { 560.0 } else { 500.0 },
                         if active {
@@ -193,15 +195,12 @@ pub(in crate::player) fn paint_more_dock(
                             a,
                         );
                     }
-                    chrome::paint_text_box_centred(
+                    chrome::paint_text_box_centred_offset(
                         window,
                         sym,
-                        Box4::new(
-                            r.x + fb.pull[0] * 0.35,
-                            r.y + fb.pull[1] * 0.35,
-                            r.w,
-                            r.h,
-                        ),
+                        r,
+                        fb.pull[0] * 0.35,
+                        fb.pull[1] * 0.35,
                         15.0,
                         560.0,
                         chrome::text(if props.sync_enabled { 0.88 } else { 0.35 } * a),
@@ -265,15 +264,12 @@ pub(in crate::player) fn paint_more_dock(
                                 props.accent_hex,
                                 a,
                             );
-                            chrome::paint_text_box_centred(
+                            chrome::paint_text_box_centred_offset(
                                 window,
                                 "暂无歌词 · 选目录",
-                                Box4::new(
-                                    fb_r.x + f.pull[0] * 0.35,
-                                    fb_r.y + f.pull[1] * 0.35,
-                                    fb_r.w,
-                                    fb_r.h,
-                                ),
+                                fb_r,
+                                f.pull[0] * 0.35,
+                                f.pull[1] * 0.35,
                                 11.0,
                                 520.0,
                                 chrome::text((0.76 + 0.20 * f.hover) * a),
@@ -353,15 +349,12 @@ pub(in crate::player) fn paint_more_dock(
                         } else {
                             chrome::text((0.80 + 0.18 * fb.hover) * tile_a)
                         };
-                        chrome::paint_text_box_centred(
+                        chrome::paint_text_box_centred_offset(
                             window,
                             &short,
-                            Box4::new(
-                                r.x + 1.0 + content_dx,
-                                r.y + 34.5 + content_dy,
-                                (r.w - 2.0).max(16.0),
-                                14.5,
-                            ),
+                            Box4::new(r.x + 1.0, r.y + 34.5, (r.w - 2.0).max(16.0), 14.5),
+                            content_dx,
+                            content_dy,
                             10.5,
                             if entry.selected { 560.0 } else { 490.0 },
                             lbl_col,
@@ -516,10 +509,12 @@ fn paint_dock_tools_inner(
         );
         let adx = af.pull[0] * 0.35;
         let ady = af.pull[1] * 0.35;
-        chrome::paint_text_box_centred(
+        chrome::paint_text_box_centred_offset(
             window,
             "✦ 智译",
-            Box4::new(ai_r.x + adx, ai_r.y + ady, ai_r.w, ai_r.h),
+            ai_r,
+            adx,
+            ady,
             10.5,
             if ai_on { 560.0 } else { 500.0 },
             if ai_on {

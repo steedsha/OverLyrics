@@ -829,6 +829,9 @@ impl SearchWorker {
         lock.lock().unwrap_or_else(|e| e.into_inner()).promote = Some((track, source, id));
         wake.notify_one();
     }
+    pub fn has_result(&self) -> bool {
+        self.answer.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
     pub fn take(&self) -> Option<SearchAnswer> {
         self.answer
             .lock()

@@ -506,7 +506,7 @@ pub(in crate::player) fn standalone_lyrics_flags(
     track_title: &str,
     candidates: &[PickerEntry],
 ) -> (bool, bool) {
-    let has_track = !track_title.trim().is_empty() && track_title != "未在播放";
+    let has_track = !crate::player::chrome::is_idle_placeholder(track_title);
     let show_ai = candidates
         .iter()
         .find(|c| c.selected)

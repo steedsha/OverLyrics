@@ -25,19 +25,22 @@ use windows::Win32::Graphics::Direct3D11::{
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_NV12, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::Media::MediaFoundation::{
-    IMFAttributes, IMFMediaBuffer, IMFDXGIBuffer, IMFDXGIDeviceManager, IMFMediaType,
-    IMFSample, IMFSourceReader, MFCreateAttributes, MFCreateDXGIDeviceManager,
-    MFCreateMediaType, MFCreateSourceReaderFromURL, MFStartup, MFShutdown, MFNominalRange_0_255,
-    MFNominalRange_Unknown, MF_PD_DURATION, MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED,
-    MF_SOURCE_READERF_ENDOFSTREAM, MF_SOURCE_READERF_ERROR,
-    MF_SOURCE_READER_D3D_MANAGER, MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_LOW_LATENCY,
-    MF_SOURCE_READER_MEDIASOURCE,
-    MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_GEOMETRIC_APERTURE,
-    MF_MT_MAJOR_TYPE, MF_MT_MINIMUM_DISPLAY_APERTURE, MF_MT_SUBTYPE, MF_MT_TRANSFER_FUNCTION,
-    MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_YUV_MATRIX, MFSTARTUP_LITE, MF_VERSION, MFMediaType_Video,
-    MFVideoArea, MFVideoFormat_NV12, MFVideoTransFunc_709, MFVideoTransFunc_Unknown,
-    MFVideoTransferMatrix_BT601, MFVideoTransferMatrix_BT709, MFVideoTransferMatrix_Unknown,
+    IMFAttributes, IMFByteStream, IMFMediaBuffer, IMFDXGIBuffer, IMFDXGIDeviceManager,
+    IMFMediaType, IMFSample, IMFSourceReader, MFCreateAttributes, MFCreateDXGIDeviceManager,
+    MFCreateMFByteStreamOnStream, MFCreateMediaType, MFCreateSourceReaderFromByteStream,
+    MFCreateSourceReaderFromURL, MFNominalRange_0_255, MFNominalRange_Unknown, MFShutdown,
+    MFStartup, MF_BYTESTREAM_ORIGIN_NAME, MF_LOW_LATENCY, MF_MT_DEFAULT_STRIDE,
+    MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_GEOMETRIC_APERTURE, MF_MT_MAJOR_TYPE,
+    MF_MT_MINIMUM_DISPLAY_APERTURE, MF_MT_SUBTYPE, MF_MT_TRANSFER_FUNCTION,
+    MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_YUV_MATRIX, MF_PD_DURATION,
+    MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED, MF_SOURCE_READERF_ENDOFSTREAM,
+    MF_SOURCE_READERF_ERROR, MF_SOURCE_READER_D3D_MANAGER,
+    MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_SOURCE_READER_MEDIASOURCE, MFSTARTUP_LITE,
+    MF_VERSION, MFMediaType_Video, MFVideoArea, MFVideoFormat_NV12, MFVideoTransFunc_709,
+    MFVideoTransFunc_Unknown, MFVideoTransferMatrix_BT601, MFVideoTransferMatrix_BT709,
+    MFVideoTransferMatrix_Unknown,
 };
+use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::System::Com::StructuredStorage::{
     PROPVARIANT, PROPVARIANT_0_0, PROPVARIANT_0_0_0,
 };
@@ -132,11 +135,16 @@ pub struct DecodeStats {
 /// oldest sample to make room — the bound wins over decode eagerness, so a
 /// 240 Hz display can never drive a 240-frame backlog. `pump(playhead)` drops
 /// every sample at-or-before the playhead and refills, keeping latency flat.
+/// Clips at or below 16 MiB are buffered in memory once so looped motion covers
+/// never re-read 350–450 MiB/30min from disk on seek/reopen. Released on `release()`.
+const MAX_IN_MEMORY_CLIP_BYTES: u64 = 16 * 1024 * 1024;
+
 pub struct VideoDecoder {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
     dxgi_manager: Option<IMFDXGIDeviceManager>,
     reader: Option<IMFSourceReader>,
+    cached_clip: Option<(std::path::PathBuf, Vec<u8>)>,
     info: Option<StreamInfo>,
     queue: VecDeque<VideoSample>,
     nv12_pool: Vec<ID3D11Texture2D>,
@@ -196,6 +204,7 @@ impl VideoDecoder {
             context,
             dxgi_manager: Some(dxgi_manager),
             reader: None,
+            cached_clip: None,
             info: None,
             queue: VecDeque::new(),
             nv12_pool: Vec::new(),
@@ -249,13 +258,15 @@ impl VideoDecoder {
                 .context("setting the low-latency hint")?;
         }
 
-        let reader: IMFSourceReader = unsafe {
-            MFCreateSourceReaderFromURL(
-                &windows::core::HSTRING::from(path_str.as_str()),
-                &attrs,
-            )
-            .context("creating the Media Foundation source reader")?
-        };
+        let reader: IMFSourceReader = self
+            .try_open_memory_reader(path, &path_str, &attrs)
+            .unwrap_or_else(|| unsafe {
+                MFCreateSourceReaderFromURL(
+                    &windows::core::HSTRING::from(path_str.as_str()),
+                    &attrs,
+                )
+            })
+            .context("creating the Media Foundation source reader")?;
 
         // Ask for NV12 on the first video stream. The source reader inserts
         // its colour converter when the container's native format differs.
@@ -276,6 +287,48 @@ impl VideoDecoder {
         self.reader = Some(reader);
         self.info = Some(info.clone());
         Ok(info)
+    }
+
+    /// Opens a small (`<= 16 MiB`) local clip from an in-memory `IMFByteStream`,
+    /// reusing the cached bytes across loop reopens so looped playback performs zero
+    /// repeated disk reads. Falls back to `None` (URL path) for large files or errors.
+    fn try_open_memory_reader(
+        &mut self,
+        path: &Path,
+        path_str: &str,
+        attrs: &IMFAttributes,
+    ) -> Option<windows::core::Result<IMFSourceReader>> {
+        let reuse = self
+            .cached_clip
+            .as_ref()
+            .is_some_and(|(p, _)| p.as_path() == path);
+        if !reuse {
+            self.cached_clip = None;
+            let len = std::fs::metadata(path).ok()?.len();
+            if len == 0 || len > MAX_IN_MEMORY_CLIP_BYTES {
+                return None;
+            }
+            let bytes = std::fs::read(path).ok()?;
+            self.cached_clip = Some((path.to_path_buf(), bytes));
+        }
+        let (_, bytes) = self.cached_clip.as_ref()?;
+        let istream = unsafe { SHCreateMemStream(Some(bytes.as_slice())) }?;
+        let byte_stream: IMFByteStream = unsafe { MFCreateMFByteStreamOnStream(&istream) }.ok()?;
+        if let Ok(bs_attrs) = byte_stream.cast::<IMFAttributes>() {
+            let _ = unsafe {
+                bs_attrs.SetString(
+                    &MF_BYTESTREAM_ORIGIN_NAME,
+                    &windows::core::HSTRING::from(path_str),
+                )
+            };
+        }
+        let res = unsafe { MFCreateSourceReaderFromByteStream(&byte_stream, attrs) };
+        if res.is_ok() {
+            Some(res)
+        } else {
+            self.cached_clip = None;
+            None
+        }
     }
 
     /// Reads width/height/fps/duration/colour facts off the current media
@@ -787,6 +840,7 @@ impl VideoDecoder {
         self.nv12_pool.clear();
         self.stats.pending_bytes = 0;
         self.reader = None;
+        self.cached_clip = None;
         self.info = None;
         self.ended = false;
     }

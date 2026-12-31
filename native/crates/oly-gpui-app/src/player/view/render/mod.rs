@@ -69,6 +69,7 @@ impl Render for PlayerView {
 
         let layout::FrameSprings {
             metrics: mut m,
+            fusion_lyrics_x,
             cover_vis,
             cover_scale,
             fusion_mix_raw,
@@ -108,6 +109,7 @@ impl Render for PlayerView {
 
         let (tick_playing, immersion, render_bg, motion_alpha) = self.step_scene_and_background(
             &m,
+            fusion_lyrics_x,
             render_mode,
             render_fullscreen,
             content_alpha,
@@ -321,13 +323,18 @@ impl Render for PlayerView {
         } else {
             "—".into()
         };
-        let volume_label = self.volume.status().label().to_string();
+        let volume_label = self.volume.status().label();
         let volume_available = self.source != Source::Live
             || self
                 .live
                 .as_ref()
                 .and_then(|l| l.model.packet.as_ref())
                 .is_some_and(|p| !p.idle && !p.app.trim().is_empty());
+        let idle_placeholder = if self.cfg.capture_rgba.is_some() || self.cfg.scenario.is_some() {
+            chrome::IDLE_PLACEHOLDER_DEFAULT
+        } else {
+            chrome::idle_placeholder_text()
+        };
         let empty_notice = if render_mode == Mode::Window
             && self.rows.is_empty()
             && !self.lyrics_hidden()
@@ -336,7 +343,7 @@ impl Render for PlayerView {
             if self.source == Source::Live {
                 self.live.as_ref().map(|live| {
                     if live.track.is_none() {
-                        "未在播放".to_string()
+                        idle_placeholder.to_string()
                     } else if !live.status.is_empty() {
                         live.status.clone()
                     } else {
@@ -494,7 +501,7 @@ impl Render for PlayerView {
             .or_else(|| self.doc.as_ref().map(|d| d.title.clone()))
             .unwrap_or_else(|| {
                 if self.source == Source::Live {
-                    "未在播放".into()
+                    idle_placeholder.into()
                 } else {
                     "暂无歌词".into()
                 }
@@ -508,9 +515,13 @@ impl Render for PlayerView {
                 .map(|l| l.model.media_position(live_now))
                 .unwrap_or(self.position_ms)
         });
-        let display_progress_frac =
-            self.presence
-                .step_progress_frac(self.duration_ms, plan_position_ms, dt, snap_presence);
+        let display_progress_frac = self.presence.step_progress_frac(
+            self.duration_ms,
+            plan_position_ms,
+            dt,
+            snap_presence || self.seek_preview_ms.is_some(),
+        );
+        self.presence.step_clock(self.duration_ms, plan_position_ms);
         let meta_hover_allowed = !self.wp.active
             && self.settings_host.is_none()
             && !self.settings.open
@@ -586,14 +597,13 @@ impl Render for PlayerView {
                     } else {
                         0.0
                     };
-                    let max_w =
-                        m.column + ((m.cover.w * 1.10).max(m.column) - m.column) * f_mix * center_meta_t;
-                    let center_x = m.cover.x + m.cover.w * 0.5;
+                    let max_w = m.column + (m.column * 0.10) * f_mix * center_meta_t;
+                    let center_x = m.wide_left + m.column * 0.5;
                     let base_ty = m.cover_meta_top - 4.0 * ws;
                     let base_ay = m.cover_meta_top + 29.0 * ws;
                     let fusion_lower_dy = (m.progress.y - base_ty + 6.0 * ws).max(0.0);
                     let dy = fusion_lower_dy * f_mix * center_meta_t;
-                    let mx = m.cover.x + ((center_x - max_w * 0.5) - m.cover.x) * center_meta_t;
+                    let mx = m.wide_left + ((center_x - max_w * 0.5) - m.wide_left) * center_meta_t;
                     (
                         mx,
                         base_ty + dy,
@@ -653,7 +663,6 @@ impl Render for PlayerView {
             .is_some_and(|l| l.pinned_media_app.is_some());
         let plan = Plan {
             settings_only: self.settings_host.is_some(),
-            immersion,
             immersion_alpha: self.presence.immersion_alpha,
             cover_presence: self.presence.cover_presence,
             fusion_mix: if (render_mode == Mode::Window || lyrics_fusion_morph > 0.001) && render_bg {
@@ -663,10 +672,19 @@ impl Render for PlayerView {
             },
             lyrics_fusion_morph,
             compact_morph: self.active_compact_morph,
-            prev_track_title: self.presence.prev_meta.0.clone(),
-            prev_track_artist: self.presence.prev_meta.1.clone(),
+            prev_track_title: if self.presence.meta_fade < 0.999 {
+                self.presence.prev_meta.0.clone()
+            } else {
+                String::new()
+            },
+            prev_track_artist: if self.presence.meta_fade < 0.999 {
+                self.presence.prev_meta.1.clone()
+            } else {
+                String::new()
+            },
             meta_fade: self.presence.meta_fade,
             display_progress_frac,
+            curr_clock: self.presence.curr_clock.clone(),
             metrics: m.clone(),
             chrome: cl.chrome.clone(),
             bg: if self.presence.immersion_alpha <= 0.002
@@ -693,7 +711,6 @@ impl Render for PlayerView {
             interlude: plan_interlude,
             bottom: plan_bottom,
             panels: pf.panels,
-            position_ms: plan_position_ms,
             duration_ms: self.duration_ms,
             play_morph: self.play_morph.position() as f32,
             translation: self.display.show_translation,
@@ -731,7 +748,11 @@ impl Render for PlayerView {
             cover_swipe_x,
             portrait_peek_line,
             manual_search_open: self.manual_search.open,
-            manual_search_text: self.manual_search.field.text.clone(),
+            manual_search_text: if self.manual_search.open {
+                self.manual_search.field.text.clone()
+            } else {
+                String::new()
+            },
             manual_search_caret: self.manual_search.field.caret(),
             manual_search_selection: self.manual_search.field.selection(),
             manual_search_focused: self.manual_search.focused,
@@ -822,6 +843,7 @@ impl Render for PlayerView {
                 lyrics_visible: !matches!(render_mode, Mode::Mini | Mode::Album)
                     && content_alpha > 0.005
                     && lyrics_alpha > 0.005,
+                chrome_visible: lf.chrome_visible && chrome_alpha > 0.005,
                 tooltip_animating,
                 toast_animating,
                 marquee_animating,

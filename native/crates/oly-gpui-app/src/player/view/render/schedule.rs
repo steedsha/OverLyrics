@@ -8,6 +8,7 @@ pub(super) struct RedrawInputs {
     pub(super) use_amll: bool,
     pub(super) amll_animating: bool,
     pub(super) lyrics_visible: bool,
+    pub(super) chrome_visible: bool,
     pub(super) tooltip_animating: bool,
     pub(super) toast_animating: bool,
     pub(super) marquee_animating: bool,
@@ -179,7 +180,9 @@ impl PlayerView {
         } else if cadence_60hz {
             Some(16)
         } else if self.playing {
-            Some(100)
+            // No moving backdrop, motion cover, or active animation: 8 Hz when
+            // progress bar / clock are visible, 4 Hz when chrome is hidden.
+            Some(if inp.chrome_visible { 120 } else { 250 })
         } else {
             None
         };
@@ -221,12 +224,14 @@ impl PlayerView {
         {
             window.request_animation_frame();
         }
+        let dda_interactive = window.is_window_active() || self.cursor.is_some() || self.playing;
         let dda_cadence = if inp.want_dda {
-            Some(self.glass.dda_pacer.next(
+            Some(self.glass.dda_pacer.next_with_focus(
                 animating,
                 !inp.dda_has_frame,
                 inp.dda_changed,
                 inp.dda_origin_changed,
+                dda_interactive,
             ))
         } else {
             self.glass.dda_pacer.reset();
@@ -284,15 +289,34 @@ impl PlayerView {
                 } else {
                     500
                 };
-                let timer = cx
-                    .background_executor()
-                    .timer(std::time::Duration::from_millis(poll_ms));
+                let executor = cx.background_executor().clone();
                 cx.spawn(async move |view, cx| {
-                    timer.await;
-                    let _ = view.update(cx, |view, cx| {
-                        view.live_poll_pending = false;
-                        cx.notify();
-                    });
+                    loop {
+                        executor
+                            .timer(std::time::Duration::from_millis(poll_ms))
+                            .await;
+                        let mut should_wake = false;
+                        let keep_polling = view
+                            .update(cx, |view, _| {
+                                if view.quitting {
+                                    view.live_poll_pending = false;
+                                    return false;
+                                }
+                                if view.has_pending_background_wakeup() {
+                                    view.live_poll_pending = false;
+                                    should_wake = true;
+                                    return false;
+                                }
+                                true
+                            })
+                            .unwrap_or(false);
+                        if should_wake {
+                            let _ = view.update(cx, |_, cx| cx.notify());
+                        }
+                        if !keep_polling {
+                            break;
+                        }
+                    }
                 })
                 .detach();
             }
@@ -419,6 +443,46 @@ impl PlayerView {
             })
             .detach();
         }
+    }
+
+    /// Returns true if any background worker, bridge, or playback timer actually has
+    /// pending work so idle polling avoids blind 8.3 Hz / 2–4 Hz full GPUI repaints.
+    fn has_pending_background_wakeup(&self) -> bool {
+        if self.playing
+            || self.wp.active
+            || self.toast.is_some()
+            || self.motion_art.debounce_deadline_ms.is_some()
+            || self.vol_sync.read_id.is_some()
+            || self.pending_folder_rx.is_some()
+            || self.pending_data_dir_rx.is_some()
+            || self.pending_apple_login_rx.is_some()
+            || self.pending_import_rx.is_some()
+            || self.children.tray_bridge.has_pending()
+            || self.children.desktop_bridge.has_pending()
+            || self.children.wallpaper_bridge.has_pending()
+            || self.children.close_dialog_bridge.has_result()
+            || self.trans.worker.as_ref().is_some_and(|w| w.has_result())
+            || crate::updater::global().is_busy()
+            || crate::poll::global().has_pending_ui()
+        {
+            return true;
+        }
+        if let Some(live) = self.live.as_ref() {
+            let inbox_nonempty = !live
+                .inbox
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_empty();
+            if inbox_nonempty
+                || live.search.has_result()
+                || live.artwork.has_result()
+                || live.motion.has_result()
+                || live.local_folder.scan_version() != self.last_local_scan_version
+            {
+                return true;
+            }
+        }
+        false
     }
 
     #[allow(clippy::too_many_arguments)]

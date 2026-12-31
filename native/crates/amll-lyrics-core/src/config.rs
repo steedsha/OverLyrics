@@ -166,16 +166,18 @@ pub struct LyricStyle {
     pub bg_scale: f32,
     pub bg_trans_scale: f32,
     pub bg_opacity: f32,
+    /// Display DPI scale used to snap settled row `target_y` onto physical pixels (`1.0` = 100%).
+    pub dpi_scale: f32,
 }
 
 impl Default for LyricStyle {
     fn default() -> Self {
         Self {
             font_family: "Pretendard".to_string(),
-            trans_font_family: "檎风黑体 CHS".to_string(),
+            trans_font_family: "微软雅黑".to_string(),
             font_size: 34.2,
             font_weight: 650,
-            cjk_font_weight: 500,
+            cjk_font_weight: 650,
             trans_font_size: 17.1,
             trans_font_weight: 500,
             letter_spacing_em: 0.0,
@@ -214,6 +216,7 @@ impl Default for LyricStyle {
             bg_scale: 0.80,
             bg_trans_scale: 0.80,
             bg_opacity: 0.78,
+            dpi_scale: 1.0,
         }
     }
 }

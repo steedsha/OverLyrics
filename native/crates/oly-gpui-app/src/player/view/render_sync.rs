@@ -28,9 +28,19 @@ impl PlayerView {
         if let Some(msg) = crate::poll::global().take_notice() {
             self.settings.status = msg;
         }
-        if let Some((poll_id, option_id)) = crate::poll::global().take_completed_vote() {
+        let completed_votes = crate::poll::global().take_completed_votes();
+        if !completed_votes.is_empty() {
             let mut voted = serde_json::Map::new();
-            voted.insert(poll_id, serde_json::Value::String(option_id));
+            for (poll_id, option_ids) in completed_votes {
+                let val = if option_ids.len() == 1 {
+                    serde_json::Value::String(option_ids[0].clone())
+                } else {
+                    serde_json::Value::Array(
+                        option_ids.into_iter().map(serde_json::Value::String).collect(),
+                    )
+                };
+                voted.insert(poll_id, val);
+            }
             let patch = serde_json::json!({ "poll": { "votedPolls": voted } });
             if let Some(live) = self.live.as_ref() {
                 let _ = live.config.patch(patch.clone());
@@ -353,6 +363,7 @@ impl PlayerView {
             }
         }
         if !self.wp.active
+            && window.is_visible()
             && self.tool.mode() == Some(Mode::Mini)
             && self.pending_mode.is_none()
             && self.mode_transition.is_none()
@@ -444,7 +455,8 @@ impl PlayerView {
                     oly_ui::win32_window::set_aspect_resize_lock(hwnd, lock, sf);
                 }
             }
-            if matches!(self.tool.mode(), Some(Mode::Lyrics | Mode::Album))
+            if window.is_visible()
+                && matches!(self.tool.mode(), Some(Mode::Lyrics | Mode::Album))
                 && self.mode_transition.is_none()
                 && self.pending_mode.is_none()
                 && self.cfg.capture_rgba.is_none()
@@ -486,7 +498,8 @@ impl PlayerView {
                     window.resize(gpui::size(px(target_w), px(target_h)));
                 }
             }
-            if self.tool.mode() == Some(Mode::Lyrics)
+            if window.is_visible()
+                && self.tool.mode() == Some(Mode::Lyrics)
                 && self.mode_transition.is_none()
                 && self.pending_mode.is_none()
                 && self.cfg.capture_rgba.is_none()
@@ -518,7 +531,8 @@ impl PlayerView {
                     self.children.sync_settings_child_config = true;
                 }
             }
-            if self.tool.mode() == Some(Mode::Window)
+            if window.is_visible()
+                && self.tool.mode() == Some(Mode::Window)
                 && self.mode_transition.is_none()
                 && self.pending_mode.is_none()
                 && self.cfg.capture_rgba.is_none()

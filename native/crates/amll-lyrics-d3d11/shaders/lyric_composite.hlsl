@@ -54,17 +54,19 @@ float4 ps_composite(VsOut i) : SV_TARGET {
     float feather = top_feather * bot_feather;
 
     float3 base_rgb = text_rgb_pad.rgb;
-    float3 defocus_rgb = saturate(base_rgb * float3(0.97, 0.98, 1.0));
-    float3 bloom_rgb   = saturate(base_rgb * float3(1.0, 0.995, 0.985));
+    float3 bloom_rgb = saturate(base_rgb * float3(1.0, 0.995, 0.985));
 
     float defocus_a = 0.0;
+    float b = 0.0;
     if (enable_blur != 0) {
         // O(1) 1D LUT lookup replaces per-pixel 32-row loop; only samples the 2 adjacent mips.
-        float b = saturate(blur_lut_tex.SampleLevel(linear_clamp, float2(0.5, i.uv.y), 0.0).r);
+        b = saturate(blur_lut_tex.SampleLevel(linear_clamp, float2(0.5, i.uv.y), 0.0).r);
         if (b < 0.25) {
             float l0 = defocus_src_tex.Sample(linear_clamp, i.uv).r;
             float l1 = blur_near_tex.Sample(linear_clamp, i.uv).r;
-            defocus_a = lerp(l0, l1, b * 4.0);
+            // Deadzone below the 0.05px sharp handoff keeps l0 100% crisp right before switching.
+            float t = saturate((b - 0.012) / (0.25 - 0.012));
+            defocus_a = lerp(l0, l1, t);
         } else if (b < 0.58) {
             float l1 = blur_near_tex.Sample(linear_clamp, i.uv).r;
             float l2 = blur_mid_tex.Sample(linear_clamp, i.uv).r;
@@ -72,10 +74,12 @@ float4 ps_composite(VsOut i) : SV_TARGET {
         } else {
             float l2 = blur_mid_tex.Sample(linear_clamp, i.uv).r;
             float l3 = blur_far_tex.Sample(linear_clamp, i.uv).r;
-            defocus_a = lerp(l2, l3, (b - 0.58) / 0.42);
+            // Cap far-mip weight so distant rows stay recognizably soft rather than washing out.
+            defocus_a = lerp(l2, l3, saturate((b - 0.58) / 0.42) * 0.85);
         }
     }
 
+    float3 defocus_rgb = saturate(base_rgb * lerp(float3(1.0, 1.0, 1.0), float3(0.97, 0.98, 1.0), saturate(b * 4.0)));
     float4 lyrics = float4(defocus_rgb * defocus_a, defocus_a);
 
     if (has_bloom != 0) {

@@ -86,6 +86,9 @@ impl PlayerView {
         self.motion_size = (0, 0);
         self.motion_art.pending_path = None;
         self.motion_art.video_gen = None;
+        self.motion_art.active_path = None;
+        self.motion_art.active_album = None;
+        self.motion_art.same_album_hold_since_ms = None;
     }
 
     pub(super) fn poll_live(&mut self, mono_now: f64, live_now: f64) {
@@ -465,9 +468,12 @@ impl PlayerView {
             self.motion_art.retry_on_cover_gen = None;
             self.motion_art.frozen_for_switch = false;
             self.motion_art.frozen_since_ms = None;
+            self.motion_art.same_album_hold_since_ms = None;
             if self.frames <= 1 || self.cfg.capture_rgba.is_some() {
                 self.motion_art.fade = 0.0;
                 self.motion_art.needs_clear = true;
+                self.motion_art.active_path = None;
+                self.motion_art.active_album = None;
             }
         } else if after_gen != prev_gen {
             if let Some(live) = self.live.as_ref() {
@@ -478,15 +484,34 @@ impl PlayerView {
             self.motion_art.dispatched = None;
             self.motion_art.dispatched_with_cover = false;
             self.motion_art.retry_on_cover_gen = None;
-            // Immediately retire the outgoing track's motion cover on track switch so
-            // stale video can never stay visible over or compete with the incoming cover.
-            self.motion_art.fade = 0.0;
-            self.motion_art.frozen_for_switch = false;
-            self.motion_art.frozen_since_ms = None;
-            self.motion_art.video_gen = None;
-            self.motion_art.needs_clear = true;
-            if let Some(scene) = self.scene.as_mut() {
-                scene.clear_motion();
+            let keep_same_album = self.display.motion_cover
+                && self.motion_art.fade > 0.05
+                && self.scene.as_ref().is_some_and(PlayerScene::has_motion_frame)
+                && self.motion_art.active_album.as_ref().is_some_and(|act| {
+                    track_meta.as_ref().is_some_and(|(_, _, _, artist, album)| {
+                        state::same_album_for_motion(act, album, artist)
+                    })
+                });
+            if keep_same_album {
+                // Hold the running same-album motion cover until the incoming track's
+                // motion query resolves, preventing a "motion -> static -> motion" flash.
+                self.motion_art.frozen_for_switch = false;
+                self.motion_art.frozen_since_ms = None;
+                self.motion_art.same_album_hold_since_ms = Some(mono_now);
+            } else {
+                // Immediately retire the outgoing track's motion cover on cross-album switch so
+                // stale video can never stay visible over or compete with the incoming cover.
+                self.motion_art.fade = 0.0;
+                self.motion_art.frozen_for_switch = false;
+                self.motion_art.frozen_since_ms = None;
+                self.motion_art.same_album_hold_since_ms = None;
+                self.motion_art.video_gen = None;
+                self.motion_art.active_path = None;
+                self.motion_art.active_album = None;
+                self.motion_art.needs_clear = true;
+                if let Some(scene) = self.scene.as_mut() {
+                    scene.clear_motion();
+                }
             }
         } else if !self.display.motion_cover && self.motion_art.last_enabled {
             if let Some(live) = self.live.as_ref() {
@@ -499,6 +524,7 @@ impl PlayerView {
             self.motion_art.retry_on_cover_gen = None;
             self.motion_art.frozen_for_switch = false;
             self.motion_art.frozen_since_ms = None;
+            self.motion_art.same_album_hold_since_ms = None;
         } else if self.display.motion_ultra_hevc != self.motion_art.last_ultra_hevc {
             if let Some(live) = self.live.as_ref() {
                 live.motion.cancel();
@@ -510,6 +536,9 @@ impl PlayerView {
             self.motion_art.retry_on_cover_gen = None;
             self.motion_art.frozen_for_switch = false;
             self.motion_art.frozen_since_ms = None;
+            self.motion_art.same_album_hold_since_ms = None;
+            self.motion_art.active_path = None;
+            self.motion_art.active_album = None;
             self.motion_art.needs_clear = true;
         }
         // Watchdog: never leave an outgoing motion cover frozen for >1.5s if SMTC delivers no cover.
@@ -524,6 +553,26 @@ impl PlayerView {
             self.motion_art.frozen_since_ms = None;
             self.motion_art.needs_clear = true;
             self.motion_art.video_gen = None;
+        }
+        // Watchdog for same-album motion hold: retire cleanly if metadata later reveals
+        // a different album or if the motion query takes >3.5s without resolving.
+        if let Some(held_since) = self.motion_art.same_album_hold_since_ms {
+            let still_same_album = self.motion_art.active_album.as_ref().is_some_and(|act| {
+                track_meta.as_ref().is_some_and(|(_, _, _, artist, album)| {
+                    state::same_album_for_motion(act, album, artist)
+                })
+            });
+            if !still_same_album || mono_now - held_since >= 3500.0 {
+                self.motion_art.fade = 0.0;
+                self.motion_art.same_album_hold_since_ms = None;
+                self.motion_art.needs_clear = true;
+                self.motion_art.video_gen = None;
+                self.motion_art.active_path = None;
+                self.motion_art.active_album = None;
+                if let Some(scene) = self.scene.as_mut() {
+                    scene.clear_motion();
+                }
+            }
         }
         self.motion_art.last_enabled = self.display.motion_cover;
         self.motion_art.last_ultra_hevc = self.display.motion_ultra_hevc;
@@ -618,8 +667,8 @@ impl PlayerView {
                                         generation,
                                         tk,
                                         title,
-                                        artist,
-                                        album,
+                                        artist.clone(),
+                                        album.clone(),
                                         duration_ms,
                                         cover_thumb,
                                         true,
@@ -636,10 +685,38 @@ impl PlayerView {
                 }
                 if let Some(ans) = motion_answer {
                     if let Some(path) = ans.file {
-                        self.motion_art.pending_path = Some((ans.generation, path));
-                        self.motion_art.retry_on_cover_gen = None;
+                        let reuse_live = self.motion_art.same_album_hold_since_ms.is_some()
+                            && self.motion_art.active_path.as_ref() == Some(&path)
+                            && self.scene.as_ref().is_some_and(PlayerScene::has_motion_frame);
+                        if reuse_live {
+                            // Exact same motion file on the same album: rebind generation
+                            // in-place without reopening the decoder or flashing static art.
+                            self.motion_art.same_album_hold_since_ms = None;
+                            self.motion_art.video_gen = Some(ans.generation);
+                            self.motion_art.retry_on_cover_gen = None;
+                            self.motion_art.active_album =
+                                state::normalize_motion_album_key(&album, &artist);
+                            if let Some(scene) = self.scene.as_mut() {
+                                scene.set_motion_track_gen(Some(ans.generation));
+                            }
+                        } else {
+                            self.motion_art.pending_path = Some((ans.generation, path));
+                            self.motion_art.same_album_hold_since_ms = None;
+                            self.motion_art.retry_on_cover_gen = None;
+                        }
                     } else if ans.inconclusive && !self.motion_art.dispatched_with_cover {
                         self.motion_art.retry_on_cover_gen = Some(ans.generation);
+                    } else if self.motion_art.same_album_hold_since_ms.is_some() {
+                        // Definitive miss for the incoming track: retire the held motion cover.
+                        self.motion_art.fade = 0.0;
+                        self.motion_art.same_album_hold_since_ms = None;
+                        self.motion_art.needs_clear = true;
+                        self.motion_art.video_gen = None;
+                        self.motion_art.active_path = None;
+                        self.motion_art.active_album = None;
+                        if let Some(scene) = self.scene.as_mut() {
+                            scene.clear_motion();
+                        }
                     }
                 }
             }
@@ -873,12 +950,13 @@ impl PlayerView {
 
     pub(super) fn install_cover(&mut self, mut cover: Cover, track_gen: Option<u64>, update_background: bool) {
         self.presence.pending_cover_clear = false;
-        let retire_motion = state::should_retire_motion(
-            update_background,
-            self.motion_art.frozen_for_switch,
-            self.motion_art.video_gen,
-            track_gen,
-        );
+        let retire_motion = self.motion_art.same_album_hold_since_ms.is_none()
+            && state::should_retire_motion(
+                update_background,
+                self.motion_art.frozen_for_switch,
+                self.motion_art.video_gen,
+                track_gen,
+            );
         if self.motion_art.bg_cover_hash == Some(cover.sig)
             && (self.cover_surface.is_some() || self.cover.is_some())
         {

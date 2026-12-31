@@ -56,7 +56,9 @@ pub(super) fn paint_frame(
         plan.display.corner_radius.clamp(12.0, 24.0)
     };
 
-    let opaque_subpixel = !plan.settings_only && plan.immersion;
+    // Use grayscale antialiasing on dark immersion backdrops so bold white titles
+    // (Mini / Lyrics headers) stay smooth and free of Windows ClearType colour fringing.
+    let opaque_subpixel = false;
     if !plan.settings_only {
         stage::paint_backdrop(window, plan, win_radius);
     }

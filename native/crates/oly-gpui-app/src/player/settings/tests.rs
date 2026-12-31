@@ -254,25 +254,33 @@ mod separation_tests {
         let mut settings = Settings::default();
         settings.set_kind(SettingsKind::Application);
         settings.set_page(5);
-        assert!(settings.items().iter().any(|i| i.key == "lyrics.playerSyncOffsets.apple"));
-        assert!(!settings.items().iter().any(|i| i.key == "lyrics.playerSyncOffsets.default"));
+        // No saved non-zero offsets and no active player -> sync section hidden completely.
+        assert!(!settings.items().iter().any(|i| i.key.starts_with("lyrics.playerSyncOffsets.")));
 
-        settings.set("lyrics.playerSyncOffsets.apple", json!(-600), 0., false);
+        settings.active_player = "AppleMusic.exe".into();
+        assert!(settings.items().iter().any(|i| i.key == ACTIVE_PLAYER_OFFSET_KEY));
+        settings.set(ACTIVE_PLAYER_OFFSET_KEY, json!(-600), 0., false);
         assert_eq!(settings.config["lyrics"]["playerSyncOffsets"]["apple"], -600);
+        assert!(settings.saved_player_offsets().contains(&"apple".to_string()));
 
         settings.active_player = "QQMusic.exe".into();
         let keys: Vec<_> = settings.items().into_iter().map(|i| i.key).collect();
         assert!(keys.contains(&ACTIVE_PLAYER_OFFSET_KEY));
-        assert!(keys.contains(&"lyrics.playerSyncOffsets.apple"));
+        assert!(keys.contains(&CUSTOM_PLAYER_OFFSET_KEY));
         settings.set(ACTIVE_PLAYER_OFFSET_KEY, json!(350), 2., false);
         assert_eq!(settings.config["lyrics"]["playerSyncOffsets"]["qqmusic"], 350);
         assert_eq!(settings.config["lyrics"]["playerSyncOffsets"]["apple"], -600);
         assert!(settings.saved_player_offsets().contains(&"qqmusic".to_string()));
 
+        let qq_idx = settings
+            .saved_player_offsets()
+            .iter()
+            .position(|b| b == "qqmusic")
+            .expect("qqmusic saved");
         let row_idx = settings
             .items()
             .iter()
-            .position(|i| matches!(i.control, Control::PlayerOffset(_)))
+            .position(|i| matches!(i.control, Control::PlayerOffset(idx) if idx == qq_idx))
             .expect("saved custom player row");
         assert_eq!(settings.remove_player_offset(row_idx, 3.), Some("qqmusic".to_string()));
         assert!(!settings.saved_player_offsets().contains(&"qqmusic".to_string()));

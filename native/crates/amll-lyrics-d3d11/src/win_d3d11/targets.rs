@@ -291,6 +291,10 @@ impl SurfaceTargets {
         Ok(self.ambient_shadow.as_ref().expect("ensured"))
     }
 
+    pub(super) fn release_sharp_premul(&mut self) {
+        self.sharp_premul = None;
+    }
+
     pub(super) fn release_blur(&mut self) {
         self.blur = None;
     }

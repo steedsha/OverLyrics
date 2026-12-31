@@ -950,7 +950,13 @@ impl LyricStage {
                     .bg_parent
                     .is_some_and(|p| self.timeline.is_highlighted(p));
             let is_passed = !is_active && !parent_preview && (snap.is_end_of_song || i < focal);
-            let target_y = (self.scratch_doc_y[i] - scroll_offset) as f64;
+            let raw_target_y = (self.scratch_doc_y[i] - scroll_offset) as f64;
+            let dpr = self.style.dpi_scale.clamp(0.5, 4.0) as f64;
+            let target_y = if direct_scroll {
+                raw_target_y
+            } else {
+                (raw_target_y * dpr).round() / dpr
+            };
 
             if is_time_jumped {
                 self.rows[i].last_active_ms = if is_active {
@@ -1009,14 +1015,17 @@ impl LyricStage {
                 let scale_factor = (self.motion.blur_max_px / 5.5).max(0.0);
                 let raw = if blur_dist <= 1.0 {
                     if is_next {
-                        (2.4 * self.motion.next_line_blur_scale) * scale_factor
+                        (1.95 * self.motion.next_line_blur_scale) * scale_factor
                     } else {
-                        1.45 * scale_factor
+                        1.20 * scale_factor
                     }
                 } else if blur_dist <= 2.0 {
-                    1.75 * scale_factor
+                    1.85 * scale_factor
                 } else {
-                    (1.75 + (blur_dist - 2.0).powf(1.30) as f32 * 1.65) * scale_factor
+                    // Asymptotic depth-of-field curve so distant lines soften gracefully
+                    // instead of washing out into an unreadable smear by line 4.
+                    let extra = (blur_dist - 2.0).max(0.0) as f32;
+                    (1.85 + 2.35 * (1.0 - (-extra * 0.34).exp())) * scale_factor
                 };
                 raw.min(self.motion.blur_max_px)
             } as f64;

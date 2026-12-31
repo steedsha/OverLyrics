@@ -30,7 +30,7 @@ impl Settings {
                 false
             }
             Control::Text { .. } => self.begin_edit(index),
-            Control::Slider { .. } | Control::PlayerOffset(_) | Control::Info(_) | Control::PollQuestion => false,
+            Control::Slider { .. } | Control::PlayerOffset(_) | Control::Info(_) | Control::PollQuestion(_) => false,
             Control::Action { .. } => {
                 self.finish_edit(now, true);
                 self.close_choice();
@@ -69,41 +69,55 @@ impl Settings {
                 }
                 true
             }
-            Control::PollOption(idx) => {
+            Control::PollOption(p_idx, idx) => {
                 self.close_choice();
-                if let Some(poll) = crate::poll::global().active_poll() {
-                    let already_voted = self.voted_poll_option(&poll.id).is_some()
-                        || matches!(
-                            crate::poll::global().submit_state(),
-                            crate::poll::PollSubmitState::Voted
-                        );
-                    if !already_voted && !crate::poll::global().is_submitting() {
+                let polls = crate::poll::global().active_polls();
+                if let Some(poll) = polls.get(p_idx) {
+                    let already_voted = self.voted_poll_options(&poll.id).is_some()
+                        || crate::poll::global().voted_options_in_memory(&poll.id).is_some();
+                    if !already_voted && !crate::poll::global().is_submitting_poll(&poll.id) {
                         if let Some(opt) = poll.options.get(idx) {
-                            self.poll_selected_option = Some((poll.id, opt.id.clone()));
+                            let entry = self.poll_selections.entry(poll.id.clone()).or_default();
+                            if poll.multiple {
+                                if let Some(pos) = entry.iter().position(|id| id == &opt.id) {
+                                    entry.remove(pos);
+                                } else if let Some(max) = poll.max_select && entry.len() >= max {
+                                    self.status = format!("最多可选择 {max} 个选项");
+                                    self.status_at_ms = Some(now);
+                                } else {
+                                    entry.push(opt.id.clone());
+                                }
+                            } else {
+                                entry.clear();
+                                entry.push(opt.id.clone());
+                            }
                         }
                     }
                 }
                 false
             }
-            Control::PollSubmit => {
+            Control::PollSubmit(p_idx) => {
                 self.close_choice();
-                if let Some(poll) = crate::poll::global().active_poll() {
-                    let already_voted = self.voted_poll_option(&poll.id).is_some()
-                        || matches!(
-                            crate::poll::global().submit_state(),
-                            crate::poll::PollSubmitState::Voted
-                        );
+                let polls = crate::poll::global().active_polls();
+                if let Some(poll) = polls.get(p_idx) {
+                    let already_voted = self.voted_poll_options(&poll.id).is_some()
+                        || crate::poll::global().voted_options_in_memory(&poll.id).is_some();
                     if already_voted || crate::poll::global().is_submitting() {
                         return false;
                     }
                     let has_sel = self
-                        .poll_selected_option
-                        .as_ref()
-                        .is_some_and(|(pid, oid)| pid == &poll.id && poll.options.iter().any(|o| &o.id == oid));
+                        .poll_selections
+                        .get(&poll.id)
+                        .is_some_and(|ids| {
+                            !ids.is_empty()
+                                && ids.iter().all(|oid| poll.options.iter().any(|o| &o.id == oid))
+                        });
                     if !has_sel {
-                        self.status = "请先选择一个选项".into();
+                        self.status = "请先选择至少一个选项".into();
+                        self.status_at_ms = Some(now);
                         return false;
                     }
+                    self.poll_submit_target = Some(poll.id.clone());
                     self.pending_action = Some("action.submitPollVote");
                     return true;
                 }

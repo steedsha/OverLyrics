@@ -278,11 +278,11 @@ impl Settings {
             }
         } else if matches!(item.control, Control::Segmented(_)) {
             50.0
-        } else if matches!(item.control, Control::PollQuestion) {
+        } else if matches!(item.control, Control::PollQuestion(_)) {
             52.0
-        } else if matches!(item.control, Control::PollOption(_)) {
+        } else if matches!(item.control, Control::PollOption(_, _)) {
             40.0
-        } else if matches!(item.control, Control::PollSubmit) {
+        } else if matches!(item.control, Control::PollSubmit(_)) {
             46.0
         } else if Self::row_has_subtitle(item) {
             54.0
@@ -327,7 +327,9 @@ impl Settings {
         let mut has_sources_header = false;
         let mut has_sync_header = false;
         let mut has_alias_header = false;
+        let mut has_poll_header = false;
         for (i, item) in items.into_iter().enumerate() {
+            let mut extra_card_gap = false;
             let header = if item.key.starts_with("lyrics.enabledSources.") {
                 if !has_sources_header {
                     has_sources_header = true;
@@ -355,6 +357,14 @@ impl Settings {
             } else if item.key == "lyrics.addArtistAlias" && !has_alias_header {
                 has_alias_header = true;
                 Some("歌手名映射")
+            } else if item.key == "poll.question" {
+                if !has_poll_header {
+                    has_poll_header = true;
+                    Some("社区投票")
+                } else {
+                    extra_card_gap = true;
+                    None
+                }
             } else {
                 Self::section_label(item.key)
             };
@@ -363,6 +373,8 @@ impl Settings {
                     y += 16.0;
                 }
                 y += 24.0;
+            } else if extra_card_gap && i > 0 {
+                y += 12.0;
             }
             let h = Self::row_height(item);
             let r = Box4::new(c.x + 2.0, y, (c.w - 4.0).max(40.0), h);

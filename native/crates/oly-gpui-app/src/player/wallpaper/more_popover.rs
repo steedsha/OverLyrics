@@ -29,7 +29,7 @@ use crate::player::ui_v2::more_menu::{
 };
 use crate::player::ui_v2::{self, DockAnchorAlign};
 
-pub(super) const MORE_WIN_W: f32 = 368.0;
+pub(super) const MORE_WIN_W: f32 = 430.0;
 pub(super) const MORE_WIN_H: f32 = 54.0;
 const SYNC_W: f32 = 204.0;
 const COVER_W: f32 = 284.0;
@@ -53,6 +53,7 @@ enum WpHit {
     RootLyrics,
     RootCover,
     RootDesktop,
+    RootHideBar,
     RootSettings,
     SyncMinus,
     SyncReset,
@@ -369,12 +370,13 @@ impl Render for WallpaperMorePopover {
                     WpHit::RootLyrics,
                     WpHit::RootCover,
                     WpHit::RootDesktop,
+                    WpHit::RootHideBar,
                     WpHit::RootSettings,
                 ];
                 let gap = 4.0_f32;
-                let avail = (content_right - content_left).max(160.0);
-                let sw = ((avail - gap * 4.0) / 5.0).min(58.0).max(40.0);
-                let total = sw * 5.0 + gap * 4.0;
+                let avail = (content_right - content_left).max(200.0);
+                let sw = ((avail - gap * 5.0) / 6.0).min(58.0).max(40.0);
+                let total = sw * 6.0 + gap * 5.0;
                 let mut x = content_left + ((avail - total) * 0.5).max(0.0);
                 for h in items {
                     let r = Box4::new(x, inner_y, sw, inner_h);
@@ -736,6 +738,14 @@ impl Render for WallpaperMorePopover {
                         Some(WpHit::RootDesktop) => {
                             this.wp_bridge.push(WallpaperCommand::SwitchToDesktopLyrics);
                         }
+                        Some(WpHit::RootHideBar) => {
+                            cx.defer(move |cx| {
+                                let _ = bar.update(cx, |b, cx| b.close_side_popovers(cx));
+                            });
+                            this.wp_bridge.push(WallpaperCommand::HideControlBar);
+                            this.dl_bridge.clear_wallpaper_more_closed();
+                            this.host.hide_window(window);
+                        }
                         Some(WpHit::RootSettings) => {
                             cx.defer(move |cx| {
                                 let _ = bar.update(cx, |b, cx| b.close_side_popovers(cx));
@@ -883,6 +893,12 @@ impl Render for WallpaperMorePopover {
                                                 "桌词",
                                                 None,
                                                 desktop_on,
+                                            ),
+                                            WpHit::RootHideBar => (
+                                                Icon::EyeOff,
+                                                "隐藏",
+                                                None,
+                                                false,
                                             ),
                                             _ => (Icon::Settings, "设置", None, false),
                                         };

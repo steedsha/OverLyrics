@@ -49,7 +49,7 @@ impl FontSpec {
     pub fn frozen(weight: f32) -> Self {
         Self {
             latin_family: "Pretendard".to_string(),
-            cjk_family: "檎风黑体 CHS".to_string(),
+            cjk_family: "微软雅黑".to_string(),
             weight,
         }
     }

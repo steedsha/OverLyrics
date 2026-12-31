@@ -15,12 +15,12 @@ OverLyrics is licensed under [AGPL-3.0](LICENSE). The third-party libraries, alg
 ## Fonts
 
 - **Pretendard** ([orioncactus/pretendard](https://github.com/orioncactus/pretendard)) — [SIL Open Font License 1.1](docs/licenses/Pretendard-OFL.txt)
-- **Qyn Flavor Grotesk CHS (檎风黑体 CHS)** (`howlingFounts`) — Open-source, free for commercial use (bundled as the default CJK fallback face)
 
 ## Rust & UI Dependencies
 
-- **GPUI** (`gpui-pre`, `gpui-pre-windows` under `native/vendor/`) — **Apache-2.0** (upstream Zed/GPUI snapshot with local modifications for custom D3D11 surface composition and lyric rasterization).
-- Standard Rust ecosystem crates (`windows`, `serde`, `serde_json`, `image`, `regex`, `flate2`, `sha2`, `log`, `env_logger`, `anyhow`) — MIT / Apache-2.0.
+- **GPUI** ([zed-industries/gpui](https://github.com/zed-industries/gpui), `gpui` / `gpui_platform_windows` / `gpui_renderer_d3d11` `0.3.0` under `native/vendor/`) — **Apache-2.0** (upstream GPUI `0.3.0` with minimal local Windows rendering/backdrop extensions documented in [docs/gpui/UPSTREAM.md](docs/gpui/UPSTREAM.md); upstream `LICENSE-APACHE` files preserved in each vendored crate).
+- **brotli-decompressor** — **MIT / BSD-3-Clause** (streaming Brotli decompression for embedded fonts).
+- Standard Rust ecosystem crates (`windows`, `serde`, `serde_json`, `image`, `regex`, `flate2`, `encoding_rs`, `sha2`, `log`, `env_logger`, `anyhow`) — MIT / Apache-2.0.
 
 ## Online Content
 

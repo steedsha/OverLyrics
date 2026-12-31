@@ -286,6 +286,15 @@ impl SharedDesktopBridge {
             .push(cmd);
     }
 
+    pub fn has_pending(&self) -> bool {
+        !self.commands.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+            || !self
+                .popover_actions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_empty()
+    }
+
     pub fn drain_commands(&self) -> Vec<DesktopCommand> {
         let mut q = self.commands.lock().unwrap_or_else(|e| e.into_inner());
         std::mem::take(&mut *q)

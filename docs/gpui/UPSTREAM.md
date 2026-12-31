@@ -31,9 +31,9 @@ gpui_renderer_d3d11 = { path = "vendor/gpui_renderer_d3d11" }
 git diff c2c910f..HEAD --stat -- native/vendor/gpui native/vendor/gpui_platform_windows native/vendor/gpui_renderer_d3d11
 ```
 
-## 3. 本地扩展清单（`OLY-01..07`）
+## 3. 本地扩展清单（`OLY-01..08`）
 
-所有本地改动均在源码中标注 `// [OLY-PATCH: OLY-0X]`，按职责分为 7 项：
+所有本地改动均在源码中标注 `// [OLY-PATCH: OLY-0X]`，按职责分为 8 项：
 
 | 编号 | 模块 | 范围 | 说明 |
 | --- | --- | --- | --- |
@@ -44,6 +44,7 @@ git diff c2c910f..HEAD --stat -- native/vendor/gpui native/vendor/gpui_platform_
 | `OLY-05` | Windows 窗口控制与无边框交互增强 | `gpui`, `gpui_platform_windows` | 全屏任务栏隐藏增强（清理 `WS_MAXIMIZE` + `ITaskbarList2::MarkFullscreenWindow`）、`Window::set_bounds`、`Window::set_resizable`、`Window::hide_cursor_until_mouse_moves`；零非客户区 `WM_NCCALCSIZE` + 成对 8 方向 `WM_NCHITTEST` 缩放、`HTCAPTION` 跨界 hover 防闪烁、静止鼠标去重与初始焦点激活。 |
 | `OLY-06` | 磁盘映射字体加载（`add_font_files`） | `gpui`, `gpui_platform_windows` | 通过 DirectWrite `CreateFontFileReference` 直接磁盘映射内置字体缓存，避免常驻私有堆拷贝。 |
 | `OLY-07` | 阴影 8-bit TPDF 抖动 | `gpui_renderer_d3d11` | 在上游新 Levien `shadow_fragment` 输出 alpha 前叠加轻量 TPDF 抖动，消除深色阴影在灰底上的 8-bit 色带。 |
+| `OLY-08` | 无损裁剪未用图像解码器特性 | `gpui`, `gpui_platform_windows` | 将 `image` 特性裁剪为 `bmp/gif/ico/jpeg/png/webp`（移除 `exr/tiff/dds/hdr/pnm/qoi/ff/tga/rayon`），关闭 `resvg` 未用的 `raster-images`，在不影响功能前提下缩减 Release 体积。 |
 
 **本次升级已清理的旧补丁**：
 - 懒分配 MSAA 路径缓冲：上游 `0.3.0` 已彻底移除 MSAA 离屏路径缓冲，改用解析曲线 `PathTile` 渲染，无需再维护。

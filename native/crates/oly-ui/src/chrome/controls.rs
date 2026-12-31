@@ -631,7 +631,7 @@ pub fn progress_rail_interactive_alpha(
         } else {
             (text(0.42 * alpha), text(alpha))
         };
-        window.paint_quad(quad(
+        window.paint_subpixel_quad(quad(
             bounds(point(px(progress.x), px(y)), size(px(filled), px(h))),
             Corners::all(px(h * 0.5)),
             linear_gradient(
@@ -643,26 +643,9 @@ pub fn progress_rail_interactive_alpha(
             Hsla::default(),
             BorderStyle::Solid,
         ));
-        let glow_w = 24.0_f32.min(filled);
-        if is_light_theme() {
-            let white = Hsla::from(rgb(0xFF_FF_FF));
-            window.paint_quad(quad(
-                bounds(
-                    point(px(progress.x + filled - glow_w), px(y)),
-                    size(px(glow_w), px(h)),
-                ),
-                Corners::all(px(h * 0.5)),
-                linear_gradient(
-                    90.0,
-                    linear_color_stop(white.opacity(0.0), 0.0),
-                    linear_color_stop(white.opacity((0.35 + 0.25 * press) * alpha), 1.0),
-                ),
-                Edges::default(),
-                Hsla::default(),
-                BorderStyle::Solid,
-            ));
-        } else {
-            window.paint_quad(quad(
+        if !is_light_theme() {
+            let glow_w = 24.0_f32.min(filled);
+            window.paint_subpixel_quad(quad(
                 bounds(
                     point(px(progress.x + filled - glow_w), px(y)),
                     size(px(glow_w), px(h)),

@@ -326,8 +326,9 @@ float4 ps_ext_field_gpu(VsOut i) : SV_Target {
     float x_rb = clamp(landscape_cut_x_for(pb_aspect) - inset, 0.50, 0.992);
     float x_l = clamp(inset, 0.008, 0.10);
 
-    // 1. 8-tap vertical perimeter consensus: measures true jet-black voids (without
-    //    misfiring on dark green foliage) AND non-monotonic clutter/zebra banding!
+    // 1. 8-tap vertical perimeter consensus (with 3-tap vertical micro-averaging per tap
+    //    so moving edges on motion covers never step-jitter): measures true achromatic
+    //    dark voids (without misfiring on dark green/tinted shadows) AND clutter/banding.
     static const float ref_y[8] = { 0.06, 0.18, 0.30, 0.42, 0.54, 0.67, 0.80, 0.94 };
     float3 dark_sum = float3(0.0, 0.0, 0.0);
     float dark_w_sum = 0.0;
@@ -338,21 +339,42 @@ float4 ps_ext_field_gpu(VsOut i) : SV_Target {
     float d_lr_ref_sum = 0.0;
     [unroll]
     for (int k = 0; k < 8; k++) {
-        float rya = landscape_poster_y_for(ref_y[k], pa_aspect);
-        float ryb = landscape_poster_y_for(ref_y[k], pb_aspect);
+        float y_c = ref_y[k];
+        float y_u = saturate(y_c - 0.022);
+        float y_d = saturate(y_c + 0.022);
+        float rya = landscape_poster_y_for(y_c, pa_aspect);
+        float ryb = landscape_poster_y_for(y_c, pb_aspect);
         float ch_r = 0.0;
         float ch_l = 0.0;
-        float3 rs = sample_edge_strip_srgb(x_ra, rya, x_rb, ryb, -1.0, ch_r);
+        float ch_tmp = 0.0;
+        float3 rs_c = sample_edge_strip_srgb(x_ra, rya, x_rb, ryb, -1.0, ch_r);
+        float3 rs_u = sample_edge_strip_srgb(
+            x_ra, landscape_poster_y_for(y_u, pa_aspect),
+            x_rb, landscape_poster_y_for(y_u, pb_aspect),
+            -1.0, ch_tmp
+        );
+        float3 rs_d = sample_edge_strip_srgb(
+            x_ra, landscape_poster_y_for(y_d, pa_aspect),
+            x_rb, landscape_poster_y_for(y_d, pb_aspect),
+            -1.0, ch_tmp
+        );
+        float3 rs = rs_c * 0.50 + (rs_u + rs_d) * 0.25;
         float3 ls = sample_edge_strip_srgb(x_l,  rya, x_l,  ryb,  1.0, ch_l);
         ref_srgb[k] = rs;
         ref_srgb_mean += rs;
         edge_chaos_sum += ch_r;
         d_lr_ref_sum += length(rs - ls);
         float rl = srgb_luma3(rs);
-        float dw = exp(-16.0 * rl);
+        float r_max = max(rs.r, max(rs.g, rs.b));
+        float r_min = min(rs.r, min(rs.g, rs.b));
+        float r_ch = r_max - r_min;
+        float r_sat = r_ch / max(r_max, 0.06);
+        float r_achrom = (1.0 - smoothstep(0.032, 0.075, r_ch))
+            * (1.0 - smoothstep(0.28, 0.55, r_sat));
+        float dw = exp(-12.0 * rl) * (0.15 + 0.85 * r_achrom);
         dark_sum += rs * dw;
         dark_w_sum += dw;
-        dark_frac += smoothstep(0.165, 0.090, rl);
+        dark_frac += smoothstep(0.145, 0.075, rl) * r_achrom;
     }
     ref_srgb_mean *= 0.125;
     float edge_chaos_mean = edge_chaos_sum * 0.125;
@@ -377,14 +399,28 @@ float4 ps_ext_field_gpu(VsOut i) : SV_Target {
         float2(lerp(x_l, x_rb, 0.65), landscape_poster_y_for(0.06, pb_aspect))
     );
     float top_mid_l = srgb_luma3(top_mid_srgb);
-    float top_dw = exp(-16.0 * top_mid_l);
+    float top_max = max(top_mid_srgb.r, max(top_mid_srgb.g, top_mid_srgb.b));
+    float top_min = min(top_mid_srgb.r, min(top_mid_srgb.g, top_mid_srgb.b));
+    float top_ch = top_max - top_min;
+    float top_sat = top_ch / max(top_max, 0.06);
+    float top_achrom = (1.0 - smoothstep(0.032, 0.075, top_ch))
+        * (1.0 - smoothstep(0.28, 0.55, top_sat));
+    float top_dw = exp(-12.0 * top_mid_l) * (0.15 + 0.85 * top_achrom);
     dark_sum += top_mid_srgb * top_dw;
     dark_w_sum += top_dw;
-    dark_frac = (dark_frac + smoothstep(0.165, 0.090, top_mid_l)) * (1.0 / 9.0);
+    dark_frac = (dark_frac + smoothstep(0.145, 0.075, top_mid_l) * top_achrom) * (1.0 / 9.0);
 
     float3 dark_srgb = dark_sum / max(dark_w_sum, 1e-4);
     float dark_l = srgb_luma3(dark_srgb);
-    float dark_void_conf = smoothstep(0.24, 0.44, dark_frac) * smoothstep(0.165, 0.095, dark_l);
+    float d_max = max(dark_srgb.r, max(dark_srgb.g, dark_srgb.b));
+    float d_min = min(dark_srgb.r, min(dark_srgb.g, dark_srgb.b));
+    float d_ch = d_max - d_min;
+    float d_sat = d_ch / max(d_max, 0.06);
+    float dark_achromatic = (1.0 - smoothstep(0.035, 0.080, d_ch))
+        * (1.0 - smoothstep(0.30, 0.58, d_sat));
+    float dark_void_conf = smoothstep(0.28, 0.44, dark_frac)
+        * smoothstep(0.145, 0.085, dark_l)
+        * dark_achromatic;
 
     // Non-monotonic / chaotic photography confidence:
     // - 0.0 on solid/sky covers (`brat`, `honeybee`) and symmetric 2-layer horizons (`Kyoto`, `Nettles`);
@@ -469,7 +505,7 @@ float4 ps_ext_field_gpu(VsOut i) : SV_Target {
     float white_conf = saturate(g_ext_morandi.w);
     float amb_mix = smoothstep(0.06, 0.86, u)
         * (lerp(0.20, 0.54, clutter_conf) * non_uniform
-           + 0.16 * motion_mode * smoothstep(0.015, 0.08, max(edge_v_var, d_lr_acc)))
+           + 0.26 * motion_mode * smoothstep(0.015, 0.08, max(edge_v_var, d_lr_acc)))
         * (1.0 - dark_void_conf)
         * (1.0 - white_conf);
     if (amb_mix > 0.001) {
@@ -660,11 +696,18 @@ float4 ps_ext_field_gpu_v(VsOut i) : SV_Target {
 
     float3 dark_srgb = dark_sum / max(dark_w_sum, 1e-4);
     float dark_l = srgb_luma3(dark_srgb);
+    float vd_max = max(dark_srgb.r, max(dark_srgb.g, dark_srgb.b));
+    float vd_min = min(dark_srgb.r, min(dark_srgb.g, dark_srgb.b));
+    float vd_ch = vd_max - vd_min;
+    float vd_sat = vd_ch / max(vd_max, 0.06);
+    float vd_achrom = (1.0 - smoothstep(0.035, 0.080, vd_ch))
+        * (1.0 - smoothstep(0.30, 0.58, vd_sat));
 
     float bot_disrupted = smoothstep(0.12, 0.26, bot_h_var) * smoothstep(0.24, 0.46, bot_h_span);
     float dark_bot_anchor = smoothstep(0.16, 0.055, bot_min_l);
-    float dark_void_conf = smoothstep(0.22, 0.42, dark_frac)
-        * smoothstep(0.165, 0.095, dark_l)
+    float dark_void_conf = smoothstep(0.26, 0.44, dark_frac)
+        * smoothstep(0.145, 0.085, dark_l)
+        * vd_achrom
         * max(bot_disrupted * dark_bot_anchor, smoothstep(0.55, 0.78, dark_frac) * dark_bot_anchor);
 
     float corners_match = 1.0 - smoothstep(0.05, 0.17, length(s_bl - s_br));
@@ -764,14 +807,19 @@ float4 ps_ext_temporal(VsOut i) : SV_Target {
     float4 prev = max(t_bg.SampleLevel(s_linear, i.uv, 0.0), 0.0);
     float allow_snap = step(0.0, raw_a);
     float delta = length(lin_to_srgb3(curr.rgb) - lin_to_srgb3(prev.rgb));
-    float snap = smoothstep(0.08, 0.24, delta) * allow_snap;
+    // Keep small edge flutter smoothly damped while snapping rapidly on true
+    // strobe / beat-cut flashes (e.g. Blinding Lights).
+    float snap = smoothstep(0.22, 0.44, delta) * allow_snap;
     float alpha = saturate(lerp(base_a, 0.88, snap));
     return lerp(prev, curr, alpha);
 }
 
-// Pass 11 (64x1, linear RGBA16F): Real-time symmetric left-edge profile for Centered mode wings.
+// Pass 11 (64x64, linear RGBA16F): Real-time 2D symmetric left-edge optical field
+// for Centered mode wings (mirrors `ps_ext_field_gpu` so left & right wings are
+// 100% algorithmically symmetric with zero horizontal barcode streaks).
 float4 ps_ext_left_edge(VsOut i) : SV_Target {
-    float v = i.uv.x;
+    float u = i.uv.x;
+    float v = i.uv.y;
     float motion_mode = saturate(g_ext_gpu.w);
     float inset = lerp(clamp(g_ext_style.z, 0.010, 0.085), 0.015, motion_mode);
     float x_l = clamp(inset, 0.008, 0.10);
@@ -779,19 +827,78 @@ float4 ps_ext_left_edge(VsOut i) : SV_Target {
     float pb_w = (g_poster_b_dims.x > 0.5) ? g_poster_b_dims.x : g_dims.z;
     float pb_h = (g_poster_b_dims.y > 0.5) ? g_poster_b_dims.y : g_dims.w;
     float pb_aspect = max(pb_w, 1.0) / max(pb_h, 1.0);
-    float dc = 0.0;
-    float3 srgb = sample_edge_strip_srgb(
-        x_l, landscape_poster_y_for(v, pa_aspect),
-        x_l, landscape_poster_y_for(v, pb_aspect),
-        1.0, dc
-    );
+
+    // 1. 8-tap vertical consensus along the left edge (suppresses corner logos like
+    //    record-label marks and measures edge variance / dark voids).
+    static const float ref_y[8] = { 0.06, 0.18, 0.30, 0.42, 0.54, 0.67, 0.80, 0.94 };
+    float3 ref_srgb[8];
+    float3 ref_mean = float3(0.0, 0.0, 0.0);
+    float chaos_sum = 0.0;
+    [unroll]
+    for (int k = 0; k < 8; k++) {
+        float yc = ref_y[k];
+        float ch_tmp = 0.0;
+        float3 lc = sample_edge_strip_srgb(
+            x_l, landscape_poster_y_for(yc, pa_aspect),
+            x_l, landscape_poster_y_for(yc, pb_aspect),
+            1.0, ch_tmp
+        );
+        ref_srgb[k] = lc;
+        ref_mean += lc;
+        chaos_sum += ch_tmp;
+    }
+    ref_mean *= 0.125;
+    float edge_v_var = 0.0;
+    [unroll]
+    for (int k2 = 0; k2 < 8; k2++) {
+        edge_v_var += length(ref_srgb[k2] - ref_mean);
+    }
+    edge_v_var *= 0.125;
+    float clutter_conf = saturate(smoothstep(0.04, 0.18, edge_v_var + chaos_sum * 0.125));
+
+    // 2. 7-tap vertical Gaussian spread widening smoothly with horizontal distance `u`,
+    //    filtering out localized dark/bright edge marks (e.g. corner logos) into clean tone.
+    static const float v_offs[7] = { -1.5, -1.0, -0.5, 0.0, 0.5, 1.0, 1.5 };
+    static const float v_wts[7]  = { 0.055, 0.120, 0.200, 0.250, 0.200, 0.120, 0.055 };
+    float spread = lerp(0.045, 0.26, smoothstep(0.0, 0.85, u)) * lerp(0.85, 1.35, clutter_conf);
+    float3 srgb_acc = float3(0.0, 0.0, 0.0);
+    [unroll]
+    for (int t = 0; t < 7; t++) {
+        float vt = saturate(v + v_offs[t] * spread);
+        float ch_l = 0.0;
+        float3 ls = sample_edge_strip_srgb(
+            x_l, landscape_poster_y_for(vt, pa_aspect),
+            x_l, landscape_poster_y_for(vt, pb_aspect),
+            1.0, ch_l
+        );
+        // Gently pull isolated dark/bright corner marks (bottom/top 15%) toward consensus.
+        float corner_band = max(1.0 - smoothstep(0.05, 0.16, vt), smoothstep(0.84, 0.95, vt));
+        float dev = length(ls - ref_mean);
+        float mark_reject = corner_band * smoothstep(0.08, 0.22, dev) * smoothstep(0.02, 0.35, u);
+        srgb_acc += lerp(ls, ref_mean, mark_reject * 0.85) * v_wts[t];
+    }
+
+    // 3. Smooth ambient decay with horizontal distance `u` (mirrors right wing's `t_ext_blur` ambient).
     float white_conf = saturate(g_ext_morandi.w);
+    float non_uniform = smoothstep(0.02, 0.12, edge_v_var);
+    float amb_mix = smoothstep(0.06, 0.86, u)
+        * lerp(0.24, 0.56, clutter_conf) * max(non_uniform, 0.35)
+        * (1.0 - white_conf);
+    if (amb_mix > 0.001) {
+        float3 amb_srgb = max(t_ext_blur.SampleLevel(s_linear, float2(lerp(0.24, 0.56, u), v), 0.0).rgb, 0.0);
+        srgb_acc = lerp(srgb_acc, amb_srgb, amb_mix);
+    }
+
     if (white_conf > 0.001) {
         float v_scale = 1.07 - 0.18 * v;
-        float3 m_srgb = clamp(g_ext_morandi.rgb * v_scale, 0.18, 0.44);
-        srgb = lerp(srgb, m_srgb, white_conf);
+        float dx = u - 0.24;
+        float dy = v - 0.30;
+        float rad_glow = 1.0 + 0.05 * exp(-(dx * dx * 2.0 + dy * dy * 2.4)) - 0.06 * u;
+        float3 m_srgb = clamp(g_ext_morandi.rgb * (v_scale * rad_glow), 0.18, 0.44);
+        float ramp = (white_conf > 0.45) ? 1.0 : smoothstep(0.04, 0.36, u);
+        srgb_acc = lerp(srgb_acc, m_srgb, saturate(white_conf * ramp));
     }
-    return float4(pow(max(srgb, 0.0), 2.2), 1.0);
+    return float4(pow(max(srgb_acc, 0.0), 2.2), 1.0);
 }
 
 // Exact 1-LSB Triangular PDF via single-sample IGN inverse CDF (strictly for
@@ -874,6 +981,7 @@ float4 ps_poster_blend(VsOut i) : SV_Target {
     float ext_t_seam_r = 0.0;
     float ext_t_seam_l = 0.0;
     float ext_seam_start_r = 0.5;
+    float ext_seam_start_l = 0.5;
     float ext_dof_mix = 0.0;
     float ext_poster_cx = 0.28;
 
@@ -981,7 +1089,7 @@ float4 ps_poster_blend(VsOut i) : SV_Target {
         float t_raw_cr = saturate((i.uv.x - x_start_ext_cr) / max(x_end_center_r - x_start_ext_cr, 0.01));
         float t_seam_cr = max((0.5 - 0.5 * cos(t_raw_cr * 3.14159265)) * center_edge_w, right_oob);
 
-        float ext_l_fw = clamp(feather_ext * 0.78, 0.045, 0.14);
+        float ext_l_fw = ext_c_fw;
         float x_start_ext_cl = min(x_end_l + ext_l_fw, poster_cx);
         float t_raw_cl = saturate((x_start_ext_cl - i.uv.x) / max(x_start_ext_cl - x_end_l, 0.01));
         float t_seam_cl = max(
@@ -994,6 +1102,7 @@ float4 ps_poster_blend(VsOut i) : SV_Target {
         float x_field_side = min(x_tex_max, lyrics_x + 0.015) - 0.035;
         float x_field_center = x_end_center_r - 0.035;
         ext_seam_start_r = lerp(x_field_side, x_field_center, center_t);
+        ext_seam_start_l = x_end_l + 0.035;
         ext_dof_mix = lerp(saturate(seam.w), 0.44, motion_mode) * (1.0 - center_t * 0.5) * (1.0 - w2_conf * 0.90);
     }
 
@@ -1078,9 +1187,11 @@ float4 ps_poster_blend(VsOut i) : SV_Target {
         float is_left_wing = step(i.uv.x, ext_poster_cx) * step(0.01, center_t);
         float t_total_seam = saturate(max(ext_t_seam_r, ext_t_seam_l));
         float field_u = saturate((i.uv.x - ext_seam_start_r) / max(1.0 - ext_seam_start_r, 0.08));
+        float field_u_l = saturate((ext_seam_start_l - i.uv.x) / max(ext_seam_start_l, 0.08));
+        float wing_u = (is_left_wing > 0.5) ? field_u_l : field_u;
         float3 ext_wing_lin;
         if (is_left_wing > 0.5) {
-            ext_wing_lin = max(t_left_edge.SampleLevel(s_linear, float2(i.uv.y, 0.5), 0).rgb, 0.0);
+            ext_wing_lin = max(sample_bicubic_bspline(t_left_edge, float2(field_u_l, i.uv.y)), 0.0);
         } else {
             ext_wing_lin = max(sample_bicubic_bspline(t_ext_blur, float2(field_u, i.uv.y)), 0.0);
         }
@@ -1088,9 +1199,9 @@ float4 ps_poster_blend(VsOut i) : SV_Target {
         float drift_allow = saturate(g_ext_style.y) * (1.0 - motion_b);
         if (drift_allow > 0.01 && t_total_seam > 0.001) {
             float t_sec = g_motion.x;
-            float wave = sin(field_u * 2.6 - t_sec * 0.22 + i.uv.y * 1.8)
+            float wave = sin(wing_u * 2.6 - t_sec * 0.22 + i.uv.y * 1.8)
                        * cos(i.uv.y * 2.4 + t_sec * 0.16);
-            float drift_env = smoothstep(0.05, 0.55, field_u) * (1.0 - is_left_wing);
+            float drift_env = smoothstep(0.05, 0.55, wing_u);
             float beat_mod = (wobble_c * 0.025 + flash_c * 0.015) * drift_allow * drift_env;
             ext_wing_lin *= max(1.0 + wave * 0.035 * drift_allow * drift_env + beat_mod, 0.85);
         }
@@ -1099,10 +1210,9 @@ float4 ps_poster_blend(VsOut i) : SV_Target {
         float ext_luma_s = dot(ext_wing_srgb, float3(0.2126, 0.7152, 0.0722));
         float dark_field_gate = 1.0 - smoothstep(0.04, 0.15, ext_luma_s);
         float3 poster_soft_srgb = poster_srgb;
-        float dof_bell = sin(ext_t_seam_r * 3.14159265)
-            * smoothstep(1.0, 0.28, ext_t_seam_r)
-            * ext_dof_mix
-            * (1.0 - is_left_wing);
+        float dof_bell = sin(t_total_seam * 3.14159265)
+            * smoothstep(1.0, 0.28, t_total_seam)
+            * ext_dof_mix;
         if (dof_bell > 0.005) {
             float3 mid_srgb = sample_bicubic_bspline(t_ext_mid, i.uv);
             float3 dark_safe = min(mid_srgb, max(poster_srgb, ext_wing_srgb) + 0.025);

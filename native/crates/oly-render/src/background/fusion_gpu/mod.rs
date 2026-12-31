@@ -61,6 +61,46 @@ const EXT_AMB_DIM: u32 = 24;
 const EXT_V_MID_W: u32 = 96;
 const EXT_V_MID_H: u32 = 160;
 
+/// Cache key for static-cover GPU extension passes (Passes 4–11), which depend
+/// only on poster textures, seam LUT, and layout — never on `bg_srv` or `g_motion`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ExtFieldCacheKey {
+    poster_a_ptr: usize,
+    poster_b_ptr: usize,
+    seam_lut_gen: u64,
+    dims: [u32; 4],
+    poster_b_dims: [u32; 2],
+    layout: [u32; 3],
+    inset: u32,
+    ext_gpu: [u32; 2],
+    ext_morandi: [u32; 4],
+}
+
+impl ExtFieldCacheKey {
+    fn from_params(
+        poster_a_ptr: usize,
+        poster_b_ptr: usize,
+        seam_lut_gen: u64,
+        p: &PosterBlendParams,
+    ) -> Self {
+        Self {
+            poster_a_ptr,
+            poster_b_ptr,
+            seam_lut_gen,
+            dims: p.dims.map(f32::to_bits),
+            poster_b_dims: [p.poster_b_dims[0].to_bits(), p.poster_b_dims[1].to_bits()],
+            layout: [
+                p.layout[0].to_bits(),
+                p.layout[1].to_bits(),
+                p.layout[2].to_bits(),
+            ],
+            inset: p.ext_style[2].to_bits(),
+            ext_gpu: [p.ext_gpu[0].to_bits(), p.ext_gpu[1].to_bits()],
+            ext_morandi: p.ext_morandi.map(f32::to_bits),
+        }
+    }
+}
+
 /// D3D11 Fusion compositor owning the full-res output target, zero-latency GPU
 /// optical extension field + temporal history (shared by landscape & portrait),
 /// static seam LUT hints, and medium optical bokeh targets.
@@ -111,7 +151,9 @@ pub struct FusionCompositor {
 
     seam_lut_tex: ID3D11Texture2D,
     seam_lut_srv: ID3D11ShaderResourceView,
+    seam_lut_gen: u64,
     has_extension: bool,
+    last_ext_field_key: std::cell::Cell<Option<ExtFieldCacheKey>>,
 
     ext_v_mid_a_rtv: ID3D11RenderTargetView,
     ext_v_mid_a_srv: ID3D11ShaderResourceView,
@@ -303,7 +345,7 @@ impl FusionCompositor {
         let (ext_gpu_hist_tex, _, ext_gpu_hist_srv) =
             create_rt_srv_rgba16f(&device, EXT_FIELD_W as u32, EXT_FIELD_H as u32)?;
         let (_, ext_gpu_left_rtv, ext_gpu_left_srv) =
-            create_rt_srv_rgba16f(&device, EXT_FIELD_H as u32, 1)?;
+            create_rt_srv_rgba16f(&device, EXT_FIELD_W as u32, EXT_FIELD_H as u32)?;
         let (seam_lut_tex, seam_lut_srv) = create_rgba32f_srv(&device, EXT_FIELD_H as u32, 1)?;
         let default_lut = [[0.0f32, 0.105, 0.0, 0.36]; EXT_FIELD_H];
         unsafe {
@@ -363,7 +405,9 @@ impl FusionCompositor {
             ext_gpu_left_srv,
             seam_lut_tex,
             seam_lut_srv,
+            seam_lut_gen: 0,
             has_extension: false,
+            last_ext_field_key: std::cell::Cell::new(None),
             ext_v_mid_a_rtv,
             ext_v_mid_a_srv,
             ext_v_mid_b_rtv,
@@ -419,6 +463,7 @@ impl FusionCompositor {
 
     pub fn reset_temporal_history(&self) {
         self.ext_gpu_hist_valid.set(false);
+        self.last_ext_field_key.set(None);
     }
 
     pub fn has_extension(&self) -> bool {
@@ -436,7 +481,9 @@ impl FusionCompositor {
                 0,
             );
         }
+        self.seam_lut_gen = self.seam_lut_gen.wrapping_add(1);
         self.has_extension = true;
+        self.last_ext_field_key.set(None);
     }
 
     pub fn upload_seam_lut_blended(
@@ -508,6 +555,21 @@ impl FusionCompositor {
             MaxDepth: 1.0,
         };
         let b_srv = poster_b_srv.unwrap_or(poster_a_srv);
+        // Static-cover Passes 4–11 depend only on poster textures, seam LUT, and layout
+        // (never `bg_srv` or `g_motion`), so cache them across 60 Hz background ticks.
+        let static_field_key = if params.ext_gpu[3] <= 0.0005 && !use_temporal {
+            use windows::core::Interface;
+            Some(ExtFieldCacheKey::from_params(
+                poster_a_srv.as_raw() as usize,
+                b_srv.as_raw() as usize,
+                self.seam_lut_gen,
+                &params,
+            ))
+        } else {
+            None
+        };
+        let reuse_static_field =
+            static_field_key.is_some() && self.last_ext_field_key.get() == static_field_key;
         let mut final_gpu_field_is_b = false;
         unsafe {
             ctx.OMSetBlendState(None, None, u32::MAX);
@@ -573,93 +635,110 @@ impl FusionCompositor {
                 ctx.PSSetShaderResources(0, Some(&[None, None, None]));
                 blur_hv(mid_a_rtv, mid_a_srv, mid_b_rtv, mid_b_srv);
 
-                // Pass 4-6 (24x24, linear): zero-latency low-frequency cover ambient -> ext_amb_a
-                ctx.RSSetViewports(Some(&[amb_vp]));
-                ctx.OMSetRenderTargets(Some(&[Some(self.ext_amb_a_rtv.clone())]), None);
-                ctx.PSSetShader(&self.ps_ext_amb_prep, None);
-                ctx.PSSetShaderResources(
-                    0,
-                    Some(&[Some(poster_a_srv.clone()), None, Some(b_srv.clone())]),
-                );
-                ctx.Draw(4, 0);
-                ctx.PSSetShaderResources(0, Some(&[None, None, None]));
-                blur_hv(
-                    &self.ext_amb_a_rtv,
-                    &self.ext_amb_a_srv,
-                    &self.ext_amb_b_rtv,
-                    &self.ext_amb_b_srv,
-                );
-
-                // Pass 7 (64x64, linear): pure GPU zero-latency 2D optical field -> ext_gpu_a
-                ctx.RSSetViewports(Some(&[field_vp]));
-                ctx.OMSetRenderTargets(Some(&[Some(self.ext_gpu_a_rtv.clone())]), None);
-                ctx.PSSetShader(
-                    if is_vertical {
-                        &self.ps_ext_field_gpu_v
-                    } else {
-                        &self.ps_ext_field_gpu
-                    },
-                    None,
-                );
-                ctx.PSSetShaderResources(
-                    0,
-                    Some(&[
-                        Some(poster_a_srv.clone()),
-                        None,
-                        Some(b_srv.clone()),
-                        Some(self.ext_amb_a_srv.clone()),
-                        None,
-                        Some(self.seam_lut_srv.clone()),
-                    ]),
-                );
-                ctx.Draw(4, 0);
-                ctx.PSSetShaderResources(0, Some(&[None, None, None, None, None, None]));
-
-                // Pass 8-9 (64x64, linear): silky C-inf optical blur H -> V -> ext_gpu_a
-                blur_hv(
-                    &self.ext_gpu_a_rtv,
-                    &self.ext_gpu_a_srv,
-                    &self.ext_gpu_b_rtv,
-                    &self.ext_gpu_b_srv,
-                );
-
-                // Pass 10 (64x64, linear): adaptive beat-locked GPU temporal smoothing -> ext_gpu_b + hist
-                if use_temporal {
-                    ctx.OMSetRenderTargets(Some(&[Some(self.ext_gpu_b_rtv.clone())]), None);
-                    ctx.PSSetShader(&self.ps_ext_temporal, None);
-                    ctx.PSSetShaderResources(
-                        0,
-                        Some(&[
-                            Some(self.ext_gpu_a_srv.clone()),
-                            Some(self.ext_gpu_hist_srv.clone()),
-                        ]),
-                    );
-                    ctx.Draw(4, 0);
-                    ctx.PSSetShaderResources(0, Some(&[None, None]));
-                    ctx.CopyResource(&self.ext_gpu_hist_tex, &self.ext_gpu_b_tex);
-                    final_gpu_field_is_b = true;
-                } else {
-                    ctx.CopyResource(&self.ext_gpu_hist_tex, &self.ext_gpu_a_tex);
-                    self.ext_gpu_hist_valid.set(true);
-                    self.ext_gpu_hist_vertical.set(is_vertical);
-                }
-
-                // Pass 11 (64x1, linear): real-time left-edge wing profile (Centered landscape only)
-                if !is_vertical && params.layout[1] > 0.001 {
-                    let left_vp = mk_vp(EXT_FIELD_H as u32, 1);
-                    ctx.RSSetViewports(Some(&[left_vp]));
-                    ctx.OMSetRenderTargets(Some(&[Some(self.ext_gpu_left_rtv.clone())]), None);
-                    ctx.PSSetShader(&self.ps_ext_left_edge, None);
+                // Pass 4–11: ambient + 2D optical field + temporal + left-edge profile.
+                // Skipped when unchanged on a static cover (output already resident in `ext_gpu_a`).
+                if !reuse_static_field {
+                    // Pass 4-6 (24x24, linear): zero-latency low-frequency cover ambient -> ext_amb_a
+                    ctx.RSSetViewports(Some(&[amb_vp]));
+                    ctx.OMSetRenderTargets(Some(&[Some(self.ext_amb_a_rtv.clone())]), None);
+                    ctx.PSSetShader(&self.ps_ext_amb_prep, None);
                     ctx.PSSetShaderResources(
                         0,
                         Some(&[Some(poster_a_srv.clone()), None, Some(b_srv.clone())]),
                     );
                     ctx.Draw(4, 0);
                     ctx.PSSetShaderResources(0, Some(&[None, None, None]));
+                    blur_hv(
+                        &self.ext_amb_a_rtv,
+                        &self.ext_amb_a_srv,
+                        &self.ext_amb_b_rtv,
+                        &self.ext_amb_b_srv,
+                    );
+
+                    // Pass 7 (64x64, linear): pure GPU zero-latency 2D optical field -> ext_gpu_a
+                    ctx.RSSetViewports(Some(&[field_vp]));
+                    ctx.OMSetRenderTargets(Some(&[Some(self.ext_gpu_a_rtv.clone())]), None);
+                    ctx.PSSetShader(
+                        if is_vertical {
+                            &self.ps_ext_field_gpu_v
+                        } else {
+                            &self.ps_ext_field_gpu
+                        },
+                        None,
+                    );
+                    ctx.PSSetShaderResources(
+                        0,
+                        Some(&[
+                            Some(poster_a_srv.clone()),
+                            None,
+                            Some(b_srv.clone()),
+                            Some(self.ext_amb_a_srv.clone()),
+                            None,
+                            Some(self.seam_lut_srv.clone()),
+                        ]),
+                    );
+                    ctx.Draw(4, 0);
+                    ctx.PSSetShaderResources(0, Some(&[None, None, None, None, None, None]));
+
+                    // Pass 8-9 (64x64, linear): silky C-inf optical blur H -> V -> ext_gpu_a
+                    blur_hv(
+                        &self.ext_gpu_a_rtv,
+                        &self.ext_gpu_a_srv,
+                        &self.ext_gpu_b_rtv,
+                        &self.ext_gpu_b_srv,
+                    );
+
+                    // Pass 10 (64x64, linear): adaptive beat-locked GPU temporal smoothing -> ext_gpu_b + hist
+                    if use_temporal {
+                        ctx.OMSetRenderTargets(Some(&[Some(self.ext_gpu_b_rtv.clone())]), None);
+                        ctx.PSSetShader(&self.ps_ext_temporal, None);
+                        ctx.PSSetShaderResources(
+                            0,
+                            Some(&[
+                                Some(self.ext_gpu_a_srv.clone()),
+                                Some(self.ext_gpu_hist_srv.clone()),
+                            ]),
+                        );
+                        ctx.Draw(4, 0);
+                        ctx.PSSetShaderResources(0, Some(&[None, None]));
+                        ctx.CopyResource(&self.ext_gpu_hist_tex, &self.ext_gpu_b_tex);
+                        final_gpu_field_is_b = true;
+                    } else {
+                        ctx.CopyResource(&self.ext_gpu_hist_tex, &self.ext_gpu_a_tex);
+                        self.ext_gpu_hist_valid.set(true);
+                        self.ext_gpu_hist_vertical.set(is_vertical);
+                    }
+
+                    // Pass 11 (64x64, linear): real-time 2D symmetric left-edge optical field + blur
+                    // (Centered landscape only; reuses `ext_gpu_b` as scratch since temporal output
+                    // is already persisted in `ext_gpu_hist_tex`).
+                    if !is_vertical && params.layout[1] > 0.001 {
+                        ctx.RSSetViewports(Some(&[field_vp]));
+                        ctx.OMSetRenderTargets(Some(&[Some(self.ext_gpu_left_rtv.clone())]), None);
+                        ctx.PSSetShader(&self.ps_ext_left_edge, None);
+                        ctx.PSSetShaderResources(
+                            0,
+                            Some(&[
+                                Some(poster_a_srv.clone()),
+                                None,
+                                Some(b_srv.clone()),
+                                Some(self.ext_amb_a_srv.clone()),
+                            ]),
+                        );
+                        ctx.Draw(4, 0);
+                        ctx.PSSetShaderResources(0, Some(&[None, None, None, None]));
+                        blur_hv(
+                            &self.ext_gpu_left_rtv,
+                            &self.ext_gpu_left_srv,
+                            &self.ext_gpu_b_rtv,
+                            &self.ext_gpu_b_srv,
+                        );
+                    }
+                    self.last_ext_field_key.set(static_field_key);
                 }
 
             let ext_deep_srv = if final_gpu_field_is_b {
-                &self.ext_gpu_b_srv
+                &self.ext_gpu_hist_srv
             } else {
                 &self.ext_gpu_a_srv
             };
@@ -984,10 +1063,28 @@ mod tests {
             "white glove leaked smoke into dark night sky: upper={upper_r:?} lower={lower_r:?}"
         );
 
-        // 4. Motion GPU zero-latency fast-cut test (Portraits archetype): switching from
-        //    deep blue frame to vivid amber frame snaps cleanly on the very next GPU frame!
+        // 3b. Vivid pink subject with dark-green right shadow corners (Pink Pony Club
+        //     archetype): must NOT misfire `dark_void_conf` into dark-green void!
+        let pink_dark_green = make_img(128, 128, |x, y| {
+            if x > 92 && (y < 42 || y > 96) {
+                [10, 38, 18, 255]
+            } else {
+                [235, 92, 162, 255]
+            }
+        });
+        let out_ppc = render_case(&dev, &ctx, &pink_dark_green, 1.0, 0.0);
+        let ppc_right = pixel_rgb_f32(&out_ppc, 320, 260, 90);
+        assert!(
+            ppc_right[0] > ppc_right[1] + 0.12 && luma(ppc_right) > 0.25,
+            "pink cover with dark-green corners collapsed into dark green void: {ppc_right:?}"
+        );
+
+        // 4. Motion GPU zero-latency fast-cut test (Blinding Lights / Portraits archetype):
+        //    small edge flutter stays damped while full-frame strobe snaps cleanly on next frame.
         let (w, h) = (320u32, 180u32);
         let comp = FusionCompositor::new(dev.clone(), ctx.clone(), w, h).unwrap();
+        let pink_a = StaticCoverTexture::from_rgba(&dev, &ctx, &make_img(64, 64, |_, _| [205, 85, 145, 255])).unwrap();
+        let pink_b = StaticCoverTexture::from_rgba(&dev, &ctx, &make_img(64, 64, |_, _| [178, 82, 130, 255])).unwrap();
         let blue_img = make_img(64, 64, |_, _| [18, 42, 165, 255]);
         let amber_img = make_img(64, 64, |_, _| [225, 130, 22, 255]);
         let blue_tex = StaticCoverTexture::from_rgba(&dev, &ctx, &blue_img).unwrap();
@@ -1004,6 +1101,16 @@ mod tests {
             ext_gpu: [1.0, 0.115, temporal_a, 1.0],
             ext_morandi: [0.43, 0.44, 0.47, 0.0],
         };
+        // Small delta (~0.12) stays smoothly damped rather than snapping.
+        comp.render(pink_a.srv(), bg_tex.srv(), None, mk_motion(0.15)).unwrap();
+        comp.render(pink_b.srv(), bg_tex.srv(), None, mk_motion(0.15)).unwrap();
+        let out_flutter = readback_bgra(&dev, &ctx, comp.output_texture(), w, h);
+        let flutter_r = pixel_rgb_f32(&out_flutter, w, 260, 90);
+        assert!(
+            flutter_r[0] > 0.76,
+            "small edge flutter snapped instead of staying damped: {flutter_r:?}"
+        );
+        comp.reset_temporal_history();
         comp.render(blue_tex.srv(), bg_tex.srv(), None, mk_motion(0.22)).unwrap();
         comp.render(amber_tex.srv(), bg_tex.srv(), None, mk_motion(0.22)).unwrap();
         let out_m = readback_bgra(&dev, &ctx, comp.output_texture(), w, h);

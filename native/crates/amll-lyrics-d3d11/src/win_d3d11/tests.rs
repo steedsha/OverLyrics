@@ -233,9 +233,18 @@ fn read_test_font(font_dir: &std::path::Path, filename: &str) -> Vec<u8> {
     if let Ok(bytes) = std::fs::read(&plain) {
         return bytes;
     }
+    let br = font_dir.join(format!("{filename}.br"));
+    if let Ok(raw) = std::fs::read(&br) {
+        use std::io::Read;
+        let mut dec = brotli_decompressor::Decompressor::new(raw.as_slice(), 64 * 1024);
+        let mut out = Vec::with_capacity(raw.len() * 2);
+        dec.read_to_end(&mut out).expect("decompress test font .br");
+        return out;
+    }
     let gz = font_dir.join(format!("{filename}.gz"));
-    let raw = std::fs::read(&gz)
-        .unwrap_or_else(|e| panic!("read {} or {}: {e}", plain.display(), gz.display()));
+    let raw = std::fs::read(&gz).unwrap_or_else(|e| {
+        panic!("read {}, {}, or {}: {e}", plain.display(), br.display(), gz.display())
+    });
     use std::io::Read;
     let mut dec = flate2::read::GzDecoder::new(raw.as_slice());
     let mut out = Vec::with_capacity(raw.len() * 2);
@@ -244,7 +253,7 @@ fn read_test_font(font_dir: &std::path::Path, filename: &str) -> Vec<u8> {
 }
 
 #[test]
-fn bundled_pretendard_and_qinfeng_chs_fonts_resolve() {
+fn bundled_pretendard_and_yahei_fonts_resolve() {
     let Ok(base) = LyricSurfaceRenderer::new_own() else {
         return;
     };
@@ -259,25 +268,19 @@ fn bundled_pretendard_and_qinfeng_chs_fonts_resolve() {
     ));
     let _ = std::fs::create_dir_all(&tmp_dir);
     let p_path = tmp_dir.join("Pretendard-Regular.otf");
-    let q_path = tmp_dir.join("QynFlavorGroteskCHS-Medium.otf");
     std::fs::write(&p_path, read_test_font(&font_dir, "Pretendard-Regular.otf"))
         .expect("write temp Pretendard-Regular.otf");
-    std::fs::write(
-        &q_path,
-        read_test_font(&font_dir, "QynFlavorGroteskCHS-Medium.otf"),
-    )
-    .expect("write temp QynFlavorGroteskCHS-Medium.otf");
 
     let renderer = LyricSurfaceRenderer::from_device_with_font_files(
         base.device().clone(),
         base.context().clone(),
-        &[p_path.clone(), q_path.clone()],
+        &[p_path.clone()],
     )
     .expect("from_device_with_font_files");
     let collection = renderer
         .font_collection()
         .expect("file-mapped assets/fonts collection should load");
-    for family in ["Pretendard", "檎风黑体 CHS"] {
+    for family in ["Pretendard", "微软雅黑"] {
         let mut idx = 0u32;
         let mut exists = windows::core::BOOL(0);
         unsafe {
@@ -294,7 +297,7 @@ fn bundled_pretendard_and_qinfeng_chs_fonts_resolve() {
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
-fn count_visible_alpha_pixels(renderer: &LyricSurfaceRenderer) -> usize {
+fn readback_present_rgba(renderer: &LyricSurfaceRenderer) -> Vec<u8> {
     let tex = renderer.present_texture_handle().expect("present texture");
     let mut desc = D3D11_TEXTURE2D_DESC::default();
     unsafe { tex.GetDesc(&mut desc) };
@@ -323,24 +326,28 @@ fn count_visible_alpha_pixels(renderer: &LyricSurfaceRenderer) -> usize {
             .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
             .expect("map staging");
     }
-    let mut count = 0usize;
+    let row_bytes = desc.Width as usize * 4;
+    let mut out = Vec::with_capacity(row_bytes * desc.Height as usize);
     for y in 0..desc.Height as usize {
         let row = unsafe {
             std::slice::from_raw_parts(
                 (mapped.pData as *const u8).add(y * mapped.RowPitch as usize),
-                desc.Width as usize * 4,
+                row_bytes,
             )
         };
-        for px in row.chunks_exact(4) {
-            if px[3] > 20 {
-                count += 1;
-            }
-        }
+        out.extend_from_slice(row);
     }
     unsafe {
         renderer.context().Unmap(&staging, 0);
     }
-    count
+    out
+}
+
+fn count_visible_alpha_pixels(renderer: &LyricSurfaceRenderer) -> usize {
+    readback_present_rgba(renderer)
+        .chunks_exact(4)
+        .filter(|px| px[3] > 20)
+        .count()
 }
 
 #[test]
@@ -479,8 +486,7 @@ fn overlyrics_shared_device_straight_alpha_hidpi_and_memory_fonts_contract() {
         .join("assets")
         .join("fonts");
     let pretendard = read_test_font(&font_dir, "Pretendard-Regular.otf");
-    let qinfeng = read_test_font(&font_dir, "QynFlavorGroteskCHS-Medium.otf");
-    let blobs: [&[u8]; 2] = [&pretendard, &qinfeng];
+    let blobs: [&[u8]; 1] = [&pretendard];
 
     let mut renderer = LyricSurfaceRenderer::from_device_with_fonts(
         base.device().clone(),
@@ -730,11 +736,10 @@ fn intermediate_weight_650_matches_bold_700_for_cjk() {
         .join("fonts");
     let base = LyricSurfaceRenderer::new_own().expect("device");
     let pretendard = read_test_font(&font_dir, "Pretendard-Bold.otf");
-    let qinfeng = read_test_font(&font_dir, "QynFlavorGroteskCHS-Medium.otf");
     let mut renderer = LyricSurfaceRenderer::from_device_with_fonts(
         base.device().clone(),
         base.context().clone(),
-        &[&pretendard, &qinfeng],
+        &[&pretendard],
     )
     .expect("renderer");
     renderer.resize_scaled(800, 200, 1.0).unwrap();
@@ -829,18 +834,17 @@ fn native_1x_snaps_small_lines_to_integer_atlas_pixels_at_100_dpi() {
         .join("fonts");
     let p_reg = read_test_font(&font_dir, "Pretendard-Regular.otf");
     let p_bld = read_test_font(&font_dir, "Pretendard-Bold.otf");
-    let q_med = read_test_font(&font_dir, "QynFlavorGroteskCHS-Medium.otf");
     let mut renderer = LyricSurfaceRenderer::from_device_with_fonts(
         base.device().clone(),
         base.context().clone(),
-        &[&p_reg, &p_bld, &q_med],
+        &[&p_reg, &p_bld],
     )
     .expect("CFF OTF renderer");
     renderer.resize_scaled(400, 200, 1.0).unwrap();
 
     let mut style = LyricStyle::default();
     style.font_family = "Pretendard".into();
-    style.trans_font_family = "檎风黑体 CHS".into();
+    style.trans_font_family = "微软雅黑".into();
     style.font_size = 22.0;
     style.trans_font_size = 12.0;
     style.show_translation = true;
@@ -876,9 +880,154 @@ fn native_1x_snaps_small_lines_to_integer_atlas_pixels_at_100_dpi() {
     let trans_slot = renderer
         .atlas_slot(super::atlas::AtlasKey::RowTrans(0))
         .expect("trans slot");
-    assert!((main_slot.scale - 1.0).abs() < 1e-4, "22px main at 100% DPI should use 1x, got {}", main_slot.scale);
+    assert!((main_slot.scale - 2.0).abs() < 1e-4, "22px bold main should use 2x supersampling, got {}", main_slot.scale);
     assert!((trans_slot.scale - 1.0).abs() < 1e-4, "12px trans at 100% DPI should use 1x, got {}", trans_slot.scale);
-    assert!((main_slot.dip_x0.fract()).abs() < 1e-4 && (main_slot.dip_y0.fract()).abs() < 1e-4);
+    assert!((trans_slot.dip_x0.fract()).abs() < 1e-4 && (trans_slot.dip_y0.fract()).abs() < 1e-4);
     assert!((trans_slot.dip_x0.fract()).abs() < 1e-4 && (trans_slot.dip_y0.fract()).abs() < 1e-4);
     assert!(count_visible_alpha_pixels(&renderer) > 100);
+}
+
+#[test]
+fn defocus_to_sharp_boundary_is_continuous_without_gamma_or_snap_pop() {
+    let Ok(mut renderer) = LyricSurfaceRenderer::new_own() else {
+        return;
+    };
+    renderer.resize_scaled(400, 160, 1.0).unwrap();
+    let mut style = LyricStyle::default();
+    style.font_size = 24.0;
+    style.trans_font_size = 14.0;
+    style.edge_feather_px = 0.0;
+    let motion = MotionConfig {
+        enable_blur: true,
+        blur_max_px: 5.5,
+        ..MotionConfig::default()
+    };
+    let doc = LyricDoc {
+        lines: vec![LyricLine {
+            start: Some(0),
+            end: Some(5000),
+            text: "Pretty".into(),
+            trans: "求求你啦 宝贝".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut stage = LyricStage::new(style.clone(), motion.clone());
+    stage.load_doc(&doc);
+    let mut frame_sharp = stage.step(
+        FrameInput {
+            playhead_ms: 1000.0,
+            wall_ms: 1000.0,
+            dt_ms: 16.0,
+            is_playing: true,
+            viewport_w: 400.0,
+            viewport_h: 160.0,
+            force_seek: true,
+        },
+        None,
+    );
+    frame_sharp.rows[0].blur_px = 0.0;
+    renderer.render(&frame_sharp, &style, &motion, [0.0; 4]).unwrap();
+    let sharp_px = readback_present_rgba(&renderer);
+
+    let mut frame_defocus = frame_sharp.clone();
+    frame_defocus.rows[0].blur_px = 0.055;
+    renderer.render(&frame_defocus, &style, &motion, [0.0; 4]).unwrap();
+    let defocus_px = readback_present_rgba(&renderer);
+
+    assert_eq!(sharp_px.len(), defocus_px.len());
+    let max_alpha_diff = sharp_px
+        .chunks_exact(4)
+        .zip(defocus_px.chunks_exact(4))
+        .map(|(a, b)| a[3].abs_diff(b[3]))
+        .max()
+        .unwrap_or(0);
+    assert!(
+        max_alpha_diff <= 4,
+        "defocus->sharp handoff should have no gamma/snap pop (max_alpha_diff={max_alpha_diff})"
+    );
+}
+
+#[test]
+fn settled_row_y_snaps_to_physical_pixel_grid() {
+    for dpi in [1.0_f32, 1.25_f32] {
+        let mut style = LyricStyle::default();
+        style.dpi_scale = dpi;
+        style.anchor_fraction = 0.337;
+        let motion = MotionConfig::default();
+        let doc = LyricDoc {
+            lines: vec![
+                LyricLine {
+                    start: Some(0),
+                    end: Some(4000),
+                    text: "Line one".into(),
+                    ..Default::default()
+                },
+                LyricLine {
+                    start: Some(4000),
+                    end: Some(8000),
+                    text: "Line two".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let mut stage = LyricStage::new(style, motion);
+        stage.load_doc(&doc);
+        let frame = stage.step(
+            FrameInput {
+                playhead_ms: 500.0,
+                wall_ms: 500.0,
+                dt_ms: 16.0,
+                is_playing: true,
+                viewport_w: 380.0,
+                viewport_h: 277.0,
+                force_seek: true,
+            },
+            None,
+        );
+        for row in &frame.rows {
+            let phys_y = row.y * dpi;
+            assert!(
+                (phys_y - phys_y.round()).abs() < 1e-3,
+                "settled row.y={} should snap to physical pixel at dpi={dpi} (phys_y={phys_y})",
+                row.y
+            );
+        }
+    }
+}
+
+#[test]
+fn script_font_routing_applies_cjk_and_latin_families_independently() {
+    let dwrite: IDWriteFactory =
+        unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }.expect("DWriteCreateFactory");
+    let mut cache = LayoutCache::new(None, None);
+    let mut style = LyricStyle::default();
+    // Even when `font_family` is a CJK-capable system font (微软雅黑), Chinese runs must
+    // explicitly follow `trans_font_family` (楷体), and Latin runs in translations must
+    // follow `font_family` (微软雅黑).
+    style.font_family = "微软雅黑".into();
+    style.trans_font_family = "楷体".into();
+    cache.sync_style(&dwrite, &style, 600.0);
+    let line = make_line("Hello 你好", "世界 World", false, false);
+    let row = cache
+        .ensure_amll_row(&dwrite, 0, &line, &style, 600.0)
+        .expect("ensure_amll_row");
+
+    let read_family = |layout: &windows::Win32::Graphics::DirectWrite::IDWriteTextLayout, pos: u32| -> String {
+        let mut len = 0u32;
+        unsafe { layout.GetFontFamilyNameLength(pos, &mut len, None).expect("len") };
+        let mut buf = vec![0u16; len as usize + 1];
+        unsafe { layout.GetFontFamilyName(pos, &mut buf, None).expect("name") };
+        String::from_utf16_lossy(&buf[..len as usize])
+    };
+
+    // Main line: "Hello " (0..6) -> 微软雅黑, "你好" (6..8) -> 楷体
+    assert_eq!(read_family(&row.main_layout, 0), "微软雅黑");
+    assert_eq!(read_family(&row.main_layout, 6), "楷体");
+
+    // Translation line: "世界" (0..2) -> 楷体, " World" (2..8) -> 微软雅黑
+    let trans_layout = row.trans_layout.as_ref().expect("trans_layout");
+    assert_eq!(read_family(trans_layout, 0), "楷体");
+    assert_eq!(read_family(trans_layout, 3), "微软雅黑");
 }

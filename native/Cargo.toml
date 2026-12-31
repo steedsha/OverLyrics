@@ -23,6 +23,7 @@ rust-version = "1.90"
 
 [workspace.dependencies]
 anyhow = "1"
+brotli-decompressor = "6"
 env_logger = "0.11"
 log = "0.4"
 serde = { version = "1", features = ["derive"] }
@@ -62,12 +63,22 @@ incremental = false
 debug = 0
 
 [profile.release]
-opt-level = 3
+opt-level = "s"
 lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = "symbols"
 debug = false
+
+# Keep hot rendering and lyric-engine crates at full speed under global size opt.
+[profile.release.package.amll-lyrics-d3d11]
+opt-level = 3
+
+[profile.release.package.oly-render]
+opt-level = 3
+
+[profile.release.package.oly-engine]
+opt-level = 3
 
 # Official GPUI 0.3.0 crates vendored with minimal Windows rendering/backdrop
 # extensions (OLY-01..07; see docs/gpui/UPSTREAM.md). The patch redirects every

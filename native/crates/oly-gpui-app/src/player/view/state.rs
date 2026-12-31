@@ -7,6 +7,7 @@ use std::path::PathBuf;
 /// Runtime state for Windows `WorkerW` wallpaper mode and sleep/occlusion gating.
 pub(super) struct WallpaperRuntimeState {
     pub(super) active: bool,
+    pub(super) bar_hidden: bool,
     pub(super) taskbar_listener: Option<crate::player::wallpaper::win32_workerw::TaskbarCreatedListener>,
     pub(super) saved_win: Option<crate::player::wallpaper::win32_workerw::SavedWindowState>,
     pub(super) target_phys: (i32, i32, i32, i32),
@@ -27,6 +28,7 @@ impl Default for WallpaperRuntimeState {
     fn default() -> Self {
         Self {
             active: false,
+            bar_hidden: false,
             taskbar_listener: None,
             saved_win: None,
             target_phys: (0, 0, 1, 1),
@@ -212,6 +214,9 @@ pub(super) struct MotionSurfaceState {
     pub(super) frozen_for_switch: bool,
     pub(super) frozen_since_ms: Option<f64>,
     pub(super) video_gen: Option<u64>,
+    pub(super) active_path: Option<PathBuf>,
+    pub(super) active_album: Option<(String, String)>,
+    pub(super) same_album_hold_since_ms: Option<f64>,
     pub(super) last_enabled: bool,
     pub(super) last_ultra_hevc: bool,
     pub(super) fade: f32,
@@ -232,6 +237,9 @@ impl Default for MotionSurfaceState {
             frozen_for_switch: false,
             frozen_since_ms: None,
             video_gen: None,
+            active_path: None,
+            active_album: None,
+            same_album_hold_since_ms: None,
             last_enabled: true,
             last_ultra_hevc: false,
             fade: 0.0,
@@ -258,8 +266,11 @@ pub(super) struct PresenceState {
     pub(super) prev_meta: (String, String),
     pub(super) last_meta: (String, String),
     pub(super) meta_initialized: bool,
-    /// Smoothed `[0..=1]` progress fraction so stopping playback glides back to 0 cleanly.
+    /// Smoothed `[0..=1]` progress fraction so playback glides smoothly without jitter.
     pub(super) display_progress_frac: f32,
+    /// Cached tabular clock labels (`elapsed`, `-remaining`), updated only on second ticks.
+    pub(super) curr_clock: (gpui::SharedString, gpui::SharedString),
+    pub(super) last_clock_secs: (i64, i64),
     /// Smoothed `[r, g, b]` in `0..=1` for auto/manual accent transitions.
     pub(super) smoothed_accent: Option<[f32; 3]>,
 }
@@ -276,6 +287,8 @@ impl PresenceState {
             last_meta: (String::new(), String::new()),
             meta_initialized: false,
             display_progress_frac: 0.0,
+            curr_clock: (gpui::SharedString::new_static(""), gpui::SharedString::new_static("")),
+            last_clock_secs: (-1, -1),
             smoothed_accent: None,
         }
     }
@@ -352,7 +365,16 @@ impl PresenceState {
     ) -> f32 {
         if duration_ms > 0.0 {
             let live = (position_ms / duration_ms).clamp(0.0, 1.0) as f32;
-            self.display_progress_frac = live;
+            let cur = self.display_progress_frac;
+            let diff = live - cur;
+            if snap || cur <= 0.0001 || diff.abs() > 0.025 {
+                self.display_progress_frac = live;
+            } else if diff < 0.0 && diff > -0.002 {
+                // Ignore tiny backward SMTC clock jitter so the bar never micro-stutters backwards.
+            } else {
+                let k = 1.0 - (-(dt_ms.clamp(0.0, 100.0) as f32) / 45.0).exp();
+                self.display_progress_frac = (cur + diff * k).clamp(0.0, 1.0);
+            }
         } else if snap || self.display_progress_frac <= 0.002 {
             self.display_progress_frac = 0.0;
         } else {
@@ -363,6 +385,26 @@ impl PresenceState {
             }
         }
         self.display_progress_frac
+    }
+
+    pub(super) fn step_clock(
+        &mut self,
+        duration_ms: f64,
+        position_ms: f64,
+    ) {
+        let total_sec = (duration_ms.max(0.0) / 1000.0).round() as u64;
+        let pos_sec = (position_ms.max(0.0) / 1000.0).floor() as u64;
+        let rem_sec = total_sec.saturating_sub(pos_sec);
+        let key = (pos_sec as i64, rem_sec as i64);
+        if self.last_clock_secs != key {
+            let fmt = |secs: u64| format!("{}:{:02}", secs / 60, secs % 60);
+            let next_elapsed = fmt(pos_sec);
+            let mut next_rem = String::with_capacity(8);
+            next_rem.push('-');
+            next_rem.push_str(&fmt(rem_sec));
+            self.last_clock_secs = key;
+            self.curr_clock = (next_elapsed.into(), next_rem.into());
+        }
     }
 
     pub(super) fn step_accent(&mut self, target_hex: u32, dt_ms: f64, snap: bool) -> u32 {
@@ -415,6 +457,45 @@ impl PresenceState {
     }
 }
 
+pub(super) fn normalize_motion_album_key(album: &str, artist: &str) -> Option<(String, String)> {
+    let a = album.trim().to_lowercase();
+    if a.is_empty() {
+        return None;
+    }
+    Some((a, artist.trim().to_lowercase()))
+}
+
+fn primary_artist_token(artist: &str) -> &str {
+    let s = artist.trim();
+    for sep in [" feat.", " ft.", " featuring ", ",", "/", "&", "、", "(", "（"] {
+        if let Some(idx) = s.find(sep) {
+            return s[..idx].trim();
+        }
+    }
+    s
+}
+
+/// True when `next_album` is non-empty and matches the currently playing motion cover's
+/// album and primary artist (tolerating featured-artist credits on the same album).
+pub(super) fn same_album_for_motion(
+    active: &(String, String),
+    next_album: &str,
+    next_artist: &str,
+) -> bool {
+    let Some((na, nar)) = normalize_motion_album_key(next_album, next_artist) else {
+        return false;
+    };
+    if active.0 != na {
+        return false;
+    }
+    if active.1.is_empty() || nar.is_empty() || active.1 == nar {
+        return true;
+    }
+    let pa = primary_artist_token(&active.1);
+    let pb = primary_artist_token(&nar);
+    !pa.is_empty() && pa == pb
+}
+
 pub(super) fn should_retire_motion(
     update_background: bool,
     frozen_for_switch: bool,
@@ -428,6 +509,25 @@ pub(super) fn should_retire_motion(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn same_album_motion_hold_matches_album_and_primary_artist() {
+        let act = normalize_motion_album_key("Lust for Life", "Lana Del Rey").unwrap();
+        assert!(same_album_for_motion(&act, "Lust for Life", "Lana Del Rey"));
+        assert!(same_album_for_motion(
+            &act,
+            "  lust for life ",
+            "Lana Del Rey feat. The Weeknd"
+        ));
+        assert!(same_album_for_motion(
+            &act,
+            "Lust for Life",
+            "Lana Del Rey, A$AP Rocky"
+        ));
+        assert!(!same_album_for_motion(&act, "", "Lana Del Rey"));
+        assert!(!same_album_for_motion(&act, "Norman Fucking Rockwell!", "Lana Del Rey"));
+        assert!(!same_album_for_motion(&act, "Lust for Life", "Iggy Pop"));
+    }
 
     #[test]
     fn retire_motion_catches_frozen_switch_and_stale_video_gen() {
@@ -607,5 +707,25 @@ mod tests {
         p.step_cover_presence(true, f64::NAN, false);
         assert!(p.immersion_alpha.is_finite() && (0.0..=1.0).contains(&p.immersion_alpha));
         assert!(p.cover_presence.is_finite() && (0.0..=1.0).contains(&p.cover_presence));
+    }
+
+    #[test]
+    fn presence_clock_ticks_in_sync_and_progress_filters_jitter() {
+        let mut p = PresenceState::new(false);
+        p.step_clock(281_400.0, 138_200.0);
+        assert_eq!(p.curr_clock.0.as_ref(), "2:18");
+        assert_eq!(p.curr_clock.1.as_ref(), "-2:23");
+        p.step_clock(281_400.0, 139_050.0);
+        assert_eq!(p.curr_clock.0.as_ref(), "2:19");
+        assert_eq!(p.curr_clock.1.as_ref(), "-2:22");
+
+        let f0 = p.step_progress_frac(200_000.0, 100_000.0, 16.0, false);
+        assert!((f0 - 0.5).abs() < 1e-4);
+        // Tiny backward SMTC jitter does not regress the bar.
+        let f_jitter = p.step_progress_frac(200_000.0, 99_800.0, 16.0, false);
+        assert_eq!(f_jitter, f0);
+        // Large seek snaps immediately.
+        let f_seek = p.step_progress_frac(200_000.0, 140_000.0, 16.0, false);
+        assert!((f_seek - 0.7).abs() < 1e-4);
     }
 }

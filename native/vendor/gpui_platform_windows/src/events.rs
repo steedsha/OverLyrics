@@ -242,17 +242,16 @@ impl WindowsWindowInner {
         let new_size = size(DevicePixels(width), DevicePixels(height));
 
         let scale_factor = self.state.scale_factor.get();
-        let mut should_resize_renderer = false;
         if let Some(restore_from_minimized) = self.state.restore_from_minimized.take() {
             self.state
                 .callbacks
                 .request_frame
                 .set(Some(restore_from_minimized));
-        } else {
-            should_resize_renderer = true;
         }
 
-        self.handle_size_change(new_size, scale_factor, should_resize_renderer);
+        // Always sync renderer & DWM backdrop on restore as well: the swap chain may
+        // have been suspended to 1x1 while minimized, or restored at a different size/DPI.
+        self.handle_size_change(new_size, scale_factor, true);
         Some(0)
     }
 

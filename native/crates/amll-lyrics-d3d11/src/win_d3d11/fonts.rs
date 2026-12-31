@@ -29,8 +29,8 @@ pub(super) fn build_cjk_font_fallback(
             DWRITE_UNICODE_RANGE { first: 0x20000, last: 0x2FA1F },
         ];
         let trimmed = primary_cjk.trim();
-        let bundled = HSTRING::from("檎风黑体 CHS");
-        let primary_h = if !trimmed.is_empty() && trimmed != "檎风黑体 CHS" {
+        let default_cjk = HSTRING::from("微软雅黑");
+        let primary_h = if !trimmed.is_empty() && trimmed != "微软雅黑" {
             Some(HSTRING::from(trimmed))
         } else {
             None
@@ -39,7 +39,7 @@ pub(super) fn build_cjk_font_fallback(
         if let Some(p) = &primary_h {
             family_ptrs.push(p.as_ptr());
         }
-        family_ptrs.push(bundled.as_ptr());
+        family_ptrs.push(default_cjk.as_ptr());
         unsafe {
             fb_builder.AddMapping(
                 &cjk_ranges,
@@ -120,7 +120,7 @@ pub(super) fn load_dwrite_fonts_from_memory(
         return (None, None, None);
     };
     let collection: IDWriteFontCollection = collection1.into();
-    let fallback = build_cjk_font_fallback(&factory5, Some(&collection), "檎风黑体 CHS");
+    let fallback = build_cjk_font_fallback(&factory5, Some(&collection), "微软雅黑");
     (Some(collection), fallback, Some(loader))
 }
 
@@ -159,7 +159,7 @@ pub(super) fn load_dwrite_font_files(
         return (None, None);
     };
     let collection: IDWriteFontCollection = collection1.into();
-    let fallback = build_cjk_font_fallback(&factory5, Some(&collection), "檎风黑体 CHS");
+    let fallback = build_cjk_font_fallback(&factory5, Some(&collection), "微软雅黑");
     (Some(collection), fallback)
 }
 
@@ -226,20 +226,38 @@ pub(super) fn has_color_emoji(text: &str) -> bool {
     })
 }
 
-/// Apply script-aware typography to a main lyric `IDWriteTextLayout`.
-pub(super) fn apply_script_typography(
+/// Apply script-aware typography (Latin `font_family` vs CJK `trans_font_family`,
+/// optional CJK weight override, and Latin display tracking) to any `IDWriteTextLayout`.
+pub(super) fn apply_script_typography_ex(
     layout: &IDWriteTextLayout,
     text: &str,
     font_size: f32,
     style: &LyricStyle,
+    base_family: &str,
+    apply_main_rules: bool,
 ) {
-    let layout1 = layout.cast::<IDWriteTextLayout1>().ok();
-    let adjust_cjk_weight = style.cjk_font_weight != style.font_weight;
-    let tracking_px = style.letter_spacing_em * font_size;
+    let layout1 = if apply_main_rules {
+        layout.cast::<IDWriteTextLayout1>().ok()
+    } else {
+        None
+    };
+    let latin_family = style.font_family.trim();
+    let cjk_family = style.trans_font_family.trim();
+    let set_latin_family = !latin_family.is_empty() && !latin_family.eq_ignore_ascii_case(base_family);
+    let set_cjk_family = !cjk_family.is_empty() && !cjk_family.eq_ignore_ascii_case(base_family);
+    let adjust_cjk_weight = apply_main_rules && style.cjk_font_weight != style.font_weight;
+    let tracking_px = if apply_main_rules {
+        style.letter_spacing_em * font_size
+    } else {
+        0.0
+    };
     let adjust_tracking = tracking_px.abs() > 0.01 && layout1.is_some();
-    if !adjust_cjk_weight && !adjust_tracking {
+    if !set_latin_family && !set_cjk_family && !adjust_cjk_weight && !adjust_tracking {
         return;
     }
+
+    let latin_h = set_latin_family.then(|| HSTRING::from(latin_family));
+    let cjk_h = set_cjk_family.then(|| HSTRING::from(cjk_family));
 
     let mut run_start: u32 = 0;
     let mut run_len: u32 = 0;
@@ -254,15 +272,23 @@ pub(super) fn apply_script_typography(
             length: len,
         };
         if is_cjk_run {
+            if let Some(h) = &cjk_h {
+                let _ = unsafe { layout.SetFontFamilyName(h, range) };
+            }
             if adjust_cjk_weight {
                 let _ = unsafe {
                     layout.SetFontWeight(DWRITE_FONT_WEIGHT(style.cjk_font_weight as i32), range)
                 };
             }
-        } else if adjust_tracking
-            && let Some(l1) = &layout1
-        {
-            let _ = unsafe { l1.SetCharacterSpacing(0.0, tracking_px, 0.0, range) };
+        } else {
+            if let Some(h) = &latin_h {
+                let _ = unsafe { layout.SetFontFamilyName(h, range) };
+            }
+            if adjust_tracking
+                && let Some(l1) = &layout1
+            {
+                let _ = unsafe { l1.SetCharacterSpacing(0.0, tracking_px, 0.0, range) };
+            }
         }
     };
 
@@ -291,4 +317,14 @@ pub(super) fn apply_script_typography(
     if let Some(cur) = run_is_cjk {
         flush_run(run_start, run_len, cur);
     }
+}
+
+/// Apply script-aware typography to a main lyric `IDWriteTextLayout` whose base format uses `style.font_family`.
+pub(super) fn apply_script_typography(
+    layout: &IDWriteTextLayout,
+    text: &str,
+    font_size: f32,
+    style: &LyricStyle,
+) {
+    apply_script_typography_ex(layout, text, font_size, style, &style.font_family, true);
 }

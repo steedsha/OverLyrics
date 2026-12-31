@@ -65,26 +65,37 @@ impl PlayerView {
             return ("已在浏览器中打开开源仓库".into(), None);
         }
         if action == "action.submitPollVote" {
-            let Some(poll) = crate::poll::global().active_poll() else {
+            let polls = crate::poll::global().active_polls();
+            let target_id = self.settings.poll_submit_target.take();
+            let Some(poll) = target_id
+                .as_deref()
+                .and_then(|tid| polls.iter().find(|p| p.id == tid).cloned())
+                .or_else(|| polls.into_iter().next())
+            else {
                 return ("当前没有进行中的投票".into(), None);
             };
-            if self.settings.voted_poll_option(&poll.id).is_some()
-                || matches!(
-                    crate::poll::global().submit_state(),
-                    crate::poll::PollSubmitState::Voted
-                )
+            if self.settings.voted_poll_options(&poll.id).is_some()
+                || crate::poll::global().voted_options_in_memory(&poll.id).is_some()
             {
                 return ("你已经投过票了".into(), None);
             }
-            let Some(option_id) = self
+            let mut option_ids: Vec<String> = self
                 .settings
-                .poll_selected_option
-                .as_ref()
-                .filter(|(pid, oid)| pid == &poll.id && poll.options.iter().any(|o| &o.id == oid))
-                .map(|(_, oid)| oid.clone())
-            else {
-                return ("请先选择一个选项".into(), None);
-            };
+                .poll_selections
+                .get(&poll.id)
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|oid| poll.options.iter().any(|o| &o.id == oid))
+                .collect();
+            if !poll.multiple {
+                option_ids.truncate(1);
+            } else if let Some(max) = poll.max_select {
+                option_ids.truncate(max);
+            }
+            if option_ids.is_empty() {
+                return ("请先选择至少一个选项".into(), None);
+            }
             let voter_id = match self
                 .settings
                 .config
@@ -104,7 +115,7 @@ impl PlayerView {
                     id
                 }
             };
-            return if crate::poll::global().submit_vote(poll, option_id, voter_id) {
+            return if crate::poll::global().submit_vote(poll, option_ids, voter_id) {
                 ("正在提交投票…".into(), None)
             } else {
                 ("投票提交中，请稍候…".into(), None)

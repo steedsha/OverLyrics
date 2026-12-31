@@ -146,10 +146,10 @@ pub struct Presentation {
     pub source_drag_y: f32,
     pub source_row_offsets: std::collections::HashMap<&'static str, f32>,
     pub tooltip: Option<TooltipPresentation>,
-    pub active_poll: Option<crate::poll::ActivePoll>,
-    pub poll_selected_option: Option<String>,
-    pub poll_voted_option: Option<String>,
-    pub poll_submitting: bool,
+    pub active_polls: Vec<crate::poll::ActivePoll>,
+    pub poll_selections: std::collections::HashMap<String, Vec<String>>,
+    pub poll_voted: std::collections::HashMap<String, Vec<String>>,
+    pub poll_submitting_id: Option<String>,
 }
 impl Settings {
     pub fn presentation(&self, rect: Box4) -> Presentation {
@@ -356,30 +356,25 @@ impl Settings {
                     None
                 }
             }),
-            active_poll: crate::poll::global().active_poll(),
-            poll_selected_option: {
-                let cur = crate::poll::global().active_poll();
-                match (cur.as_ref(), self.poll_selected_option.as_ref()) {
-                    (Some(p), Some((pid, oid))) if pid == &p.id => Some(oid.clone()),
-                    _ => None,
+            active_polls: crate::poll::global().active_polls(),
+            poll_selections: self.poll_selections.clone(),
+            poll_voted: {
+                let mut map = std::collections::HashMap::new();
+                for p in crate::poll::global().active_polls() {
+                    if let Some(opts) = self
+                        .voted_poll_options(&p.id)
+                        .or_else(|| crate::poll::global().voted_options_in_memory(&p.id))
+                    {
+                        map.insert(p.id, opts);
+                    }
                 }
+                map
             },
-            poll_voted_option: crate::poll::global().active_poll().and_then(|p| {
-                self.voted_poll_option(&p.id).map(str::to_string).or_else(|| {
-                    matches!(
-                        crate::poll::global().submit_state(),
-                        crate::poll::PollSubmitState::Voted
-                    )
-                    .then(|| {
-                        self.poll_selected_option
-                            .as_ref()
-                            .filter(|(pid, _)| pid == &p.id)
-                            .map(|(_, oid)| oid.clone())
-                            .unwrap_or_default()
-                    })
-                })
-            }),
-            poll_submitting: crate::poll::global().is_submitting(),
+            poll_submitting_id: crate::poll::global()
+                .active_polls()
+                .into_iter()
+                .find(|p| crate::poll::global().is_submitting_poll(&p.id))
+                .map(|p| p.id),
         }
     }
 }

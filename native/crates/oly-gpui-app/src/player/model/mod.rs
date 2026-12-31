@@ -276,8 +276,8 @@ impl Display {
         let trans_family = string("transFontFamily");
         Self {
             font_family,
-            trans_font_family: if trans_family.is_empty() { font_family } else { self::font_family(trans_family) },
-            enable_spring: boolean("enableSpring", true),
+            trans_font_family: if trans_family.is_empty() { "微软雅黑" } else { self::font_family(trans_family) },
+            enable_spring: true,
             enable_scale: boolean("enableScale", true),
             align_right: string("align") == "right",
             hide_passed_lines: boolean("hidePassedLines", false),
@@ -293,7 +293,7 @@ impl Display {
             letter_spacing_em: num("letterSpacing", 0.005).clamp(-0.2, 1.0) as f32,
             line_height_em: 1.2,
             show_translation: boolean("showTranslation", true),
-            show_romanization: boolean("showRomanization", false),
+            show_romanization: boolean("showRomanization", true),
             roman_font_scale: (num("romanFontScale", 50.0).clamp(20.0, 150.0) / 100.0) as f32,
             phonetic_opacity: pct("phoneticLyricsOpacity", 30.0),
             blur_max: boolean("blurMax", false),
@@ -319,7 +319,7 @@ impl Display {
             hd_cover_upgrade: boolean("hdCoverUpgrade", true),
             motion_cover: boolean("motionCover", true),
             immersion_background: string("windowBackground") != "glass",
-            immersion_compact: boolean("immersionCompact", false),
+            immersion_compact: boolean("immersionCompact", true),
             desktop_refraction: boolean("desktopRefraction", false),
             show_lyric_fps: boolean("showLyricFps", false),
             max_fps: parse_max_fps(v.get("maxFps")),

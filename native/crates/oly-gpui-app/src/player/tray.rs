@@ -41,6 +41,7 @@ pub enum TrayAction {
     ToggleDesktopLyrics,
     ToggleDesktopLock,
     ToggleWallpaper,
+    ShowWallpaperBar,
     OpenSettings,
     Quit,
 }
@@ -54,6 +55,7 @@ pub struct TrayMenuSnapshot {
     pub desktop_open: bool,
     pub desktop_locked: bool,
     pub wallpaper_open: bool,
+    pub wallpaper_bar_hidden: bool,
 }
 
 impl Default for TrayMenuSnapshot {
@@ -66,6 +68,7 @@ impl Default for TrayMenuSnapshot {
             desktop_open: false,
             desktop_locked: false,
             wallpaper_open: false,
+            wallpaper_bar_hidden: false,
         }
     }
 }
@@ -593,11 +596,17 @@ impl TrayMenuPopover {
     }
 
     pub fn window_size(desktop_open: bool) -> (f32, f32) {
-        Self::window_size_for(desktop_open, true)
+        Self::window_size_for(desktop_open, false, true)
     }
 
-    pub fn window_size_for(desktop_open: bool, dda: bool) -> (f32, f32) {
-        let card_h = if desktop_open { 249.0 } else { 213.0 };
+    pub fn window_size_for(desktop_open: bool, show_bar_row: bool, dda: bool) -> (f32, f32) {
+        let mut card_h = 213.0;
+        if desktop_open {
+            card_h += 36.0;
+        }
+        if show_bar_row {
+            card_h += 36.0;
+        }
         if dda {
             (
                 TRAY_MENU_CARD_W + TRAY_PAD_X * 2.0,
@@ -670,7 +679,9 @@ impl Render for TrayMenuPopover {
             card.y + 80.0
         };
         let r_wall = Box4::new(row_x, wall_y, row_w, row_h);
-        let div1_y = r_wall.bottom() + 4.0;
+        let r_show_bar = (snap.wallpaper_open && snap.wallpaper_bar_hidden)
+            .then(|| Box4::new(row_x, r_wall.bottom() + 1.0, row_w, row_h));
+        let div1_y = r_show_bar.unwrap_or(r_wall).bottom() + 4.0;
         let r_settings = Box4::new(row_x, div1_y + 6.0, row_w, row_h);
         let div2_y = r_settings.bottom() + 4.0;
         let r_quit = Box4::new(row_x, div2_y + 6.0, row_w, row_h);
@@ -683,6 +694,9 @@ impl Render for TrayMenuPopover {
             hits.push((TrayAction::ToggleDesktopLock, rl));
         }
         hits.push((TrayAction::ToggleWallpaper, r_wall));
+        if let Some(rsb) = r_show_bar {
+            hits.push((TrayAction::ShowWallpaperBar, rsb));
+        }
         hits.push((TrayAction::OpenSettings, r_settings));
         hits.push((TrayAction::Quit, r_quit));
         self.hits = hits.clone();
@@ -867,6 +881,18 @@ impl Render for TrayMenuPopover {
                                 snap.wallpaper_open,
                                 false,
                             );
+                            if let Some(rsb) = r_show_bar {
+                                paint_row(
+                                    window,
+                                    cx,
+                                    TrayAction::ShowWallpaperBar,
+                                    rsb,
+                                    Icon::Eye,
+                                    "显示浮条",
+                                    false,
+                                    false,
+                                );
+                            }
                             paint_row(window, cx, TrayAction::OpenSettings, r_settings, Icon::Settings, "设置", false, false);
                             paint_row(window, cx, TrayAction::Quit, r_quit, Icon::Close, "退出", false, true);
 

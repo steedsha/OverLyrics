@@ -8,7 +8,7 @@
   <p>
     <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D4?style=flat-square" alt="Windows" />
     <img src="https://img.shields.io/badge/Stack-Rust%20%2B%20GPUI%20%2B%20D3D11-orange?style=flat-square" alt="Rust + GPUI + D3D11" />
-    <img src="https://img.shields.io/badge/Version-v1.2.9-brightgreen?style=flat-square" alt="v1.2.9" />
+    <img src="https://img.shields.io/badge/Version-v1.3.0-brightgreen?style=flat-square" alt="v1.3.0" />
     <img src="https://img.shields.io/badge/License-AGPL--3.0-blue?style=flat-square" alt="AGPL-3.0" />
   </p>
 </div>
@@ -18,26 +18,36 @@
 ## Preview
 
 <p align="center">
-  <img src="docs/images/preview-1.png" width="49%" alt="OverLyrics extended fusion backdrop (monochrome cover)" />
-  <img src="docs/images/preview-2.png" width="49%" alt="OverLyrics extended fusion backdrop (blue cover)" />
+  <img src="docs/images/preview-1.png" width="49%" alt="OverLyrics extended fusion backdrop (blue cover with playback controls)" />
+  <img src="docs/images/preview-2.png" width="49%" alt="OverLyrics extended fusion backdrop (monochrome portrait, controls hidden)" />
 </p>
 <p align="center">
-  <img src="docs/images/preview-3.png" width="49%" alt="OverLyrics classic immersion backdrop and 2+3+2 control bar" />
-  <img src="docs/images/preview-4.png" width="49%" alt="OverLyrics classic immersion backdrop and interlude dots" />
+  <img src="docs/images/preview-3.png" width="49%" alt="OverLyrics classic immersion backdrop (cool slate cover with word-by-word lyrics)" />
+  <img src="docs/images/preview-4.png" width="49%" alt="OverLyrics classic immersion backdrop (crimson cover with interlude dots)" />
 </p>
 
 <p align="center">
   ▶ Demo Video: <a href="https://www.bilibili.com/video/BV1P6UAzWEzJ/" target="_blank" rel="noopener noreferrer"><strong>Blinding Lights - OverLyrics Lyrics Demo (Bilibili)</strong></a>
 </p>
 
-## Latest Updates (v1.2.9)
+> [!NOTE]
+> **Apology Notice (v1.3.0)**
+>
+> v1.3.0 brings substantial changes that may affect existing habits and could still introduce unforeseen issues. We sincerely apologize for any inconvenience:
+> - **Retired Bundled "Qyn Flavor Grotesk CHS" Font**: To reduce the standalone executable size and improve clarity on standard-DPI displays, the bundled CJK font has been removed and default Chinese text now uses the native system font (if you still prefer it, install it on Windows and re-select it under **Settings → Fonts**).
+> - **Revamped Interactions & Settings**: Many button interactions, settings layouts, and control flows were reworked, adding a short learning curve.
+> - **Consolidated Cover Fusion Options**: Previous separate fusion style variants have been merged into a single fixed **Fusion** option.
+>
+> If you run into any bugs or rough edges, please feel free to open an Issue—we will follow up and fix them as quickly as possible.
 
-- **Lyrics Mode Cover Fusion**: Added vertical extended-cover fusion with frosted-glass blending, unified progress timestamp placement, and tuned default layout parameters.
-- **Stricter Motion Cover Matching**: Separated Single / EP releases from studio albums to prevent mismatched animated covers.
-- **Desktop Lyrics & Wallpaper Polish**: Unified lyric picker and manual search across modes, improved tray activation and exit controls, and fixed Wallpaper Mode profile and search issues.
-- **Architecture & Binary Optimization**: Switched networking to native WinHTTP for a smaller executable, split oversized core modules, and fixed multiple underlying and other known issues.
+## Latest Updates (v1.3.0)
 
-> See full release notes on <a href="https://github.com/steedsha/OverLyrics/releases/tag/v1.2.9" target="_blank" rel="noopener noreferrer"><strong>GitHub Releases (v1.2.9)</strong></a>.
+- **Redesigned Cover Fusion Backdrop**: Rebuilt cover extension with symmetric 2D optical wings so static, portrait, centered, and motion covers integrate seamlessly into the backdrop; preserves active motion covers seamlessly across same-album track switches, with refined black/white palette balance and cleaner sleeve shadows.
+- **Revamped Interaction & Settings**: Reworked Liquid Glass bubble interactions, the settings panel, and Wallpaper Mode controls, with practical additions such as a custom data directory.
+- **Improved Cover & Lyric Matching**: Significantly improved matching accuracy for album art, motion covers, and multi-source lyrics; switched the default CJK face to native Microsoft YaHei for sharper standard-DPI clarity and a smaller standalone executable.
+- **Core Upgrade & Performance**: Migrated to official GPUI 0.3.0 with comprehensive memory/VRAM reclamation, text shaping/truncation caching, smarter steady-playback redraw pacing, and fixes for multiple known issues.
+
+> See full release notes on <a href="https://github.com/steedsha/OverLyrics/releases/tag/v1.3.0" target="_blank" rel="noopener noreferrer"><strong>GitHub Releases (v1.3.0)</strong></a>.
 
 ## Features
 
@@ -89,7 +99,7 @@ OverLyrics reads playback state via Windows System Media Transport Controls (**S
 | :--- | :--- |
 | **Apple Music** | Native Windows SMTC reporting is inaccurate; install the <strong><a href="https://github.com/steedsha/AMSMTCFix" target="_blank" rel="noopener noreferrer">AMSMTCFix</a></strong> plugin (millisecond timeline, native seek, clean metadata) |
 | **Kugou Music** | The official desktop client has broken SMTC support; using a third-party client with standard SMTC support is recommended |
-| **NetEase Cloud Music** | Install <a href="https://github.com/std-microblock/chromatic" target="_blank" rel="noopener noreferrer">BetterNCM (chromatic)</a> and the <strong><a href="https://github.com/apoint123/inflink-rs" target="_blank" rel="noopener noreferrer">InfLink-rs</a></strong> plugin, then restart the player |
+| **NetEase Cloud Music** | Install the <strong><a href="https://github.com/steedsha/NCM_SMTCFix" target="_blank" rel="noopener noreferrer">NCM_SMTCFix</a></strong> plugin (in-place Windows SMTC & timeline fix for NetEase Cloud Music) |
 | **foobar2000** | Install the <strong><a href="https://github.com/dumbie/foo_mediacontrol" target="_blank" rel="noopener noreferrer">foo_mediacontrol</a></strong> component and restart foobar2000 |
 | **AIMP** | Install the <strong><a href="https://github.com/kongrolo/aimp-smtc-sync" target="_blank" rel="noopener noreferrer">aimp-smtc-sync</a></strong> plugin and restart AIMP |
 
@@ -115,7 +125,7 @@ Due to differences across audio releases and lyric sources (such as intro length
 - <strong><a href="https://github.com/jayfunc/Lyricify-Lyrics-Helper" target="_blank" rel="noopener noreferrer">Lyricify.Lyrics.Helper</a></strong> — Match scoring and QRC/KRC decryption ports (`Apache-2.0`).
 - <strong><a href="https://github.com/BYVoid/OpenCC" target="_blank" rel="noopener noreferrer">OpenCC</a></strong> / <strong><a href="https://github.com/nk2028/opencc-js" target="_blank" rel="noopener noreferrer">opencc-js</a></strong> — Traditional-to-Simplified Chinese normalization (`Apache-2.0` / `MIT`).
 - <strong><a href="https://github.com/orioncactus/pretendard" target="_blank" rel="noopener noreferrer">Pretendard</a></strong> — Embedded sans-serif font (`SIL OFL 1.1`).
-- <strong><a href="https://github.com/zed-industries/zed" target="_blank" rel="noopener noreferrer">GPUI</a></strong> — Core UI framework (`Apache-2.0`, vendored under `native/vendor/`).
+- <strong><a href="https://github.com/zed-industries/gpui" target="_blank" rel="noopener noreferrer">GPUI</a></strong> — Core UI framework (`Apache-2.0`, vendored under `native/vendor/`).
 
 See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for full license details.
 

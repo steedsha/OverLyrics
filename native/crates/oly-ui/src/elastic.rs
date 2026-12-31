@@ -9,7 +9,8 @@ impl Default for Elastic {
     fn default() -> Self {
         let make = || {
             let mut s = Spring::new(0.0);
-            s.update_params(SpringParams::new(320.0, 18.0));
+            // ζ ≈ 0.685: preserves one crisp recoil overshoot without lingering multi-cycle ringing.
+            s.update_params(SpringParams::new(320.0, 24.5));
             s
         };
         Self {

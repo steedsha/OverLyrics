@@ -62,12 +62,13 @@ pub(super) fn paint_playbar_and_scrollbar(
             }
             let has_thumb = plan.cover.is_some();
             if let Some(still) = plan.cover {
-                let thumb_box = Box4::new(ir.x + 10.0, ir.y + 9.0, 38.0, 38.0);
+                let thumb_box = Box4::new(ir.x + 12.0, ir.y + 10.0, 36.0, 36.0);
+                let thumb_r = 14.0;
                 let thumb = gpui::Bounds {
                     origin: point(px(thumb_box.x), px(thumb_box.y)),
                     size: gpui::size(px(thumb_box.w), px(thumb_box.h)),
                 };
-                window.paint_custom_surface_rounded(thumb, px(12.0), still);
+                window.paint_custom_surface_rounded(thumb, px(thumb_r), still);
                 let restore_h = feedback(Hot::IslandCoverRestore).hover.clamp(0.0, 1.0);
                 if restore_h > 0.01 {
                     chrome::fill_round(
@@ -76,7 +77,7 @@ pub(super) fn paint_playbar_and_scrollbar(
                         thumb_box.y,
                         thumb_box.w,
                         thumb_box.h,
-                        12.0,
+                        thumb_r,
                         Hsla::from(rgb(0x00_00_00)).opacity(0.52 * restore_h * ia),
                     );
                     let (tcx, tcy) = thumb_box.centre();
@@ -84,7 +85,7 @@ pub(super) fn paint_playbar_and_scrollbar(
                         window,
                         cx,
                         Icon::CoverExpand,
-                        Box4::new(tcx - 8.5, tcy - 8.5, 17.0, 17.0),
+                        Box4::new(tcx - 8.0, tcy - 8.0, 16.0, 16.0),
                         Hsla::from(rgb(0xFF_FF_FF)).opacity(0.95 * restore_h * ia),
                     );
                 }
@@ -94,23 +95,25 @@ pub(super) fn paint_playbar_and_scrollbar(
                     thumb_box.y,
                     thumb_box.w,
                     thumb_box.h,
-                    12.0,
+                    thumb_r,
                     0.75,
-                    chrome::text(0.14 * ia),
+                    chrome::text(0.08 * ia),
                 );
             }
-            // Zone 2 (top): single-line "Title · Artist" fitted cleanly above the 5px scrub rail.
-            let center_x = if has_thumb { ir.x + 58.0 } else { ir.x + 22.0 };
+            // Zone 2 (top): single-line "Title · Artist" aligned on a shared baseline above the rail.
+            let center_x = if has_thumb { ir.x + 60.0 } else { ir.x + 22.0 };
             let center_right = (plan.chrome.prev.x - 14.0).max(center_x + 40.0);
             let meta_w = (center_right - center_x).max(40.0);
-            let meta_cy = ir.y + 18.5;
+            let meta_cy = ir.y + 19.5;
+            let (_, baseline_y) =
+                chrome::vcentred_line_metrics(window, &plan.track_title, meta_cy, 12.5, 620.0);
             let artist = plan.track_artist.trim();
             if artist.is_empty() {
-                chrome::paint_text_fitted_vcentred(
+                chrome::paint_text_fitted_at_baseline(
                     window,
                     &plan.track_title,
                     center_x,
-                    meta_cy,
+                    baseline_y,
                     meta_w,
                     12.5,
                     620.0,
@@ -118,21 +121,21 @@ pub(super) fn paint_playbar_and_scrollbar(
                 );
             } else {
                 let title_full_w = chrome::measure(window, &plan.track_title, 12.5, 620.0).0;
-                let sep = " · ";
-                let sep_w = chrome::measure(window, sep, 11.5, 500.0).0;
+                let artist_gap = 8.0_f32;
                 let artist_full_w = chrome::measure(window, artist, 11.5, 450.0).0;
-                let (title_budget, draw_artist) = if title_full_w + sep_w + artist_full_w <= meta_w {
-                    (title_full_w + 1.0, true)
-                } else if meta_w >= 110.0 {
-                    ((meta_w * 0.64).min(title_full_w + 1.0), true)
-                } else {
-                    (meta_w, false)
-                };
-                chrome::paint_text_fitted_vcentred(
+                let (title_budget, draw_artist) =
+                    if title_full_w + artist_gap + artist_full_w <= meta_w {
+                        (title_full_w + 1.0, true)
+                    } else if meta_w >= 110.0 {
+                        ((meta_w * 0.64).min(title_full_w + 1.0), true)
+                    } else {
+                        (meta_w, false)
+                    };
+                chrome::paint_text_fitted_at_baseline(
                     window,
                     &plan.track_title,
                     center_x,
-                    meta_cy,
+                    baseline_y,
                     title_budget,
                     12.5,
                     620.0,
@@ -140,26 +143,17 @@ pub(super) fn paint_playbar_and_scrollbar(
                 );
                 if draw_artist {
                     let used_title_w = title_full_w.min(title_budget);
-                    let rem_w = meta_w - used_title_w - sep_w;
+                    let rem_w = meta_w - used_title_w - artist_gap;
                     if rem_w >= 24.0 {
-                        chrome::paint_text_vcentred(
-                            window,
-                            sep,
-                            center_x + used_title_w,
-                            meta_cy,
-                            11.5,
-                            500.0,
-                            chrome::text(0.36 * ia),
-                        );
-                        chrome::paint_text_fitted_vcentred(
+                        chrome::paint_text_fitted_at_baseline(
                             window,
                             artist,
-                            center_x + used_title_w + sep_w,
-                            meta_cy,
+                            center_x + used_title_w + artist_gap,
+                            baseline_y,
                             rem_w,
                             11.5,
                             450.0,
-                            chrome::text(0.58 * ia),
+                            chrome::text(0.54 * ia),
                         );
                     }
                 }
@@ -192,7 +186,7 @@ pub(super) fn paint_playbar_and_scrollbar(
         let window_ctrl_alpha = crate::player::transition::quintic(plan.window_chrome_alpha.clamp(0.0, 1.0));
         let is_idle = plan.duration_ms <= 0.0
             && plan.track_artist.trim().is_empty()
-            && (plan.track_title.trim().is_empty() || plan.track_title == "未在播放");
+            && chrome::is_idle_placeholder(&plan.track_title);
         let bar_alpha = if let Some((_, ia)) = plan.island {
             (ia * cg_alpha).clamp(0.0, 1.0)
         } else if plan.mode == Mode::Window {
@@ -221,49 +215,31 @@ pub(super) fn paint_playbar_and_scrollbar(
                     );
                 });
             }
-            let pos_sec = (plan.position_ms.max(0.0) / 1000.0).floor() as i64;
-            let rem_ms = (plan.duration_ms - plan.position_ms).max(0.0);
-            let rem_sec = (rem_ms / 1000.0).floor() as i64;
-            thread_local! {
-                static TIME_CACHE: std::cell::RefCell<((i64, i64), String, String)> =
-                    const { std::cell::RefCell::new(((-1, -1), String::new(), String::new())) };
-            }
+            let (elapsed, remaining) = (plan.curr_clock.0.as_ref(), plan.curr_clock.1.as_ref());
             if let Some((ir, _)) = plan.island {
-                let center_x = if plan.cover.is_some() { ir.x + 58.0 } else { ir.x + 22.0 };
-                if progress.x - center_x >= 28.0 {
+                let center_x = if plan.cover.is_some() { ir.x + 60.0 } else { ir.x + 22.0 };
+                if progress.x - center_x >= 26.0 {
                     let time_alpha = (if is_idle { 0.34 } else { 0.54 }) * bar_alpha;
                     let rail_cy = progress.centre().1;
-                    TIME_CACHE.with(|cell| {
-                        let mut cache = cell.borrow_mut();
-                        if cache.0 != (pos_sec, rem_sec) {
-                            cache.0 = (pos_sec, rem_sec);
-                            cache.1 = chrome::clock_text(plan.position_ms);
-                            cache.2.clear();
-                            cache.2.push('-');
-                            cache.2.push_str(&chrome::clock_text(rem_ms));
-                        }
-                        let elapsed = &cache.1;
-                        let remaining = &cache.2;
-                        let elapsed_w = chrome::measure(window, elapsed, 10.0, 500.0).0;
-                        chrome::paint_text_vcentred(
-                            window,
-                            elapsed,
-                            (progress.x - 6.0 - elapsed_w).max(center_x),
-                            rail_cy,
-                            10.0,
-                            500.0,
-                            chrome::text(time_alpha),
-                        );
-                        chrome::paint_text_vcentred(
-                            window,
-                            remaining,
-                            progress.right() + 6.0,
-                            rail_cy,
-                            10.0,
-                            500.0,
-                            chrome::text(time_alpha),
-                        );
-                    });
+                    // Flush-left with the title above so both rows share one clean vertical edge.
+                    chrome::paint_tabular_clock_vcentred(
+                        window,
+                        elapsed,
+                        center_x,
+                        rail_cy,
+                        11.0,
+                        500.0,
+                        chrome::text(time_alpha),
+                    );
+                    chrome::paint_tabular_clock_vcentred(
+                        window,
+                        remaining,
+                        progress.right() + 8.0,
+                        rail_cy,
+                        11.0,
+                        500.0,
+                        chrome::text(time_alpha),
+                    );
                 }
             } else {
                 let compact = matches!(plan.mode, Mode::Mini | Mode::Album | Mode::Lyrics);
@@ -294,41 +270,33 @@ pub(super) fn paint_playbar_and_scrollbar(
                 } else {
                     0.54
                 } * bar_alpha;
-                TIME_CACHE.with(|cell| {
-                    let mut cache = cell.borrow_mut();
-                    if cache.0 != (pos_sec, rem_sec) {
-                        cache.0 = (pos_sec, rem_sec);
-                        cache.1 = chrome::clock_text(plan.position_ms);
-                        cache.2.clear();
-                        cache.2.push('-');
-                        cache.2.push_str(&chrome::clock_text(rem_ms));
-                    }
-                    let elapsed = &cache.1;
-                    let remaining = &cache.2;
-                    let (elapsed_w, _) = chrome::measure(window, elapsed, time_size, 400.0);
-                    chrome::paint_text(
+                let elapsed_w = chrome::measure_tabular_clock(window, elapsed, time_size, 400.0);
+                chrome::paint_tabular_clock(
+                    window,
+                    elapsed,
+                    if compact { m.progress.x } else { progress.x },
+                    time_top,
+                    time_size,
+                    400.0,
+                    chrome::text(time_alpha),
+                );
+                let remaining_w = chrome::measure_tabular_clock(window, remaining, time_size, 400.0);
+                let avail_w = if compact { m.progress.w } else { progress.w };
+                if avail_w >= elapsed_w + remaining_w + 12.0 {
+                    chrome::paint_tabular_clock(
                         window,
-                        elapsed,
-                        if compact { m.progress.x } else { progress.x },
+                        remaining,
+                        if compact {
+                            m.progress.right() - remaining_w
+                        } else {
+                            progress.x + progress.w - remaining_w
+                        },
                         time_top,
                         time_size,
                         400.0,
                         chrome::text(time_alpha),
                     );
-                    let (remaining_w, _) = chrome::measure(window, remaining, time_size, 400.0);
-                    let avail_w = if compact { m.progress.w } else { progress.w };
-                    if avail_w >= elapsed_w + remaining_w + 12.0 {
-                        chrome::paint_text(
-                            window,
-                            remaining,
-                            if compact { m.progress.right() - remaining_w } else { progress.x + progress.w - remaining_w },
-                            time_top,
-                            time_size,
-                            400.0,
-                            chrome::text(time_alpha),
-                        );
-                    }
-                });
+                }
             }
         }
         chrome::set_light_theme(false);
@@ -382,7 +350,7 @@ pub(super) fn paint_transport(
     chrome::set_light_theme(island_light);
     let is_idle = plan.duration_ms <= 0.0
         && plan.track_artist.trim().is_empty()
-        && (plan.track_title.trim().is_empty() || plan.track_title == "未在播放");
+        && chrome::is_idle_placeholder(&plan.track_title);
     let transport_dim = if is_idle { 0.42 } else { 1.0 };
 
     let play = plan.chrome.play;

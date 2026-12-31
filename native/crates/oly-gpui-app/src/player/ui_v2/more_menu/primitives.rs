@@ -505,10 +505,12 @@ pub(in crate::player) fn paint_dock_root_tile(
     } else {
         chrome::text((0.74 + 0.22 * fb.hover) * a)
     };
-    chrome::paint_text_box_centred(
+    chrome::paint_text_box_centred_offset(
         window,
         label,
-        Box4::new(r.x + content_dx, lbl_y + content_dy, r.w, 13.5),
+        Box4::new(r.x, lbl_y, r.w, 13.5),
+        content_dx,
+        content_dy,
         10.5,
         if active { 560.0 } else { 500.0 },
         lbl_col,
@@ -519,15 +521,12 @@ pub(in crate::player) fn paint_dock_root_tile(
         } else {
             chrome::text(0.46 * a)
         };
-        chrome::paint_text_box_centred(
+        chrome::paint_text_box_centred_offset(
             window,
             sub,
-            Box4::new(
-                r.x + 1.0 + content_dx,
-                r.y + 34.5 + content_dy,
-                (r.w - 2.0).max(16.0),
-                10.5,
-            ),
+            Box4::new(r.x + 1.0, r.y + 34.5, (r.w - 2.0).max(16.0), 10.5),
+            content_dx,
+            content_dy,
             8.8,
             480.0,
             sub_col,
@@ -556,10 +555,12 @@ pub(in crate::player) fn paint_dock_stepper_well(
     chrome::fill_round(window, well.x, well.y, well.w, well.h, well.h * 0.5, chrome::text(0.065 * a));
     for (r, fb, sym) in [(minus, minus_fb, "−"), (plus, plus_fb, "+")] {
         paint_liquid_bubble_shell(window, r, fb, false, false, light_panel, accent_hex, a);
-        chrome::paint_text_box_centred(
+        chrome::paint_text_box_centred_offset(
             window,
             sym,
-            Box4::new(r.x + fb.pull[0] * 0.35, r.y + fb.pull[1] * 0.35, r.w, r.h),
+            r,
+            fb.pull[0] * 0.35,
+            fb.pull[1] * 0.35,
             15.0,
             560.0,
             chrome::text(0.88 * a),
@@ -684,10 +685,12 @@ pub(in crate::player) fn paint_dock_pill_toggle(
     } else {
         chrome::text((0.68 + 0.24 * fb.hover) * a)
     };
-    chrome::paint_text_box_centred(
+    chrome::paint_text_box_centred_offset(
         window,
         label,
-        Box4::new(r.x + fb.pull[0] * 0.35, r.y + fb.pull[1] * 0.35, r.w, r.h),
+        r,
+        fb.pull[0] * 0.35,
+        fb.pull[1] * 0.35,
         11.5,
         if on { 560.0 } else { 490.0 },
         col,

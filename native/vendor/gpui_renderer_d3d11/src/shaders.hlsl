@@ -1001,15 +1001,15 @@ float4 shadow_fragment(ShadowFragmentInput input): SV_TARGET {
 
     // [OLY-PATCH: OLY-07]
     float out_alpha = input.color.a * alpha;
-    // TPDF dither on alpha breaks 8-bit banding for dark shadows on grey backdrops;
-    // smoothstep suppresses noise in fully transparent outer regions.
-    float dither_weight = smoothstep(0.0, 4.0 / 255.0, out_alpha);
+    // IGN-based TPDF dither on alpha breaks 8-bit banding even on dark backdrops
+    // (where bg_luma * 1/255 is sub-LSB); smoothstep keeps transparent edges clean.
+    float dither_weight = smoothstep(0.0, 6.0 / 255.0, out_alpha);
     if (dither_weight > 0.0) {
-        float2 seed = input.position.xy * 0.6180339887;
-        float r1 = frac(sin(dot(seed, float2(12.9898, 78.233))) * 43758.5453);
-        float r2 = frac(sin(dot(seed, float2(39.3460, 11.135))) * 24634.6345);
+        float2 p = input.position.xy;
+        float r1 = frac(52.9829189 * frac(dot(p, float2(0.06711056, 0.00583715))));
+        float r2 = frac(52.9829189 * frac(dot(p + float2(17.0, 31.0), float2(0.06711056, 0.00583715))));
         float tri = r1 + r2 - 1.0;
-        out_alpha = saturate(out_alpha + tri * (1.0 / 255.0) * dither_weight);
+        out_alpha = saturate(out_alpha + tri * (2.5 / 255.0) * dither_weight);
     }
     return float4(input.color.rgb, out_alpha);
 }

@@ -467,6 +467,15 @@ impl TranslationWorker {
         wake.notify_one();
     }
 
+    pub fn has_result(&self) -> bool {
+        self.shared
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .result
+            .is_some()
+    }
+
     pub fn take(&self) -> Option<TranslationResult> {
         let mut state = self.shared.0.lock().unwrap_or_else(|e| e.into_inner());
         let result = state.result.take()?;

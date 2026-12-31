@@ -214,43 +214,31 @@ pub(super) fn paint_cover_stage(
         &[
             BoxShadow::new(
                 px(0.0),
-                px(cover.w * 0.032),
-                Hsla::from(rgb(0x000000)).opacity(0.32 * sh_alpha),
+                px(cover.w * 0.022),
+                Hsla::from(rgb(0x000000)).opacity(0.26 * sh_alpha),
             )
-            .blur_radius(px(cover.w * 0.072)),
-            BoxShadow::new(
-                px(0.0),
-                px(cover.w * 0.014),
-                Hsla::from(rgb(0x000000)).opacity(0.24 * sh_alpha),
-            )
-            .blur_radius(px(cover.w * 0.028)),
+            .blur_radius(px(cover.w * 0.048)),
             BoxShadow::new(
                 px(0.0),
                 px(cover.w * 0.005),
                 Hsla::from(rgb(0x000000)).opacity(0.20 * sh_alpha),
             )
-            .blur_radius(px(cover.w * 0.009)),
+            .blur_radius(px(cover.w * 0.010)),
         ]
     } else {
-        // Three-tier physical sleeve elevation: wide ambient aura, directional
-        // key shadow, and crisp contact shadow for tangible 3D depth.
+        // Two-tier physical sleeve elevation: restrained directional key shadow
+        // and crisp contact shadow (avoids a wide dark halo ring on dark backdrops).
         &[
             BoxShadow::new(
                 px(0.0),
-                px(cover.w * 0.055),
-                Hsla::from(rgb(0x000000)).opacity(0.48 * sh_alpha),
+                px(cover.w * 0.028),
+                Hsla::from(rgb(0x000000)).opacity(0.30 * sh_alpha),
             )
-            .blur_radius(px(cover.w * 0.110)),
+            .blur_radius(px(cover.w * 0.056)),
             BoxShadow::new(
                 px(0.0),
-                px(cover.w * 0.026),
-                Hsla::from(rgb(0x000000)).opacity(0.38 * sh_alpha),
-            )
-            .blur_radius(px(cover.w * 0.042)),
-            BoxShadow::new(
-                px(0.0),
-                px(cover.w * 0.008),
-                Hsla::from(rgb(0x000000)).opacity(0.32 * sh_alpha),
+                px(cover.w * 0.006),
+                Hsla::from(rgb(0x000000)).opacity(0.24 * sh_alpha),
             )
             .blur_radius(px(cover.w * 0.012)),
         ]
@@ -816,7 +804,7 @@ pub(super) fn paint_cover_meta(
     }
     if plan.mode == Mode::Window {
         let ws = m.ui_scale;
-        let x = m.cover.x;
+        let x = m.wide_left;
         let width = m.column;
         let title_size = 26.0 * ws;
         let artist_size = 20.0 * ws;
@@ -825,7 +813,7 @@ pub(super) fn paint_cover_meta(
         let meta_a = cover_alpha;
         // Smooth continuous pose interpolation between left-aligned controls pose (0.0)
         // and centered silent/wallpaper pose (1.0):
-        // - Classic (`fusion_mix = 0`): glides horizontally to cover center axis, keeping default Y gap.
+        // - Classic (`fusion_mix = 0`): glides horizontally to column center axis, keeping default Y gap.
         // - Fusion (`fusion_mix = 1`): glides to fusion center axis and settles lower into the vacated playbar band.
         let center_meta_t = if plan.wallpaper_mode {
             1.0
@@ -834,8 +822,8 @@ pub(super) fn paint_cover_meta(
         } else {
             0.0
         };
-        let max_w = width + ((m.cover.w * 1.10).max(width) - width) * fusion_mix * center_meta_t;
-        let center_x = m.cover.x + m.cover.w * 0.5;
+        let max_w = width + (width * 0.10) * fusion_mix * center_meta_t;
+        let center_x = m.wide_left + width * 0.5;
         let fusion_lower_dy = (m.progress.y - title_y + 6.0 * ws).max(0.0);
         let dy = fusion_lower_dy * fusion_mix * center_meta_t;
         for (title, artist, w_a, dy_m, use_marquee) in [

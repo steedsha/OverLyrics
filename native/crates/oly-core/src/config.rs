@@ -762,6 +762,32 @@ fn migrate(doc: &mut Value, saved: &Value) {
             display.insert("fontPretendardMigrated".into(), Value::Bool(true));
         }
 
+        // Retired bundled CJK face (`檎风黑体 CHS`) migrates cleanly to native `微软雅黑`.
+        let is_retired_qyn = |v: Option<&Value>| {
+            v.and_then(Value::as_str).is_some_and(|s| {
+                matches!(
+                    s.trim(),
+                    "檎风黑体 CHS" | "檎風黑體 CHS" | "Qyn Flavor Grotesk CHS"
+                )
+            })
+        };
+        if is_retired_qyn(display.get("fontFamily")) {
+            display.insert("fontFamily".into(), "微软雅黑".into());
+        }
+        if is_retired_qyn(display.get("transFontFamily")) {
+            display.insert("transFontFamily".into(), "微软雅黑".into());
+        }
+        if let Some(profiles) = display.get_mut("typeProfiles").and_then(Value::as_object_mut) {
+            for profile in profiles.values_mut().filter_map(Value::as_object_mut) {
+                if is_retired_qyn(profile.get("fontFamily")) {
+                    profile.insert("fontFamily".into(), "微软雅黑".into());
+                }
+                if is_retired_qyn(profile.get("transFontFamily")) {
+                    profile.insert("transFontFamily".into(), "微软雅黑".into());
+                }
+            }
+        }
+
         // Edge feather: 16 was the rectangular-era default and is a hard cut at
         // today's font size. 0 stays 0 - that is a deliberate "off".
         if display.get("feather56Migrated") != Some(&Value::Bool(true)) {

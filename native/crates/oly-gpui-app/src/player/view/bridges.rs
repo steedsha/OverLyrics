@@ -200,6 +200,10 @@ impl PlayerView {
             if let Some(p) = self.glass.tab_lens.as_mut() {
                 trimmed |= p.maybe_release_idle_scratch(std::time::Duration::ZERO);
             }
+            self.shaper.clear_and_shrink();
+            if let Some(live) = self.live.as_ref() {
+                live.trim_idle_caches();
+            }
             if trimmed && let Some(scene) = self.scene.as_ref() {
                 scene.flush_and_trim();
             }

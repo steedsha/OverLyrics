@@ -644,7 +644,6 @@ pub(super) fn compute_compact_meta_pose(
 
 pub(super) struct Plan {
     pub(super) settings_only: bool,
-    pub(super) immersion: bool,
     pub(super) immersion_alpha: f32,
     pub(super) cover_presence: f32,
     pub(super) fusion_mix: f32,
@@ -654,6 +653,7 @@ pub(super) struct Plan {
     pub(super) prev_track_artist: String,
     pub(super) meta_fade: f32,
     pub(super) display_progress_frac: f32,
+    pub(super) curr_clock: (SharedString, SharedString),
     pub(super) metrics: Metrics,
     pub(super) chrome: Chrome,
     pub(super) bg: Option<CustomSurfaceHandle>,
@@ -670,7 +670,6 @@ pub(super) struct Plan {
     pub(super) interlude: Option<PlanInterlude>,
     pub(super) bottom: Option<PlanBottom>,
     pub(super) panels: Vec<PlanPanel>,
-    pub(super) position_ms: f64,
     pub(super) duration_ms: f64,
     pub(super) play_morph: f32,
     pub(super) translation: bool,
@@ -709,7 +708,7 @@ pub(super) struct Plan {
     pub(super) compact_search: Option<crate::player::ui_v2::more_menu::CompactSearchLayout>,
     pub(super) more_dock_expand: f32,
     pub(super) more_dock_media_active: bool,
-    pub(super) volume_label: String,
+    pub(super) volume_label: &'static str,
     pub(super) volume_available: bool,
     pub(super) mode: Mode,
     pub(super) fullscreen: bool,

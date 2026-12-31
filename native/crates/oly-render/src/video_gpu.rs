@@ -434,6 +434,15 @@ impl VideoRenderer {
     pub fn size(&self) -> (u32, u32) {
         (self.width, self.height)
     }
+
+    /// Drops cached NV12 plane SRVs so a suspended decoder's NV12 textures are
+    /// released from VRAM immediately while `output` keeps the frozen frame.
+    pub fn clear_nv12_srv_cache(&self) {
+        self.nv12_srv_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+    }
 }
 
 /// Reads a BGRA8 texture back to tightly packed rows (staging copy + Map).

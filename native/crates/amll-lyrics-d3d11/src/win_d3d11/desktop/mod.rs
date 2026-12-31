@@ -13,7 +13,7 @@ use windows::Win32::Graphics::DirectWrite::{IDWriteTextFormat, IDWriteTextLayout
 use windows_numerics::Matrix3x2;
 
 use super::atlas::{AtlasKey, RasterJob};
-use super::fonts::{apply_script_typography, has_color_emoji};
+use super::fonts::{apply_script_typography, apply_script_typography_ex, has_color_emoji};
 use super::layout_cache::{
     CachedCharEntry, CachedWordGeom, CachedWordMasks, WordSpanInput, extract_word_geoms, fnv1a_str,
     hit_test_range, shared_word_center, word_rect_vertical_bounds,
@@ -382,9 +382,7 @@ impl LyricSurfaceRenderer {
                     .CreateTextLayout(&wide, &fmt, 4096.0, 2048.0)
             }
             .context("CreateTextLayout(desktop text)")?;
-            if apply_script_typo {
-                apply_script_typography(&layout, text, font_size, style);
-            }
+            apply_script_typography_ex(&layout, text, font_size, style, family, apply_script_typo);
             let mut m = Default::default();
             unsafe { layout.GetMetrics(&mut m)? };
             let width = m.widthIncludingTrailingWhitespace.max(m.width).max(1.0);
@@ -753,7 +751,7 @@ impl LyricSurfaceRenderer {
                 feather_px,
                 0.0,
                 false,
-                true,
+                super::renderer::QuadMaskMode::LinearMask,
             )?;
             unsafe { self.run_bloom_kawase()? };
         } else {
@@ -839,7 +837,7 @@ impl LyricSurfaceRenderer {
             feather_px,
             0.0,
             false,
-            false,
+            super::renderer::QuadMaskMode::Color,
         )?;
 
         // 5. Composite `sharp_premul` OVER `bloom` into straight-alpha `present`.

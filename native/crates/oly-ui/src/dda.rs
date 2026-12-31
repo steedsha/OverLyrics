@@ -148,6 +148,8 @@ pub struct DdaIdlePacer {
 impl DdaIdlePacer {
     /// ~30 fps cap for tracking moving background video/animation when UI itself is idle.
     pub const VIDEO_POLL: Duration = Duration::from_millis(33);
+    /// ~8 fps cap when the window is unfocused, unhovered, and not playing over a moving desktop.
+    pub const UNFOCUSED_VIDEO_POLL: Duration = Duration::from_millis(125);
     /// Warm idle probe interval right after the desktop goes still.
     pub const IDLE_WARM_POLL: Duration = Duration::from_millis(100);
     /// Deep idle probe interval (4 Hz) once the desktop has stayed still for ~1 second.
@@ -164,13 +166,34 @@ impl DdaIdlePacer {
         frame_changed: bool,
         origin_changed: bool,
     ) -> DdaCadence {
+        self.next_with_focus(
+            animating,
+            awaiting_first_frame,
+            frame_changed,
+            origin_changed,
+            true,
+        )
+    }
+
+    pub fn next_with_focus(
+        &mut self,
+        animating: bool,
+        awaiting_first_frame: bool,
+        frame_changed: bool,
+        origin_changed: bool,
+        interactive: bool,
+    ) -> DdaCadence {
         if animating || awaiting_first_frame || origin_changed {
             self.still_polls = 0;
             return DdaCadence::Immediate;
         }
         if frame_changed {
             self.still_polls = 0;
-            return DdaCadence::PollAfter(Self::VIDEO_POLL);
+            return DdaCadence::PollAfter(if interactive {
+                Self::VIDEO_POLL
+            } else {
+                Self::UNFOCUSED_VIDEO_POLL
+            });
         }
         self.still_polls = self.still_polls.saturating_add(1);
         if self.still_polls <= 8 {
@@ -685,10 +708,15 @@ mod tests {
             DdaCadence::PollAfter(DdaIdlePacer::IDLE_DEEP_POLL)
         );
 
-        // Any new background frame resets backoff to 30 fps; window drag returns to full rate.
+        // Any new background frame resets backoff to 30 fps when interactive (or 8 fps unfocused);
+        // window drag returns to full rate.
         assert_eq!(
             pacer.next(false, false, true, false),
             DdaCadence::PollAfter(DdaIdlePacer::VIDEO_POLL)
+        );
+        assert_eq!(
+            pacer.next_with_focus(false, false, true, false, false),
+            DdaCadence::PollAfter(DdaIdlePacer::UNFOCUSED_VIDEO_POLL)
         );
         assert_eq!(pacer.next(false, false, true, true), DdaCadence::Immediate);
     }

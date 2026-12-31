@@ -766,15 +766,15 @@ impl PlayerView {
                                         50.0,
                                         26.0,
                                     )),
-                                    Control::PollOption(_) => Some(row),
-                                    Control::PollSubmit => Some(Box4::new(
+                                    Control::PollOption(_, _) => Some(row),
+                                    Control::PollSubmit(_) => Some(Box4::new(
                                         row.right() - 8.0 - 76.0,
                                         row.y + (row.h - 28.0) * 0.5,
                                         76.0,
                                         28.0,
                                     )),
                                     Control::Info(_)
-                                    | Control::PollQuestion
+                                    | Control::PollQuestion(_)
                                     | Control::Slider { .. }
                                     | Control::PlayerOffset(_) => None,
                                 };

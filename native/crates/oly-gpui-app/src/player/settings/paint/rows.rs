@@ -70,6 +70,7 @@ pub(super) fn paint_page_rows(
             section_starts.push(idx);
         }
     }
+    let mut painted_poll_header = false;
     for (g_idx, &start) in section_starts.iter().enumerate() {
         let end = section_starts.get(g_idx + 1).copied().unwrap_or(rows.len());
         let (_, first_item, first) = &rows[start];
@@ -83,6 +84,13 @@ pub(super) fn paint_page_rows(
             Some("播放器同步")
         } else if matches!(first_item.key, "lyrics.artistAliases" | "lyrics.addArtistAlias") {
             Some("歌手名映射")
+        } else if first_item.key == "poll.question" {
+            if !painted_poll_header {
+                painted_poll_header = true;
+                Some("社区投票")
+            } else {
+                None
+            }
         } else {
             Settings::section_label(first_item.key)
         };
@@ -726,10 +734,19 @@ pub(super) fn paint_page_rows(
                     );
                 }
             }
-            Control::PollQuestion => {
-                if let Some(poll) = p.active_poll.as_ref() {
+            Control::PollQuestion(p_idx) => {
+                if let Some(poll) = p.active_polls.get(p_idx) {
+                    let display_title: std::borrow::Cow<'_, str> = if poll.multiple {
+                        if let Some(max) = poll.max_select {
+                            std::borrow::Cow::Owned(format!("{}（多选，最多 {} 项）", poll.title, max))
+                        } else {
+                            std::borrow::Cow::Owned(format!("{}（多选）", poll.title))
+                        }
+                    } else {
+                        std::borrow::Cow::Borrowed(&poll.title)
+                    };
                     let text_w = (row.w - 16.0).max(40.0);
-                    let mut lines = super::wrap_modal_lines(window, &poll.title, text_w, 12.5, 560.0);
+                    let mut lines = super::wrap_modal_lines(window, &display_title, text_w, 12.5, 560.0);
                     if lines.len() > 2 {
                         lines.truncate(2);
                     }
@@ -750,13 +767,19 @@ pub(super) fn paint_page_rows(
                     }
                 }
             }
-            Control::PollOption(idx) => {
-                if let Some(opt) = p.active_poll.as_ref().and_then(|poll| poll.options.get(idx)) {
-                    let voted_id = p.poll_voted_option.as_deref();
-                    let is_voted = voted_id.is_some();
-                    let selected = voted_id
-                        .map(|v| v == opt.id.as_str())
-                        .unwrap_or_else(|| p.poll_selected_option.as_deref() == Some(opt.id.as_str()));
+            Control::PollOption(p_idx, idx) => {
+                if let Some(poll) = p.active_polls.get(p_idx)
+                    && let Some(opt) = poll.options.get(idx)
+                {
+                    let voted_ids = p.poll_voted.get(&poll.id);
+                    let is_voted = voted_ids.is_some();
+                    let selected = voted_ids
+                        .map(|vs| vs.iter().any(|v| v == &opt.id))
+                        .unwrap_or_else(|| {
+                            p.poll_selections
+                                .get(&poll.id)
+                                .is_some_and(|vs| vs.iter().any(|v| v == &opt.id))
+                        });
                     let fb = choice_feedback(*i as u8);
                     let r = 8.0;
                     let cx_d = row.x + 18.0;
@@ -773,16 +796,27 @@ pub(super) fn paint_page_rows(
                     } else {
                         color(ring_alpha)
                     };
-                    chrome::stroke_round(window, cx_d - r, cy_d - r, r * 2.0, r * 2.0, r, 1.5, ring_color);
+                    let outer_radius = if poll.multiple { 4.5 } else { r };
+                    chrome::stroke_round(
+                        window,
+                        cx_d - r,
+                        cy_d - r,
+                        r * 2.0,
+                        r * 2.0,
+                        outer_radius,
+                        1.5,
+                        ring_color,
+                    );
                     if selected {
-                        let ir = 4.2;
+                        let ir = if poll.multiple { 4.5 } else { 4.2 };
+                        let inner_radius = if poll.multiple { 2.2 } else { ir };
                         chrome::fill_round(
                             window,
                             cx_d - ir,
                             cy_d - ir,
                             ir * 2.0,
                             ir * 2.0,
-                            ir,
+                            inner_radius,
                             gpui::Hsla::from(gpui::rgb(p.accent_hex)).opacity(0.98 * opacity),
                         );
                     }
@@ -807,52 +841,61 @@ pub(super) fn paint_page_rows(
                     );
                 }
             }
-            Control::PollSubmit => {
-                let fb = choice_feedback(*i as u8);
-                let is_voted = p.poll_voted_option.is_some();
-                let btn_text = if is_voted {
-                    "已投票"
-                } else if p.poll_submitting {
-                    "提交中…"
-                } else {
-                    "提交"
-                };
-                let hint = if is_voted {
-                    "每个问题仅可投票一次，感谢参与"
-                } else if p.poll_selected_option.is_some() {
-                    "提交后不可修改"
-                } else {
-                    "请选择一个选项后提交"
-                };
-                let btn_w = 76.0;
-                let btn = Box4::new(row.right() - 8.0 - btn_w, row.y + (row.h - 28.0) * 0.5, btn_w, 28.0);
-                let hint_w = (btn.x - row.x - 16.0).max(40.0);
-                chrome::paint_text_fitted_vcentred(
-                    window,
-                    hint,
-                    row.x + 8.0,
-                    row.centre().1,
-                    hint_w,
-                    11.5,
-                    480.0,
-                    color(0.55),
-                );
-                let primary = !is_voted && !p.poll_submitting && p.poll_selected_option.is_some();
-                let btn_opacity = if is_voted || p.poll_submitting || p.poll_selected_option.is_none() {
-                    opacity * 0.72
-                } else {
-                    opacity
-                };
-                chrome::paint_glass_button(
-                    window,
-                    btn,
-                    btn_text,
-                    p.accent_hex,
-                    primary,
-                    false,
-                    fb,
-                    btn_opacity,
-                );
+            Control::PollSubmit(p_idx) => {
+                if let Some(poll) = p.active_polls.get(p_idx) {
+                    let fb = choice_feedback(*i as u8);
+                    let is_voted = p.poll_voted.contains_key(&poll.id);
+                    let is_submitting = p.poll_submitting_id.as_deref() == Some(poll.id.as_str());
+                    let has_sel = p
+                        .poll_selections
+                        .get(&poll.id)
+                        .is_some_and(|vs| !vs.is_empty());
+                    let btn_text = if is_voted {
+                        "已投票"
+                    } else if is_submitting {
+                        "提交中…"
+                    } else {
+                        "提交"
+                    };
+                    let hint = if is_voted {
+                        "每个问题仅可投票一次，感谢参与"
+                    } else if has_sel {
+                        "提交后不可修改"
+                    } else if poll.multiple {
+                        "可单选或多选后提交"
+                    } else {
+                        "请选择一个选项后提交"
+                    };
+                    let btn_w = 76.0;
+                    let btn = Box4::new(row.right() - 8.0 - btn_w, row.y + (row.h - 28.0) * 0.5, btn_w, 28.0);
+                    let hint_w = (btn.x - row.x - 16.0).max(40.0);
+                    chrome::paint_text_fitted_vcentred(
+                        window,
+                        hint,
+                        row.x + 8.0,
+                        row.centre().1,
+                        hint_w,
+                        11.5,
+                        480.0,
+                        color(0.55),
+                    );
+                    let primary = !is_voted && !is_submitting && has_sel;
+                    let btn_opacity = if is_voted || is_submitting || !has_sel {
+                        opacity * 0.72
+                    } else {
+                        opacity
+                    };
+                    chrome::paint_glass_button(
+                        window,
+                        btn,
+                        btn_text,
+                        p.accent_hex,
+                        primary,
+                        false,
+                        fb,
+                        btn_opacity,
+                    );
+                }
             }
         }
     }

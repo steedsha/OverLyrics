@@ -149,6 +149,7 @@ impl PlayerView {
                         desktop_open: self.children.desktop_child.is_some(),
                         desktop_locked: cfg.locked,
                         wallpaper_open: self.wp.active,
+                        wallpaper_bar_hidden: self.wp.bar_hidden,
                     });
                 }
                 crate::player::tray::TrayAction::ToggleWallpaper => {
@@ -159,6 +160,12 @@ impl PlayerView {
                         if let Some(h) = self.main_hwnd {
                             crate::player::tray::focus_main_hwnd(h);
                         }
+                    }
+                }
+                crate::player::tray::TrayAction::ShowWallpaperBar => {
+                    if self.wp.active && self.wp.bar_hidden {
+                        self.spawn_wallpaper_control_bar(None, cx);
+                        cx.notify();
                     }
                 }
                 crate::player::tray::TrayAction::OpenSettings => {
@@ -186,9 +193,15 @@ impl PlayerView {
             desktop_open,
             desktop_locked: dcfg.locked,
             wallpaper_open: self.wp.active,
+            wallpaper_bar_hidden: self.wp.bar_hidden,
         });
         let dda = self.display.desktop_refraction;
-        let (pw, ph) = crate::player::tray::TrayMenuPopover::window_size_for(desktop_open, dda);
+        let show_bar_row = self.wp.active && self.wp.bar_hidden;
+        let (pw, ph) = crate::player::tray::TrayMenuPopover::window_size_for(
+            desktop_open,
+            show_bar_row,
+            dda,
+        );
         let tray_sf = oly_ui::win32_window::monitor_scale_at_point(screen_x, screen_y)
             .unwrap_or(scale_factor);
         let lx = screen_x as f32 / tray_sf.max(0.5);

@@ -70,6 +70,10 @@ impl SharedCloseDialogBridge {
         *self.result.lock().unwrap_or_else(|e| e.into_inner()) = Some(res);
     }
 
+    pub fn has_result(&self) -> bool {
+        self.result.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
+
     pub fn take_result(&self) -> Option<CloseDialogResult> {
         self.result.lock().unwrap_or_else(|e| e.into_inner()).take()
     }

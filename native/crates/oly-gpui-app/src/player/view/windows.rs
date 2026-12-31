@@ -476,7 +476,7 @@ impl PlayerView {
                         v.settings.has_local_lyrics = has_local_lyrics;
                         v.settings.set_kind(kind);
                         v.settings.open = true;
-                        v.settings.page = page;
+                        v.settings.set_page_immediate(page);
                         v.settings.title = sheet_title;
                         v.settings.set_scroll_immediate(0.0);
                         v.settings.close_choice();
@@ -528,7 +528,7 @@ impl PlayerView {
                 view.settings.has_local_lyrics = has_local_lyrics;
                 view.settings.set_kind(kind);
                 view.settings.open = true;
-                view.settings.page = page;
+                view.settings.set_page_immediate(page);
                 view.settings.title = sheet_title;
                 view.settings_host = Some(SettingsHost {
                     parent,
@@ -551,6 +551,7 @@ impl PlayerView {
                     if let Some(h) = oly_ui::win32_window::hwnd_from_window(w) {
                         oly_ui::win32_window::configure_blurred_popover_zorder(h, always_on_top);
                     }
+                    w.activate_window();
                     cx.notify();
                 });
                 self.children.settings_child = Some(child.into());

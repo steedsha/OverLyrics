@@ -260,32 +260,9 @@ pub fn chevron(window: &mut Window, x: f32, y: f32, color: Hsla) {
 /// Keep provider titles inside their row, including mixed CJK/Latin labels.
 #[allow(clippy::too_many_arguments)]
 pub fn paint_text_fitted(window: &mut Window, text: &str, x: f32, y: f32, width: f32, size: f32, weight: f32, color: Hsla) {
-    if measure(window, text, size, weight).0 <= width {
-        paint_text(window, text, x, y, size, weight, color);
+    if text.is_empty() || width <= 1.0 {
         return;
     }
-    let char_ends: Vec<usize> = text
-        .char_indices()
-        .map(|(i, c)| i + c.len_utf8())
-        .collect();
-    let mut lo = 0usize;
-    let mut hi = char_ends.len();
-    let mut probe = String::with_capacity(text.len() + 4);
-    while lo < hi {
-        let mid = (lo + hi).div_ceil(2);
-        probe.clear();
-        probe.push_str(&text[..char_ends[mid - 1]]);
-        probe.push('…');
-        if measure(window, &probe, size, weight).0 <= width {
-            lo = mid;
-        } else {
-            hi = mid - 1;
-        }
-    }
-    probe.clear();
-    if lo > 0 {
-        probe.push_str(&text[..char_ends[lo - 1]]);
-    }
-    probe.push('…');
-    paint_text(window, &probe, x, y, size, weight, color);
+    let fitted = fit_text_cached(window, text, width, size, weight);
+    paint_text(window, fitted.as_ref(), x, y, size, weight, color);
 }

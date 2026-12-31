@@ -667,7 +667,7 @@ impl PlayerScene {
             let a = (1.0 - (-ext_dt_ms / 120.0).exp()).clamp(0.015, 0.42) as f32;
             -a
         } else if is_motion && playing {
-            (1.0 - (-ext_dt_ms / 75.0).exp()).clamp(0.02, 0.55) as f32
+            (1.0 - (-ext_dt_ms / 120.0).exp()).clamp(0.02, 0.48) as f32
         } else {
             1.0
         };

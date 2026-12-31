@@ -91,3 +91,142 @@ pub fn cover_blank_ex(
         note,
     );
 }
+
+pub(crate) const IDLE_PLACEHOLDER_DEFAULT: &str = "未在播放";
+
+/// Returns a seasonal greeting for major Chinese solar & lunar holidays (2025–2035),
+/// or `None` on regular days.
+pub(crate) fn holiday_greeting_for(year: u16, month: u16, day: u16) -> Option<&'static str> {
+    // 2025–2035 lunar festival Gregorian dates: (year, eve, spring, lantern, dragon_boat, mid_autumn).
+    const LUNAR_DATES: &[(u16, (u16, u16), (u16, u16), (u16, u16), (u16, u16), (u16, u16))] = &[
+        (2025, (1, 28), (1, 29), (2, 12), (5, 31), (10, 6)),
+        (2026, (2, 16), (2, 17), (3, 3), (6, 19), (9, 25)),
+        (2027, (2, 5), (2, 6), (2, 20), (6, 9), (9, 15)),
+        (2028, (1, 25), (1, 26), (2, 9), (5, 28), (10, 3)),
+        (2029, (2, 12), (2, 13), (2, 27), (6, 16), (9, 22)),
+        (2030, (2, 2), (2, 3), (2, 17), (6, 5), (9, 12)),
+        (2031, (1, 22), (1, 23), (2, 6), (6, 24), (10, 1)),
+        (2032, (2, 10), (2, 11), (2, 25), (6, 12), (9, 19)),
+        (2033, (1, 30), (1, 31), (2, 14), (6, 1), (9, 8)),
+        (2034, (2, 18), (2, 19), (3, 5), (6, 20), (9, 27)),
+        (2035, (2, 7), (2, 8), (2, 22), (6, 10), (9, 16)),
+    ];
+    let md = (month, day);
+    let lunar = LUNAR_DATES.iter().find(|entry| entry.0 == year).and_then(
+        |&(_, eve, spring, lantern, dragon_boat, mid_autumn)| {
+            if md == eve {
+                Some("除夕快乐")
+            } else if md == spring {
+                Some("新春快乐")
+            } else if md == lantern {
+                Some("元宵快乐")
+            } else if md == dragon_boat {
+                Some("端午安康")
+            } else if md == mid_autumn {
+                Some("中秋快乐")
+            } else {
+                None
+            }
+        },
+    );
+    let solar = match md {
+        (1, 1) => Some("新年快乐"),
+        (5, 1) => Some("劳动节快乐"),
+        (10, 1) => Some("国庆快乐"),
+        (12, 25) => Some("圣诞快乐"),
+        _ => None,
+    };
+    match (lunar, solar) {
+        (Some("中秋快乐"), Some("国庆快乐")) => Some("中秋国庆快乐"),
+        (Some(l), _) => Some(l),
+        (None, Some(s)) => Some(s),
+        (None, None) => None,
+    }
+}
+
+/// Returns the local calendar `(year, month, day)`.
+#[cfg(target_os = "windows")]
+fn local_ymd() -> Option<(u16, u16, u16)> {
+    #[repr(C)]
+    struct SystemTime {
+        year: u16,
+        month: u16,
+        day_of_week: u16,
+        day: u16,
+        hour: u16,
+        minute: u16,
+        second: u16,
+        milliseconds: u16,
+    }
+    unsafe extern "system" {
+        fn GetLocalTime(lp_system_time: *mut SystemTime);
+    }
+    let mut st = SystemTime {
+        year: 0,
+        month: 0,
+        day_of_week: 0,
+        day: 0,
+        hour: 0,
+        minute: 0,
+        second: 0,
+        milliseconds: 0,
+    };
+    unsafe { GetLocalTime(&mut st) };
+    Some((st.year, st.month, st.day))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn local_ymd() -> Option<(u16, u16, u16)> {
+    None
+}
+
+/// Idle title/notice shown when no track is playing (holiday greeting on festival days).
+pub(crate) fn idle_placeholder_text() -> &'static str {
+    local_ymd()
+        .and_then(|(y, m, d)| holiday_greeting_for(y, m, d))
+        .unwrap_or(IDLE_PLACEHOLDER_DEFAULT)
+}
+
+/// True when `title` is empty, `"未在播放"`, or any built-in holiday idle placeholder.
+pub(crate) fn is_idle_placeholder(title: &str) -> bool {
+    matches!(
+        title.trim(),
+        "" | "未在播放"
+            | "新年快乐"
+            | "劳动节快乐"
+            | "国庆快乐"
+            | "圣诞快乐"
+            | "除夕快乐"
+            | "新春快乐"
+            | "元宵快乐"
+            | "端午安康"
+            | "中秋快乐"
+            | "中秋国庆快乐"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{holiday_greeting_for, is_idle_placeholder};
+
+    #[test]
+    fn holiday_greetings_cover_solar_lunar_and_overlap() {
+        assert_eq!(holiday_greeting_for(2027, 1, 1), Some("新年快乐"));
+        assert_eq!(holiday_greeting_for(2026, 5, 1), Some("劳动节快乐"));
+        assert_eq!(holiday_greeting_for(2026, 10, 1), Some("国庆快乐"));
+        assert_eq!(holiday_greeting_for(2026, 12, 25), Some("圣诞快乐"));
+        assert_eq!(holiday_greeting_for(2026, 2, 16), Some("除夕快乐"));
+        assert_eq!(holiday_greeting_for(2026, 2, 17), Some("新春快乐"));
+        assert_eq!(holiday_greeting_for(2026, 3, 3), Some("元宵快乐"));
+        assert_eq!(holiday_greeting_for(2026, 6, 19), Some("端午安康"));
+        assert_eq!(holiday_greeting_for(2026, 9, 25), Some("中秋快乐"));
+        assert_eq!(holiday_greeting_for(2031, 10, 1), Some("中秋国庆快乐"));
+        // Excluded optional holidays & regular days stay None.
+        assert_eq!(holiday_greeting_for(2026, 2, 14), None);
+        assert_eq!(holiday_greeting_for(2026, 12, 31), None);
+        assert_eq!(holiday_greeting_for(2026, 8, 19), None);
+        assert!(is_idle_placeholder("未在播放"));
+        assert!(is_idle_placeholder("新年快乐"));
+        assert!(!is_idle_placeholder("晴天"));
+    }
+}

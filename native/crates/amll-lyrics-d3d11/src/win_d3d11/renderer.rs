@@ -51,6 +51,13 @@ const STRIP_MIN_PAD_Y: f32 = 8.0;
 /// Padding (DIPs) around unclipped single-character held-syllable wave cells.
 const CHAR_CELL_PAD: f32 = 8.0;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum QuadMaskMode {
+    Color = 0,
+    LinearMask = 1,
+    GammaMask = 2,
+}
+
 /// Shared-device D3D11 + DirectWrite lyric surface renderer.
 pub struct LyricSurfaceRenderer {
     pub(super) device: ID3D11Device,
@@ -292,15 +299,19 @@ impl LyricSurfaceRenderer {
         self.applied_crispness = None;
     }
 
-    /// Releases DoF blur & bloom scratch pyramids while keeping `present` intact
-    /// on screen for zero-flicker sustained pause reclamation.
+    /// Releases DoF blur, bloom, ambient shadow, and `sharp_premul` scratch targets
+    /// while keeping `present` intact on screen for zero-flicker sustained pause reclamation.
     pub fn release_idle_scratch(&mut self) -> bool {
         let released = self.targets.as_ref().is_some_and(|t| {
-            t.blur.is_some() || t.bloom.is_some() || t.ambient_shadow.is_some()
+            t.sharp_premul.is_some()
+                || t.blur.is_some()
+                || t.bloom.is_some()
+                || t.ambient_shadow.is_some()
         });
         if released {
             unsafe { self.unbind_shader_io() };
             if let Some(targets) = self.targets.as_mut() {
+                targets.release_sharp_premul();
                 targets.release_blur();
                 targets.release_bloom();
                 targets.release_ambient_shadow();
@@ -695,7 +706,7 @@ impl LyricSurfaceRenderer {
                 0.0,
                 0.0,
                 false,
-                true,
+                QuadMaskMode::GammaMask,
             )?;
             unsafe { self.run_defocus_kawase()? };
             self.defocus_redraws += 1;
@@ -741,7 +752,7 @@ impl LyricSurfaceRenderer {
                 0.0,
                 0.0,
                 false,
-                true,
+                QuadMaskMode::LinearMask,
             )?;
             unsafe { self.run_bloom_kawase()? };
         }
@@ -802,7 +813,7 @@ impl LyricSurfaceRenderer {
                 0.0,
                 0.0,
                 false,
-                true,
+                QuadMaskMode::LinearMask,
             )?;
             unsafe { self.run_ambient_shadow_kawase()? };
         }
@@ -855,7 +866,7 @@ impl LyricSurfaceRenderer {
                 style.edge_feather_px.max(0.0),
                 style.bottom_fade_inset_px.max(0.0) + bucket_bot_pad,
                 false,
-                false,
+                QuadMaskMode::Color,
             )?;
             unsafe {
                 self.run_composite_base_ex(style, clear_rgba, has_defocus, has_bloom, true)?;
@@ -895,7 +906,7 @@ impl LyricSurfaceRenderer {
                 style.edge_feather_px.max(0.0),
                 style.bottom_fade_inset_px.max(0.0) + bucket_bot_pad,
                 straight,
-                false,
+                QuadMaskMode::Color,
             )?;
         }
         unsafe { self.unbind_shader_io() };
@@ -974,7 +985,7 @@ impl LyricSurfaceRenderer {
                         dip_h: (cached.main_height + pad_y * 2.0).max(1.0),
                         is_color: cached.main_is_color,
                         use_outline: false,
-                        native_1x: cached.font_size <= 28.0,
+                        native_1x: cached.font_size <= 16.0,
                     });
                 }
                 if let Some(tlayout) = &cached.trans_layout {
@@ -991,7 +1002,7 @@ impl LyricSurfaceRenderer {
                             dip_h: (cached.trans_height + STRIP_MIN_PAD_Y * 2.0).max(1.0),
                             is_color: cached.trans_is_color,
                             use_outline: false,
-                            native_1x: style.trans_font_size <= 28.0,
+                            native_1x: style.trans_font_size <= 18.0,
                         });
                     }
                 }
@@ -1083,7 +1094,7 @@ impl LyricSurfaceRenderer {
         Ok((credits_hash, any_recycled))
     }
 
-    #[allow(clippy::too_many_arguments)]
+        #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_tagged_quads(
         &mut self,
         rtv: &ID3D11RenderTargetView,
@@ -1094,7 +1105,7 @@ impl LyricSurfaceRenderer {
         edge_feather_px: f32,
         bottom_fade_inset_px: f32,
         output_straight: bool,
-        mask_only: bool,
+        mask_mode: QuadMaskMode,
     ) -> Result<()> {
         if self.quad_scratch.is_empty() {
             return Ok(());
@@ -1107,7 +1118,8 @@ impl LyricSurfaceRenderer {
             .upload_instances(&self.device, &self.context, &self.upload_scratch)?
             .clone();
 
-        let blend: &ID3D11BlendState = if mask_only || !output_straight {
+        let is_mask = mask_mode != QuadMaskMode::Color;
+        let blend: &ID3D11BlendState = if is_mask || !output_straight {
             &self.pipeline.blend_premul
         } else {
             &self.pipeline.blend_straight
@@ -1170,7 +1182,7 @@ impl LyricSurfaceRenderer {
                 inv_viewport: [1.0 / vw.max(1.0), 1.0 / vh.max(1.0)],
                 edge_feather_px,
                 output_straight: u32::from(output_straight),
-                mask_only: u32::from(mask_only),
+                mask_only: mask_mode as u32,
                 base_instance: i as u32,
                 bottom_fade_inset_px,
                 enhanced_contrast,
@@ -1196,11 +1208,11 @@ impl LyricSurfaceRenderer {
         let pipe = &self.pipeline;
         unsafe {
             self.setup_fullscreen_state();
-            self.run_kawase_pass(&pipe.shaders.ps_kawase_down, &blur.defocus, &blur.blur_half_a, 0.5)?;
-            self.run_kawase_pass(&pipe.shaders.ps_kawase_down, &blur.blur_half_a, &blur.blur_quarter_mid, 0.6)?;
-            self.run_kawase_pass(&pipe.shaders.ps_kawase_down, &blur.blur_quarter_mid, &blur.blur_eighth, 0.65)?;
-            self.run_kawase_pass(&pipe.shaders.ps_kawase_up, &blur.blur_eighth, &blur.blur_quarter, 0.65)?;
-            self.run_kawase_pass(&pipe.shaders.ps_kawase_up, &blur.blur_quarter, &blur.blur_half_b, 0.65)?;
+            self.run_kawase_pass(&pipe.shaders.ps_kawase_down, &blur.defocus, &blur.blur_half_a, 0.48)?;
+            self.run_kawase_pass(&pipe.shaders.ps_kawase_down, &blur.blur_half_a, &blur.blur_quarter_mid, 0.52)?;
+            self.run_kawase_pass(&pipe.shaders.ps_kawase_down, &blur.blur_quarter_mid, &blur.blur_eighth, 0.45)?;
+            self.run_kawase_pass(&pipe.shaders.ps_kawase_up, &blur.blur_eighth, &blur.blur_quarter, 0.48)?;
+            self.run_kawase_pass(&pipe.shaders.ps_kawase_up, &blur.blur_quarter, &blur.blur_half_b, 0.48)?;
         }
         Ok(())
     }

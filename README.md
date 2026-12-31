@@ -8,7 +8,7 @@
   <p>
     <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D4?style=flat-square" alt="Windows" />
     <img src="https://img.shields.io/badge/Stack-Rust%20%2B%20GPUI%20%2B%20D3D11-orange?style=flat-square" alt="Rust + GPUI + D3D11" />
-    <img src="https://img.shields.io/badge/Version-v1.2.9-brightgreen?style=flat-square" alt="v1.2.9" />
+    <img src="https://img.shields.io/badge/Version-v1.3.0-brightgreen?style=flat-square" alt="v1.3.0" />
     <img src="https://img.shields.io/badge/License-AGPL--3.0-blue?style=flat-square" alt="AGPL-3.0" />
   </p>
 </div>
@@ -18,26 +18,36 @@
 ## 界面预览
 
 <p align="center">
-  <img src="docs/images/preview-1.png" width="49%" alt="OverLyrics 融合延伸背景（黑白封面）" />
-  <img src="docs/images/preview-2.png" width="49%" alt="OverLyrics 融合延伸背景（蓝色封面）" />
+  <img src="docs/images/preview-1.png" width="49%" alt="OverLyrics 融合延伸背景（蓝调封面与完整控制栏）" />
+  <img src="docs/images/preview-2.png" width="49%" alt="OverLyrics 融合延伸背景（黑白人像与极简沉浸态）" />
 </p>
 <p align="center">
-  <img src="docs/images/preview-3.png" width="49%" alt="OverLyrics 经典沉浸背景与 2+3+2 控制栏" />
-  <img src="docs/images/preview-4.png" width="49%" alt="OverLyrics 经典沉浸背景与间奏效果" />
+  <img src="docs/images/preview-3.png" width="49%" alt="OverLyrics 经典沉浸背景（冷青灰封面与逐字歌词）" />
+  <img src="docs/images/preview-4.png" width="49%" alt="OverLyrics 经典沉浸背景（深红封面与间奏效果）" />
 </p>
 
 <p align="center">
   ▶ 效果演示：<a href="https://www.bilibili.com/video/BV1P6UAzWEzJ/" target="_blank" rel="noopener noreferrer"><strong>Blinding Lights - OverLyrics歌词效果演示（哔哩哔哩）</strong></a>
 </p>
 
-## 最新更新（v1.2.9）
+> [!NOTE]
+> **致歉说明（v1.3.0）**
+>
+> v1.3.0 是一次改动幅度较大的版本，可能对原有使用习惯造成影响，也难免存在较多未知问题，在此诚恳致歉：
+> - **退役内置「檎风黑体」**：为减小单文件体积并改善标准屏下的文字清晰度，移除了内置的檎风黑体，默认中文将自动切换为系统自带字体（如仍偏爱檎风黑体，可自行安装到系统后在 **设置 → 字体** 中重新选用）。
+> - **交互与设置体验重做**：重新梳理了大量按钮交互、设置面板与控制逻辑，增加了一定的学习成本。
+> - **融合背景选项合并**：将此前分散的多种融合样式合并为一个固定的「融合」选项，不再保留旧版分支开关。
+>
+> 如在使用中遇到任何异常或体验不适，欢迎随时提交 Issue 反馈，我们会尽快跟进修复。
 
-- **歌词模式封面融入背景**：支持竖版封面融合延伸与毛玻璃观感，统一进度条时间位置与默认排版参数。
-- **收紧动态封面匹配**：严格区分单曲 / EP 与专辑版本，避免错配动态封面。
-- **桌面歌词与壁纸模式优化**：统一选词面板与手动搜词体验，优化托盘开启与退出交互，修复壁纸模式配置与搜词问题。
-- **架构整理与体积精简**：迁移至原生 WinHTTP 减小可执行文件体积，重构拆分核心模块，修复多项隐性问题及其他已知问题。
+## 最新更新（v1.3.0）
 
-> 完整更新记录见 <a href="https://github.com/steedsha/OverLyrics/releases/tag/v1.2.9" target="_blank" rel="noopener noreferrer"><strong>GitHub Releases (v1.2.9)</strong></a>。
+- **全新融合延伸背景**：重做封面融合延伸与居中双侧对称光场效果，静态、竖版与动态封面均可自然融入播放界面；支持同专辑切歌无缝保持动态封面，并优化黑/白封面色彩表现与阴影质感。
+- **交互与设置体验重做**：重新梳理并优化液泡按钮交互、设置面板与壁纸模式控制体验，新增自定义数据存储目录等实用能力。
+- **封面与歌词匹配优化**：大幅提升专辑封面、动态封面与多源歌词的匹配准确率，默认中文切换为 Windows 原生微软雅黑，显著提升标准屏清晰度并精简可执行文件体积。
+- **底层升级与性能优化**：底层框架升级至官方 GPUI 0.3.0，全面优化内存与显存回收、文本排版缓存与播放态重绘频次，并修复多项已知问题。
+
+> 完整更新记录见 <a href="https://github.com/steedsha/OverLyrics/releases/tag/v1.3.0" target="_blank" rel="noopener noreferrer"><strong>GitHub Releases (v1.3.0)</strong></a>。
 
 ## 核心特性
 
@@ -89,7 +99,7 @@ OverLyrics 通过 Windows 系统媒体传输控制（**SMTC**）获取当前播�
 | :--- | :--- |
 | **Apple Music** | Windows 版原生 SMTC 上报不准，安装 <strong><a href="https://github.com/steedsha/AMSMTCFix" target="_blank" rel="noopener noreferrer">AMSMTCFix</a></strong> 插件（提供毫秒级时间轴、原生进度跳转与规范元数据） |
 | **酷狗音乐** | 官方原版客户端的 SMTC 接口存在异常，建议改用兼容标准 SMTC 的第三方客户端 |
-| **网易云音乐** | 安装 <a href="https://github.com/std-microblock/chromatic" target="_blank" rel="noopener noreferrer">BetterNCM (chromatic)</a> 并安装 <strong><a href="https://github.com/apoint123/inflink-rs" target="_blank" rel="noopener noreferrer">InfLink-rs</a></strong> 插件后重启客户端 |
+| **网易云音乐** | 安装 <strong><a href="https://github.com/steedsha/NCM_SMTCFix" target="_blank" rel="noopener noreferrer">NCM_SMTCFix</a></strong> 插件（就地修复 Windows 网易云客户端 SMTC 上报与时间轴进度） |
 | **foobar2000** | 安装 <strong><a href="https://github.com/dumbie/foo_mediacontrol" target="_blank" rel="noopener noreferrer">foo_mediacontrol</a></strong> 插件并重启客户端 |
 | **AIMP** | 安装 <strong><a href="https://github.com/kongrolo/aimp-smtc-sync" target="_blank" rel="noopener noreferrer">aimp-smtc-sync</a></strong> 插件并重启客户端 |
 
@@ -115,7 +125,7 @@ OverLyrics 通过 Windows 系统媒体传输控制（**SMTC**）获取当前播�
 - <strong><a href="https://github.com/jayfunc/Lyricify-Lyrics-Helper" target="_blank" rel="noopener noreferrer">Lyricify.Lyrics.Helper</a></strong> — 歌词匹配评分与 QRC / KRC 解密算法参考（Apache-2.0）。
 - <strong><a href="https://github.com/BYVoid/OpenCC" target="_blank" rel="noopener noreferrer">OpenCC</a></strong> / <strong><a href="https://github.com/nk2028/opencc-js" target="_blank" rel="noopener noreferrer">opencc-js</a></strong> — 简繁字符归一化映射（Apache-2.0 / MIT）。
 - <strong><a href="https://github.com/orioncactus/pretendard" target="_blank" rel="noopener noreferrer">Pretendard</a></strong> — 内嵌无衬线字体（SIL OFL 1.1）。
-- <strong><a href="https://github.com/zed-industries/zed" target="_blank" rel="noopener noreferrer">GPUI</a></strong> — 底层 UI 框架（Apache-2.0，见 `native/vendor/`）。
+- <strong><a href="https://github.com/zed-industries/gpui" target="_blank" rel="noopener noreferrer">GPUI</a></strong> — 底层 UI 框架（Apache-2.0，见 `native/vendor/`）。
 
 完整第三方许可说明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 

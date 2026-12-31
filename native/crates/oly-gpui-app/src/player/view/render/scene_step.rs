@@ -42,6 +42,7 @@ impl PlayerView {
     pub(super) fn step_scene_and_background(
         &mut self,
         m: &model::Metrics,
+        fusion_lyrics_x: f32,
         render_mode: Mode,
         render_fullscreen: bool,
         content_alpha: f32,
@@ -146,15 +147,29 @@ impl PlayerView {
             let s = self.motion_art.fade.clamp(0.0, 1.0);
             s * s * (3.0 - 2.0 * s)
         };
+        let window_fullscreen_morph = self.mode_transition.as_ref().is_some_and(|t| {
+            matches!(
+                t.from_shape,
+                crate::player::transition::WindowShape::Window
+                    | crate::player::transition::WindowShape::Fullscreen
+            ) && matches!(
+                t.to_shape,
+                crate::player::transition::WindowShape::Window
+                    | crate::player::transition::WindowShape::Fullscreen
+            )
+        });
         let (fusion_enter_t, eff_fusion_mix, fusion_vertical_split) =
             if let Some(cm_enter) = compact_fusion_enter.filter(|_| render_bg) {
                 (cm_enter, 1.0_f32, Some(0.555_f32))
             } else if render_mode == Mode::Window && render_bg {
-                (
-                    (content_alpha.clamp(0.0, 1.0) * cover_vis).clamp(0.0, 1.0),
-                    fusion_mix_raw,
-                    None,
-                )
+                // Keep Fusion live across Window <-> Fullscreen morphs instead of dropping
+                // back to static-cover `BackgroundRenderer` while `content_alpha` dips to 0.
+                let enter = if window_fullscreen_morph {
+                    cover_vis.clamp(0.0, 1.0)
+                } else {
+                    (content_alpha.clamp(0.0, 1.0) * cover_vis).clamp(0.0, 1.0)
+                };
+                (enter, fusion_mix_raw, None)
             } else if lyrics_fusion && render_bg {
                 (
                     content_alpha.clamp(0.0, 1.0),
@@ -166,6 +181,7 @@ impl PlayerView {
             };
         let fusion_active_now = render_bg && eff_fusion_mix > 0.001 && fusion_enter_t > 0.001;
         let transition_morph_hidden = self.mode_transition.is_some()
+            && !window_fullscreen_morph
             && content_alpha <= 0.005
             && !self.presence.is_animating(self.display.accent_hex, self.duration_ms);
         let has_bg_artwork = self.cover.is_some()
@@ -189,7 +205,19 @@ impl PlayerView {
                 } else {
                     self.motion_art.frozen_for_switch = false;
                     self.motion_art.frozen_since_ms = None;
+                    self.motion_art.same_album_hold_since_ms = None;
                     self.motion_art.video_gen = Some(path_gen);
+                    self.motion_art.active_path = Some(path);
+                    self.motion_art.active_album = self
+                        .live
+                        .as_ref()
+                        .and_then(|l| l.track.as_ref())
+                        .and_then(|t| {
+                            super::state::normalize_motion_album_key(
+                                t.album.as_deref().unwrap_or(""),
+                                t.artist.as_deref().unwrap_or(""),
+                            )
+                        });
                     // If the current track has no matching static cover yet, avoid fading
                     // over a stale track's cover by presenting the motion cover directly.
                     if self.motion_art.bg_cover_gen != Some(path_gen) {
@@ -210,19 +238,26 @@ impl PlayerView {
                 wobble_strength: self.display.beat_wobble_strength,
             });
             if !transition_morph_hidden {
+                let fusion_frozen_soft_idle = self.memory_lifecycle.is_soft_idle_or_deeper()
+                    && !is_resizing
+                    && fusion_active_now
+                    && self.motion_art.cover_fade >= 0.999
+                    && scene.is_fusion_frozen_ready();
                 let want_bg_target = render_bg
                     && window.is_visible()
                     && !self.wp.should_release_gpu()
                     && (has_bg_artwork || self.wp.active)
-                    && !self.memory_lifecycle.is_deep_idle_or_deeper();
+                    && !self.memory_lifecycle.is_deep_idle_or_deeper()
+                    && !fusion_frozen_soft_idle;
                 if want_bg_target {
-                    // Cap BackgroundRenderer at 1280px only when Fusion consumes it as a
-                    // soft 16F backdrop; in Classic mode render at native physical pixels
-                    // so 1-LSB TPDF dither stays 1:1 without bilinear upscaling blur.
-                    let (bg_w, bg_h) = if fusion_active_now {
+                    // Cap BackgroundRenderer at 640px once fully settled in Fusion (its internal
+                    // simulation is 200px, so 640px is 3.2x oversampled with 4x less VRAM/fillrate);
+                    // keep native physical resolution in Classic mode and during Classic <-> Fusion
+                    // transitions so `t_bg` never resizes mid-blend.
+                    let (bg_w, bg_h) = if fusion_active_now && eff_fusion_mix >= 0.995 {
                         let max_edge = phys.0.max(phys.1);
-                        if max_edge > 1280 {
-                            let s = 1280.0 / max_edge as f32;
+                        if max_edge > 640 {
+                            let s = 640.0 / max_edge as f32;
                             (
                                 ((phys.0 as f32 * s).round() as u32).max(1),
                                 ((phys.1 as f32 * s).round() as u32).max(1),
@@ -247,7 +282,7 @@ impl PlayerView {
                         pump_motion: keep_motion_alive
                             && motion_visible_in_mode
                             && !self.motion_art.frozen_for_switch,
-                        lyrics_x_norm: (m.lyric_viewport.x / m.win_w.max(1.0)).clamp(0.42, 0.65),
+                        lyrics_x_norm: (fusion_lyrics_x / m.win_w.max(1.0)).clamp(0.42, 0.65),
                         vertical_split_y: fusion_vertical_split,
                         center_t: if lyrics_fusion || compact_fusion_enter.is_some() {
                             0.0

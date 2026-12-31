@@ -73,7 +73,8 @@ pub struct Settings {
     pub pending_apple_token: Option<String>,
     pub current_track_artist: String,
     pub alias_changed_artist: Option<String>,
-    pub poll_selected_option: Option<(String, String)>,
+    pub poll_selections: std::collections::HashMap<String, Vec<String>>,
+    pub poll_submit_target: Option<String>,
     pub status_alpha: f32,
     status_at_ms: Option<f64>,
     last_status: String,
@@ -140,7 +141,8 @@ impl Default for Settings {
             pending_apple_token: None,
             current_track_artist: String::new(),
             alias_changed_artist: None,
-            poll_selected_option: None,
+            poll_selections: std::collections::HashMap::new(),
+            poll_submit_target: None,
             status_alpha: 0.0,
             status_at_ms: None,
             last_status: String::new(),
@@ -372,9 +374,8 @@ impl Settings {
             let saved = self.saved_player_offsets();
             let mut insert_pos = rows
                 .iter()
-                .position(|item| item.key == "lyrics.playerSyncOffsets.apple")
-                .map(|p| p + 1)
-                .unwrap_or(1);
+                .position(|item| item.key == "lyrics.lyricsCacheMB")
+                .unwrap_or(rows.len());
             for (idx, _) in saved.iter().enumerate() {
                 rows.insert(
                     insert_pos,
@@ -388,7 +389,6 @@ impl Settings {
             }
             let bucket = self.active_player_bucket();
             if !bucket.is_empty()
-                && bucket != "apple"
                 && bucket != "default"
                 && !saved.iter().any(|b| b == &bucket)
             {
@@ -404,34 +404,48 @@ impl Settings {
             }
         }
         if self.kind == SettingsKind::Application && page == 6 {
-            if let Some(poll) = crate::poll::global().active_poll() {
+            for (p_idx, poll) in crate::poll::global().active_polls().iter().enumerate() {
                 rows.push(Item {
                     key: "poll.question",
                     label: "",
-                    control: Control::PollQuestion,
+                    control: Control::PollQuestion(p_idx),
                 });
                 for idx in 0..poll.options.len() {
                     rows.push(Item {
                         key: "poll.option",
                         label: "",
-                        control: Control::PollOption(idx),
+                        control: Control::PollOption(p_idx, idx),
                     });
                 }
                 rows.push(Item {
                     key: "poll.submit",
                     label: "",
-                    control: Control::PollSubmit,
+                    control: Control::PollSubmit(p_idx),
                 });
             }
         }
         rows
     }
-    pub fn voted_poll_option(&self, poll_id: &str) -> Option<&str> {
-        self.config
+    pub fn voted_poll_options(&self, poll_id: &str) -> Option<Vec<String>> {
+        let val = self
+            .config
             .pointer("/poll/votedPolls")
             .and_then(Value::as_object)
-            .and_then(|m| m.get(poll_id))
-            .and_then(Value::as_str)
+            .and_then(|m| m.get(poll_id))?;
+        match val {
+            Value::String(s) if !s.trim().is_empty() => Some(vec![s.clone()]),
+            Value::Array(arr) => {
+                let list: Vec<String> = arr
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect();
+                (!list.is_empty()).then_some(list)
+            }
+            _ => None,
+        }
     }
     pub fn source_order(&self) -> Vec<String> {
         oly_engine::picker::SortPolicy::from_config(&self.config)
@@ -500,7 +514,11 @@ impl Settings {
             .and_then(Value::as_object)
             .map(|obj| {
                 obj.iter()
-                    .filter(|(k, v)| k.as_str() != "apple" && k.as_str() != "default" && v.is_number())
+                    .filter(|(k, v)| {
+                        k.as_str() != "default"
+                            && v.as_f64()
+                                .is_some_and(|n| k.as_str() != "apple" || n.abs() > 0.5)
+                    })
                     .map(|(k, _)| k.clone())
                     .collect()
             })

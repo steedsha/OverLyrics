@@ -237,7 +237,7 @@ impl PlayerView {
         let toast = self
             .toast
             .as_ref()
-            .filter(|_| self.toast_alpha > 0.008 && !self.wp.active && self.settings_host.is_none())
+            .filter(|_| self.toast_alpha > 0.008 && self.settings_host.is_none())
             .map(|(msg, _)| (msg.clone(), self.toast_alpha));
 
         FrameOverlays {

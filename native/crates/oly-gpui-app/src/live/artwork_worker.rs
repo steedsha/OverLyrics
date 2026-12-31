@@ -532,6 +532,9 @@ impl ArtworkWorker {
             wake.notify_one();
         }
     }
+    pub fn has_result(&self) -> bool {
+        self.output.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
     pub fn take(&self) -> Option<(u64, Option<crate::player::scene::Cover>, bool)> {
         self.output.lock().unwrap_or_else(|e| e.into_inner()).take()
     }

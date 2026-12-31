@@ -1,8 +1,8 @@
-# Project Status & Architecture Notes (v1.2.9)
+# Project Status & Architecture Notes (v1.3.0)
 
 ## Current State
 
-- **Active workspace**: `native/` (Rust edition 2024, 10 crates + vendored `gpui-pre` / `gpui-pre-windows`).
+- **Active workspace**: `native/` (Rust edition 2024, 10 crates + vendored official `gpui` / `gpui_platform_windows` / `gpui_renderer_d3d11` `0.3.0`).
 - **Crate boundaries**:
   - `oly-contracts`: shared data & unit types (`MonoMs`, `MediaMs`, `Epoch`, lyric/net/video contracts).
   - `oly-core`: config store, timeline/scroll/spring/mask math, caches, offsets.
@@ -19,6 +19,13 @@
   - `cargo clippy --workspace --all-targets -- -A clippy::all -D clippy::correctness -D clippy::suspicious -D warnings`: 0 errors, 0 warnings.
   - `cargo test --workspace`: all unit & integration tests pass.
   - `cargo build --release -p oly-gpui-app --bin overlyrics`: 0 warnings.
+
+## Highlights in v1.3.0
+
+- **Official GPUI 0.3.0 Migration**: Replaced legacy `gpui-kit` / `gpui-pre` with official standalone `gpui 0.3.0` (`OLY-01..08` minimal Windows patchset + upstream D3D11/Win32 fixes for immediate GPU memory reclamation on window hide/close, sprite atlas clamping, and IME/close-callback safety); retired legacy `ShadowCache` in favor of GPUI 0.3.0 analytic shadows + TPDF dithering.
+- **Redesigned Cover Fusion Backdrop**: Rebuilt the GPU optical cover-extension pipeline for static, portrait, and motion covers with seamless outward extension, adaptive stage polarity, and ambient lyric halo.
+- **Interaction, Matching & Typography**: Reworked UI interactions, settings panel, wallpaper control bar tray restore, and custom data directory; improved album/motion cover and multi-source lyric matching; switched bundled fonts to hinted CFF OTF (Brotli-compressed, streamed to disk for DirectWrite memory-mapping) with native 1x DPI lyric rasterization.
+- **Memory, Performance & Stability**: Added unified memory lifecycle management (`oly-core/memory.rs`), eliminated per-frame hot-path heap allocations, accelerated cover palette/tone-map paths with LUTs, trimmed unused GPUI image decoders, and completed two rounds of invariant/property/Kani verification.
 
 ## Highlights in v1.2.9
 
@@ -49,5 +56,5 @@
 ## Reference Docs
 
 - [docs/gpui/CONFIG_COMPAT.md](gpui/CONFIG_COMPAT.md) — `ConfigStore`, profile keys, AI presets, and atomic write semantics
-- [docs/gpui/UPSTREAM.md](gpui/UPSTREAM.md) — `gpui-pre` / `gpui-pre-windows` fork inventory
+- [docs/gpui/UPSTREAM.md](gpui/UPSTREAM.md) — official `gpui 0.3.0` fork inventory (`OLY-01..08`)
 - [docs/gpui/design-scene-snapshot.md](gpui/design-scene-snapshot.md) — D3D11 `scene_snapshot` + `PaintHook` glass pipeline

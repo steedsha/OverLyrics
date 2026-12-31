@@ -478,6 +478,7 @@ impl PlayerScene {
         }
         if let Some(mut dec) = video.decoder.take() {
             dec.release();
+            video.renderer.clear_nv12_srv_cache();
             video.last_now_ms = None;
             return true;
         }
@@ -496,6 +497,13 @@ impl PlayerScene {
             released = true;
         }
         if self.audio.take().is_some() {
+            released = true;
+        }
+        if self.fusion_active_output
+            && let Some(bg) = self.background.as_mut()
+            && bg.present_size() != (1, 1)
+        {
+            let _ = bg.resize(1, 1);
             released = true;
         }
         if released {
@@ -601,6 +609,7 @@ impl PlayerScene {
                     self.static_ext_grid = Some(cover.ext_grid.clone());
                     self.static_ext_default = Some(cover.ext_default.to_upload());
                     self.last_uploaded_ext_sig = None;
+                    self.last_fusion_key = None;
                 }
                 Err(err) => {
                     log::warn!("fusion static cover upload failed: {err:#}");
@@ -616,6 +625,7 @@ impl PlayerScene {
             if let Some(background) = self.background.as_mut() {
                 background.set_artwork(&cover.prepared)?;
             }
+            self.last_fusion_key = None;
         }
         Ok(())
     }
@@ -746,6 +756,12 @@ impl PlayerScene {
         self.fusion_active_output
     }
 
+    /// True when Fusion holds a settled, up-to-date frozen output and does not need
+    /// `BackgroundRenderer` at full resolution (e.g. during `SoftIdle`).
+    pub fn is_fusion_frozen_ready(&self) -> bool {
+        self.fusion_active_output && self.last_fusion_key.is_some() && !self.has_background_work()
+    }
+
     /// The background's present-target size, so the view knows when to
     /// re-register the surface after a resize.
     pub fn background_size(&self) -> (u32, u32) {
@@ -766,6 +782,15 @@ impl PlayerScene {
             .as_ref()
             .map(|v| v.renderer.size())
             .unwrap_or((0, 0))
+    }
+
+    /// Rebinds the currently playing motion cover to a new track generation (used when
+    /// switching tracks within the same album that shares the exact same motion file).
+    pub fn set_motion_track_gen(&mut self, track_gen: Option<u64>) {
+        if let Some(video) = self.video.as_mut() {
+            video.track_gen = track_gen;
+        }
+        self.last_ext_motion_track_gen = track_gen;
     }
 
     /// Drop the motion cover's decoder when the track changes.

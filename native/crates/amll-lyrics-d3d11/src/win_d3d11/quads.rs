@@ -60,13 +60,8 @@ pub(super) fn emit_row_quads(
     };
 
     let dpr = dpi_scale.clamp(0.5, 4.0);
-    let snap_px = |v: f32| {
-        if is_sharp_target {
-            (v * dpr).round() / dpr
-        } else {
-            v
-        }
-    };
+    // Always snap static layout origins so defocus->sharp handoff never shifts by 0.5px.
+    let snap_px = |v: f32| (v * dpr).round() / dpr;
     let max_w = cached.max_w;
     let font_size = cached.font_size;
     let row_align = resolve_row_align(style.align, row.is_duet);

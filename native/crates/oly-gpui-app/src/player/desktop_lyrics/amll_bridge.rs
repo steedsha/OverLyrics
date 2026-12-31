@@ -212,11 +212,7 @@ pub(super) fn rgb_u32_to_f32(rgb: u32) -> [f32; 3] {
 
 fn build_desktop_style(d: &Display, text_color: u32) -> LyricStyle {
     let font_weight = d.weight.round().clamp(100.0, 900.0) as u32;
-    let cjk_font_weight = if d.trans_font_family == "檎风黑体 CHS" {
-        font_weight.clamp(550, 700)
-    } else {
-        font_weight
-    };
+    let cjk_font_weight = font_weight;
     LyricStyle {
         font_family: d.font_family.to_string(),
         trans_font_family: d.trans_font_family.to_string(),

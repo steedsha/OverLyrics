@@ -253,6 +253,7 @@ impl AmllLyricsBridge {
             wallpaper_mode,
         );
         new_style.bottom_fade_inset_px = bottom_fade_inset_px;
+        new_style.dpi_scale = dpr;
         // Apply style/motion BEFORE `load_lines` so newly loaded songs immediately
         // classify long-syllable emphasis and springs with the active Display settings.
         let style_changed = self.stage.style != new_style || self.stage.motion != new_motion;
@@ -449,13 +450,7 @@ pub(crate) fn build_style_and_motion(
     wallpaper_mode: bool,
 ) -> (LyricStyle, MotionConfig) {
     let font_weight = d.weight.round().clamp(100.0, 900.0) as u32;
-    // Match CJK stroke weight to the configured Latin weight so bundled `檎风黑体 CHS`
-    // (Medium 500) no longer looks noticeably thinner next to Bold Pretendard glyphs.
-    let cjk_font_weight = if d.trans_font_family == "檎风黑体 CHS" {
-        font_weight.clamp(550, 700)
-    } else {
-        font_weight
-    };
+    let cjk_font_weight = font_weight;
     let align = if !d.show_cover && !has_duet && mode == Mode::Window {
         LineAlign::Center
     } else if d.align_right {
@@ -516,6 +511,7 @@ pub(crate) fn build_style_and_motion(
         bg_scale: d.bg_scale,
         bg_trans_scale: d.bg_trans_scale,
         bg_opacity: d.bg_opacity,
+        dpi_scale: 1.0,
     };
     let motion = MotionConfig {
         enable_spring: d.enable_spring,

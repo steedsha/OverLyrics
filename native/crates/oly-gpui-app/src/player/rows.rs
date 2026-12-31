@@ -263,7 +263,7 @@ impl Shaper {
         let input = oly_render::text::TextLayoutInput {
             text: text.to_string(),
             words: Vec::new(),
-            font: font_spec(d.font_family, d.weight),
+            font: font_spec(d.font_family, d.trans_font_family, d.weight),
             font_size,
             letter_spacing_em: 0.0,
             wrap_width: Some(wrap_width),
@@ -352,7 +352,7 @@ impl Shaper {
                     end_ms: *e,
                 })
                 .collect(),
-            font: font_spec(d.font_family, d.weight),
+            font: font_spec(d.font_family, d.trans_font_family, d.weight),
             font_size,
             // Tracking is applied when painting and when measuring word boxes,
             // not in the shaped layout: `paint_glyph` takes the glyph's own
@@ -457,7 +457,7 @@ impl Shaper {
                 let tinput = oly_render::text::TextLayoutInput {
                     text: row.translation.clone(),
                     words: Vec::new(),
-                    font: font_spec(d.trans_font_family, d.trans_weight),
+                    font: font_spec(d.font_family, d.trans_font_family, d.trans_weight),
                     font_size: trans_font,
                     letter_spacing_em: 0.0,
                     wrap_width: Some(wrap_width),
@@ -475,7 +475,7 @@ impl Shaper {
             let (font_size, line_height) = roman_metrics(m,d,row.is_bg);
             let input = oly_render::text::TextLayoutInput {
                 text: row.romanization.clone(), words: Vec::new(),
-                font: font_spec(d.font_family,d.weight), font_size,
+                font: font_spec(d.font_family, d.trans_font_family, d.weight), font_size,
                 letter_spacing_em: 0.0, wrap_width: Some(wrap_width),
                 line_break: LineBreakMode::Natural, line_height, src_line: row.group,
             };
@@ -537,13 +537,12 @@ fn shape_subline(text_system: &Arc<TextSystem>, input: &oly_render::text::TextLa
     Ok(lines)
 }
 
-/// Match the legacy fontForFamily stack: bundled family aliases share the same
-/// Latin/CJK split; a system font takes priority for the entire line.
-fn font_spec(family: &str, weight: f32) -> FontSpec {
-    if matches!(family, "Pretendard" | "檎风黑体 CHS") {
-        FontSpec { latin_family: "Pretendard".into(), cjk_family: "檎风黑体 CHS".into(), weight }
-    } else {
-        FontSpec { latin_family: family.into(), cjk_family: family.into(), weight }
+/// Route Latin runs to `font_family` (外文字体) and CJK runs to `trans_font_family` (中文字体).
+fn font_spec(latin_family: &str, cjk_family: &str, weight: f32) -> FontSpec {
+    FontSpec {
+        latin_family: latin_family.into(),
+        cjk_family: cjk_family.into(),
+        weight,
     }
 }
 
@@ -660,8 +659,8 @@ mod tests {
         d.trans_font_family = "楷体";
         let c = hash_row(&r,&m,&d,500.0,0);
         assert_ne!(a,b); assert_ne!(b,c);
-        let spec = font_spec(d.font_family, d.weight);
-        assert_eq!((spec.latin_family.as_str(),spec.cjk_family.as_str()), ("宋体","宋体"));
+        let spec = font_spec(d.font_family, d.trans_font_family, d.weight);
+        assert_eq!((spec.latin_family.as_str(),spec.cjk_family.as_str()), ("宋体","楷体"));
     }
 
     #[test]

@@ -366,23 +366,15 @@ version = "2.3.0"
 features = ["compiled_data"]
 default-features = false
 
+# [OLY-PATCH: OLY-08] Trim unused exotic image decoders/rayon to shrink release binary.
 [dependencies.image]
 version = "0.25.1"
 features = [
     "bmp",
-    "dds",
-    "exr",
-    "ff",
     "gif",
-    "hdr",
     "ico",
     "jpeg",
     "png",
-    "pnm",
-    "qoi",
-    "rayon",
-    "tga",
-    "tiff",
     "webp",
 ]
 default-features = false
@@ -456,13 +448,13 @@ features = [
 ]
 default-features = true
 
+# [OLY-PATCH: OLY-08] Drop unused raster-images feature from resvg (all icons are pure SVG paths).
 [dependencies.resvg]
 version = "0.49"
 features = [
     "text",
     "system-fonts",
     "memmap-fonts",
-    "raster-images",
 ]
 default-features = false
 
